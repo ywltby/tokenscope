@@ -4516,16 +4516,12 @@ async function main() {
     homeDir: process.env.USERPROFILE || "",
     // 关于分区：读取本次受测 EXE 的版本元数据，与运行时 getVersion() 对照。
     exePath: EXE,
-    // WB07：ui-source-paths 也用统一 fixture（两版 WorkBuddy 合成转写）。
-    profile: [
-      "ui-identity",
-      "ui-ccs-import",
-      "ui-pricing",
-      "ui-source-paths",
-      "ui-cache-tiers",
-    ].includes(SCENARIO)
-      ? "unified"
-      : undefined,
+    // AG06：仅身份与来源管理场景加载新增合成数据，既有价格/CCS/缓存基线不变。
+    profile: ["ui-identity", "ui-source-paths"].includes(SCENARIO)
+      ? "antigravity"
+      : ["ui-ccs-import", "ui-pricing", "ui-cache-tiers"].includes(SCENARIO)
+        ? "unified"
+        : undefined,
     env: {
       ...controlledIo.env,
       ...(SCENARIO === "sync-failure"

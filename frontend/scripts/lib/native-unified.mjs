@@ -126,6 +126,7 @@ export function matchEventDom(events, domEvents) {
     codex: "Codex",
     workbuddy: "WorkBuddy",
     "workbuddy-ai": "WorkBuddy AI",
+    "antigravity-cli": "Antigravity CLI",
   };
   const fmt = (value) => Number(value).toLocaleString("en-US");
   return events.rows.every((row, index) => {

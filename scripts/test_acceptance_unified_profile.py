@@ -74,6 +74,7 @@ class UnifiedProfileTests(unittest.TestCase):
                              (output.stdout + output.stderr).decode("utf-8", errors="replace"))
             manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["profile"], "unified")
+            self.assertFalse((root / "sources/antigravity-cli").exists())
             events = [json.loads(line) for file in (root / "sources/claude").rglob("*.jsonl")
                       if not file.name.startswith("broken-") for line in file.read_text(encoding="utf-8").splitlines()]
             self.assertEqual(len(events), 8)
@@ -89,6 +90,53 @@ class UnifiedProfileTests(unittest.TestCase):
             with closing(sqlite3.connect((root / "sources/cc-switch/cc-switch.db").as_uri() + "?mode=ro", uri=True)) as database:
                 self.assertEqual(database.execute("SELECT count(*) FROM proxy_request_logs").fetchone()[0], 2)
                 self.assertEqual(database.execute("SELECT count(*) FROM usage_daily_rollups").fetchone()[0], 1)
+
+
+    def test_antigravity_profile_has_exact_synthetic_uses_and_workspace_schema(self):
+        with tempfile.TemporaryDirectory(prefix="tokenscope-agy-fixture-") as temporary:
+            root = Path(temporary) / "isolated"
+            script = Path(__file__).with_name("prepare-native-acceptance.ps1")
+            output = subprocess.run(
+                ["pwsh", "-NoProfile", "-File", str(script), "-Root", str(root), "-Profile", "antigravity"],
+                capture_output=True, check=False, timeout=30,
+            )
+            self.assertEqual(output.returncode, 0,
+                             (output.stdout + output.stderr).decode("utf-8", errors="replace"))
+            manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["profile"], "antigravity")
+            source = root / "sources/antigravity-cli"
+            self.assertEqual(Path(manifest["antigravity_cli_source_dir"]), source)
+            files = sorted(p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file())
+            self.assertEqual(files, [
+                "brain/agy-fixture-child/.system_generated/logs/transcript.jsonl",
+                "brain/agy-fixture-main/.system_generated/logs/transcript.jsonl",
+                "brain/agy-fixture-unmapped/.system_generated/logs/transcript.jsonl",
+                "conversation_summaries.db",
+            ])
+            read_lines = lambda session: (source / "brain" / session / ".system_generated/logs/transcript.jsonl").read_text(encoding="utf-8").splitlines()
+            main = [json.loads(line) for line in read_lines("agy-fixture-main")[:-1]]
+            self.assertEqual([(row["step_index"], row["type"], row["status"]) for row in main], [
+                (0, "USER_INPUT", "DONE"), (1, "PLANNER_RESPONSE", "DONE"),
+                (2, "USER_INPUT", "DONE"), (3, "CHECKPOINT", "DONE"),
+                (4, "PLANNER_RESPONSE", "DONE"), (5, "PLANNER_RESPONSE", "RUNNING"),
+            ])
+            body, tail = main[2]["content"].rsplit("</USER_REQUEST>", 1)
+            self.assertIn("Fixture Fake Model", body)
+            self.assertNotIn("<USER_SETTINGS_CHANGE>", tail)
+            self.assertIn("Synthetic Agy Model (High)", main[0]["content"].rsplit("</USER_REQUEST>", 1)[1])
+            child = json.loads(read_lines("agy-fixture-child")[0])
+            self.assertNotIn("model", child)
+            self.assertEqual(child["input_tokens"], 13)
+            prices = tomllib.loads((root / "tokenscope/pricing.toml").read_text(encoding="utf-8"))
+            self.assertIn("provider/unknown", {row["prefix"] for row in prices["model"]})
+            self.assertIn("synthetic-agy-model-high", {row["prefix"] for row in prices["model"]})
+            with closing(sqlite3.connect((source / "conversation_summaries.db").as_uri() + "?mode=ro", uri=True)) as database:
+                self.assertEqual(database.execute(
+                    "SELECT conversation_id, workspace_uris FROM conversation_summaries ORDER BY conversation_id"
+                ).fetchall(), [
+                    ("agy-fixture-child", '["file:///C:/acceptance/workspace/tokenscope"]'),
+                    ("agy-fixture-main", '["file:///C:/acceptance/workspace/tokenscope"]'),
+                ])
 
 
 if __name__ == "__main__":

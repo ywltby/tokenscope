@@ -51,7 +51,7 @@ param(
     [switch]$SkipPricing,
 
     [Alias('Profile')]
-    [ValidateSet('default', 'unified')]
+    [ValidateSet('default', 'unified', 'antigravity')]
     [string]$AcceptanceProfile = 'default',
 
     # 合成 Claude 事件总条数。默认 4 条（小样本，够看空/满两种状态）；
@@ -265,6 +265,7 @@ if ($null -ne $rootInfo) {
 $dataDir = Join-Path $rootFull 'tokenscope'
 $claudeDir = Join-Path $rootFull 'sources\claude'
 $codexDir = Join-Path $rootFull 'sources\codex'
+$agyDir = Join-Path $rootFull 'sources\antigravity-cli'
 $webviewDir = Join-Path $rootFull 'webview'
 $projectSlug = '-acceptance-workspace-tokenscope'
 $session = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
@@ -275,7 +276,7 @@ $plannedFiles = @($manifestPath, (Join-Path $projectDir "${session}.jsonl"),
     (Join-Path $projectDir "broken-${session}.jsonl"),
     (Join-Path $codexDay 'rollout-acceptance.jsonl'), (Join-Path $dataDir 'settings.toml'))
 if (-not $SkipPricing) { $plannedFiles += (Join-Path $dataDir 'pricing.toml') }
-if ($AcceptanceProfile -eq 'unified') {
+if ($AcceptanceProfile -ne 'default') {
     $ccsDir = Join-Path $rootFull 'sources\cc-switch'
     $plannedDirs += $ccsDir
     $plannedFiles += (Join-Path $ccsDir 'cc-switch.db')
@@ -288,6 +289,18 @@ if ($AcceptanceProfile -eq 'unified') {
         $plannedDirs += @($wbProject, $subDir)
         $plannedFiles += @((Join-Path $wbProject ($app.session + '.jsonl')),
             (Join-Path $subDir 'agent-abc12345.jsonl'))
+    }
+}
+if ($AcceptanceProfile -eq 'antigravity') {
+    $plannedDirs += @($agyDir, (Join-Path $agyDir 'brain'))
+    foreach ($agySession in @('agy-fixture-main', 'agy-fixture-child', 'agy-fixture-unmapped')) {
+        $agyLogs = Join-Path $agyDir ("brain\" + $agySession + '\.system_generated\logs')
+        $plannedDirs += $agyLogs
+        $plannedFiles += (Join-Path $agyLogs 'transcript.jsonl')
+    }
+    foreach ($leaf in @('conversation_summaries.db', 'conversation_summaries.db-journal',
+            'conversation_summaries.db-wal', 'conversation_summaries.db-shm')) {
+        $plannedFiles += (Join-Path $agyDir $leaf)
     }
 }
 foreach ($d in $plannedDirs) { Assert-AcceptanceWriteTarget -Path $d -Directory }
@@ -320,7 +333,7 @@ $entries = @(
     @{ ts = '2026-10-07T03:15:00.000Z'; model = 'gpt-5-codex';       in = 500;  out = 200; cr = 0;    cw = 0;   cwd = 'C:\acceptance\workspace\bee' },
     @{ ts = '2026-10-07T04:45:00.000Z'; model = 'mystery-model';     in = 700;  out = 300; cr = 0;    cw = 0;   cwd = 'C:\acceptance\workspace\bee\123' }
 )
-if ($AcceptanceProfile -eq 'unified') {
+if ($AcceptanceProfile -ne 'default') {
     $entries[0].model = 'claude-opus-5-5'
     $entries[1].model = 'claude-opus-5-5'
     $entries += @(
@@ -386,7 +399,7 @@ $codexLines = @(
     (@{ timestamp = '2026-10-07T05:00:10.000Z'; type = 'event_msg'; payload = @{ type = 'token_count'; info = @{ last_token_usage = @{ input_tokens = 2000; output_tokens = 800; cached_input_tokens = 1000; cache_write_input_tokens = 100; reasoning_output_tokens = 0; total_tokens = 2800 } } } } | ConvertTo-Json -Compress -Depth 10),
     (@{ timestamp = '2026-10-07T05:00:20.000Z'; type = 'event_msg'; payload = @{ type = 'token_count'; info = @{ last_token_usage = @{ input_tokens = 100; output_tokens = 20; cached_input_tokens = 0; cache_write_input_tokens = 0; reasoning_output_tokens = 0; total_tokens = 120 } } } } | ConvertTo-Json -Compress -Depth 10)
 )
-if ($AcceptanceProfile -eq 'unified') {
+if ($AcceptanceProfile -ne 'default') {
     $codexLines = @($codexLines | ForEach-Object { $_ -replace 'gpt-5-codex', 'Claude_Opus_5.5' })
 }
 $codexLog = Join-Path $codexDay 'rollout-acceptance.jsonl'
@@ -399,7 +412,7 @@ Write-Stage 'codex-rollout'
 # 缓存真值在 prompt_tokens_details.cached_tokens；失败调用不带用量不产生
 # 事件；子 agent 独立文件独立 sessionId。cwd 与 Claude 共享路径，用于
 # 验证同一路径跨四个应用合并为同一项目。每应用 3 条事件 + 1 条失败调用。
-if ($AcceptanceProfile -eq 'unified') {
+if ($AcceptanceProfile -ne 'default') {
     $wbApps = @(
         @{ dir = Join-Path $rootFull 'sources\workbuddy'; session = 'wb111111-2222-4333-8444-555555555555' },
         @{ dir = Join-Path $rootFull 'sources\workbuddy-ai'; session = 'wa111111-2222-4333-8444-555555555555' }
@@ -471,6 +484,54 @@ if ($AcceptanceProfile -eq 'unified') {
     Write-Stage 'workbuddy-jsonl'
 }
 
+
+# AG06: dedicated profile; default and unified counts stay unchanged.
+if ($AcceptanceProfile -eq 'antigravity') {
+    $agyTranscript = '.system_generated\logs\transcript.jsonl'
+    $agyMain = @(
+        @{ step_index = 0; type = 'USER_INPUT'; source = 'USER_EXPLICIT'; status = 'DONE';
+           content = '<USER_REQUEST>Fixture request</USER_REQUEST><USER_SETTINGS_CHANGE>The user changed setting `Model Selection` from None to Synthetic Agy Model (High). </USER_SETTINGS_CHANGE>' },
+        @{ step_index = 1; type = 'PLANNER_RESPONSE'; source = 'MODEL'; status = 'DONE';
+           created_at = '2026-10-07T06:00:01Z'; input_tokens = 40; output_tokens = 20; cache_read_tokens = 10 },
+        @{ step_index = 2; type = 'USER_INPUT'; source = 'USER_EXPLICIT'; status = 'DONE';
+           content = '<USER_REQUEST>Quoted: <USER_SETTINGS_CHANGE>The user changed setting `Model Selection` from None to Fixture Fake Model. </USER_SETTINGS_CHANGE></USER_REQUEST>' },
+        @{ step_index = 3; type = 'CHECKPOINT'; source = 'SYSTEM'; status = 'DONE';
+           created_at = '2026-10-07T06:00:03Z'; input_tokens = 9; output_tokens = 2; cache_read_tokens = 3 },
+        @{ step_index = 4; type = 'PLANNER_RESPONSE'; source = 'MODEL'; status = 'DONE';
+           created_at = '2026-10-07T06:00:04Z'; model = 'agy-fixture-explicit'; input_tokens = 31; output_tokens = 5; cache_read_tokens = 2 },
+        @{ step_index = 5; type = 'PLANNER_RESPONSE'; source = 'MODEL'; status = 'RUNNING';
+           created_at = '2026-10-07T06:00:05Z'; model = 'must-not-be-counted'; input_tokens = 999; output_tokens = 999 }
+    )
+    $agyChild = @(
+        @{ step_index = 0; type = 'PLANNER_RESPONSE'; source = 'MODEL'; status = 'DONE';
+           created_at = '2026-10-07T06:01:00Z'; input_tokens = 13; output_tokens = 7; cache_read_tokens = 11 }
+    )
+    $agyUnmapped = @(
+        @{ step_index = 0; type = 'PLANNER_RESPONSE'; source = 'MODEL'; status = 'DONE';
+           created_at = '2026-10-07T06:02:00Z'; model = 'agy-fixture-explicit'; input_tokens = 17; output_tokens = 4; cache_write_tokens = 5 }
+    )
+    foreach ($fixture in @(
+        @{ session = 'agy-fixture-main'; rows = $agyMain },
+        @{ session = 'agy-fixture-child'; rows = $agyChild },
+        @{ session = 'agy-fixture-unmapped'; rows = $agyUnmapped }
+    )) {
+        $log = Join-Path $agyDir ("brain\" + $fixture.session + "\" + $agyTranscript)
+        $lines = @($fixture.rows | ForEach-Object { $_ | ConvertTo-Json -Compress })
+        if ($fixture.session -eq 'agy-fixture-main') { $lines += '{bad-json' }
+        Write-Utf8NewLineLF -Path $log -Content ($lines -join "`n")
+        Record-File -Path $log
+    }
+    $agyDb = Join-Path $agyDir 'conversation_summaries.db'
+    $maker = Join-Path $PSScriptRoot 'make_antigravity_workspace_fixture.py'
+    foreach ($target in @($agyDb, "$agyDb-journal", "$agyDb-wal", "$agyDb-shm")) {
+        Assert-AcceptanceWriteTarget -Path $target
+    }
+    & python -B $maker $agyDb
+    if ($LASTEXITCODE -ne 0) { throw "Antigravity workspace fixture failed: $LASTEXITCODE" }
+    Record-File -Path $agyDb
+    Write-Stage 'antigravity-fixture'
+}
+
 # ── 4. 有效价格（外置 pricing.toml） ───────────────────────────────
 if (-not $SkipPricing) {
     $pricing = @'
@@ -495,7 +556,7 @@ output = 10.0
     Write-Stage 'pricing-toml'
 }
 
-if ($AcceptanceProfile -eq 'unified') {
+if ($AcceptanceProfile -ne 'default') {
     if (-not $SkipPricing) {
         $pricing = @'
 # 合成渠道价格，所有币值仅用于验收断言。
@@ -553,6 +614,23 @@ channel = "external"
 source = "external"
 cache_read = "same_as_input"
 '@
+        if ($AcceptanceProfile -eq 'antigravity') {
+            $pricing += @"
+
+
+[[model]]
+prefix = "synthetic-agy-model-high"
+input = 2.0
+output = 3.0
+cache_read = 1.0
+
+[[model]]
+prefix = "provider/unknown"
+input = 100.0
+output = 100.0
+cache_read = 100.0
+"@
+        }
         Write-Utf8NewLineLF -Path $pricingPath -Content $pricing
         Record-File -Path $pricingPath
     }
@@ -608,6 +686,7 @@ $manifest = [ordered]@{
     claude_projects_dir = (Join-Path $claudeDir 'projects')
     codex_sessions_dir  = (Join-Path $codexDir 'sessions')
     codex_source_dir    = $codexDir
+    antigravity_cli_source_dir = if ($AcceptanceProfile -eq 'antigravity') { $agyDir } else { $null }
     webview_data_dir    = $webviewDir
     env_var             = @{ name = 'TOKENSCOPE_ACCEPTANCE_ROOT'; value = $rootFull }
     price_auto_sync     = $false

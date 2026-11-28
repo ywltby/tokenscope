@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createUnifiedContext, nextQueryDimension } from "../lib/native-unified.mjs";
-import { judgeIdentity } from "../lib/native-identity-checks.mjs";
+import { judgeIdentity, NATIVE_IDENTITY_REQUESTS } from "../lib/native-identity-checks.mjs";
 import { readAcceptanceTrace } from "../lib/acceptance-io.mjs";
 
 const labels = { day: "按时间", model: "按模型", project: "按项目", agent: "按应用" };
@@ -154,10 +154,11 @@ export async function nativeIdentity(context) {
     );
     await ui.nav("汇总");
     const project = await dimension("project");
-    if (project.summary.totals.requests !== 16 || project.events.total !== 16) {
+    if (project.summary.totals.requests !== NATIVE_IDENTITY_REQUESTS ||
+        project.events.total !== NATIVE_IDENTITY_REQUESTS) {
       ev.identity_initial = project;
       throw new Error(
-        "统一 fixture 初始请求应为 8 Claude + 2 Codex + 两版 WorkBuddy 各 3，不允许额外填充事件",
+        "合成基线应为 8 Claude + 2 Codex + 两版 WorkBuddy 各 3 + 5 Antigravity CLI",
       );
     }
     const all = project;
@@ -210,7 +211,12 @@ export async function nativeIdentity(context) {
 
     // WB07：四应用来源筛选独立选中 + 子 agent 计入 + 失败调用不计。
     // 「全部」的 IPC 实参是字符串 "all"（parse_agent 接受 None | Some("all")）。
-    const agentParamOf = { WorkBuddy: "workbuddy", "WorkBuddy AI": "workbuddy-ai", 全部: "all" };
+    const agentParamOf = {
+      WorkBuddy: "workbuddy",
+      "WorkBuddy AI": "workbuddy-ai",
+      "Antigravity CLI": "antigravity-cli",
+      全部: "all",
+    };
     const clickAgent = async (name) => {
       await ui.click(
         ui.page().locator('[aria-label="数据来源"]').getByRole("radio", { name, exact: true }),
@@ -236,10 +242,36 @@ export async function nativeIdentity(context) {
     check("workbuddy_sources_selected_independently", { wb, wbai, all: await clickAgent("全部") });
     check("workbuddy_subagent_usage_counted", { wb: await clickAgent("WorkBuddy") });
     check("workbuddy_failed_call_not_counted", { wb: await clickAgent("WorkBuddy") });
+    await clickAgent("Antigravity CLI");
+    const agyModel = await dimension("model");
+    const agyLabels = await summaryLabels();
+    const agyProject = await dimension("project");
+    const unmapped = agyProject.summary.groups.find((group) => group.key === "(未知)");
+    if (!unmapped) throw new Error("Antigravity CLI 缺少未知项目分组");
+    check("antigravity_step_usage_and_unknown_are_preserved", {
+      model: agyModel,
+      visibleLabels: agyLabels,
+      project: agyProject,
+      detail: await drill("project", unmapped),
+    });
+    await clearDrill();
+    const agyRoot = fs.realpathSync.native(path.join(inst.root, "sources", "antigravity-cli"));
+    const agyTrace = readAcceptanceTrace(inst.root, { partial: true });
+    ck.add(
+      "antigravity_source_read_stays_inside_acceptance_root",
+      agyTrace.violations.length === 0 &&
+        agyTrace.records.some(
+          (row) =>
+            row.event === "source_root_read" &&
+            typeof row.path === "string" &&
+            path.relative(agyRoot, row.path) === "",
+        ),
+      `trace violations=${agyTrace.violations.length}`,
+    );
     // 回到全部，保持后续基线断言的数字口径。
     await clickAgent("全部");
     await ui.waitUntil(
-      async () => (await ui.querySnapshot()).summary?.totals.requests === 16,
+      async () => (await ui.querySnapshot()).summary?.totals.requests === NATIVE_IDENTITY_REQUESTS,
       20000,
       "回到全部来源",
     );
@@ -262,7 +294,7 @@ export async function nativeIdentity(context) {
         .locator('[aria-label="数据来源"]')
         .getByRole("radio", { name: "全部", exact: true }),
     );
-    await ui.waitUntil(async () => (await ui.querySnapshot()).summary?.totals.requests === 16);
+    await ui.waitUntil(async () => (await ui.querySnapshot()).summary?.totals.requests === NATIVE_IDENTITY_REQUESTS);
     const before = await ui.querySnapshot();
 
     await ui.nav("设置");
