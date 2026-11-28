@@ -1254,14 +1254,14 @@ describe("Dashboard 来源筛选（纯图标分段）", () => {
     const group = w.find('[role="radiogroup"][aria-label="数据来源"]');
     expect(group.exists()).toBe(true);
     const items = group.findAll('[role="radio"]');
-    // WB06 产品口径变化：来源控件从三图标扩为五图标（+ WorkBuddy / WorkBuddy AI）。
-    expect(items.map((t) => t.text())).toEqual(["", "", "", "", ""]);
+    expect(items.map((t) => t.text())).toEqual(["", "", "", "", "", ""]);
     expect(items.map((t) => t.attributes("aria-label"))).toEqual([
       "全部",
       "Claude Code",
       "Codex",
       "WorkBuddy",
       "WorkBuddy AI",
+      "Antigravity CLI",
     ]);
     expect(items.map((t) => t.attributes("title"))).toEqual([
       "全部",
@@ -1269,6 +1269,7 @@ describe("Dashboard 来源筛选（纯图标分段）", () => {
       "Codex",
       "WorkBuddy",
       "WorkBuddy AI",
+      "Antigravity CLI",
     ]);
     expect(items[0].attributes("aria-checked")).toBe("true");
     // AgentIcon 保留品牌身份，文字由可访问名称与悬停提示承载。
@@ -1276,6 +1277,17 @@ describe("Dashboard 来源筛选（纯图标分段）", () => {
     await items[2].trigger("click");
     await flushPromises();
     expect(state(w)["agent"]).toBe("codex");
+    const antigravity = group.get('[role="radio"][aria-label="Antigravity CLI"]');
+    expect(antigravity.get("agent-icon-stub").attributes("name")).toBe("antigravity-cli");
+    await antigravity.trigger("click");
+    await flushPromises();
+    expect(antigravity.attributes("aria-checked")).toBe("true");
+    expect(
+      invokeMock.mock.calls.filter(([cmd]) => cmd === "query_begin").at(-1)?.[1],
+    ).toMatchObject({
+      agent: "antigravity-cli",
+    });
+    w.unmount();
   });
 });
 

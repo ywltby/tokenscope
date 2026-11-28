@@ -8,7 +8,7 @@
 // 因此这里用解构 + 同名暴露（`<script setup>` 的顶层绑定会挂到 vm 上）。
 import { computed, onActivated, onDeactivated, ref } from "vue";
 import { NButton, NSpin } from "naive-ui";
-import type { AgentFilter, Dim } from "../types";
+import { AGENT_LABEL, SOURCE_AGENT_IDS, type AgentFilter, type Dim } from "../types";
 import SummaryCards from "../components/SummaryCards.vue";
 import UsageTable from "../components/UsageTable.vue";
 import TrendChart from "../components/TrendChart.vue";
@@ -159,10 +159,11 @@ const dimOptions = computed<{ label: string; value: Dim }[]>(() => [
 // i18n：应用名（品牌）保持原文；「全部」是界面文案。
 const agentOptions = computed<{ label: string; value: AgentFilter; icon: string }[]>(() => [
   { label: t("dashboard.agentAll"), value: "all", icon: "all" },
-  { label: "Claude Code", value: "claude", icon: "claude" },
-  { label: "Codex", value: "codex", icon: "openai" },
-  { label: "WorkBuddy", value: "workbuddy", icon: "workbuddy" },
-  { label: "WorkBuddy AI", value: "workbuddy-ai", icon: "workbuddy-ai" },
+  ...SOURCE_AGENT_IDS.map((value) => ({
+    label: AGENT_LABEL[value],
+    value,
+    icon: value === "codex" ? "openai" : value,
+  })),
 ]);
 
 // UX05：真实可绘制类别（排除"合计"行）——用 computed 缓存，避免在模板里

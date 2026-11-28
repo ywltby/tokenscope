@@ -8,7 +8,7 @@
 //
 // 非法值一律**逐字段**回退默认（全部来源 / 按时间 / 全部时间 / 自动参与 /
 // 无下钻）——脏值绝不能带进 query_begin 的参数。
-import type { AgentFilter, Dim, EventDrill } from "../types";
+import { SOURCE_AGENT_IDS, type AgentFilter, type Dim, type EventDrill } from "../types";
 import { readItem, writeItem } from "./localStorage";
 import { normalizePreset, presetKey, type RangePreset } from "./rangePreset";
 
@@ -35,7 +35,7 @@ export const DEFAULT_VIEW_FILTERS: ViewFilters = {
 };
 
 const DIMS: readonly Dim[] = ["day", "model", "project", "agent"];
-const AGENTS: readonly AgentFilter[] = ["all", "claude", "codex", "workbuddy", "workbuddy-ai"];
+const AGENTS: readonly AgentFilter[] = ["all", ...SOURCE_AGENT_IDS];
 const DRILL_TYPES: readonly EventDrill["type"][] = ["day", "model", "project"];
 
 /** `{kind:"all"}` 与 `null` 都是「全部时间」——统一存成 null（稳定身份）。 */

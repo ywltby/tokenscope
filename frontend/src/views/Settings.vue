@@ -30,6 +30,7 @@ import {
 } from "naive-ui";
 import {
   AGENT_LABEL,
+  SOURCE_AGENT_IDS as AGENT_IDS,
   fmtNum,
   type CacheInfo,
   type CcsImportDefaults,
@@ -37,6 +38,7 @@ import {
   type CcsImportReport,
   type PricingEntry,
   type PricingView,
+  type SourceAgentId as AgentId,
   type SourcePathRow,
 } from "../types";
 import { TZ_OPTIONS, useTimezone } from "../composables/timezone";
@@ -497,13 +499,11 @@ async function loadAll(): Promise<void> {
 // 移除、启停请求串行（同一来源键排队）；保存成功后重读列表，失败保留
 // 输入草稿；不以乐观删除掩盖后端拒绝。
 
-const AGENT_IDS = ["claude", "codex", "workbuddy", "workbuddy-ai"] as const;
-type AgentId = (typeof AGENT_IDS)[number];
-
-/** WB06：两个 WorkBuddy 分区的固定说明（避免用户以为漏算了云端会话）。 */
+/** 只对有独立采集范围的来源展示固定说明。 */
 const AGENT_NOTES = computed<Partial<Record<AgentId, string>>>(() => ({
   workbuddy: t("settings.workbuddyNote"),
   "workbuddy-ai": t("settings.workbuddyNote"),
+  "antigravity-cli": t("settings.antigravityCliNote"),
 }));
 
 /** 应用总开关与自动发现开关（改完即保存，走各自命令）。 */
@@ -512,12 +512,14 @@ const agentEnabled = ref<Record<AgentId, boolean>>({
   codex: true,
   workbuddy: true,
   "workbuddy-ai": true,
+  "antigravity-cli": true,
 });
 const agentAuto = ref<Record<AgentId, boolean>>({
   claude: true,
   codex: true,
   workbuddy: true,
   "workbuddy-ai": true,
+  "antigravity-cli": true,
 });
 const switchSaving = ref<string[]>([]);
 const switchErrors = ref<Record<string, string>>({});
@@ -528,6 +530,7 @@ const addDrafts = ref<Record<AgentId, string>>({
   codex: "",
   workbuddy: "",
   "workbuddy-ai": "",
+  "antigravity-cli": "",
 });
 const addSaving = ref<string[]>([]);
 const sourceErrors = ref<Record<string, string>>({});
@@ -750,10 +753,12 @@ async function loadSettings(): Promise<void> {
     // U06：自动读取间隔的权威值（缺字段、白名单外的脏值都在 adopt 内回缺省）。
     adoptCollectInterval(s.collect_interval_secs);
     const src = s.sources ?? {};
-    agentEnabled.value.claude = src.claude?.enabled ?? true;
-    agentEnabled.value.codex = src.codex?.enabled ?? true;
-    agentAuto.value.claude = src.claude?.auto_discover ?? true;
-    agentAuto.value.codex = src.codex?.auto_discover ?? true;
+    for (const agent of AGENT_IDS) {
+      // 配置表使用下划线键，查询和设置命令仍用连字符来源 ID。
+      const config = src[agent.replaceAll("-", "_")];
+      agentEnabled.value[agent] = config?.enabled ?? true;
+      agentAuto.value[agent] = config?.auto_discover ?? true;
+    }
   });
 }
 

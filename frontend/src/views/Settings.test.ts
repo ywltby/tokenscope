@@ -379,6 +379,79 @@ describe("Settings 来源目录管理（PR3）", () => {
     return mount(Settings);
   };
 
+  it("Antigravity CLI 独立显示来源与说明，从设置恢复停用并按自身 ID 保存", async () => {
+    const path = "C:/fixture/antigravity-cli";
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "source_paths_list")
+        return Promise.resolve([
+          ...sourceRowsFixture,
+          {
+            id: path,
+            agent: "antigravity-cli",
+            path,
+            canonical_identity: path.toLowerCase(),
+            identity_confirmed: true,
+            origins: ["手动"],
+            mapping_path: null,
+            row_enabled: true,
+            enabled: false,
+            state: "ready",
+            diagnostics: [],
+          },
+        ]);
+      if (cmd === "settings_get")
+        return Promise.resolve({
+          price_auto_sync: true,
+          sources: {
+            antigravity_cli: { enabled: false, auto_discover: false },
+            workbuddy: { enabled: false },
+            workbuddy_ai: { auto_discover: false },
+          },
+        });
+      return settingsImpl(cmd);
+    });
+    const w = mount(Settings, { props: { refreshKey: 0 } });
+    try {
+      await flushPromises();
+      await openSection(w, "sources");
+      expect(w.findAll(".source-block .source-head strong").map((node) => node.text())).toEqual([
+        "Claude Code",
+        "Codex",
+        "WorkBuddy",
+        "WorkBuddy AI",
+        "Antigravity CLI",
+      ]);
+      expect(w.get('[aria-label="WorkBuddy 启用"]').attributes("aria-checked")).toBe("false");
+      expect(w.get('[aria-label="WorkBuddy AI 自动发现"]').attributes("aria-checked")).toBe(
+        "false",
+      );
+      const enabled = w.get('[aria-label="Antigravity CLI 启用"]');
+      const auto = w.get('[aria-label="Antigravity CLI 自动发现"]');
+      const block = enabled.element.closest(".source-block")!;
+      expect(block.querySelector(".source-note")?.textContent).toMatch(
+        /本地会话.*桌面版.*IDE.*未知/,
+      );
+      expect(block.querySelector(".effective-path")?.textContent).toContain(path);
+      expect(enabled.attributes("aria-checked")).toBe("false");
+      expect(auto.attributes("aria-checked")).toBe("false");
+      await enabled.trigger("click");
+      await flushPromises();
+      await auto.trigger("click");
+      await flushPromises();
+      expect(invokeMock).toHaveBeenCalledWith("source_config_set", {
+        agent: "antigravity-cli",
+        enabled: true,
+        dir: null,
+      });
+      expect(invokeMock).toHaveBeenCalledWith("source_auto_set", {
+        agent: "antigravity-cli",
+        enabled: true,
+      });
+    } finally {
+      w.unmount();
+    }
+  });
+
   it("来源列表渲染多标签行与状态（默认自动/手动；前端不重算身份）", async () => {
     const w = await mountWith();
     await flushPromises();
@@ -1035,9 +1108,9 @@ describe("Settings 目录信息与重建（UX08）", () => {
     expect(inputs.map((i) => i.attributes("aria-label"))).toEqual([
       "Claude Code 追加日志目录",
       "Codex 追加日志目录",
-      // WB06 产品口径变化：来源分区扩为四应用（+ 两个 WorkBuddy）
       "WorkBuddy 追加日志目录",
       "WorkBuddy AI 追加日志目录",
+      "Antigravity CLI 追加日志目录",
       // H05：CCS 导入的来源库路径同样给稳定可访问名称
       "来源库路径",
     ]);

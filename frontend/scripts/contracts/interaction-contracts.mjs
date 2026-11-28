@@ -2731,6 +2731,64 @@ const IMPL = {
    * 的自动读取间隔——都在真实浏览器里量测，并留下截图证据。
    */
   async ui_adjustment_shapes(ctx) {
+    const contract = "ui_adjustment_shapes";
+    const sources = ["全部", "Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI"];
+    for (const [size, viewport] of Object.entries(VIEWPORTS)) {
+      for (const theme of ["light", "dark"]) {
+        const sourceSession = await ctx.open({ fixture: "normal", viewport, theme });
+        try {
+          await openDashboard(sourceSession);
+          const page = sourceSession.page;
+          const group = page.getByRole("radiogroup", { name: "数据来源", exact: true });
+          const shape = await group.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            const buttons = [...el.querySelectorAll('[role="radio"]')];
+            const rects = buttons.map((button) => button.getBoundingClientRect());
+            return {
+              names: buttons.map((button) => button.getAttribute("aria-label")),
+              titles: buttons.map((button) => button.getAttribute("title")),
+              iconOnly: buttons.every((button) => button.querySelector(".seg-icon svg")),
+              geminiAsset:
+                buttons.at(-1)?.querySelector(".seg-icon svg title")?.textContent === "Google Gemini",
+              oneRow: rects.every((rect) => Math.abs(rect.top - rects[0].top) <= 1),
+              fits:
+                box.left >= 0 &&
+                box.right <= document.documentElement.clientWidth + 1 &&
+                el.scrollWidth <= el.clientWidth + 1 &&
+                rects.every((rect) => rect.left >= box.left - 1 && rect.right <= box.right + 1),
+            };
+          });
+          ctx.record(
+            contract,
+            `${size}/${theme} 六个来源图标与无障碍名称同排且不溢出`,
+            shape.names.join("|") === sources.join("|") &&
+              shape.titles.join("|") === sources.join("|") &&
+              shape.iconOnly &&
+              shape.geminiAsset &&
+              shape.oneRow &&
+              shape.fits,
+            JSON.stringify(shape),
+          );
+          const cliRadio = group.getByRole("radio", { name: "Antigravity CLI", exact: true });
+          // 缺失按钮由上面的合约断言报错，避免等待一个不存在的控件。
+          if ((await cliRadio.count()) === 1) {
+            await realClick(page, cliRadio);
+            ctx.record(
+              contract,
+              `${size}/${theme} Antigravity CLI 独立向查询传值`,
+              (await cliRadio.getAttribute("aria-checked")) === "true" &&
+                sourceSession.ipcCalls.some(
+                  ({ cmd, args }) => cmd === "query_begin" && args?.agent === "antigravity-cli",
+                ),
+            );
+          }
+          await ctx.shot(contract, sourceSession, `sources-${size}-${theme}`);
+          await ctx.finishSession(sourceSession);
+        } finally {
+          await sourceSession.close();
+        }
+      }
+    }
     const session = await ctx.open({
       fixture: "normal",
       viewport: VIEWPORTS.desktop,
@@ -2860,8 +2918,29 @@ const IMPL = {
       await ctx.shot("ui_adjustment_shapes", session, "settings-interval-select");
       await page.keyboard.press("Escape");
       await page.waitForTimeout(200);
+      const sourceLabels = await page.locator(".source-block .source-head strong").allInnerTexts();
+      const antigravity = sourceBlockOf(page, "Antigravity CLI");
+      const hasAntigravity = (await antigravity.count()) === 1;
+      const antigravityNote = hasAntigravity
+        ? await antigravity.locator(".source-note").innerText({ timeout: 3000 }).catch(() => "")
+        : "";
+      ctx.record(
+        "ui_adjustment_shapes",
+        "设置页有五个来源分区，Antigravity CLI 说明本地采集与未知字段",
+        sourceLabels.join("|") === sources.slice(1).join("|") &&
+          /本地会话.*桌面版.*IDE.*工作区.*模型.*未知/.test(antigravityNote),
+        JSON.stringify({ sourceLabels, antigravityNote }),
+      );
       await ctx.shot("ui_adjustment_shapes", session, "settings-sources");
       await gotoSettingsSection(page, "用量数据");
+      const ccsCopy = await page.locator('[data-section="usage"] .setting-help').allInnerTexts();
+      ctx.record(
+        "ui_adjustment_shapes",
+        "CCS 明确仅导入 Claude Code，Antigravity CLI 走本机采集",
+        ccsCopy.some(
+          (text) => /cc-switch.*Claude Code/.test(text) && /Antigravity CLI.*不由 CCS 导入/.test(text),
+        ),
+      );
       await ctx.shot("ui_adjustment_shapes", session, "settings-usage");
       await gotoSettingsSection(page, "价格");
       await ctx.shot("ui_adjustment_shapes", session, "settings-pricing");

@@ -54,6 +54,19 @@ describe("翻译资源结构（zh-CN / en-US）", () => {
     expect(empties).toEqual([]);
   });
 
+  it("AG05：双语区分 Antigravity CLI 本地采集与 CCS 导入", () => {
+    expect(zh.get("settings.antigravityCliNote") ?? "").toMatch(
+      /本地会话.*桌面版.*IDE.*工作区.*模型.*未知/,
+    );
+    expect(en.get("settings.antigravityCliNote") ?? "").toMatch(
+      /local sessions.*desktop.*IDE.*workspace.*model.*unknown/i,
+    );
+    for (const catalog of [zh, en]) {
+      expect(catalog.get("settings.ccsHelpBefore")).toContain("Claude Code");
+      expect(catalog.get("settings.ccsHelpAfter")).toContain("Antigravity CLI");
+    }
+  });
+
   it("en_us_differs_from_zh_cn_for_ui_copy：英文不是中文占位（同一键必须真的换语言）", () => {
     // 品牌/技术标识允许相同（如 "models.dev"、"TokenScope"），但界面文案必须不同。
     const identical: string[] = [];
