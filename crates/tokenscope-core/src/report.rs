@@ -161,7 +161,10 @@ impl SummaryOptions {
             AgentKind::Codex => self.codex_enabled != Some(false),
             AgentKind::WorkBuddy => self.workbuddy_enabled != Some(false),
             AgentKind::WorkBuddyAi => self.workbuddy_ai_enabled != Some(false),
-            AgentKind::AntigravityCli => false,
+            AgentKind::AntigravityCli => self
+                .source_plans
+                .as_ref()
+                .is_some_and(|plans| plans.iter().any(|plan| plan.agent == kind)),
         }
     }
 }
@@ -315,7 +318,9 @@ fn make_sources(opts: &SummaryOptions, kinds: &[AgentKind]) -> Result<Vec<Box<dy
                         root, plan.agent,
                     )));
                 }
-                AgentKind::AntigravityCli => {}
+                AgentKind::AntigravityCli => out.push(Box::new(
+                    crate::source::antigravity_cli::AntigravityCliSource::new(root),
+                )),
             }
         }
         return Ok(out);
@@ -958,6 +963,10 @@ impl Source for DedupSource {
     fn parse_file(&self, path: &std::path::Path) -> crate::source::FileParse {
         self.inner.parse_file(path)
     }
+
+    fn content_fingerprint(&self, path: &std::path::Path) -> Option<String> {
+        self.inner.content_fingerprint(path)
+    }
 }
 
 /// 可注入 leader 工作的单飞实现（测试注入失败/panic 闭包）。
@@ -1428,6 +1437,7 @@ fn collect_all_with_sources(
     let mut reports: Vec<SourceReport> = Vec::new();
     let mut all_events: Vec<UsageEvent> = Vec::new();
     let mut registrations: Vec<crate::history::SourceFileRecord> = Vec::new();
+    let mut retractions: Vec<crate::history::EventRetraction> = Vec::new();
     // H04：来源登记（指纹）按 (app, 来源上下文, 规范化路径) 索引——指纹一致
     // 且**根集合未变**的来源文件本轮不重解析，其事件已在库中。换根后同一
     // 文件必须重新解析（子目录日志的项目归属随根变化），不得沿用旧归属。
@@ -1486,13 +1496,24 @@ fn collect_all_with_sources(
         // N01：解析规则修订进入缓存命中键——规则变化让已登记指纹的文件
         // 重解析一次（存储值无该前缀 → 首轮必然失配 → 重解析并重新登记）。
         let context_rev = format!("{}|{}", PARSE_RULES_REVISION, src.context_revision());
+        let antigravity = kind == AgentKind::AntigravityCli;
         for file in &files {
             let path_str = file.display().to_string();
             let path_key = normalize_path(file).to_string_lossy().to_lowercase();
             agent_seen.insert(path_key.clone());
             let size = file_size(file);
             let mt = mtime_ms(file).ok();
-            let fingerprint = size.zip(mt).map(|(s, m)| format!("{s}:{m}"));
+            let fingerprint = size.zip(mt).and_then(|(s, m)| {
+                if antigravity {
+                    if opts.refresh {
+                        return None;
+                    }
+                    let sha = src.content_fingerprint(file)?;
+                    Some(format!("{s}:{m}:{sha}"))
+                } else {
+                    Some(format!("{s}:{m}"))
+                }
+            });
             // H04：指纹一致且来源上下文未变 → 本轮不重解析——该文件的事件
             // 已经在历史库里，统计沿用上次解析结果。
             if !opts.refresh
@@ -1505,6 +1526,7 @@ fn collect_all_with_sources(
                 stats.add_file(&crate::source::FileParse {
                     stats: prev.stats.clone(),
                     events: Vec::new(),
+                    ..crate::source::FileParse::default()
                 });
                 cached_hits += 1;
                 continue;
@@ -1517,8 +1539,24 @@ fn collect_all_with_sources(
             parse_ms_total += t.elapsed().as_millis();
             reparsed += 1;
             let fp_after = (file_size(file), mtime_ms(file).ok());
-            let stable = fp_before == fp_after && fp_after.0.is_some() && fp_after.1.is_some();
-            if !stable {
+            let stable_metadata =
+                fp_before == fp_after && fp_after.0.is_some() && fp_after.1.is_some();
+            let verified_hash = if antigravity && stable_metadata && parsed.stats.io_errors == 0 {
+                src.content_fingerprint(file)
+            } else {
+                None
+            };
+            let stable = stable_metadata
+                && (!antigravity
+                    || verified_hash.is_some()
+                        && verified_hash.as_deref() == parsed.content_sha256.as_deref());
+            if antigravity && parsed.stats.io_errors > 0 {
+                io_failed += 1;
+                warnings.push(CollectionWarning::source(
+                    kind,
+                    "Antigravity CLI 转写读取失败，本轮不采入该文件".to_string(),
+                ));
+            } else if !stable {
                 unstable += 1;
                 warnings.push(CollectionWarning::source(
                     kind,
@@ -1540,7 +1578,14 @@ fn collect_all_with_sources(
                         root: root_ctx.clone(),
                         path: path_key.clone(),
                     },
-                    fingerprint: fingerprint.clone().unwrap_or_default(),
+                    fingerprint: match verified_hash {
+                        Some(sha) => format!(
+                            "{}:{}:{sha}",
+                            fp_after.0.expect("稳定文件有大小"),
+                            fp_after.1.expect("稳定文件有修改时间"),
+                        ),
+                        None => fingerprint.unwrap_or_default(),
+                    },
                     size_bytes: fp_after.0.unwrap_or(0),
                     mtime_ms: fp_after.1.unwrap_or(0),
                     context_revision: context_rev.clone(),
@@ -1549,8 +1594,18 @@ fn collect_all_with_sources(
                 });
             }
             stats.add_file(&parsed);
-            parsed_events_total += parsed.events.len() as u64;
-            all_events.extend(parsed.events);
+            if !antigravity || (stable && parsed.stats.io_errors == 0) {
+                if antigravity {
+                    retractions.extend(parsed.retractions.into_iter().map(|strong_id| {
+                        crate::history::EventRetraction {
+                            strong_id,
+                            source_file: path_key.clone(),
+                        }
+                    }));
+                }
+                parsed_events_total += parsed.events.len() as u64;
+                all_events.extend(parsed.events);
+            }
         }
         stats.files_scanned = files.len() as u64;
         path_info!(
@@ -1686,7 +1741,7 @@ fn collect_all_with_sources(
         ));
     }
     let collected_write =
-        history.write_collected_batch_with_retractions(&writes, &[], &registrations)?;
+        history.write_collected_batch_with_retractions(&writes, &retractions, &registrations)?;
     let write_summary = collected_write.events;
     if collected_write.ambiguous_models > 0 {
         warnings.push(CollectionWarning::source(
@@ -3883,6 +3938,219 @@ cache_read = 4.0
         }
     }
 
+    fn ag02_transcript(root: &Path, input: u64) -> PathBuf {
+        let path = root.join("brain/synthetic/.system_generated/logs/transcript.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let step = serde_json::json!({
+            "step_index": 1, "type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE",
+            "created_at": "2026-11-28T12:00:00Z", "input_tokens": input, "model": "test-ag02",
+        });
+        std::fs::write(&path, format!("{step}\n")).unwrap();
+        path
+    }
+
+    fn ag02_replace_preserving_mtime(root: &Path, input: u64) {
+        let path = root.join("brain/synthetic/.system_generated/logs/transcript.jsonl");
+        let time = path.metadata().unwrap().modified().unwrap();
+        ag02_transcript(root, input);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(time))
+            .unwrap();
+    }
+
+    fn ag02_opts(dir: &Path, roots: &[&Path], refresh: bool) -> SummaryOptions {
+        SummaryOptions {
+            agent: Some(AgentKind::AntigravityCli),
+            source_plans: Some(
+                roots
+                    .iter()
+                    .map(|root| SourcePlan {
+                        agent: AgentKind::AntigravityCli,
+                        root: root.to_path_buf(),
+                        claude_mapping: None,
+                    })
+                    .collect(),
+            ),
+            ..opts(Some(dir.join("cache")), None, refresh)
+        }
+    }
+
+    fn ag02_history_input(opts: &SummaryOptions) -> crate::bigint::BigUint {
+        crate::history::HistoryDb::open(&history_file_path(opts).unwrap())
+            .unwrap()
+            .totals()
+            .unwrap()
+            .input
+    }
+
+    #[test]
+    fn ag02_incremental_corrections_and_zero_retractions_keep_collection_coherent() {
+        let dir = tmp_dir("ag02-rounds");
+        let p = dir.join("p");
+        let q = dir.join("q");
+        let o = ag02_opts(&dir, &[&p, &q], false);
+        ag02_transcript(&p, 100);
+        assert!(collect_only(&o).unwrap().changed);
+        assert_eq!(ag02_history_input(&o), 100u64);
+        ag02_transcript(&q, 70);
+        assert!(!collect_only(&o).unwrap().changed);
+        assert_eq!(ag02_history_input(&o), 100u64);
+        let pp = ag02_transcript(&p, 80);
+        assert!(collect_only(&o).unwrap().changed);
+        assert_eq!(ag02_history_input(&o), 80u64);
+        let size = pp.metadata().unwrap().len();
+        let mtime = pp.metadata().unwrap().modified().unwrap();
+        ag02_replace_preserving_mtime(&p, 60);
+        assert_eq!(pp.metadata().unwrap().len(), size);
+        assert_eq!(pp.metadata().unwrap().modified().unwrap(), mtime);
+        assert!(collect_only(&o).unwrap().changed);
+        assert_eq!(ag02_history_input(&o), 70u64);
+        ag02_transcript(&p, 0);
+        assert!(!collect_only(&o).unwrap().changed);
+        assert_eq!(ag02_history_input(&o), 70u64);
+
+        ag02_transcript(&p, 80);
+        assert!(collect_only(&o).unwrap().changed);
+        ag02_transcript(&p, 0);
+        assert!(
+            collect_only(&o).unwrap().changed,
+            "胜出观察退选后应重选代表"
+        );
+        assert_eq!(ag02_history_input(&o), 70u64);
+        let cold = ag02_opts(&dir.join("cold"), &[&p, &q], false);
+        collect_only(&cold).unwrap();
+        assert_eq!(ag02_history_input(&cold), ag02_history_input(&o));
+
+        let previous_generation = collect_only(&o).unwrap().generation;
+        ag02_transcript(&q, 0);
+        let empty = collect_only(&o).unwrap();
+        assert!(empty.changed);
+        assert!(empty.generation > previous_generation);
+        assert_eq!(ag02_history_input(&o), 0u64);
+        for refresh in [false, true] {
+            let again = collect_only(&SummaryOptions {
+                refresh,
+                ..o.clone()
+            })
+            .unwrap();
+            assert!(!again.changed);
+            assert_eq!(again.generation, empty.generation);
+        }
+    }
+
+    #[test]
+    fn ag02_aba_content_recheck_does_not_publish_transient_positive_observations() {
+        use crate::source::antigravity_cli::AntigravityCliSource;
+        struct Transient {
+            actual: AntigravityCliSource,
+            bad_value: u64,
+        }
+        impl Source for Transient {
+            fn agent(&self) -> AgentKind {
+                self.actual.agent()
+            }
+            fn root(&self) -> &Path {
+                self.actual.root()
+            }
+            fn discover_with_errors(&self) -> (Vec<PathBuf>, Vec<String>) {
+                self.actual.discover_with_errors()
+            }
+            fn context_revision(&self) -> &str {
+                self.actual.context_revision()
+            }
+            fn content_fingerprint(&self, path: &Path) -> Option<String> {
+                self.actual.content_fingerprint(path)
+            }
+            fn parse_file(&self, path: &Path) -> crate::source::FileParse {
+                ag02_replace_preserving_mtime(self.root(), self.bad_value);
+                let parsed = self.actual.parse_file(path);
+                ag02_replace_preserving_mtime(self.root(), 80);
+                parsed
+            }
+        }
+        let dir = tmp_dir("ag02-aba");
+        let root = dir.join("p");
+        ag02_transcript(&root, 80);
+        let options = ag02_opts(&dir, &[&root], false);
+        let before = collect_only(&options).unwrap();
+        assert_eq!(ag02_history_input(&options), 80u64);
+        for bad_value in [60, 0] {
+            let outcome = collect_all_with_sources(
+                vec![Box::new(Transient {
+                    actual: AntigravityCliSource::new(root.clone()),
+                    bad_value,
+                })],
+                &SummaryOptions {
+                    refresh: true,
+                    ..options.clone()
+                },
+                0,
+            )
+            .unwrap();
+            assert!(!outcome.changed);
+            assert_eq!(outcome.generation, before.generation);
+            assert_eq!(ag02_history_input(&options), 80u64);
+            assert!(!collect_only(&options).unwrap().changed);
+        }
+    }
+
+    #[test]
+    fn ag02_failed_zero_commit_leaves_the_previous_fingerprint_and_fact() {
+        let dir = tmp_dir("ag02-atomic-zero");
+        let root = dir.join("p");
+        let path = ag02_transcript(&root, 80);
+        let mut o = ag02_opts(&dir, &[&root], false);
+        let before = collect_only(&o).unwrap();
+        let db_path = history_file_path(&o).unwrap();
+        let saved_fp = crate::history::HistoryDb::open(&db_path)
+            .unwrap()
+            .source_files()
+            .unwrap()
+            .pop()
+            .unwrap()
+            .fingerprint;
+        {
+            let raw = rusqlite::Connection::open(&db_path).unwrap();
+            raw.execute_batch(
+                "CREATE TRIGGER fail_stamp BEFORE UPDATE OF fingerprint ON source_files
+                 WHEN OLD.fingerprint <> NEW.fingerprint BEGIN SELECT RAISE(ABORT, 'stamp blocked'); END;",
+            ).unwrap();
+        }
+        let original = std::fs::read(&path).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        ag02_transcript(&root, 0);
+        let error = collect_only(&o).unwrap_err();
+        assert!(format!("{error:#}").contains("stamp blocked"));
+        let reloaded = crate::history::HistoryDb::open(&db_path).unwrap();
+        assert_eq!(reloaded.generation().unwrap(), before.generation);
+        assert_eq!(reloaded.source_files().unwrap()[0].fingerprint, saved_fp);
+        assert_eq!(reloaded.totals().unwrap().input, 80u64);
+        drop(reloaded);
+        {
+            let raw = rusqlite::Connection::open(&db_path).unwrap();
+            raw.execute_batch("DROP TRIGGER fail_stamp;").unwrap();
+        }
+        std::fs::write(&path, original).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        assert!(!collect_only(&o).unwrap().changed);
+        assert_eq!(ag02_history_input(&o), 80u64);
+
+        std::fs::rename(&path, path.with_extension("saved")).unwrap();
+        assert!(!collect_only(&o).unwrap().changed);
+        assert_eq!(ag02_history_input(&o), 80u64);
+        o.source_plans = Some(Vec::new());
+        assert!(!collect_only(&o).unwrap().changed);
+        assert_eq!(ag02_history_input(&o), 80u64);
+    }
+
     /// 剥离时间戳与会话身份后序列化，用于三路径一致性比较。
     ///
     /// H04：`duplicates_dropped` 是**本轮解析**的产物（指纹命中时本轮没有
@@ -5956,6 +6224,7 @@ mod collect_stability_tests {
                     cache_write_1h: 0,
                     cache_write_split_known: false,
                 }],
+                ..crate::source::FileParse::default()
             }
         }
     }
@@ -6049,6 +6318,7 @@ mod collect_stability_tests {
                     cache_write_1h: 0,
                     cache_write_split_known: false,
                 }],
+                ..crate::source::FileParse::default()
             }
         }
     }

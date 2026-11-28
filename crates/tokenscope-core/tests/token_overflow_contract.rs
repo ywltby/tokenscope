@@ -235,6 +235,7 @@ fn legacy_cached_event_cannot_bypass_validation() {
             ..CollectStats::default()
         },
         events: vec![bad, good],
+        ..FileParse::default()
     };
     cache
         .store_file(

@@ -3,6 +3,7 @@
 //! - 事件为**未去重**形态，跨文件去重统一由 `crate::dedupe` 在 report 管线执行；
 //! - 发现与解析拆为 `discover` / `parse_file` 两个能力，供缓存按文件指纹增量失效。
 
+pub mod antigravity_cli;
 pub mod claude;
 pub mod claude_projects;
 pub mod codex;
@@ -91,6 +92,10 @@ pub struct Collection {
 pub struct FileParse {
     pub stats: CollectStats,
     pub events: Vec<UsageEvent>,
+    /// 支持原地更正的转写对实际解析字节提供强指纹。
+    pub content_sha256: Option<String>,
+    /// 文件内合法结束步骤的四桶全零终值，按强身份撤回本文件的旧观察。
+    pub retractions: Vec<String>,
 }
 
 pub trait Source {
@@ -134,6 +139,11 @@ pub trait Source {
 
     /// 解析单个文件（不做跨文件去重；读取失败计 `io_errors` 并返回空产物）。
     fn parse_file(&self, path: &Path) -> FileParse;
+
+    /// 可原地改写的记录用同一适配器的边界安全读取来复核实际内容。
+    fn content_fingerprint(&self, _path: &Path) -> Option<String> {
+        None
+    }
 
     /// A03：解析上下文修订——影响解析结果的**外部配置**摘要（如 Claude 项目
     /// 映射）。变化即代表派生结果失效：文件缓存按该修订区分命中，查询复用键
