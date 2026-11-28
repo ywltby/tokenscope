@@ -68,6 +68,7 @@ fn alias_for(app: AgentKind, i: usize) -> EventAlias {
         AgentKind::Codex => "codex-response",
         AgentKind::WorkBuddy => "workbuddy-message",
         AgentKind::WorkBuddyAi => "workbuddy-ai-message",
+        AgentKind::AntigravityCli => "antigravity-cli-step",
     };
     EventAlias {
         app,

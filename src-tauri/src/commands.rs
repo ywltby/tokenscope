@@ -39,6 +39,7 @@ pub fn parse_agent(agent: Option<&str>) -> Result<Option<AgentKind>, String> {
         Some("codex") => Ok(Some(AgentKind::Codex)),
         Some("workbuddy") => Ok(Some(AgentKind::WorkBuddy)),
         Some("workbuddy-ai") => Ok(Some(AgentKind::WorkBuddyAi)),
+        Some("antigravity-cli") => Ok(Some(AgentKind::AntigravityCli)),
         Some(other) => Err(format!("未知 agent: {other}")),
     }
 }
@@ -51,6 +52,7 @@ pub(crate) fn parse_agent_str(agent: &str) -> anyhow::Result<AgentKind> {
         "codex" => Ok(AgentKind::Codex),
         "workbuddy" => Ok(AgentKind::WorkBuddy),
         "workbuddy-ai" => Ok(AgentKind::WorkBuddyAi),
+        "antigravity-cli" => Ok(AgentKind::AntigravityCli),
         other => Err(anyhow::anyhow!("未知 agent: {other}")),
     }
 }
@@ -66,6 +68,7 @@ pub(crate) fn set_source_config(
         AgentKind::Codex => s.sources.codex = Some(cfg),
         AgentKind::WorkBuddy => s.sources.workbuddy = Some(cfg),
         AgentKind::WorkBuddyAi => s.sources.workbuddy_ai = Some(cfg),
+        AgentKind::AntigravityCli => anyhow::bail!("Antigravity CLI 来源管理尚未启用"),
     }
     Ok(())
 }

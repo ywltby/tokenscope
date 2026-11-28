@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use jiff::tz::TimeZone;
 use serde::Serialize;
 
-use crate::model::{AgentKind, BigTokenCounts, TokenCounts, UNKNOWN_PROJECT, UsageEvent};
+use crate::model::{
+    AgentKind, BigTokenCounts, TokenCounts, UNKNOWN_MODEL, UNKNOWN_PROJECT, UsageEvent,
+};
 use crate::pricing::Pricing;
 
 /// MP04：聚合中间态——分组累计 + 该组原始模型名的稳定代表写法。
@@ -14,6 +16,7 @@ use crate::pricing::Pricing;
 struct GroupAccum {
     group: Group,
     representative: Option<String>,
+    antigravity_unknown: bool,
     /// v0.9.2（第四轮复核）：本组是否有**实际使用中的 token 获得估算覆盖**。
     /// 不能用「找到候选」（`estimate.is_some()`）代替：候选可能只提供未使用
     /// 分项的单价，全部实际用量仍在 unknown。也不能用「金额非零」：零元
@@ -501,6 +504,7 @@ fn push_event_into(
                 ..Group::default()
             },
             representative: None,
+            antigravity_unknown: false,
             has_estimated_cost: false,
         });
         // MP04：无可信展示名时的代表写法 = 该组原始模型名的最小字典序（稳定）。
@@ -518,7 +522,7 @@ fn push_event_into(
         let mut new_cost = g.cost_usd;
         // 确定性计价只算一次（百万事件聚合下两次调用是纯浪费）；estimate
         // 不产生失败路径，求值先后不影响"临时值全部成功才提交"的纪律。
-        let estimate = pricing.estimate(e.model, &event_tokens, e.ts);
+        let estimate = pricing.estimate_for_agent(e.agent, e.model, &event_tokens, e.ts);
         let unknown_delta = match &estimate {
             Some(est) => {
                 new_cost += est.cost;
@@ -536,6 +540,7 @@ fn push_event_into(
             None => Some(event_tokens),
         };
         // 全部成功 → 提交（agents 追加不涉算术，随后执行）。
+        acc.antigravity_unknown |= e.agent.is_unknown_model(e.model);
         // v0.9.2（第四轮复核）：只有**实际用量获得覆盖**才算费用依据；
         // 找到候选但全部实际 token 都缺价 → 仍是完全未定价。零元费率覆盖
         // 实际用量 → 金额 0 但有依据。
@@ -673,6 +678,7 @@ fn push_rollup_into(
                 ..Group::default()
             },
             representative: None,
+            antigravity_unknown: false,
             has_estimated_cost: false,
         });
         if by == GroupBy::Model
@@ -787,6 +793,7 @@ impl AggregateState {
                 let mut g = acc.group;
                 g.has_estimated_cost = acc.has_estimated_cost;
                 g.label = match by {
+                    GroupBy::Model if acc.antigravity_unknown => Some(UNKNOWN_MODEL.to_string()),
                     GroupBy::Model => {
                         Some(model_label(&g.key, acc.representative.as_deref(), pricing))
                     }

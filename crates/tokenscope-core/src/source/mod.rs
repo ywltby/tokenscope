@@ -157,6 +157,7 @@ pub trait Source {
                         AgentKind::Codex => "Codex",
                         AgentKind::WorkBuddy => "WorkBuddy",
                         AgentKind::WorkBuddyAi => "WorkBuddy AI",
+                        AgentKind::AntigravityCli => "Antigravity CLI",
                     },
                     root.display()
                 ));

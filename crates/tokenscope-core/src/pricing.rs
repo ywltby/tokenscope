@@ -20,7 +20,7 @@ use anyhow::Context;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::TokenCounts;
+use crate::model::{AgentKind, TokenCounts};
 use crate::model_display;
 use crate::openrouter;
 
@@ -2951,6 +2951,20 @@ impl Pricing {
     /// Task 4A：`at` 是**历史事件时间**（调用方必须传事件 timestamp，
     /// 不得用当前墙上时钟替代）；候选的峰谷规则按它换算命中档，
     /// 同候选多条规则命中时各自计价取最高。
+    /// 只有 Antigravity CLI 的占位 ID 表示缺失模型，不能当作真实费率键。
+    pub fn estimate_for_agent(
+        &self,
+        agent: AgentKind,
+        model: &str,
+        tokens: &TokenCounts,
+        ts: jiff::Timestamp,
+    ) -> Option<CostEstimate> {
+        if agent.is_unknown_model(model) {
+            return None;
+        }
+        self.estimate(model, tokens, ts)
+    }
+
     pub fn estimate(
         &self,
         model: &str,
@@ -3225,6 +3239,14 @@ impl Pricing {
             );
         }
         resolution.name
+    }
+
+    /// 不拿目录里的正常型号为 Antigravity CLI 未知模型占位符补名。
+    pub fn display_name_for_agent(&self, agent: AgentKind, model: &str) -> Option<String> {
+        if agent.is_unknown_model(model) {
+            return None;
+        }
+        self.display_name_for(model)
     }
 
     /// 模型统计分组键：聚合、图表数据、模型下钻、CCS 日行展示与下钻指纹共用。

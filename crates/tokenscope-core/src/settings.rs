@@ -188,6 +188,7 @@ impl AgentSources {
             crate::model::AgentKind::Codex => self.codex.as_ref(),
             crate::model::AgentKind::WorkBuddy => self.workbuddy.as_ref(),
             crate::model::AgentKind::WorkBuddyAi => self.workbuddy_ai.as_ref(),
+            crate::model::AgentKind::AntigravityCli => None,
         }
     }
 
@@ -198,6 +199,7 @@ impl AgentSources {
             crate::model::AgentKind::Codex => self.codex.as_mut(),
             crate::model::AgentKind::WorkBuddy => self.workbuddy.as_mut(),
             crate::model::AgentKind::WorkBuddyAi => self.workbuddy_ai.as_mut(),
+            crate::model::AgentKind::AntigravityCli => None,
         }
     }
 }

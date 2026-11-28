@@ -161,6 +161,7 @@ impl SummaryOptions {
             AgentKind::Codex => self.codex_enabled != Some(false),
             AgentKind::WorkBuddy => self.workbuddy_enabled != Some(false),
             AgentKind::WorkBuddyAi => self.workbuddy_ai_enabled != Some(false),
+            AgentKind::AntigravityCli => false,
         }
     }
 }
@@ -284,6 +285,7 @@ fn dir_of(opts: &SummaryOptions, kind: AgentKind) -> Option<PathBuf> {
         AgentKind::Codex => opts.codex_dir.clone(),
         AgentKind::WorkBuddy => opts.workbuddy_dir.clone(),
         AgentKind::WorkBuddyAi => opts.workbuddy_ai_dir.clone(),
+        AgentKind::AntigravityCli => None,
     }
 }
 
@@ -313,6 +315,7 @@ fn make_sources(opts: &SummaryOptions, kinds: &[AgentKind]) -> Result<Vec<Box<dy
                         root, plan.agent,
                     )));
                 }
+                AgentKind::AntigravityCli => {}
             }
         }
         return Ok(out);
@@ -347,6 +350,7 @@ fn make_sources(opts: &SummaryOptions, kinds: &[AgentKind]) -> Result<Vec<Box<dy
                     root, kind,
                 )));
             }
+            AgentKind::AntigravityCli => {}
         }
     }
     Ok(out)
@@ -1316,6 +1320,7 @@ pub fn effective_source_roots(
                 kind,
             )?]
         }
+        (None, AgentKind::AntigravityCli) => Vec::new(),
     })
 }
 
@@ -1455,6 +1460,7 @@ fn collect_all_with_sources(
                             AgentKind::Codex => "Codex",
                             AgentKind::WorkBuddy => "WorkBuddy",
                             AgentKind::WorkBuddyAi => "WorkBuddy AI",
+                            AgentKind::AntigravityCli => "Antigravity CLI",
                         },
                         root.display()
                     ),
@@ -1624,6 +1630,12 @@ fn collect_all_with_sources(
         copy_count,
         t_dedupe.elapsed().as_millis()
     );
+    events.extend(
+        dedupe
+            .antigravity_observations
+            .into_iter()
+            .map(|e| (e, Vec::new())),
+    );
 
     // H04：按事件时间升序写入历史库——同一请求的多份来源记录在同一批内
     // 按"后写者胜出"合并，与全局去重"取时间戳最晚"的口径一致；写入按来源
@@ -1673,7 +1685,8 @@ fn collect_all_with_sources(
             format!("{count} 条事件字段不合法，未写入历史库（其余照常入账）"),
         ));
     }
-    let collected_write = history.write_collected_batch(&writes)?;
+    let collected_write =
+        history.write_collected_batch_with_retractions(&writes, &[], &registrations)?;
     let write_summary = collected_write.events;
     if collected_write.ambiguous_models > 0 {
         warnings.push(CollectionWarning::source(
@@ -1689,9 +1702,10 @@ fn collect_all_with_sources(
     let changed = write_summary.changed_events() > 0;
     path_info!(
         auto && !changed && collected_write.ambiguous_models == 0,
-        "历史库写入：新增 {}，更新 {}，已存在 {}，冲突 {}，陈旧 {}；合并旧重复 {}；别名 +{}，来源 +{}；Codex 模型纠正 {}，歧义跳过 {}",
+        "历史库写入：新增 {}，更新 {}，删除 {}，已存在 {}，冲突 {}，陈旧 {}；合并旧重复 {}；别名 +{}，来源 +{}；Codex 模型纠正 {}，歧义跳过 {}",
         write_summary.inserted,
         write_summary.updated,
+        write_summary.deleted,
         write_summary.unchanged,
         write_summary.conflicts,
         write_summary.stale,
@@ -1701,11 +1715,6 @@ fn collect_all_with_sources(
         collected_write.models_corrected,
         collected_write.ambiguous_models
     );
-    // 指纹登记在用量提交**之后**：崩溃不会出现"指纹已成功但用量没落库"。
-    for rec in &registrations {
-        history.touch_source_file(rec)?;
-    }
-
     // H07：采集只负责把**本轮解析出的**事件写入历史库并维护来源指纹；
     // 查询输入不再在这里回读（那会把整份历史物化进内存）。事件由查询层从
     // 只读快照流式读取，因此来源文件被删除、来源被停用、指纹被重置都不会让
@@ -2751,7 +2760,13 @@ fn event_write_of(ev: &UsageEvent) -> crate::history::EventWrite {
         model_identity: crate::model_identity::ModelIdentity::parse(&ev.model).identity_key(),
         session_id: non_empty(&ev.session_id),
         record_id: non_empty(&ev.record_id),
-        project_key: non_empty(&ev.project),
+        project_key: if ev.agent == AgentKind::AntigravityCli
+            && ev.project == crate::model::UNKNOWN_PROJECT
+        {
+            None
+        } else {
+            non_empty(&ev.project)
+        },
         session_initial_cwd: ev.session_initial_cwd.clone(),
         event_cwd: ev.event_cwd.clone(),
         tokens: TokenCounts::from_event(ev),
@@ -2767,7 +2782,7 @@ fn event_write_of(ev: &UsageEvent) -> crate::history::EventWrite {
 
 /// 来源键（H04）：`native|app|规范化路径|行序|内容指纹`。内容不变 → 同一
 /// 来源键 → 重复采集幂等；同行内容变化 → 新来源键 → 新事实，旧值保留。
-fn event_key_of(ev: &UsageEvent) -> String {
+pub(crate) fn event_key_of(ev: &UsageEvent) -> String {
     let position = format!("{}|{}|{}", ev.agent.as_str(), ev.source_path, ev.line);
     format!("native|{position}|{}", ev.content_fingerprint())
 }
@@ -3462,7 +3477,7 @@ fn build_event_row(
 ) -> Result<EventRow> {
     // B3：部分计价模型的明细行展示已计价小计（unknown 分项随总计披露）。
     // Task 6：同一次 estimate 同时产出 cost_usd 与 breakdown，前端不重算。
-    let estimate = pricing.estimate(&e.model, &TokenCounts::from_event(e), e.ts);
+    let estimate = pricing.estimate_for_agent(e.agent, &e.model, &TokenCounts::from_event(e), e.ts);
     let cost_usd = estimate.as_ref().map(|est| est.cost);
     let cost_breakdown = estimate.map(|est| EventCostBreakdown {
         matched: est.matched.expect("estimate 命中必有候选元数据"),
@@ -3651,6 +3666,7 @@ pub fn source_status(settings: &crate::settings::Settings) -> Result<Vec<SourceS
                 AgentKind::WorkBuddy | AgentKind::WorkBuddyAi => {
                     crate::source::workbuddy::WorkBuddySource::default_root(kind)?
                 }
+                AgentKind::AntigravityCli => continue,
             },
         };
         let exists = root.is_dir();
@@ -3756,6 +3772,115 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn ag01_unknown_model_cannot_be_priced_in_summary_or_details() {
+        for (i, prefix) in ["unknown", "provider/unknown"].into_iter().enumerate() {
+            let dir = tmp_dir(&format!("ag01-unknown-{i}"));
+            let pricing_path = dir.join("pricing.toml");
+            std::fs::write(
+                &pricing_path,
+                format!(
+                    r#"
+[[model]]
+prefix = "{prefix}"
+input = 1.0
+output = 2.0
+cache_write = 3.0
+cache_read = 4.0
+
+[[model]]
+prefix = "known-ag01"
+input = 1.0
+output = 2.0
+cache_write = 3.0
+cache_read = 4.0
+"#
+                ),
+            )
+            .unwrap();
+            let ts: jiff::Timestamp = "2026-11-28T02:00:00Z".parse().unwrap();
+            let (pricing, warnings) =
+                crate::pricing::Pricing::load(Some(&pricing_path), None, None);
+            assert!(warnings.is_empty(), "{warnings:?}");
+            let agent = AgentKind::parse("antigravity-cli").expect("独立应用应可解析");
+            let mk = |model: &str, record: &str, line: u64| UsageEvent {
+                ts,
+                agent,
+                model: model.to_string(),
+                session_id: "synthetic".into(),
+                project: crate::model::UNKNOWN_PROJECT.into(),
+                session_initial_cwd: None,
+                event_cwd: None,
+                record_id: record.into(),
+                claude_copy: None,
+                codex_response: None,
+                codex_legacy_origin: None,
+                line,
+                source_path: dir.join("synthetic.jsonl").to_string_lossy().into_owned(),
+                input_tokens: 11,
+                output_tokens: 3,
+                cache_write_tokens: 2,
+                cache_read_tokens: 5,
+                cache_write_5m: 0,
+                cache_write_1h: 0,
+                cache_write_split_known: false,
+            };
+            let unknown = mk("unknown", "1", 1);
+            let tokens = TokenCounts::from_event(&unknown);
+            assert!(pricing.estimate("unknown", &tokens, ts).unwrap().cost > 0.0);
+            assert!(pricing.display_name_for_agent(agent, "unknown").is_none());
+            assert!(
+                pricing
+                    .estimate_for_agent(agent, " UnKnOwN ", &tokens, ts)
+                    .is_none()
+            );
+            let opts = SummaryOptions {
+                by: GroupBy::Model,
+                agent: Some(agent),
+                source_plans: Some(Vec::new()),
+                ..opts(Some(dir.join("cache")), Some(pricing_path), false)
+            };
+            let cache = opts.cache_dir.as_ref().unwrap();
+            std::fs::create_dir_all(cache).unwrap();
+            let history =
+                crate::history::HistoryDb::open(&history_file_path(&opts).unwrap()).unwrap();
+            history
+                .write_collected_batch(&[
+                    event_write_of(&unknown),
+                    event_write_of(&mk("known-ag01", "2", 2)),
+                ])
+                .unwrap();
+            drop(history);
+
+            let aggregated = summary(&opts).unwrap();
+            let group = aggregated
+                .groups
+                .iter()
+                .find(|g| g.key == "unknown")
+                .unwrap();
+            assert_eq!(group.label.as_deref(), Some("unknown"));
+            assert_eq!(group.total_cost_usd, None);
+            assert!(group.unknown_pricing);
+            assert_eq!(group.unknown_tokens, tokens);
+            assert!(
+                aggregated
+                    .groups
+                    .iter()
+                    .any(|g| g.total_cost_usd.is_some_and(|c| c > 0.0))
+            );
+            let detail = list_events(&opts, &EventFilter::default()).unwrap();
+            let row = detail.rows.iter().find(|r| r.model == "unknown").unwrap();
+            assert_eq!(row.cost_usd, None);
+            assert!(row.cost_breakdown.is_none());
+            assert!(
+                detail
+                    .rows
+                    .iter()
+                    .any(|r| r.model == "known-ag01" && r.cost_usd.is_some())
+            );
+        }
     }
 
     /// 剥离时间戳与会话身份后序列化，用于三路径一致性比较。

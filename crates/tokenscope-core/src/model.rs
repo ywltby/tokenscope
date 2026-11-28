@@ -10,6 +10,8 @@ use crate::bigint::BigUint;
 /// CCS 日汇总没有项目归属，按项目聚合时归入本组；点该组下钻必须同时返回
 /// 无归属请求与已采用的日汇总行（具体项目仍只匹配有该项目归属的请求）。
 pub const UNKNOWN_PROJECT: &str = "(未知)";
+/// Antigravity CLI 未记录模型时保留的缺失值，不参与计价或名称补全。
+pub const UNKNOWN_MODEL: &str = "unknown";
 
 /// 已接入的 agent 种类；新增适配器时在此扩枚举。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
@@ -25,15 +27,18 @@ pub enum AgentKind {
     /// WorkBuddy AI 国际版（`~/.workbuddy-ai`）。
     #[serde(rename = "workbuddy-ai")]
     WorkBuddyAi,
+    #[serde(rename = "antigravity-cli")]
+    AntigravityCli,
 }
 
 impl AgentKind {
     /// 全部已接入应用（穷举点一律取自这里，新增应用时只改枚举与本表）。
-    pub const ALL: [AgentKind; 4] = [
+    pub const ALL: [AgentKind; 5] = [
         AgentKind::ClaudeCode,
         AgentKind::Codex,
         AgentKind::WorkBuddy,
         AgentKind::WorkBuddyAi,
+        AgentKind::AntigravityCli,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -42,6 +47,7 @@ impl AgentKind {
             AgentKind::Codex => "codex",
             AgentKind::WorkBuddy => "workbuddy",
             AgentKind::WorkBuddyAi => "workbuddy-ai",
+            AgentKind::AntigravityCli => "antigravity-cli",
         }
     }
 
@@ -53,8 +59,13 @@ impl AgentKind {
             "codex" => Ok(AgentKind::Codex),
             "workbuddy" => Ok(AgentKind::WorkBuddy),
             "workbuddy-ai" => Ok(AgentKind::WorkBuddyAi),
+            "antigravity-cli" => Ok(AgentKind::AntigravityCli),
             other => Err(format!("未知应用标识: {other:?}")),
         }
+    }
+
+    pub(crate) fn is_unknown_model(self, model: &str) -> bool {
+        self == Self::AntigravityCli && model.trim().eq_ignore_ascii_case(UNKNOWN_MODEL)
     }
 }
 
@@ -311,6 +322,16 @@ impl UsageEvent {
                 }
             }
             AgentKind::Codex => self.codex_response_identity(),
+            AgentKind::AntigravityCli => {
+                if self.session_id.is_empty() || self.record_id.is_empty() {
+                    None
+                } else {
+                    Some((
+                        "antigravity-cli-step",
+                        format!("{}|{}", self.session_id, self.record_id),
+                    ))
+                }
+            }
             // WB02：WorkBuddy 转写带 providerData.messageId（跨文件全局唯一），
             // 身份方案与 Claude 同形（sessionId|messageId）；app 字段在库层
             // 区分国内版与国际版，两应用互不合并。
@@ -368,7 +389,9 @@ impl UsageEvent {
                 ))
             }
             // WB02：与 native_identity 同方案（messageId 全局唯一，强身份）
-            AgentKind::WorkBuddy | AgentKind::WorkBuddyAi => self.native_identity(),
+            AgentKind::WorkBuddy | AgentKind::WorkBuddyAi | AgentKind::AntigravityCli => {
+                self.native_identity()
+            }
         }
     }
 

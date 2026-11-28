@@ -1098,7 +1098,7 @@ fn session_row_aliases(app: AgentKind, raw: &RawRequest) -> Vec<(String, String)
             )]
         }
         // CCS 库没有 WorkBuddy 的数据：无别名、无跨来源合并（WB02）
-        AgentKind::WorkBuddy | AgentKind::WorkBuddyAi => Vec::new(),
+        AgentKind::WorkBuddy | AgentKind::WorkBuddyAi | AgentKind::AntigravityCli => Vec::new(),
     }
 }
 

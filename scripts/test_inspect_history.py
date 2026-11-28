@@ -340,6 +340,15 @@ class VerifyManifestCase(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["summary"]["requests"], 5)
 
+    def test_antigravity_cli_app_value_accepted(self):
+        event = base_event("1", "agy-session", "C:/work/p", "C:/work/p", None, 11, 3)
+        event["app"] = "antigravity-cli"
+        payload = {"schema_version": 1, "events": [event]}
+        self.expected_path.write_text(json.dumps(payload), encoding="utf-8")
+        result = self.run_verify(self.make_db(payload["events"]), str(self.expected_path))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["summary"]["requests"], 1)
+
     def test_unknown_app_still_rejected(self):
         # 未知 app 的拒绝校验保留（不能因扩展白名单而放开）。
         events = expected_events()

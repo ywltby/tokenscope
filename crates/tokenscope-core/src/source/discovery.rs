@@ -690,6 +690,7 @@ pub fn resolve_sources(
             AgentKind::Codex => codex.enabled,
             AgentKind::WorkBuddy => workbuddy.enabled,
             AgentKind::WorkBuddyAi => workbuddy_ai.enabled,
+            AgentKind::AntigravityCli => false,
         };
         row.effective_enabled = row.effective_enabled && app_enabled;
     }

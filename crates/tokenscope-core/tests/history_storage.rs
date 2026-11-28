@@ -622,7 +622,7 @@ fn n18_reparse_fills_split_when_source_still_readable() {
 
 #[test]
 fn n18_v4_database_migrates_and_keeps_facts_with_unknown_split() {
-    // 用真实迁移路径：先建 v5 库，再手动降回 v4 形态（删两列、回拨
+    // 用真实迁移路径：先建当前版本的库，再手动降回 v4 形态（删两列、回拨
     // user_version），重新打开必须由幂等 v5 迁移补回列，既有事实与
     // 分项未知状态一字不动。
     let dir = temp_dir("n18-v4-upgrade");
@@ -642,7 +642,10 @@ fn n18_v4_database_migrates_and_keeps_facts_with_unknown_split() {
         conn.pragma_update(None, "user_version", 4).unwrap();
     }
     let h = HistoryDb::open(&db).unwrap();
-    assert_eq!(h.schema_version().unwrap(), 5);
+    assert_eq!(
+        h.schema_version().unwrap(),
+        tokenscope::history::HISTORY_SCHEMA_VERSION
+    );
     let stored = h.stored_events().unwrap();
     let t = &stored[0].tokens;
     assert_eq!(t.cache_write, 6, "四桶事实在迁移后一字不动");

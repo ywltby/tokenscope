@@ -18,6 +18,8 @@ pub struct DedupeResult {
     /// 副本本身不贡献用量，但它的会话内身份与来源位置必须随保留事件一起写入
     /// 历史库——否则后续单文件增量重扫找不到旧事实，重复会复活（计划 §2.8）。
     pub copies: Vec<(usize, UsageEvent)>,
+    /// Antigravity CLI 跨文件强身份组里落败的观察仍须送历史库，以备重新选代表。
+    pub antigravity_observations: Vec<UsageEvent>,
 }
 
 /// 跨会话副本的代表规则（固定、与文件发现顺序无关）：会话 ID 字典序最小，
@@ -62,6 +64,25 @@ fn copy_representative_key(e: &UsageEvent) -> (&str, &str, u64) {
 pub fn dedupe_events(events: Vec<UsageEvent>) -> DedupeResult {
     let mut keep = vec![true; events.len()];
     let mut dropped: HashMap<AgentKind, u64> = HashMap::new();
+    // 解析器通常已做单文件终值归并；保持这一边界，即使调用者直接提供多个观察。
+    let mut file_latest: HashMap<(&str, &str, &str), usize> = HashMap::new();
+    for (i, e) in events.iter().enumerate() {
+        if e.agent != AgentKind::AntigravityCli {
+            continue;
+        }
+        let slot = file_latest
+            .entry((&e.session_id, &e.record_id, &e.source_path))
+            .or_insert(i);
+        if *slot != i {
+            let lose = if e.line >= events[*slot].line {
+                std::mem::replace(slot, i)
+            } else {
+                i
+            };
+            keep[lose] = false;
+            *dropped.entry(e.agent).or_default() += 1;
+        }
+    }
     // 强身份组（Claude + 两版 WorkBuddy + Codex 强响应）：键含 agent，
     // 应用间互不合并
     let mut strong_best: HashMap<(AgentKind, String, String), usize> = HashMap::new();
@@ -70,6 +91,9 @@ pub fn dedupe_events(events: Vec<UsageEvent>) -> DedupeResult {
     let mut codex_best: HashMap<(String, String, u64, u64, u64, u64), usize> = HashMap::new();
 
     for (i, e) in events.iter().enumerate() {
+        if !keep[i] {
+            continue;
+        }
         let mut strong = StrongUpsert {
             strong_best: &mut strong_best,
             keep: &mut keep,
@@ -80,6 +104,10 @@ pub fn dedupe_events(events: Vec<UsageEvent>) -> DedupeResult {
             AgentKind::ClaudeCode | AgentKind::WorkBuddy | AgentKind::WorkBuddyAi => {
                 let key = (e.agent, e.session_id.clone(), e.record_id.clone());
                 strong.upsert(strong_candidate_wins, key, i, e);
+            }
+            AgentKind::AntigravityCli => {
+                let key = (e.agent, e.session_id.clone(), e.record_id.clone());
+                strong.upsert(antigravity_candidate_wins, key, i, e);
             }
             AgentKind::Codex if e.codex_response.is_some() => {
                 // 强响应身份：`(thread, response_id)`——与 Claude 的
@@ -155,10 +183,14 @@ pub fn dedupe_events(events: Vec<UsageEvent>) -> DedupeResult {
     // 输出保留事件，并把副本映射到最终下标。
     let mut index_of = vec![usize::MAX; events.len()];
     let mut kept: Vec<UsageEvent> = Vec::with_capacity(events.len());
+    let mut antigravity_observations = Vec::new();
+    let current_observations: std::collections::HashSet<_> = file_latest.into_values().collect();
     for (i, e) in events.into_iter().enumerate() {
         if keep[i] && !merged[i] {
             index_of[i] = kept.len();
             kept.push(e);
+        } else if current_observations.contains(&i) {
+            antigravity_observations.push(e);
         }
     }
     let copies: Vec<(usize, UsageEvent)> = copy_sources
@@ -171,11 +203,13 @@ pub fn dedupe_events(events: Vec<UsageEvent>) -> DedupeResult {
         AgentKind::Codex => 1,
         AgentKind::WorkBuddy => 2,
         AgentKind::WorkBuddyAi => 3,
+        AgentKind::AntigravityCli => 4,
     });
     DedupeResult {
         events: kept,
         dropped,
         copies,
+        antigravity_observations,
     }
 }
 
@@ -230,6 +264,13 @@ fn strong_candidate_wins(cand: &UsageEvent, best: &UsageEvent) -> bool {
         return cand.ts > best.ts;
     }
     same_instant_rep_wins(cand, best)
+}
+
+fn antigravity_candidate_wins(cand: &UsageEvent, best: &UsageEvent) -> bool {
+    (cand.ts, cand.total_tokens_u128())
+        .cmp(&(best.ts, best.total_tokens_u128()))
+        .then_with(|| crate::report::event_key_of(cand).cmp(&crate::report::event_key_of(best)))
+        .is_gt()
 }
 
 /// Codex 保守重播：更早事件时间胜出（保首条 = 请求完成时刻）；相同时间取同刻代表。
