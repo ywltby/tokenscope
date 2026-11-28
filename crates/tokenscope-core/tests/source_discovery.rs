@@ -17,8 +17,9 @@ use std::sync::{Arc, Mutex};
 use tokenscope::model::AgentKind;
 use tokenscope::settings::SourceConfig;
 use tokenscope::source::discovery::{
-    DiscoveryContext, OriginKind, ProbeFn, ProbeState, RootProbe, StartupEnv, filesystem_probe,
-    remove_manual_from_row, resolve_sources, row_exists, set_row_enabled,
+    DiscoveryContext, OriginKind, ProbeFn, ProbeState, ResolvedSources, RootProbe, StartupEnv,
+    filesystem_probe, remove_manual_from_row, resolve_sources as resolve_with_antigravity,
+    row_exists, set_row_enabled,
 };
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -163,6 +164,28 @@ fn default_codex() -> SourceConfig {
     SourceConfig::default()
 }
 
+// 旧四应用用例继续只解析它们原有的有效采集计划。第五个默认行仍存在，
+// 其启停和精准候选由单独的 Antigravity CLI 用例核对。
+fn resolve_sources(
+    ctx: &DiscoveryContext,
+    claude: &SourceConfig,
+    codex: &SourceConfig,
+    workbuddy: &SourceConfig,
+    workbuddy_ai: &SourceConfig,
+) -> ResolvedSources {
+    resolve_with_antigravity(
+        ctx,
+        claude,
+        codex,
+        workbuddy,
+        workbuddy_ai,
+        &SourceConfig {
+            enabled: false,
+            ..SourceConfig::default()
+        },
+    )
+}
+
 // ── 默认候选、状态分类与映射绑定 ─────────────────────────────────
 
 /// 默认三根（Claude 单根 + Codex 双根）带正确 origin、映射与启用值。
@@ -179,13 +202,11 @@ fn default_roots_resolve_with_origins_and_mapping() {
         &SourceConfig::default(),
         &SourceConfig::default(),
     );
-    // WB04 产品口径变化：默认候选集从 3 根扩为 5 根
-    //（Claude 1 + Codex 2 + WorkBuddy 2；两个 WorkBuddy 根在本用例主目录
-    // 不存在，按 Missing 纯默认行保留）。
+    // WorkBuddy 两根和 Antigravity CLI 默认根均缺失，仍保留默认候选行。
     assert_eq!(
         out.roots.len(),
-        5,
-        "Claude 1 根 + Codex 2 根 + WorkBuddy 2 根: {:?}",
+        6,
+        "Claude 1 根 + Codex 2 根 + WorkBuddy 2 根 + Antigravity CLI 1 根: {:?}",
         out.roots
     );
     let claude = out
@@ -217,8 +238,53 @@ fn default_roots_resolve_with_origins_and_mapping() {
             .iter()
             .any(|r| r.display_path.ends_with("archived_sessions"))
     );
-    // 稳定排序：claude 在前，同 agent 按身份键
-    assert_eq!(out.roots[0].agent, AgentKind::ClaudeCode);
+    // 稳定排序按应用 ID；原有来源的相对顺序不变。
+    assert_eq!(out.roots[0].agent, AgentKind::AntigravityCli);
+    assert_eq!(out.roots[1].agent, AgentKind::ClaudeCode);
+}
+
+#[test]
+fn antigravity_cli_default_is_fixed_to_the_synthetic_cli_root_not_desktop() {
+    let home = temp_dir("agy-default");
+    let cli = home.join(".gemini/antigravity-cli");
+    std::fs::create_dir_all(cli.join("brain")).unwrap();
+    for decoy in ["antigravity", "antigravity-ide", "antigravity-acp"] {
+        std::fs::create_dir_all(home.join(".gemini").join(decoy).join("brain")).unwrap();
+    }
+    let ctx = ctx_for(&home, StartupEnv::default(), filesystem_probe());
+    let active = resolve_with_antigravity(
+        &ctx,
+        &SourceConfig::default(),
+        &SourceConfig::default(),
+        &SourceConfig::default(),
+        &SourceConfig::default(),
+        &SourceConfig::default(),
+    );
+    let rows: Vec<_> = active
+        .roots
+        .iter()
+        .filter(|row| row.agent == AgentKind::AntigravityCli)
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(PathBuf::from(&rows[0].display_path), cli);
+    assert_eq!(rows[0].state, ProbeState::Ready);
+    assert!(rows[0].identity_confirmed);
+    assert!(rows[0].effective_enabled);
+    assert_eq!(rows[0].origins.len(), 1);
+    assert_eq!(rows[0].origins[0].kind, OriginKind::Default);
+    let disabled = resolve_sources(
+        &ctx,
+        &SourceConfig::default(),
+        &SourceConfig::default(),
+        &SourceConfig::default(),
+        &SourceConfig::default(),
+    );
+    let disabled_row = disabled
+        .roots
+        .iter()
+        .find(|row| row.agent == AgentKind::AntigravityCli)
+        .unwrap();
+    assert!(!disabled_row.effective_enabled);
 }
 
 /// 缺失 / 无权限 / 普通文件不合成同一种"缺失"（§9.3 第 8 条）。

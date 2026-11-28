@@ -1,16 +1,15 @@
 //! 真实数据性能验收（默认 `#[ignore]`，不进常规套件与提交钩子）。
 //!
-//! 双用途：
-//! a) 冷/热两轮全管线计时（阶段耗时由 collect_all 的 INFO 日志输出）；
-//! b) 预热真实 `~/.tokenscope/cache.db`（冷轮即全量解析入库）。
+//! 冷/热两轮全管线计时（阶段耗时由 collect_all 的 INFO 日志输出）。真实
+//! 来源只读，历史库、价格与缓存路径均指向测试包装器创建的临时根。
 //!
 //! 显式运行（在本机有真实日志时）：
 //!
 //! ```text
-//! TOKENSCOPE_REAL_PERF=1 cargo test --release --test perf_real_data -- --ignored --nocapture
+//! TOKENSCOPE_REAL_PERF=1 python -B scripts/run_rust_tests.py -- cargo test --release --test perf_real_data -- --ignored --nocapture
 //! ```
 
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tokenscope::aggregate::GroupBy;
 use tokenscope::report::{SummaryOptions, summary};
@@ -29,9 +28,25 @@ fn real_data_cold_warm_timing() {
         .with_target(true)
         .try_init();
 
+    let dir = std::env::temp_dir().join(format!(
+        "tokenscope-real-perf-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
     let opts = || SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
+        cache_dir: Some(dir.clone()),
+        pricing_index: Some(dir.join("pricing-index.json")),
+        pricing_path: Some(dir.join("pricing.toml")),
+        openrouter_path: Some(dir.join("pricing-openrouter.json")),
+        modelsdev_path: Some(dir.join("pricing-modelsdev.json")),
 
         by: GroupBy::Day,
         ..Default::default()

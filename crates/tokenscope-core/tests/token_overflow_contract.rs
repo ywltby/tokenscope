@@ -322,6 +322,8 @@ fn big_ccs_opts(dir: &std::path::Path) -> SummaryOptions {
         codex_enabled: Some(false),
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("data").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
         cache_dir: Some(dir.join("data")),
         pricing_index: Some(dir.join("idx.json")),
         pricing_path: Some(dir.join("pricing.toml")),

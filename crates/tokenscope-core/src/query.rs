@@ -249,7 +249,7 @@ pub(crate) fn drill_fingerprint(filter: &EventFilter, model_key: Option<&str>) -
     )
 }
 
-fn main_fingerprint(opts: &SummaryOptions, tz_label: &str) -> String {
+fn main_fingerprint(opts: &SummaryOptions, tz_label: &str, collection_key: &str) -> String {
     // U01：四组时间参数全部参与主指纹——否则不同预设（如 7d 与 24h）会共用
     // 同一指纹，旧游标就能在另一个时间范围上被错误接受。
     //
@@ -260,7 +260,7 @@ fn main_fingerprint(opts: &SummaryOptions, tz_label: &str) -> String {
     // 误判成"筛选已变化"，让同一筛选条件的游标在自动刷新后被无谓拒绝。
     format!(
         "{}|days={:?}|from={:?}|to={:?}|rolling_hours={:?}|start_at={:?}|end_at={:?}|until_now={}|tz={tz_label}",
-        report::collection_key(opts),
+        collection_key,
         opts.days,
         opts.from,
         opts.to,
@@ -555,20 +555,22 @@ pub fn begin_query_with(opts: &SummaryOptions, collect: bool) -> Result<Arc<Quer
 
     let (tz, tz_label) = resolve_tz(opts.tz.as_deref())?;
     let as_of = jiff::Zoned::now().with_time_zone(tz.clone());
+    let ag = report::freeze_antigravity(opts)?;
+    let collection_key = report::collection_key_with(opts, &ag);
     let collection = if collect {
-        report::collect_flighted(opts)?
+        report::collect_flighted_frozen(opts, &ag, &collection_key)?
     } else {
-        match report::recent_collection(opts) {
+        match report::recent_collection(opts, &ag, &collection_key) {
             Some(snapshot) => snapshot,
             None => {
                 log::debug!(
                     "自动刷新要求复用最近一次采集结果，但采集键未命中（尚未采集或来源配置已变）：退回采集"
                 );
-                report::collect_flighted(opts)?
+                report::collect_flighted_frozen(opts, &ag, &collection_key)?
             }
         }
     };
-    let main_fingerprint = main_fingerprint(opts, &tz_label);
+    let main_fingerprint = main_fingerprint(opts, &tz_label, &collection_key);
 
     // H07：采集提交之后建立只读事务快照——本次查询看到的就是这一刻的库内容，
     // 之后的采集/导入提交不会改变它（不静默换页、不混入新数据）。

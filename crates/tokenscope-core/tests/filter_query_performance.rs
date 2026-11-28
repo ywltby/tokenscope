@@ -208,6 +208,8 @@ fn base_opts(dir: &Path) -> SummaryOptions {
     SummaryOptions {
         workbuddy_enabled: Some(true),
         workbuddy_ai_enabled: Some(true),
+        antigravity_cli_dir: Some(data.join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
         by: GroupBy::Day,
         agent: None,
         claude_dir: Some(dir.join("sources").join("claude")),

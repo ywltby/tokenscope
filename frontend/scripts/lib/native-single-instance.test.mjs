@@ -27,6 +27,7 @@ import {
   evaluateAcceptanceLaunchPreflight,
   getAcceptancePathLayout,
   getAcceptanceWritePaths,
+  getUserProtectedDirs,
   hostProcessAlive,
   isIsolatedAcceptanceRoot,
   parseAcceptanceBuildRecord,
@@ -385,6 +386,30 @@ describe("验收 identifier 与数据根预检", () => {
 });
 
 describe("路径布局与固定判定", () => {
+  it("拒绝合成 Antigravity CLI 根、祖先、深层子目录与 junction 别名", () => {
+    const sandbox = createRunSandbox("antigravity-protected");
+    try {
+      const homeDir = sandbox.dir("home");
+      const protectedRoot = sandbox.dir("home", ".gemini", "antigravity-cli");
+      const marker = sandbox.file("home", ".gemini", "antigravity-cli", "keep.txt", "sentinel");
+      const alias = sandbox.link(path.join(sandbox.root, "alias"), protectedRoot);
+      for (const root of [
+        protectedRoot,
+        path.dirname(protectedRoot),
+        path.join(protectedRoot, "new-sub"),
+        alias,
+      ]) {
+        const result = validateAcceptancePaths({ root, homeDir });
+        expect(result.ok, root).toBe(false);
+        expect(result.reason).toMatch(/受保护目录/);
+      }
+      expect(fs.readFileSync(marker, "utf8")).toBe("sentinel");
+      expect(fs.readdirSync(protectedRoot)).toEqual(["keep.txt"]);
+    } finally {
+      sandbox.cleanup();
+    }
+  });
+
   it("布局覆盖 acceptance.rs 的三类覆盖点与 prepare 脚本创建的每个目录层级", () => {
     const rootSample = path.resolve("C:/acc-root");
     const outSample = path.resolve("C:/acc-out");
@@ -449,10 +474,13 @@ describe("路径布局与固定判定", () => {
       const fakeHome = sandbox.dir("home");
       sandbox.dir("home", ".tokenscope");
       // 受保护目录整体别名到别处时，只剩"主目录本身/其祖先"这一条能拦住
+      const protectedRoots = new Set(
+        getUserProtectedDirs(fakeHome).map((dir) => path.resolve(dir)),
+      );
       const relocate = (target) => {
         const resolved = path.resolve(target);
-        const base = path.basename(resolved);
-        if (base.startsWith(".")) return { ok: true, path: path.resolve("D:/elsewhere", base) };
+        if (protectedRoots.has(resolved))
+          return { ok: true, path: path.resolve("D:/elsewhere", path.basename(resolved)) };
         return { ok: true, path: resolved };
       };
       expect(
@@ -1272,14 +1300,7 @@ describe("路径布局与固定判定", () => {
     });
 
     it("Shared Dictionary 精确 temp-index 仍存在时的硬链接、junction 与符号链接照常拒绝", () => {
-      const relDir = [
-        "webview",
-        "EBWebView",
-        "Default",
-        "Shared Dictionary",
-        "cache",
-        "index-dir",
-      ];
+      const relDir = ["webview", "EBWebView", "Default", "Shared Dictionary", "cache", "index-dir"];
 
       // 1) 硬链接指向根外受保护目录文件
       const hardlinkSandbox = createRunSandbox("shared-dict-hardlink");

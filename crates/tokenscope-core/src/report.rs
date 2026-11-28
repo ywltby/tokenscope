@@ -123,6 +123,10 @@ pub struct SummaryOptions {
     /// WB04：两个 WorkBuddy 应用的总开关（None = 启用）。
     pub workbuddy_enabled: Option<bool>,
     pub workbuddy_ai_enabled: Option<bool>,
+    /// Antigravity CLI 固定候选根之外的显式单根（旧选项入口）。
+    pub antigravity_cli_dir: Option<PathBuf>,
+    /// 缺省启用。测试必须注入明确来源计划、目录，或停用该来源。
+    pub antigravity_cli_enabled: Option<bool>,
     /// A03：Claude 项目映射配置文件（`~/.claude.json` 形态，含 `projects`）。
     /// `None` = 默认来源才使用对应账户的默认配置；显式给出时按该路径读取
     ///（测试注入）。自定义来源 + `None` = 不读取任何本机映射。
@@ -161,10 +165,7 @@ impl SummaryOptions {
             AgentKind::Codex => self.codex_enabled != Some(false),
             AgentKind::WorkBuddy => self.workbuddy_enabled != Some(false),
             AgentKind::WorkBuddyAi => self.workbuddy_ai_enabled != Some(false),
-            AgentKind::AntigravityCli => self
-                .source_plans
-                .as_ref()
-                .is_some_and(|plans| plans.iter().any(|plan| plan.agent == kind)),
+            AgentKind::AntigravityCli => self.antigravity_cli_enabled != Some(false),
         }
     }
 }
@@ -288,11 +289,43 @@ fn dir_of(opts: &SummaryOptions, kind: AgentKind) -> Option<PathBuf> {
         AgentKind::Codex => opts.codex_dir.clone(),
         AgentKind::WorkBuddy => opts.workbuddy_dir.clone(),
         AgentKind::WorkBuddyAi => opts.workbuddy_ai_dir.clone(),
-        AgentKind::AntigravityCli => None,
+        AgentKind::AntigravityCli => opts.antigravity_cli_dir.clone(),
     }
 }
 
-fn make_sources(opts: &SummaryOptions, kinds: &[AgentKind]) -> Result<Vec<Box<dyn Source>>> {
+type AntigravitySource = crate::source::antigravity_cli::AntigravityCliSource;
+pub(crate) type FrozenAntigravity =
+    std::collections::BTreeMap<PathBuf, Arc<crate::source::antigravity_cli::WorkspaceMapping>>;
+
+pub(crate) fn freeze_antigravity(opts: &SummaryOptions) -> Result<FrozenAntigravity> {
+    let mut maps = FrozenAntigravity::new();
+    if !opts.enabled(AgentKind::AntigravityCli) {
+        return Ok(maps);
+    }
+    let roots = match &opts.source_plans {
+        Some(plans) => plans
+            .iter()
+            .filter(|plan| plan.agent == AgentKind::AntigravityCli)
+            .map(|plan| plan.root.clone())
+            .collect(),
+        None => effective_source_roots(
+            AgentKind::AntigravityCli,
+            true,
+            opts.antigravity_cli_dir.as_deref(),
+        )?,
+    };
+    for root in roots.into_iter().map(|path| normalize_path(&path)) {
+        maps.entry(root.clone())
+            .or_insert_with(|| crate::source::antigravity_cli::load_workspace(&root));
+    }
+    Ok(maps)
+}
+
+fn make_sources(
+    opts: &SummaryOptions,
+    kinds: &[AgentKind],
+    ag: &FrozenAntigravity,
+) -> Result<Vec<Box<dyn Source>>> {
     let mut out: Vec<Box<dyn Source>> = Vec::new();
     if let Some(plans) = &opts.source_plans {
         for plan in plans {
@@ -318,9 +351,15 @@ fn make_sources(opts: &SummaryOptions, kinds: &[AgentKind]) -> Result<Vec<Box<dy
                         root, plan.agent,
                     )));
                 }
-                AgentKind::AntigravityCli => out.push(Box::new(
-                    crate::source::antigravity_cli::AntigravityCliSource::new(root),
-                )),
+                AgentKind::AntigravityCli => {
+                    let mapping = ag.get(&root).ok_or_else(|| {
+                        anyhow::anyhow!("Antigravity CLI 来源计划与冻结映射不一致")
+                    })?;
+                    out.push(Box::new(AntigravitySource::with_mapping(
+                        root,
+                        mapping.clone(),
+                    )));
+                }
             }
         }
         return Ok(out);
@@ -355,7 +394,12 @@ fn make_sources(opts: &SummaryOptions, kinds: &[AgentKind]) -> Result<Vec<Box<dy
                     root, kind,
                 )));
             }
-            AgentKind::AntigravityCli => {}
+            AgentKind::AntigravityCli => out.extend(ag.iter().map(|(root, mapping)| {
+                Box::new(AntigravitySource::with_mapping(
+                    root.clone(),
+                    mapping.clone(),
+                )) as Box<dyn Source>
+            })),
         }
     }
     Ok(out)
@@ -713,7 +757,12 @@ fn pricing_file_stamp(path: &std::path::Path) -> String {
 /// 采集键：只含影响**采集**的参数（by/tz/from/to/days 是采集后的过滤，
 /// 不参与——汇总与明细同参并发时必须合并为一次采集）。A03：Claude 项目映射
 /// 修订属于采集输入——配置变化后必须走新采集，不能复用旧航班结果。
-pub(crate) fn collection_key(opts: &SummaryOptions) -> String {
+#[cfg(test)]
+fn collection_key(opts: &SummaryOptions) -> String {
+    collection_key_with(opts, &freeze_antigravity(opts).unwrap())
+}
+
+pub(crate) fn collection_key_with(opts: &SummaryOptions, ag: &FrozenAntigravity) -> String {
     // PR3：计划模式（§9.4）——复用键包含**实际根集合、每根映射与启用**；
     // 旧单根模型保持原字段。映射修订属采集输入：配置变化后必须走新采集，
     // 不能复用旧航班结果（§9.4 第 6 条：不用随机值/时间，映射修订来自文件内容）。
@@ -763,8 +812,18 @@ pub(crate) fn collection_key(opts: &SummaryOptions) -> String {
             },
         ),
     };
+    let ag_revision = if opts.enabled(AgentKind::AntigravityCli) {
+        format!(
+            "{:?}",
+            ag.iter()
+                .map(|(root, mapping)| (root, mapping.revision()))
+                .collect::<Vec<_>>()
+        )
+    } else {
+        "disabled".to_string()
+    };
     format!(
-        "agent={:?}|{}|refresh={}|cache={:?}|pp={:?}|or={:?}|md={:?}|idx={:?}|map={}|\
+        "agent={:?}|{}|refresh={}|cache={:?}|pp={:?}|or={:?}|md={:?}|idx={:?}|map={}|ag={}|\
          ps={}|os={}|ms={}",
         opts.agent,
         plans_key,
@@ -775,6 +834,7 @@ pub(crate) fn collection_key(opts: &SummaryOptions) -> String {
         opts.modelsdev_path,
         opts.pricing_index,
         mapping_rev,
+        ag_revision,
         pricing_file_stamp(&pricing_file_path(opts.pricing_path.as_ref())),
         pricing_file_stamp(&openrouter_file_path(opts.openrouter_path.as_ref())),
         pricing_file_stamp(&modelsdev_file_path(opts.modelsdev_path.as_ref())),
@@ -819,7 +879,22 @@ fn wait_flight(cell: &FlightCell) -> Result<Arc<CollectionSnapshot>> {
 /// Task 1（RAII）：成功、错误、panic 三条路径都发布结果并释放槽位——
 /// 失败必须可重试，等待者必须拿到真实错误而非悬挂。
 pub(crate) fn collect_flighted(opts: &SummaryOptions) -> Result<Arc<CollectionSnapshot>> {
-    collect_flighted_with(opts, &|generation| collect_inner(opts, generation))
+    let ag = freeze_antigravity(opts)?;
+    let key = collection_key_with(opts, &ag);
+    collect_flighted_frozen(opts, &ag, &key)
+}
+
+pub(crate) fn collect_flighted_frozen(
+    opts: &SummaryOptions,
+    ag: &FrozenAntigravity,
+    key: &str,
+) -> Result<Arc<CollectionSnapshot>> {
+    collect_flighted_with_key(
+        crate::collection_status::global_tracker(),
+        opts,
+        key.to_owned(),
+        &|generation| collect_inner(opts, generation, ag),
+    )
 }
 
 /// U06：一次"只采集"的结果。
@@ -863,18 +938,21 @@ fn remember_collection(key: String, snapshot: Arc<CollectionSnapshot>) {
 
 /// U06：最近一次采集结果——同键或仅应用范围为其子集时返回；来源配置、目录、
 /// 价格路径或刷新标记不同都不复用。未命中返回 `None`，调用方退回采集。
-pub(crate) fn recent_collection(opts: &SummaryOptions) -> Option<Arc<CollectionSnapshot>> {
-    let key = collection_key(opts);
+pub(crate) fn recent_collection(
+    opts: &SummaryOptions,
+    ag: &FrozenAntigravity,
+    key: &str,
+) -> Option<Arc<CollectionSnapshot>> {
     // agent 同时决定扫描范围，不能从采集键中删除。只有全应用快照覆盖单应用，
     // 反向（或 Claude -> Codex）必须未命中；其它采集参数仍须完全一致。
     let all_key = opts.agent.map(|_| {
         let mut all = opts.clone();
         all.agent = None;
-        collection_key(&all)
+        collection_key_with(&all, ag)
     });
     let slot = RECENT_COLLECTION.lock().unwrap_or_else(|e| e.into_inner());
     match slot.as_ref() {
-        Some((stored, snapshot)) if *stored == key => Some(snapshot.clone()),
+        Some((stored, snapshot)) if stored.as_str() == key => Some(snapshot.clone()),
         Some((stored, snapshot)) if all_key.as_ref() == Some(stored) => {
             Some(Arc::new(CollectionSnapshot {
                 generation: snapshot.generation,
@@ -973,6 +1051,7 @@ impl Source for DedupSource {
 ///
 /// PR2：真实采集生命周期经进程级状态单例登记；状态机测试用
 /// [`collect_flighted_with_on`] 注入隔离实例，不污染全局状态。
+#[cfg(test)]
 fn collect_flighted_with(
     opts: &SummaryOptions,
     leader: &dyn Fn(u64) -> Result<CollectionSnapshot>,
@@ -983,12 +1062,22 @@ fn collect_flighted_with(
 /// 状态可注入的单飞实现：只有真正执行的领队经 `tracker` 产生 start/end，
 /// 跟随者与排队者不产生任何状态转换。生产路径传
 /// [`crate::collection_status::global_tracker`]。
+#[cfg(test)]
 pub(crate) fn collect_flighted_with_on(
     tracker: &CollectionStatusTracker,
     opts: &SummaryOptions,
     leader: &dyn Fn(u64) -> Result<CollectionSnapshot>,
 ) -> Result<Arc<CollectionSnapshot>> {
     let key = collection_key(opts);
+    collect_flighted_with_key(tracker, opts, key, leader)
+}
+
+fn collect_flighted_with_key(
+    tracker: &CollectionStatusTracker,
+    opts: &SummaryOptions,
+    key: String,
+    leader: &dyn Fn(u64) -> Result<CollectionSnapshot>,
+) -> Result<Arc<CollectionSnapshot>> {
     // U06：探针用键的副本（`key` 随后被移进航班守卫）。
     let probe_key = key.clone();
     // entry 分支一次性决定身份：插入者 = 领队，命中者 = 跟随者。
@@ -1156,14 +1245,18 @@ pub(crate) fn strip_verbatim(path: PathBuf) -> PathBuf {
     path
 }
 
-fn collect_inner(opts: &SummaryOptions, generation: u64) -> Result<CollectionSnapshot> {
+fn collect_inner(
+    opts: &SummaryOptions,
+    generation: u64,
+    ag: &FrozenAntigravity,
+) -> Result<CollectionSnapshot> {
     let kinds: Vec<AgentKind> = match opts.agent {
         Some(k) => vec![k],
         None => AgentKind::ALL.to_vec(),
     };
     // C1：停用的来源零采集、零告警，状态由 source_status 呈现。
     let active: Vec<AgentKind> = kinds.into_iter().filter(|k| opts.enabled(*k)).collect();
-    let sources = make_sources(opts, &active)?;
+    let sources = make_sources(opts, &active, ag)?;
     let collected = collect_all_with_sources(sources, opts, generation)?;
     Ok(CollectionSnapshot {
         generation: collected.generation,
@@ -1329,7 +1422,7 @@ pub fn effective_source_roots(
                 kind,
             )?]
         }
-        (None, AgentKind::AntigravityCli) => Vec::new(),
+        (None, AgentKind::AntigravityCli) => vec![AntigravitySource::default_root()?],
     })
 }
 
@@ -3721,11 +3814,19 @@ pub fn source_status(settings: &crate::settings::Settings) -> Result<Vec<SourceS
                 AgentKind::WorkBuddy | AgentKind::WorkBuddyAi => {
                     crate::source::workbuddy::WorkBuddySource::default_root(kind)?
                 }
-                AgentKind::AntigravityCli => continue,
+                AgentKind::AntigravityCli => AntigravitySource::default_root()?,
             },
         };
         let exists = root.is_dir();
-        let files = count_jsonl(&root);
+        let files = if kind == AgentKind::AntigravityCli {
+            if cfg.enabled {
+                AntigravitySource::count_transcripts(&root)
+            } else {
+                0
+            }
+        } else {
+            count_jsonl(&root)
+        };
         let state = if !cfg.enabled {
             "disabled"
         } else if !exists {
@@ -3807,6 +3908,7 @@ mod tests {
         SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             by: GroupBy::Day,
             claude_dir: Some(fixture("claude", "basic")),
             codex_dir: Some(fixture("codex", "basic")),
@@ -3964,6 +4066,7 @@ cache_read = 4.0
     fn ag02_opts(dir: &Path, roots: &[&Path], refresh: bool) -> SummaryOptions {
         SummaryOptions {
             agent: Some(AgentKind::AntigravityCli),
+            antigravity_cli_enabled: Some(true),
             source_plans: Some(
                 roots
                     .iter()
@@ -4151,6 +4254,58 @@ cache_read = 4.0
         assert_eq!(ag02_history_input(&o), 80u64);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn ag03_workspace_revision_invalidates_recent_collection_and_freezes_the_query_key() {
+        let dir = tmp_dir("ag03-mapping-refresh");
+        let root = dir.join("source");
+        ag02_transcript(&root, 80);
+        let db = root.join("conversation_summaries.db");
+        {
+            let c = rusqlite::Connection::open(&db).unwrap();
+            c.execute_batch(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY, workspace_uris TEXT, title TEXT
+                );",
+            )
+            .unwrap();
+        }
+        let options = SummaryOptions {
+            by: GroupBy::Project,
+            ..ag02_opts(&dir, &[&root], false)
+        };
+        let before = crate::query::begin_query_with(&options, false).unwrap();
+        let old = query_summary_from(&before).unwrap();
+        assert_eq!(old.groups[0].key, crate::model::UNKNOWN_PROJECT);
+        let change_mapping = |workspace: &str, title: &str| {
+            let c = rusqlite::Connection::open(&db).unwrap();
+            c.execute(
+                "INSERT INTO conversation_summaries VALUES('synthetic',?1,?2)
+                 ON CONFLICT(conversation_id) DO UPDATE SET workspace_uris=?1,title=?2",
+                rusqlite::params![serde_json::json!([workspace]).to_string(), title],
+            )
+            .unwrap();
+        };
+        change_mapping("file:///C:/fixture/alpha", "one");
+        let updated = crate::query::begin_query_with(&options, false).unwrap();
+        let new = query_summary_from(&updated).unwrap();
+        assert_eq!(new.groups[0].key, "C:/fixture/alpha");
+        assert_ne!(updated.main_fingerprint, before.main_fingerprint);
+        let history =
+            crate::history::HistoryDb::open(&history_file_path(&options).unwrap()).unwrap();
+        let files = history.source_files().unwrap();
+        assert_eq!(files.len(), 1);
+        let revision = files[0].context_revision.split_once('|').unwrap().1;
+        assert!(updated.main_fingerprint.contains(revision));
+
+        // 无关摘要字段变化不应触发全根转写重解析。
+        change_mapping("file:///C:/fixture/alpha", "two");
+        let unchanged = crate::query::begin_query_with(&options, false).unwrap();
+        assert_eq!(unchanged.main_fingerprint, updated.main_fingerprint);
+        let still = history.source_files().unwrap();
+        assert_eq!(still[0].last_success_utc, files[0].last_success_utc);
+    }
+
     /// 剥离时间戳与会话身份后序列化，用于三路径一致性比较。
     ///
     /// H04：`duplicates_dropped` 是**本轮解析**的产物（指纹命中时本轮没有
@@ -4187,6 +4342,7 @@ cache_read = 4.0
         let opts = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             agent: Some(AgentKind::ClaudeCode),
             claude_dir: Some(fixture("claude", "basic")),
             ..opts(None, None, false)
@@ -4202,6 +4358,7 @@ cache_read = 4.0
         let opts = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             agent: Some(AgentKind::Codex),
             codex_dir: Some(fixture("codex", "no-such-dir")),
             ..opts(None, None, false)
@@ -4248,6 +4405,7 @@ cache_read = 4.0
         let mk_opts = || SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             agent: Some(AgentKind::ClaudeCode),
             claude_dir: Some(src_dir.clone()),
             cache_dir: Some(dir.join("cache")),
@@ -4366,13 +4524,12 @@ cache_read = 0.4
             mk("2026-08-02T12:00:00Z"),
             mk("2026-08-13T23:00:00Z"),
         ];
+        let hermetic = opts(Some(tmp_dir("range-filter")), None, false);
         let opts = |from: Option<String>, to: Option<String>| SummaryOptions {
-            workbuddy_enabled: Some(false),
-            workbuddy_ai_enabled: Some(false),
             from,
             to,
             tz: Some("Asia/Shanghai".to_string()),
-            ..Default::default()
+            ..hermetic.clone()
         };
         // 闭区间含端点（上海时区：08-01T10:00Z = 当日 18:00）
         let r = apply_time_filter(
@@ -4419,6 +4576,7 @@ cache_read = 0.4
         let both = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             days: Some(7),
             from: Some("2026-08-01".into()),
             ..opts(None, None)
@@ -4435,6 +4593,7 @@ cache_read = 0.4
         let base = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             by: GroupBy::Day,
             claude_dir: Some(fixture("claude", "basic")),
             codex_dir: Some(fixture("codex", "basic")),
@@ -4449,6 +4608,7 @@ cache_read = 0.4
         let sh = summary(&SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             tz: Some("Asia/Shanghai".into()),
             ..base.clone()
         })
@@ -4459,6 +4619,7 @@ cache_read = 0.4
         let utc = summary(&SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             tz: Some("UTC".into()),
             ..base.clone()
         })
@@ -4468,6 +4629,7 @@ cache_read = 0.4
         let local = summary(&SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             tz: Some("local".into()),
             ..base.clone()
         })
@@ -4477,6 +4639,7 @@ cache_read = 0.4
         let bad = summary(&SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             tz: Some("Mars/Olympus".into()),
             ..base
         });
@@ -4489,6 +4652,7 @@ cache_read = 0.4
         let base = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             claude_dir: Some(fixture("claude", "basic")),
             codex_dir: Some(fixture("codex", "basic")),
             cache_dir: Some(hermetic.join("cache")),
@@ -4574,6 +4738,7 @@ cache_read = 0.4
         let base = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             claude_dir: Some(fixture("claude", "basic")),
             codex_dir: Some(fixture("codex", "basic")),
             cache_dir: Some(hermetic.join("cache")),
@@ -4615,6 +4780,7 @@ cache_read = 0.4
         let base = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             claude_dir: Some(fixture("claude", "basic")),
             codex_dir: Some(fixture("codex", "basic")),
             cache_dir: Some(dir.join("cache")),
@@ -4709,6 +4875,7 @@ cache_read = 0.4
         let base = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             claude_dir: Some(fixture("claude", "basic")),
             codex_dir: Some(fixture("codex", "basic")),
             cache_dir: Some(hermetic.join("cache")),
@@ -4782,6 +4949,7 @@ cache_read = 0.4
         let opts = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             by: GroupBy::Day,
             claude_dir: Some(dir.clone()),
             codex_dir: Some(PathBuf::from("Z:/no-such-codex")),
@@ -4865,6 +5033,7 @@ cache_write = 10.0
         let opts = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             by: GroupBy::Day,
             claude_dir: Some(dir.clone()),
             codex_dir: Some(PathBuf::from("Z:/no-such-codex")),
@@ -4993,6 +5162,7 @@ cache_write_1h = 6.0
         let opts = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             by: GroupBy::Day,
             claude_dir: Some(dir.clone()),
             codex_dir: Some(PathBuf::from("Z:/no-such-codex")),
@@ -5098,6 +5268,7 @@ cache_read = 0.0
         let opts = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             by: GroupBy::Day,
             claude_dir: Some(dir.clone()),
             codex_dir: Some(PathBuf::from("Z:/no-such-codex")),
@@ -5408,6 +5579,7 @@ cache_read = 0.0
         SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             agent: Some(AgentKind::Codex),
             claude_dir: Some(dir.join("no-claude")),
             codex_dir: Some(codex_dir),
@@ -5513,6 +5685,7 @@ cache_read = 0.0
         SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             agent: Some(AgentKind::Codex),
             claude_dir: Some(dir.join("no-claude")),
             codex_dir: Some(codex_dir),
@@ -5576,6 +5749,7 @@ cache_read = 0.0
     fn test_source_status() {
         // C1：四态可区分（ready/missing/disabled）+ 目录配置生效。
         let mut s = crate::settings::Settings::default();
+        let roots = tmp_dir("source-status-roots");
         s.sources.claude = Some(crate::settings::SourceConfig {
             enabled: true,
             dir: Some(fixture("claude", "basic").display().to_string()),
@@ -5586,9 +5760,15 @@ cache_read = 0.0
             dir: Some(fixture("codex", "no-such-dir").display().to_string()),
             ..Default::default()
         });
+        let isolated = |name: &str| crate::settings::SourceConfig {
+            dir: Some(roots.join(name).display().to_string()),
+            ..Default::default()
+        };
+        s.sources.workbuddy = Some(isolated(".workbuddy"));
+        s.sources.workbuddy_ai = Some(isolated(".workbuddy-ai"));
+        s.sources.antigravity_cli = Some(isolated("antigravity-cli"));
         let st = source_status(&s).unwrap();
-        // WB04 产品口径变化：设置页状态覆盖四个应用。
-        assert_eq!(st.len(), 4);
+        assert_eq!(st.len(), 5);
         let by_agent = |a: AgentKind| st.iter().find(|x| x.agent == a).unwrap();
         assert_eq!(by_agent(AgentKind::ClaudeCode).state, "ready");
         assert_eq!(by_agent(AgentKind::ClaudeCode).files, 2);
@@ -5597,8 +5777,7 @@ cache_read = 0.0
             "disabled",
             "停用优先于目录状态"
         );
-        // 两个 WorkBuddy 未配置 → 默认根（真实主目录下可能存在与否），只验
-        // 行存在且状态字段可用（与下方"不依赖具体家目录"同一原则）。
+        // 两个 WorkBuddy 用隔离根，行和状态字段保持独立。
         assert!(by_agent(AgentKind::WorkBuddy).dir.contains(".workbuddy"));
         assert!(!by_agent(AgentKind::WorkBuddy).state.is_empty());
         assert!(
@@ -5607,10 +5786,11 @@ cache_read = 0.0
                 .contains(".workbuddy-ai")
         );
         assert!(!by_agent(AgentKind::WorkBuddyAi).state.is_empty());
+        assert_eq!(by_agent(AgentKind::AntigravityCli).state, "missing");
         // Task 8（source_empty_error_ready_states）：存在但无日志 → empty。
         let empty_dir = tmp_dir("empty-src");
         std::fs::create_dir_all(&empty_dir).unwrap();
-        let mut s2 = crate::settings::Settings::default();
+        let mut s2 = s.clone();
         s2.sources.claude = Some(crate::settings::SourceConfig {
             enabled: true,
             dir: Some(empty_dir.display().to_string()),
@@ -5626,10 +5806,13 @@ cache_read = 0.0
             "目录存在但无 jsonl → empty"
         );
         std::fs::remove_dir_all(&empty_dir).ok();
-        // 未配置 → 默认目录多半不存在 → missing（不依赖具体家目录，只验状态字段存在）。
-        let st = source_status(&crate::settings::Settings::default()).unwrap();
-        assert!(st.iter().all(|x| x.enabled));
-        assert!(st.iter().all(|x| !x.state.is_empty()));
+        // 默认开关取自配置，不在测试中递归读取真实来源目录。
+        let defaults = crate::settings::Settings::default();
+        assert!(
+            AgentKind::ALL
+                .iter()
+                .all(|kind| defaults.source_config(*kind).enabled)
+        );
     }
 
     #[test]
@@ -5640,6 +5823,7 @@ cache_read = 0.0
         let opts = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             agent: None,
             claude_dir: Some(fixture("claude", "basic")),
             codex_dir: Some(fixture("codex", "basic")),
@@ -5953,6 +6137,7 @@ cache_write = 3.75
         let opts = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             by: GroupBy::Day,
             claude_dir: Some(dir.clone()),
             codex_dir: Some(PathBuf::from("Z:/no-such-codex")),
@@ -6017,6 +6202,7 @@ cache_write_1h = 6.0
         let opts2 = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             by: GroupBy::Day,
             claude_dir: Some(dir2.clone()),
             codex_dir: Some(PathBuf::from("Z:/no-such-codex")),
@@ -6055,6 +6241,7 @@ cache_write_1h = 6.0
         let opts = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             by: GroupBy::Day,
             claude_dir: Some(dir.clone()),
             codex_dir: Some(PathBuf::from("Z:/no-such-codex")),
@@ -6239,6 +6426,7 @@ mod collect_stability_tests {
         let opts = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             agent: Some(AgentKind::Codex),
             cache_dir: Some(dir.join("cache")),
             pricing_index: Some(dir.join("idx.json")),
@@ -6335,6 +6523,7 @@ mod collect_stability_tests {
         let opts = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             agent: Some(AgentKind::Codex),
             cache_dir: Some(dir.join("cache")),
             pricing_index: Some(dir.join("idx.json")),
@@ -6372,9 +6561,13 @@ mod collect_stability_tests {
         SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             cache_dir: Some(dir.clone()),
             pricing_index: Some(dir.join("pricing-index.json")),
             pricing_path: Some(dir.join("no-pricing.toml")),
+            openrouter_path: Some(dir.join("no-openrouter.json")),
+            modelsdev_path: Some(dir.join("no-modelsdev.json")),
+            antigravity_cli_dir: Some(dir.join("no-antigravity")),
             tz: Some("Asia/Shanghai".to_string()),
             ..Default::default()
         }
@@ -6621,6 +6814,7 @@ mod collect_stability_tests {
         let days = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             days: Some(1),
             ..time_opts("tb-match-days")
         };
@@ -6646,6 +6840,7 @@ mod collect_stability_tests {
         let inst = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             start_at: Some("2026-08-02T09:00".to_string()),
             end_at: Some("2026-08-02T23:59".to_string()),
             ..time_opts("tb-match-inst")
@@ -6662,6 +6857,7 @@ mod collect_stability_tests {
         let rolling = SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
             rolling_hours: Some(24),
             ..time_opts("tb-match-rolling")
         };

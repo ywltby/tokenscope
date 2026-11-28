@@ -306,6 +306,8 @@ fn closure_child_prices_and_trace() {
     .unwrap();
     let options = tokenscope::report::SummaryOptions {
         cache_dir: Some(data.clone()),
+        antigravity_cli_dir: Some(data.join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
         history_path: Some(data.join("history.db")),
         pricing_index: Some(data.join("pricing-index.json")),
         pricing_path: Some(data.join("pricing.toml")),

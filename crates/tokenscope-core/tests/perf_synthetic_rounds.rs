@@ -85,6 +85,8 @@ cache_read = 0.3
     let opts = SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by: GroupBy::Day,
         agent: Some(AgentKind::ClaudeCode),
@@ -93,8 +95,8 @@ cache_read = 0.3
         pricing_index: Some(dir.join("pricing-index.json")),
         pricing_path: Some(pricing),
         // 固定指向不存在的快照：不读、不写真实 ~/.tokenscope
-        openrouter_path: Some(PathBuf::from("Z:/no-such/openrouter-snapshot.json")),
-        modelsdev_path: Some(PathBuf::from("Z:/no-such/modelsdev-snapshot.json")),
+        openrouter_path: Some(dir.join("cache").join("pricing-openrouter.json")),
+        modelsdev_path: Some(dir.join("cache").join("pricing-modelsdev.json")),
         ..Default::default()
     };
 
@@ -147,6 +149,10 @@ fn source_resolution_latency_recorded() {
             &codex,
             &SourceConfig::default(),
             &SourceConfig::default(),
+            &SourceConfig {
+                enabled: false,
+                ..SourceConfig::default()
+            },
         );
         samples.push(t.elapsed().as_micros());
         assert!(!resolved.roots.is_empty(), "默认三根至少应解析出候选");

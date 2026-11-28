@@ -42,15 +42,17 @@ fn opts(
     SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by: GroupBy::Day,
         claude_dir: Some(shared.to_path_buf()),
-        codex_dir,
+        codex_dir: Some(codex_dir.unwrap_or_else(|| dir.join("no-codex"))),
         cache_dir: Some(dir.join("cache")),
         pricing_index: Some(dir.join("idx.json")),
         pricing_path: Some(dir.join("no-pricing.toml")),
-        openrouter_path: Some(PathBuf::from("Z:/no-such/openrouter-snapshot.json")),
-        modelsdev_path: Some(PathBuf::from("Z:/no-such/modelsdev-snapshot.json")),
+        openrouter_path: Some(dir.join("cache").join("pricing-openrouter.json")),
+        modelsdev_path: Some(dir.join("cache").join("pricing-modelsdev.json")),
         tz: Some("Asia/Shanghai".to_string()),
         ..Default::default()
     }
@@ -128,6 +130,10 @@ fn overlap_validation_uses_effective_default_paths() {
     let o = SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
+        openrouter_path: Some(dir.join("cache").join("pricing-openrouter.json")),
+        modelsdev_path: Some(dir.join("cache").join("pricing-modelsdev.json")),
 
         by: GroupBy::Day,
         claude_dir: None, // = Claude 默认根
@@ -158,6 +164,10 @@ fn overlap_validation_uses_effective_default_paths() {
     let o2 = SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache2").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
+        openrouter_path: Some(dir.join("cache2").join("pricing-openrouter.json")),
+        modelsdev_path: Some(dir.join("cache2").join("pricing-modelsdev.json")),
 
         by: GroupBy::Day,
         cache_dir: Some(dir.join("cache2")),
@@ -174,6 +184,10 @@ fn overlap_validation_uses_effective_default_paths() {
     let o3 = SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache3").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
+        openrouter_path: Some(dir.join("cache3").join("pricing-openrouter.json")),
+        modelsdev_path: Some(dir.join("cache3").join("pricing-modelsdev.json")),
 
         by: GroupBy::Day,
         claude_dir: Some(shared2.clone()),
@@ -225,18 +239,22 @@ fn default_enabled_source_participates_in_overlap_validation() {
         tokenscope::source::workbuddy::WorkBuddySource::default_root(AgentKind::WorkBuddyAi)
             .unwrap();
     let dirs = effective_source_dirs_from_settings(&Settings::default()).unwrap();
-    assert_eq!(dirs.len(), 5, "缺省字段必须解析为默认启用: {dirs:?}");
+    let agy_default =
+        tokenscope::source::antigravity_cli::AntigravityCliSource::default_root().unwrap();
+    assert_eq!(dirs.len(), 6, "缺省字段必须解析为默认启用: {dirs:?}");
     assert_eq!(dirs[0], (AgentKind::ClaudeCode, claude_default.clone()));
     assert_eq!(dirs[1], (AgentKind::Codex, codex_default.clone()));
     assert_eq!(dirs[2], (AgentKind::Codex, codex_archived.clone()));
     assert_eq!(dirs[3], (AgentKind::WorkBuddy, wb_default.clone()));
     assert_eq!(dirs[4], (AgentKind::WorkBuddyAi, wba_default.clone()));
+    assert_eq!(dirs[5], (AgentKind::AntigravityCli, agy_default.clone()));
 
     // 显式停用 → 不参与（用户可借停用恢复冲突目录）。
     let disabled = Settings {
         sources: AgentSources {
             workbuddy: None,
             workbuddy_ai: None,
+            antigravity_cli: None,
             claude: Some(SourceConfig {
                 enabled: false,
                 dir: None,
@@ -255,6 +273,7 @@ fn default_enabled_source_participates_in_overlap_validation() {
             // WB04：两个 WorkBuddy 未配置（默认启用），与 Codex 一起在场。
             (AgentKind::WorkBuddy, wb_default.clone()),
             (AgentKind::WorkBuddyAi, wba_default.clone()),
+            (AgentKind::AntigravityCli, agy_default),
         ]
     );
 
@@ -263,6 +282,7 @@ fn default_enabled_source_participates_in_overlap_validation() {
         sources: AgentSources {
             workbuddy: None,
             workbuddy_ai: None,
+            antigravity_cli: None,
             claude: Some(SourceConfig {
                 enabled: true,
                 dir: Some(codex_default.to_string_lossy().into_owned()),
@@ -273,8 +293,8 @@ fn default_enabled_source_participates_in_overlap_validation() {
         ..Default::default()
     };
     let dirs = effective_source_dirs_from_settings(&hit_default).unwrap();
-    // WB04 口径：五根在场（缺省的 Codex 与 WorkBuddy 仍在生效，参与校验）。
-    assert_eq!(dirs.len(), 5, "缺省的 Codex 仍在生效，必须在场参与校验");
+    // 缺省来源仍在生效，参与冲突校验。
+    assert_eq!(dirs.len(), 6, "缺省的 Codex 仍在生效，必须在场参与校验");
     let err = tokenscope::settings::validate_dir_conflict(&dirs[0].1, &dirs[1].1).unwrap_err();
     assert!(err.contains("来源目录冲突"), "{err}");
 
@@ -284,6 +304,7 @@ fn default_enabled_source_participates_in_overlap_validation() {
         sources: AgentSources {
             workbuddy: None,
             workbuddy_ai: None,
+            antigravity_cli: None,
             claude: Some(SourceConfig {
                 enabled: true,
                 dir: Some(parent.display().to_string()),
@@ -399,13 +420,15 @@ fn ambiguous_file_claim_is_isolated_before_parsing() {
         &SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+            antigravity_cli_enabled: Some(false),
 
             by: GroupBy::Day,
             cache_dir: Some(dir.join("cache")),
             pricing_index: Some(dir.join("idx.json")),
             pricing_path: Some(dir.join("no-pricing.toml")),
-            openrouter_path: Some(PathBuf::from("Z:/no-such/or.json")),
-            modelsdev_path: Some(PathBuf::from("Z:/no-such/md.json")),
+            openrouter_path: Some(dir.join("cache").join("pricing-openrouter.json")),
+            modelsdev_path: Some(dir.join("cache").join("pricing-modelsdev.json")),
             tz: Some("Asia/Shanghai".to_string()),
             ..Default::default()
         },
@@ -446,13 +469,15 @@ fn same_agent_duplicate_discovery_keeps_single() {
         &SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+            antigravity_cli_enabled: Some(false),
 
             by: GroupBy::Day,
             cache_dir: Some(dir.join("cache")),
             pricing_index: Some(dir.join("idx.json")),
             pricing_path: Some(dir.join("no-pricing.toml")),
-            openrouter_path: Some(PathBuf::from("Z:/no-such/or.json")),
-            modelsdev_path: Some(PathBuf::from("Z:/no-such/md.json")),
+            openrouter_path: Some(dir.join("cache").join("pricing-openrouter.json")),
+            modelsdev_path: Some(dir.join("cache").join("pricing-modelsdev.json")),
             tz: Some("Asia/Shanghai".to_string()),
             ..Default::default()
         },

@@ -14,7 +14,8 @@
 
     安全约束（与根库 acceptance::bootstrap 的校验一致）：
       - -Root 必须是绝对路径；
-      - 不得等于或包含真实的 ~/.tokenscope、~/.claude、~/.codex；
+      - 隔离根与全部真实用户数据目录互不包含（含联接别名）；
+      - 已有根内不得存在重解析点或硬链接普通文件；
       - 目录已存在且非空时拒绝执行（除非它带着本脚本生成的 manifest.json，
         此时只做校验与补齐，绝不覆盖已有验收产物）；
       - 不修改 HOME/USERPROFILE/APPDATA，不写注册表，不安装自启；
@@ -72,7 +73,8 @@ Write-Stage 'start'
 function Write-Utf8NewLineLF {
     param([string]$Path, [string]$Content)
     $dir = Split-Path -Parent $Path
-    if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    Assert-AcceptanceWriteTarget -Path $Path
+    if ($dir) { New-AcceptanceDirectory -Path $dir }
     $text = ($Content -replace "`r`n", "`n")
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($Path, $text, $utf8NoBom)
@@ -83,32 +85,179 @@ function Get-Sha256 {
     (Get-FileHash -Algorithm SHA256 -Path $Path).Hash.ToLowerInvariant()
 }
 
-# ── 1. 校验 -Root ─────────────────────────────────────────────────
-$rootFull = [System.IO.Path]::GetFullPath($Root)
-if (-not [System.IO.Path]::IsPathRooted($rootFull)) {
+# ── 1. 校验 -Root（在首笔文件写入前完成）────────────────────────────
+if ($Root -notmatch '^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])') {
     throw "-Root 必须是绝对路径，收到 $Root"
 }
+if ([string]::IsNullOrWhiteSpace($env:USERPROFILE) -or
+    $env:USERPROFILE -notmatch '^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])') {
+    throw '无法定位绝对用户主目录，拒绝准备原生验收'
+}
 
-$homeDir = [System.IO.Path]::GetFullPath($env:USERPROFILE)
-$protected = @(
-    $homeDir,
-    (Join-Path $homeDir '.tokenscope'),
-    (Join-Path $homeDir '.claude'),
-    (Join-Path $homeDir '.codex')
-)
-foreach ($p in $protected) {
-    if ($rootFull -eq $p -or $p.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "-Root 不得等于或包含真实用户数据目录（与 $p 冲突）——验收必须与真实数据隔离"
+# 跟随现有祖先解析 8.3 短名/联接；检查已有叶子时则用不跟随重解析点的
+# 句柄读属性和真实 nlink。API 读取属性用零访问权限，不创建或写入文件。
+if (-not ('TokenScopeAcceptancePath' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public static class TokenScopeAcceptancePath {
+    private const uint BackupSemantics = 0x02000000;
+    private const uint OpenReparsePoint = 0x00200000;
+    private const uint ShareAll = 7;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Entry {
+        public uint Attributes;
+        public uint CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        public bool Directory { get { return (Attributes & 0x10) != 0; } }
+        public bool Reparse { get { return (Attributes & 0x400) != 0; } }
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode,
+               SetLastError = true, ExactSpelling = true)]
+    private static extern SafeFileHandle Open(string name, uint access, uint share,
+        IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle file, out Entry info);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder result,
+        uint length, uint flags);
+
+    private static SafeFileHandle Existing(string path, bool follow) {
+        var handle = Open(path, 0, ShareAll, IntPtr.Zero, 3,
+                          BackupSemantics | (follow ? 0 : OpenReparsePoint), IntPtr.Zero);
+        if (!handle.IsInvalid) return handle;
+        var error = Marshal.GetLastWin32Error();
+        handle.Dispose();
+        if (error == 2 || error == 3) return null;
+        throw new Win32Exception(error);
+    }
+
+    public static Entry? Inspect(string path) {
+        using (var file = Existing(path, false)) {
+            if (file == null) return null;
+            Entry info;
+            if (!GetFileInformationByHandle(file, out info))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return info;
+        }
+    }
+
+    public static string Resolve(string path) {
+        var current = Path.GetFullPath(path);
+        var missing = new Stack<string>();
+        for (;;) {
+            using (var file = Existing(current, true)) {
+                if (file != null) {
+                    var result = new StringBuilder(260);
+                    var count = GetFinalPathNameByHandleW(file, result, (uint)result.Capacity, 0);
+                    if (count >= result.Capacity) {
+                        result = new StringBuilder(checked((int)count + 1));
+                        count = GetFinalPathNameByHandleW(file, result, (uint)result.Capacity, 0);
+                    }
+                    if (count == 0 || count >= result.Capacity)
+                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                    var real = result.ToString();
+                    if (real.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                        real = @"\\" + real.Substring(8);
+                    else if (real.StartsWith(@"\\?\", StringComparison.Ordinal))
+                        real = real.Substring(4);
+                    foreach (var part in missing) real = Path.Combine(real, part);
+                    return real;
+                }
+            }
+            // 断链不能被当成将新建的普通路径。
+            if (Inspect(current).HasValue) throw new IOException("Dangling acceptance path");
+            var parent = Path.GetDirectoryName(current);
+            if (String.IsNullOrEmpty(parent)) throw new DirectoryNotFoundException();
+            missing.Push(Path.GetFileName(current));
+            current = parent;
+        }
+    }
+}
+'@
+}
+
+function Test-AcceptancePathWithin([string]$Child, [string]$Parent) {
+    $stem = $Parent.TrimEnd([char[]]'\/')
+    return [string]::Equals($stem, $Child.TrimEnd([char[]]'\/'), [StringComparison]::OrdinalIgnoreCase) -or
+        $Child.StartsWith($stem + '\', [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Assert-UnprotectedAcceptancePath([string]$Path) {
+    if (Test-AcceptancePathWithin $homeDir $Path) {
+        throw "验收路径不得等于或包含真实用户主目录：$Path"
+    }
+    foreach ($p in $protected) {
+        if ((Test-AcceptancePathWithin $Path $p) -or (Test-AcceptancePathWithin $p $Path)) {
+            throw "验收路径与受保护用户目录冲突：$Path"
+        }
     }
 }
 
-# 已存在的目录：只允许是"本脚本之前准备过的根"（带 manifest），否则拒绝，
-# 避免把别的目录里的文件误当成验收产物覆盖掉。
+function Assert-AcceptanceEntry([string]$Path, $Info) {
+    if ($null -eq $Info) { return }
+    if ($Info.Reparse) { throw "验收根内发现联接或重解析点：$Path" }
+    if (-not $Info.Directory -and $Info.Links -ne 1) {
+        throw "验收根内发现非独立文件或硬链接（nlink=$($Info.Links)）：$Path"
+    }
+}
+
+function Assert-AcceptanceWriteTarget([string]$Path, [switch]$Directory) {
+    $canonical = [TokenScopeAcceptancePath]::Resolve($Path)
+    if (-not (Test-AcceptancePathWithin $canonical $rootFull)) {
+        throw "拟写路径不在验收根内：$Path"
+    }
+    Assert-UnprotectedAcceptancePath $canonical
+    $info = [TokenScopeAcceptancePath]::Inspect($Path)
+    Assert-AcceptanceEntry $Path $info
+    if ($null -ne $info -and $info.Directory -ne $Directory.IsPresent) {
+        throw "拟写路径类型与声明不符：$Path"
+    }
+}
+
+function New-AcceptanceDirectory([string]$Path) {
+    Assert-AcceptanceWriteTarget -Path $Path -Directory
+    [System.IO.Directory]::CreateDirectory($Path) | Out-Null
+}
+
+$homeDir = [TokenScopeAcceptancePath]::Resolve($env:USERPROFILE)
+$protected = @('.tokenscope', '.claude', '.codex', '.cc-switch', '.workbuddy',
+    '.workbuddy-ai', '.gemini\antigravity-cli') | ForEach-Object {
+    [TokenScopeAcceptancePath]::Resolve((Join-Path $homeDir $_))
+}
+$rootFull = [TokenScopeAcceptancePath]::Resolve($Root)
+Assert-UnprotectedAcceptancePath $rootFull
 $manifestPath = Join-Path $rootFull 'manifest.json'
-if (Test-Path -LiteralPath $rootFull) {
+$rootInfo = [TokenScopeAcceptancePath]::Inspect($rootFull)
+if ($null -ne $rootInfo) {
+    Assert-AcceptanceEntry $rootFull $rootInfo
+    if (-not $rootInfo.Directory) { throw "-Root 不是目录：$rootFull" }
     $existing = @(Get-ChildItem -LiteralPath $rootFull -Force)
-    if ($existing.Count -gt 0 -and -not (Test-Path -LiteralPath $manifestPath)) {
+    if ($existing.Count -gt 0 -and $null -eq [TokenScopeAcceptancePath]::Inspect($manifestPath)) {
         throw "$rootFull 已存在且非空，但没有 manifest.json——拒绝写入非本次新建的目录"
+    }
+    # 遍历已有完整树，先读取叶子不跟随的属性，再决定能否进入子目录。
+    $pending = [System.Collections.Generic.Stack[string]]::new()
+    $pending.Push($rootFull)
+    while ($pending.Count -gt 0) {
+        $dir = $pending.Pop()
+        foreach ($entry in Get-ChildItem -LiteralPath $dir -Force) {
+            $info = [TokenScopeAcceptancePath]::Inspect($entry.FullName)
+            if ($null -eq $info) { throw "验收根内条目走查期间消失：$($entry.FullName)" }
+            Assert-AcceptanceEntry $entry.FullName $info
+            if ($info.Directory) { $pending.Push($entry.FullName) }
+        }
     }
 }
 
@@ -117,8 +266,34 @@ $dataDir = Join-Path $rootFull 'tokenscope'
 $claudeDir = Join-Path $rootFull 'sources\claude'
 $codexDir = Join-Path $rootFull 'sources\codex'
 $webviewDir = Join-Path $rootFull 'webview'
+$projectSlug = '-acceptance-workspace-tokenscope'
+$session = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+$projectDir = Join-Path (Join-Path $claudeDir 'projects') $projectSlug
+$codexDay = Join-Path (Join-Path $codexDir 'sessions') '2026\10\07'
+$plannedDirs = @($dataDir, $claudeDir, $codexDir, $webviewDir, $projectDir, $codexDay)
+$plannedFiles = @($manifestPath, (Join-Path $projectDir "${session}.jsonl"),
+    (Join-Path $projectDir "broken-${session}.jsonl"),
+    (Join-Path $codexDay 'rollout-acceptance.jsonl'), (Join-Path $dataDir 'settings.toml'))
+if (-not $SkipPricing) { $plannedFiles += (Join-Path $dataDir 'pricing.toml') }
+if ($AcceptanceProfile -eq 'unified') {
+    $ccsDir = Join-Path $rootFull 'sources\cc-switch'
+    $plannedDirs += $ccsDir
+    $plannedFiles += (Join-Path $ccsDir 'cc-switch.db')
+    foreach ($app in @(
+        @{ dir = Join-Path $rootFull 'sources\workbuddy'; session = 'wb111111-2222-4333-8444-555555555555' },
+        @{ dir = Join-Path $rootFull 'sources\workbuddy-ai'; session = 'wa111111-2222-4333-8444-555555555555' }
+    )) {
+        $wbProject = Join-Path (Join-Path $app.dir 'projects') $projectSlug
+        $subDir = Join-Path (Join-Path $wbProject $app.session) 'subagents'
+        $plannedDirs += @($wbProject, $subDir)
+        $plannedFiles += @((Join-Path $wbProject ($app.session + '.jsonl')),
+            (Join-Path $subDir 'agent-abc12345.jsonl'))
+    }
+}
+foreach ($d in $plannedDirs) { Assert-AcceptanceWriteTarget -Path $d -Directory }
+foreach ($f in $plannedFiles) { Assert-AcceptanceWriteTarget -Path $f }
 foreach ($d in @($dataDir, $claudeDir, $codexDir, $webviewDir)) {
-    New-Item -ItemType Directory -Force -Path $d | Out-Null
+    New-AcceptanceDirectory -Path $d
 }
 
 $written = [ordered]@{}
@@ -136,10 +311,7 @@ function Record-File {
 
 # ── 3. 合成 agent 日志（真实 agent 日志永不参与） ──────────────────
 if ($Events -lt 4) { throw "-Events 至少 4（基线合成事件数），收到 $Events" }
-$projectSlug = '-acceptance-workspace-tokenscope'
 # 布局必须与适配器默认根一致：<claude 根>\projects\<slug>\*.jsonl
-$projectDir = Join-Path (Join-Path $claudeDir 'projects') $projectSlug
-$session = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
 $entries = @(
     # cwd 覆盖阶段 A/B 的归属验收：前两条与 Codex 起始目录相同（其中一条是
     # 子目录，应归并到同一项目）；后两条越出该根，应成为新项目及其子目录。
@@ -207,8 +379,7 @@ Write-Utf8NewLineLF -Path $badLine -Content $badBody
 Record-File -Path $badLine
 Write-Stage 'claude-jsonl'
 
-$codexDay = Join-Path (Join-Path $codexDir 'sessions') '2026\10\07'
-New-Item -ItemType Directory -Force -Path $codexDay | Out-Null
+New-AcceptanceDirectory -Path $codexDay
 $codexLines = @(
     (@{ timestamp = '2026-10-07T05:00:00.000Z'; type = 'session_meta'; payload = @{ id = 's-acc-1'; session_id = 's-acc-1'; cwd = 'C:\acceptance\workspace\tokenscope' } } | ConvertTo-Json -Compress -Depth 8),
     (@{ timestamp = '2026-10-07T05:00:00.000Z'; type = 'turn_context'; payload = @{ turn_id = 't-1'; model = 'gpt-5-codex'; cwd = 'C:\acceptance\workspace\tokenscope' } } | ConvertTo-Json -Compress -Depth 8),
@@ -293,7 +464,7 @@ if ($AcceptanceProfile -eq 'unified') {
             } | ConvertTo-Json -Compress -Depth 10)
         )
         $wbSubLog = Join-Path (Join-Path $wbProject $app.session) 'subagents\agent-abc12345.jsonl'
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $wbSubLog) | Out-Null
+        New-AcceptanceDirectory -Path (Split-Path -Parent $wbSubLog)
         Write-Utf8NewLineLF -Path $wbSubLog -Content (($wbSub -join "`n") + "`n")
         Record-File -Path $wbSubLog
     }
@@ -387,6 +558,7 @@ cache_read = "same_as_input"
     }
     Write-Stage 'ccs-fixture-start'
     $ccsPath = Join-Path $rootFull 'sources\cc-switch\cc-switch.db'
+    Assert-AcceptanceWriteTarget -Path $ccsPath
     $maker = Join-Path $PSScriptRoot 'make_ccs_fixture.py'
     & python -B $maker $ccsPath
     if ($LASTEXITCODE -ne 0) { throw "CCS 合成 fixture 生成失败，退出 $LASTEXITCODE" }

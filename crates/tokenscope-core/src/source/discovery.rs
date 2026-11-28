@@ -216,6 +216,7 @@ pub struct DiscoveryContext {
     /// WB04：两个 WorkBuddy 的默认根（`projects/`）。
     pub workbuddy_default_root: PathBuf,
     pub workbuddy_ai_default_root: PathBuf,
+    pub antigravity_cli_default_root: PathBuf,
     /// RC10/AC10：验收隔离根（`env.acceptance_isolated` 置位时必填）。
     /// 旧格式显式目录与手动追加目录只允许落在此根内；`None` = 普通产品
     /// 模式，来源语义不受约束。
@@ -235,6 +236,8 @@ impl DiscoveryContext {
                 .ok_or_else(|| anyhow::anyhow!("验收根缺少 workbuddy 来源目录"))?;
             let wba_src = crate::acceptance::source_dir_override(AgentKind::WorkBuddyAi)
                 .ok_or_else(|| anyhow::anyhow!("验收根缺少 workbuddy-ai 来源目录"))?;
+            let ag_src = crate::acceptance::source_dir_override(AgentKind::AntigravityCli)
+                .ok_or_else(|| anyhow::anyhow!("验收根缺少 antigravity-cli 来源目录"))?;
             return Ok(Self {
                 claude_default_root: claude_src.join("projects"),
                 claude_default_mapping: claude_src.join("claude.json"),
@@ -244,6 +247,7 @@ impl DiscoveryContext {
                 ],
                 workbuddy_default_root: wb_src.join("projects"),
                 workbuddy_ai_default_root: wba_src.join("projects"),
+                antigravity_cli_default_root: ag_src,
                 acceptance_root: Some(crate::acceptance::root().unwrap_or_else(|| {
                     claude_src
                         .parent()
@@ -270,6 +274,7 @@ impl DiscoveryContext {
             ],
             workbuddy_default_root: home.join(".workbuddy").join("projects"),
             workbuddy_ai_default_root: home.join(".workbuddy-ai").join("projects"),
+            antigravity_cli_default_root: home.join(".gemini").join("antigravity-cli"),
             acceptance_root: None,
             env,
             probe,
@@ -331,6 +336,7 @@ pub fn resolve_sources(
     codex: &SourceConfig,
     workbuddy: &SourceConfig,
     workbuddy_ai: &SourceConfig,
+    antigravity_cli: &SourceConfig,
 ) -> ResolvedSources {
     let mut candidates: Vec<Candidate> = Vec::new();
     // RC10/AC10（五轮复核）：验收隔离上下文里，用户可配置的路径（旧格式显式
@@ -642,6 +648,11 @@ pub fn resolve_sources(
             workbuddy_ai,
             &ctx.workbuddy_ai_default_root,
         ),
+        (
+            AgentKind::AntigravityCli,
+            antigravity_cli,
+            &ctx.antigravity_cli_default_root,
+        ),
     ] {
         let (allowed, stop) = acceptance_default_diag(default_root);
         candidates.push(Candidate {
@@ -690,7 +701,7 @@ pub fn resolve_sources(
             AgentKind::Codex => codex.enabled,
             AgentKind::WorkBuddy => workbuddy.enabled,
             AgentKind::WorkBuddyAi => workbuddy_ai.enabled,
-            AgentKind::AntigravityCli => false,
+            AgentKind::AntigravityCli => antigravity_cli.enabled,
         };
         row.effective_enabled = row.effective_enabled && app_enabled;
     }

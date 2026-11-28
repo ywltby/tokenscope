@@ -123,6 +123,7 @@ export function getUserProtectedDirs(homeDir) {
     path.join(dir, ".cc-switch"),
     path.join(dir, ".workbuddy"),
     path.join(dir, ".workbuddy-ai"),
+    path.join(dir, ".gemini", "antigravity-cli"),
   ];
 }
 

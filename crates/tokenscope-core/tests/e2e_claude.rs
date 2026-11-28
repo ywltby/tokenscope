@@ -66,6 +66,8 @@ cache_read = 0.3
     summary(&SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by,
         agent: Some(AgentKind::ClaudeCode),
@@ -74,8 +76,8 @@ cache_read = 0.3
         pricing_index: Some(dir.join("pricing-index.json")),
         pricing_path: Some(pricing),
         // 固定指向不存在的快照，测试不依赖真实 ~/.tokenscope 状态
-        openrouter_path: Some(PathBuf::from("Z:/no-such/openrouter-snapshot.json")),
-        modelsdev_path: Some(PathBuf::from("Z:/no-such/modelsdev-snapshot.json")),
+        openrouter_path: Some(dir.join("cache").join("pricing-openrouter.json")),
+        modelsdev_path: Some(dir.join("cache").join("pricing-modelsdev.json")),
         ..Default::default()
     })
     .unwrap()

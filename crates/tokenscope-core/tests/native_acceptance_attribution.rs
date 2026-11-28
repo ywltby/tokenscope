@@ -10,9 +10,11 @@
 //! $root = Join-Path $env:TEMP ('tokenscope-native-' + [guid]::NewGuid().ToString('N'))
 //! .\scripts\prepare-native-acceptance.ps1 -Root $root
 //! $env:TOKENSCOPE_ACCEPTANCE_ROOT = $root
-//! cargo test --test native_acceptance_attribution -- --ignored --nocapture
+//! python -B scripts/run_rust_tests.py -- cargo test --features acceptance --test native_acceptance_attribution -- --ignored --nocapture
 //! ```
 //! 未设置 `TOKENSCOPE_ACCEPTANCE_ROOT` 时跳过（不伪造通过）。
+
+#![cfg(feature = "acceptance")]
 
 use std::path::PathBuf;
 
@@ -25,12 +27,8 @@ const BEE_KEY: &str = "C:/acceptance/workspace/bee";
 
 fn accept_root() -> Option<PathBuf> {
     let raw = std::env::var("TOKENSCOPE_ACCEPTANCE_ROOT").ok()?;
-    let p = PathBuf::from(raw.trim());
-    if p.is_absolute() && p.is_dir() {
-        Some(p)
-    } else {
-        None
-    }
+    tokenscope::acceptance::bootstrap_with(Some(raw)).expect("指定的验收根必须通过生产写前检查");
+    tokenscope::acceptance::root()
 }
 
 #[test]
@@ -45,7 +43,13 @@ fn acceptance_root_project_attribution() {
         by: GroupBy::Project,
         claude_dir: Some(root.join("sources").join("claude")),
         codex_dir: Some(root.join("sources").join("codex")),
+        workbuddy_dir: Some(root.join("sources/workbuddy/projects")),
+        workbuddy_ai_dir: Some(root.join("sources/workbuddy-ai/projects")),
+        workbuddy_enabled: Some(false),
+        workbuddy_ai_enabled: Some(false),
         cache_dir: Some(data.clone()),
+        antigravity_cli_dir: Some(data.join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
         pricing_index: Some(data.join("pricing-index.json")),
         pricing_path: Some(data.join("pricing.toml")),
         openrouter_path: Some(data.join("openrouter-missing.json")),

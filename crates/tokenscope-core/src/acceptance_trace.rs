@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -85,8 +85,12 @@ pub(super) fn bootstrap(root: Option<&Path>) -> Result<()> {
     let mut offset_ms = 0;
     if let Some(root) = root {
         let path = root.join("acceptance-trace.jsonl");
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
+        super::imp::preflight_trace_path(root, &path).map_err(anyhow::Error::msg)?;
+        match super::imp::no_follow(OpenOptions::new().read(true)).open(&path) {
+            Ok(mut file) => {
+                super::imp::ensure_regular_single_link(&file).map_err(anyhow::Error::msg)?;
+                let mut text = String::new();
+                file.read_to_string(&mut text).context("读取验收追踪失败")?;
                 ensure!(
                     text.is_empty() || text.ends_with('\n'),
                     "已有验收追踪缺少末尾换行，拒绝追加"
@@ -167,13 +171,15 @@ pub(super) fn record(event: &str, fields: Value) -> Result<()> {
     let mut line = serde_json::to_vec(&record)?;
     line.push(b'\n');
     if writer.file.is_none() {
-        writer.file = Some(
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(root.join("acceptance-trace.jsonl"))
-                .context("打开验收追踪失败")?,
-        );
+        let path = root.join("acceptance-trace.jsonl");
+        super::imp::preflight_trace_path(root, &path).map_err(anyhow::Error::msg)?;
+        let file = super::imp::no_follow(OpenOptions::new().create(true).append(true))
+            .open(&path)
+            .context("打开验收追踪失败")?;
+        // 文件可以在启动检查和首次追加之间被替换。禁止跟随 Windows
+        // 重解析点，并从已打开句柄复核真实链接数后才允许首笔写入。
+        super::imp::ensure_regular_single_link(&file).map_err(anyhow::Error::msg)?;
+        writer.file = Some(file);
     }
     let file = writer.file.as_mut().unwrap();
     file.write_all(&line).context("写入验收追踪失败")?;

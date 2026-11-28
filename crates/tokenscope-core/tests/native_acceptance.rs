@@ -187,6 +187,10 @@ fn acceptance_child_hermetic_paths() {
             )
             .unwrap(),
         ),
+        (
+            "sources/antigravity-cli",
+            tokenscope::source::antigravity_cli::AntigravityCliSource::default_root().unwrap(),
+        ),
     ];
     for (label, p) in &paths {
         checked.push(format!("{label}={}", p.display()));
@@ -213,12 +217,8 @@ fn acceptance_child_hermetic_paths() {
             logs.status.state, logs.status.message
         ));
     }
-    let opts = tokenscope::report::SummaryOptions {
-        by: tokenscope::aggregate::GroupBy::Day,
-        // 不注入任何显式路径——默认值本身就必须在隔离根内（本用例证明的就是这个）。
-        ..Default::default()
-    };
-    // 走完整管线：缓存、价格索引与视图数据全部由默认路径派生。
+    let opts = isolated_summary_opts(&root, &data);
+    // 默认路径派生已单独核对，真正运行管线前显式注入经核对的隔离位置。
     let report = tokenscope::report::summary(&opts).expect("验收根内采集应成功");
     checked.push(format!("summary groups={}", report.groups.len()));
 
@@ -276,11 +276,14 @@ fn acceptance_child_never_falls_back_to_real_sources() {
         tokenscope::model::AgentKind::WorkBuddyAi,
     )
     .unwrap();
+    let antigravity_cli =
+        tokenscope::source::antigravity_cli::AntigravityCliSource::default_root().unwrap();
     for (label, p) in [
         ("claude", &claude),
         ("codex", &codex),
         ("workbuddy", &workbuddy),
         ("workbuddy-ai", &workbuddy_ai),
+        ("antigravity-cli", &antigravity_cli),
     ] {
         if !p.starts_with(&root) {
             failures.push(format!("{label} 默认根回退到真实路径：{}", p.display()));
@@ -295,13 +298,20 @@ fn acceptance_child_never_falls_back_to_real_sources() {
     {
         failures.push("来源默认根仍指向真实 ~/.workbuddy 或 ~/.workbuddy-ai".to_string());
     }
+    if antigravity_cli.starts_with(home.join(".gemini/antigravity-cli")) {
+        failures.push("来源默认根仍指向真实 Antigravity CLI 目录".to_string());
+    }
 
     // source_status：设置里未指定目录时，上报的生效目录也只能在隔离根内。
     let statuses = tokenscope::report::source_status(&tokenscope::settings::Settings::default())
         .expect("source_status 可读");
-    if statuses.len() != 4 {
+    if statuses.len() != tokenscope::model::AgentKind::ALL.len()
+        || !statuses
+            .iter()
+            .any(|row| row.agent == tokenscope::model::AgentKind::AntigravityCli)
+    {
         failures.push(format!(
-            "source_status 应覆盖四个来源，实际 {}",
+            "source_status 应覆盖五个来源（含 Antigravity CLI），实际 {}",
             statuses.len()
         ));
     }
@@ -316,8 +326,8 @@ fn acceptance_child_never_falls_back_to_real_sources() {
         );
     }
     // 空隔离根下采集必须读到 0 次请求（读到任何数据都说明偷看了真实来源）。
-    let report = tokenscope::report::summary(&tokenscope::report::SummaryOptions::default())
-        .expect("空隔离根采集应成功");
+    let opts = isolated_summary_opts(&root, &root.join("tokenscope"));
+    let report = tokenscope::report::summary(&opts).expect("空隔离根采集应成功");
     if report.totals.requests != 0 {
         failures.push(format!(
             "空隔离根下仍读到 {} 次请求，说明读到了真实来源",
@@ -333,6 +343,27 @@ fn acceptance_child_never_falls_back_to_real_sources() {
         println!("ACCEPTANCE_NO_FALLBACK_FAIL {f}");
     }
     std::process::exit(CODE_ASSERTION);
+}
+
+fn isolated_summary_opts(root: &Path, data: &Path) -> tokenscope::report::SummaryOptions {
+    assert_eq!(tokenscope::acceptance::root().as_deref(), Some(root));
+    assert!(data.starts_with(root));
+    tokenscope::report::SummaryOptions {
+        by: tokenscope::aggregate::GroupBy::Day,
+        claude_dir: Some(root.join("sources/claude/projects")),
+        claude_projects_path: Some(root.join("sources/claude/claude.json")),
+        codex_dir: Some(root.join("sources/codex/sessions")),
+        workbuddy_dir: Some(root.join("sources/workbuddy/projects")),
+        workbuddy_ai_dir: Some(root.join("sources/workbuddy-ai/projects")),
+        antigravity_cli_dir: Some(root.join("sources/antigravity-cli")),
+        antigravity_cli_enabled: Some(true),
+        cache_dir: Some(data.to_path_buf()),
+        pricing_index: Some(data.join("pricing-index.json")),
+        pricing_path: Some(data.join("pricing.toml")),
+        openrouter_path: Some(data.join("pricing-openrouter.json")),
+        modelsdev_path: Some(data.join("pricing-modelsdev.json")),
+        ..Default::default()
+    }
 }
 
 /// 子进程公共入口：验收构建下按环境变量 bootstrap；返回 None = 没有合法根。

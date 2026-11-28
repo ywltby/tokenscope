@@ -519,6 +519,24 @@ class UpgradeFixtureCase(unittest.TestCase):
         kinds_2_3 = {op["kind"] for op in rules[(2, 3)]}
         self.assertEqual(kinds_2_3, {"default"})
 
+    def test_format_4_preserves_existing_source_switches(self):
+        rules = fixture.load_migrations()
+        for old in (1, 2, 3):
+            self.assertIn((old, 4), rules)
+            ops = rules[(old, 4)]
+            path = "sources.antigravity_cli.enabled"
+            self.assertIn(
+                {"kind": "default", "path": path, "value": True, "allow_missing": True},
+                ops,
+            )
+        self.assertEqual(rules[(4, 4)], [])
+        original = self.original_with_dir("[sources.antigravity_cli]\nenabled = false\n")
+        self.write_current("privacy_policy_accepted = true\n" + original.read_text(encoding="utf-8"))
+        self.assertTrue(fixture.verify_settings(self.data, original, 4, 4)["ok"])
+        self.write_current("privacy_policy_accepted = true\n[sources.antigravity_cli]\nenabled = true\n")
+        with self.assertRaises(ValueError):
+            fixture.verify_settings(self.data, original, 4, 4)
+
     def write_migrations(self, migrations):
         path = self.root / "broken-migrations.json"
         path.write_text(json.dumps({"schema_version": 1, "migrations": migrations}),

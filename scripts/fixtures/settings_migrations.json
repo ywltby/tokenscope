@@ -62,6 +62,71 @@
     },
     "3->3": {
       "operations": []
+    },
+    "1->4": {
+      "operations": [
+        {
+          "kind": "source_dir_to_additional_path",
+          "agent": "claude"
+        },
+        {
+          "kind": "source_dir_to_additional_path",
+          "agent": "codex"
+        },
+        {
+          "kind": "default",
+          "path": "sources.workbuddy.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.workbuddy_ai.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.antigravity_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "2->4": {
+      "operations": [
+        {
+          "kind": "default",
+          "path": "sources.workbuddy.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.workbuddy_ai.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.antigravity_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "3->4": {
+      "operations": [
+        {
+          "kind": "default",
+          "path": "sources.antigravity_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "4->4": {
+      "operations": []
     }
   }
 }

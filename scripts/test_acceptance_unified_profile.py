@@ -2,6 +2,7 @@
 
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -11,6 +12,55 @@ import unittest
 
 
 class UnifiedProfileTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "requires Windows junction and NTFS hard links")
+    def test_direct_prepare_rejects_reused_root_reparse_and_hardlinks_without_writes(self):
+        for scenario in ("outside-junction", "outside-hardlink"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory(
+                prefix="tokenscope-preflight-"
+            ) as temporary:
+                case = Path(temporary)
+                root = case / "isolated"
+                outside = case / "outside"
+                home = case / "home"
+                for folder in (root, outside, home):
+                    folder.mkdir()
+                manifest = root / "manifest.json"
+                manifest.write_bytes(b'{"kind":"tokenscope-native-acceptance"}')
+                sentinel = outside / "settings.toml"
+                sentinel.write_bytes(b"synthetic sentinel")
+                if scenario == "outside-junction":
+                    junction = root / "sources" / "antigravity-cli"
+                    junction.parent.mkdir()
+                    subprocess.run(
+                        ["pwsh", "-NoProfile", "-Command",
+                         "New-Item -ItemType Junction -Path $env:TS_TEST_JUNCTION "
+                         "-Target $env:TS_TEST_OUTSIDE | Out-Null"],
+                        env={**os.environ, "TS_TEST_JUNCTION": str(junction),
+                             "TS_TEST_OUTSIDE": str(outside)},
+                        check=True, timeout=30,
+                    )
+                    expected_children = ["manifest.json", "sources"]
+                else:
+                    target = root / "tokenscope" / "settings.toml"
+                    target.parent.mkdir()
+                    os.link(sentinel, target)
+                    self.assertEqual(sentinel.stat().st_nlink, 2)
+                    expected_children = ["manifest.json", "tokenscope"]
+                original_manifest = manifest.read_bytes()
+                original_sentinel = sentinel.read_bytes()
+                script = Path(__file__).with_name("prepare-native-acceptance.ps1")
+                output = subprocess.run(
+                    ["pwsh", "-NoProfile", "-File", str(script), "-Root", str(root)],
+                    env={**os.environ, "USERPROFILE": str(home)},
+                    capture_output=True, check=False, timeout=30,
+                )
+                log = (output.stdout + output.stderr).decode("utf-8", errors="replace")
+                self.assertNotEqual(output.returncode, 0, log)
+                self.assertNotIn("[prepare] claude-jsonl", log)
+                self.assertEqual(sorted(p.name for p in root.iterdir()), expected_children)
+                self.assertEqual(manifest.read_bytes(), original_manifest)
+                self.assertEqual(sentinel.read_bytes(), original_sentinel)
+
     def test_profile_covers_identity_boundaries_schedules_and_ccs(self):
         with tempfile.TemporaryDirectory(prefix="tokenscope-unified-profile-") as temporary:
             root = Path(temporary) / "isolated"

@@ -131,14 +131,18 @@ pub(super) fn blocked_by_acceptance() -> Arc<WorkspaceMapping> {
     ))
 }
 
+pub(super) fn missing() -> Arc<WorkspaceMapping> {
+    Arc::new(WorkspaceMapping::new(
+        MappingState::Missing,
+        BTreeMap::new(),
+        None,
+    ))
+}
+
 pub(super) fn load(root: &Path) -> Arc<WorkspaceMapping> {
     match load_mapping(root) {
         Ok(mapping) => mapping,
-        Err(SnapshotError::Missing) => Arc::new(WorkspaceMapping::new(
-            MappingState::Missing,
-            BTreeMap::new(),
-            None,
-        )),
+        Err(SnapshotError::Missing) => missing(),
         Err(SnapshotError::Unusable(reason)) => Arc::new(WorkspaceMapping::new(
             MappingState::Unusable,
             BTreeMap::new(),

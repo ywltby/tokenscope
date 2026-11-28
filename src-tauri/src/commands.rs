@@ -68,7 +68,7 @@ pub(crate) fn set_source_config(
         AgentKind::Codex => s.sources.codex = Some(cfg),
         AgentKind::WorkBuddy => s.sources.workbuddy = Some(cfg),
         AgentKind::WorkBuddyAi => s.sources.workbuddy_ai = Some(cfg),
-        AgentKind::AntigravityCli => anyhow::bail!("Antigravity CLI 来源管理尚未启用"),
+        AgentKind::AntigravityCli => s.sources.antigravity_cli = Some(cfg),
     }
     Ok(())
 }
@@ -127,6 +127,7 @@ pub async fn list_events(
         codex_enabled: Some(set.codex_enabled),
         workbuddy_enabled: Some(set.workbuddy_enabled),
         workbuddy_ai_enabled: Some(set.workbuddy_ai_enabled),
+        antigravity_cli_enabled: Some(set.antigravity_cli_enabled),
         tz,
         from,
         to,
@@ -177,6 +178,7 @@ fn query_opts(
         codex_enabled: Some(set.codex_enabled),
         workbuddy_enabled: Some(set.workbuddy_enabled),
         workbuddy_ai_enabled: Some(set.workbuddy_ai_enabled),
+        antigravity_cli_enabled: Some(set.antigravity_cli_enabled),
         tz,
         from,
         to,
@@ -350,6 +352,7 @@ pub(crate) struct ResolvedSourceSet {
     /// WB04：两个 WorkBuddy 应用的总开关。
     pub workbuddy_enabled: bool,
     pub workbuddy_ai_enabled: bool,
+    pub antigravity_cli_enabled: bool,
 }
 
 /// PR3：由设置解析整轮来源计划（注入形态，测试用隔离上下文）。
@@ -363,6 +366,7 @@ pub(crate) fn source_plans_from_with(
         &s.source_config(AgentKind::Codex),
         &s.source_config(AgentKind::WorkBuddy),
         &s.source_config(AgentKind::WorkBuddyAi),
+        &s.source_config(AgentKind::AntigravityCli),
     );
     resolved
         .roots
@@ -414,6 +418,7 @@ pub(crate) fn resolve_source_set_in(
         codex_enabled: s.source_config(AgentKind::Codex).enabled,
         workbuddy_enabled: s.source_config(AgentKind::WorkBuddy).enabled,
         workbuddy_ai_enabled: s.source_config(AgentKind::WorkBuddyAi).enabled,
+        antigravity_cli_enabled: s.source_config(AgentKind::AntigravityCli).enabled,
     })
 }
 
@@ -479,6 +484,7 @@ pub(crate) fn collection_opts_from_in(
         codex_enabled: Some(set.codex_enabled),
         workbuddy_enabled: Some(set.workbuddy_enabled),
         workbuddy_ai_enabled: Some(set.workbuddy_ai_enabled),
+        antigravity_cli_enabled: Some(set.antigravity_cli_enabled),
         ..Default::default()
     })
 }
@@ -912,6 +918,7 @@ pub(crate) fn source_paths_list_impl(
         &s.source_config(AgentKind::Codex),
         &s.source_config(AgentKind::WorkBuddy),
         &s.source_config(AgentKind::WorkBuddyAi),
+        &s.source_config(AgentKind::AntigravityCli),
     );
     Ok(resolved
         .roots
@@ -981,6 +988,7 @@ pub(crate) fn source_path_add_impl(
         &s.source_config(tokenscope::model::AgentKind::Codex),
         &s.source_config(tokenscope::model::AgentKind::WorkBuddy),
         &s.source_config(tokenscope::model::AgentKind::WorkBuddyAi),
+        &s.source_config(tokenscope::model::AgentKind::AntigravityCli),
     );
     // 同应用：全部已有行（含停用与缺失）参与相同/父子比较
     let mut same_app: Vec<std::path::PathBuf> = Vec::new();
@@ -1083,6 +1091,7 @@ pub(crate) fn source_path_remove_impl(
         &s.source_config(tokenscope::model::AgentKind::Codex),
         &s.source_config(tokenscope::model::AgentKind::WorkBuddy),
         &s.source_config(tokenscope::model::AgentKind::WorkBuddyAi),
+        &s.source_config(tokenscope::model::AgentKind::AntigravityCli),
     );
     if !tokenscope::source::discovery::row_exists(&resolved.roots, kind, id) {
         return Err(anyhow::anyhow!("来源已变化，请重试"));
@@ -1149,6 +1158,7 @@ pub(crate) fn source_path_set_enabled_impl(
         &s.source_config(tokenscope::model::AgentKind::Codex),
         &s.source_config(tokenscope::model::AgentKind::WorkBuddy),
         &s.source_config(tokenscope::model::AgentKind::WorkBuddyAi),
+        &s.source_config(tokenscope::model::AgentKind::AntigravityCli),
     );
     let row = resolved
         .roots
@@ -1375,6 +1385,7 @@ pub(crate) fn rebuild_opts_in(
         codex_enabled: Some(set.codex_enabled),
         workbuddy_enabled: Some(set.workbuddy_enabled),
         workbuddy_ai_enabled: Some(set.workbuddy_ai_enabled),
+        antigravity_cli_enabled: Some(set.antigravity_cli_enabled),
         refresh: true,
         ..Default::default()
     })
@@ -2032,22 +2043,24 @@ mod tests {
         let path = dir.join("settings.toml");
         std::fs::write(
             &path,
-            "[sources.claude]\nenabled = false\ndir = \"D:/logs/claude\"\n[sources.codex]\nenabled = false\n[sources.workbuddy]\nenabled = false\n[sources.workbuddy_ai]\nenabled = false\n",
+            "[sources.claude]\nenabled = false\ndir = \"D:/logs/claude\"\n[sources.codex]\nenabled = false\n[sources.workbuddy]\nenabled = false\n[sources.workbuddy_ai]\nenabled = false\n[sources.antigravity_cli]\nenabled = false\n",
         )
         .unwrap();
-        let set = resolve_source_set_impl(tokenscope::settings::load(&path)).unwrap();
+        let ctx = test_discovery_ctx(&dir);
+        let set = resolve_source_set_in(tokenscope::settings::load(&path), &ctx).unwrap();
         assert!(
             !set.claude_enabled
                 && !set.codex_enabled
                 && !set.workbuddy_enabled
-                && !set.workbuddy_ai_enabled,
-            "基线：四来源显式停用（WB04 口径）"
+                && !set.workbuddy_ai_enabled
+                && !set.antigravity_cli_enabled,
+            "基线：五来源显式停用"
         );
         // 停用来源不产生采集计划（历史保留是查询层的事）。
         assert!(set.plans.is_empty(), "停用来源零计划: {:?}", set.plans);
-        // 同一路径被破坏后：拒绝，而不是变成"两来源默认启用 + 默认根"。
+        // 同一路径被破坏后：拒绝，而不是恢复默认启用和默认根。
         std::fs::write(&path, "not [valid toml").unwrap();
-        assert!(resolve_source_set_impl(tokenscope::settings::load(&path)).is_err());
+        assert!(resolve_source_set_in(tokenscope::settings::load(&path), &ctx).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2063,11 +2076,10 @@ mod tests {
             set.claude_enabled && set.codex_enabled,
             "首次启动：两个来源默认启用"
         );
-        // WB04 产品口径变化：默认候选集 3 根 → 5 根（+ WorkBuddy 2 根）
         assert_eq!(
             set.plans.len(),
-            5,
-            "Claude 1 根 + Codex 2 根 + WorkBuddy 2 根: {:?}",
+            6,
+            "Claude 1 根 + Codex 2 根 + WorkBuddy 2 根 + Antigravity CLI 1 根: {:?}",
             set.plans
         );
         assert!(
@@ -2075,6 +2087,15 @@ mod tests {
             "两个 WorkBuddy 默认启用"
         );
         let claude_default = dir.join("home").join(".claude").join("projects");
+        assert!(set.antigravity_cli_enabled);
+        let ag_default = dir.join("home").join(".gemini").join("antigravity-cli");
+        assert!(
+            set.plans
+                .iter()
+                .any(|plan| plan.agent == AgentKind::AntigravityCli
+                    && tokenscope::settings::normalized_key(&plan.root)
+                        == tokenscope::settings::normalized_key(&ag_default))
+        );
         assert!(
             set.plans
                 .iter()
@@ -2162,6 +2183,9 @@ mod tests {
         let opts = tokenscope::report::SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
+            antigravity_cli_dir: Some(dir.join("no-antigravity")),
+            pricing_path: Some(dir.join("no-pricing.toml")),
             by: GroupBy::Day,
             claude_dir: Some(claude),
             codex_enabled: Some(false),
@@ -2345,6 +2369,7 @@ mod tests {
             &s.source_config(AgentKind::Codex),
             &s.source_config(AgentKind::WorkBuddy),
             &s.source_config(AgentKind::WorkBuddyAi),
+            &s.source_config(AgentKind::AntigravityCli),
         );
         let manual_row = resolved
             .roots
@@ -2428,15 +2453,15 @@ mod tests {
         let plans1 = o1.source_plans.clone().unwrap();
         assert_eq!(
             plans1.len(),
-            5,
-            "默认 Claude 1 + Codex 2 + WorkBuddy 2（WB04 口径）"
+            6,
+            "默认 Claude 1 + Codex 2 + WorkBuddy 2 + Antigravity CLI 1"
         );
 
         // 追加手动目录 → 下一轮计划并入（本轮已冻结的由运行时持有）
         source_path_add_impl(&path, &ctx, &home, "claude", &manual.display().to_string()).unwrap();
         let o2 = collection_opts_from_in(tokenscope::settings::load(&path), &ctx).unwrap();
         let plans2 = o2.source_plans.clone().unwrap();
-        assert_eq!(plans2.len(), 6, "新目录下一轮出现");
+        assert_eq!(plans2.len(), 7, "新目录下一轮出现");
         assert!(
             plans2
                 .iter()
@@ -2444,7 +2469,7 @@ mod tests {
                     == tokenscope::settings::normalized_key(&manual))
         );
 
-        // 停用 claude → 计划只剩 codex
+        // 停用 Claude → 下一轮不含该应用，其他来源仍参与。
         source_config_set_impl(&path, "claude", false, None).unwrap();
         let o3 = collection_opts_from_in(tokenscope::settings::load(&path), &ctx).unwrap();
         assert!(
@@ -2454,6 +2479,17 @@ mod tests {
                 .iter()
                 .all(|p| p.agent != tokenscope::model::AgentKind::ClaudeCode)
         );
+        source_config_set_impl(&path, "antigravity-cli", false, None).unwrap();
+        let o4 = collection_opts_from_in(tokenscope::settings::load(&path), &ctx).unwrap();
+        assert_eq!(o4.antigravity_cli_enabled, Some(false));
+        assert!(
+            o4.source_plans
+                .as_ref()
+                .unwrap()
+                .iter()
+                .all(|p| p.agent != AgentKind::AntigravityCli)
+        );
+        assert!(plans1.iter().any(|p| p.agent == AgentKind::AntigravityCli));
 
         // 损坏设置：拒绝且不扩范围（Err，非默认来源）
         std::fs::write(&path, "not [valid toml").unwrap();
