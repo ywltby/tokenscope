@@ -1,9 +1,11 @@
 # TokenScope 计划与完成状态总账
 
 > 更新日期：2026-11-28。**用户明确要求 > 较新计划 > 较旧计划 > 未确认的设计建议。**
-> 唯一当前待办入口：[剩余任务整合与验收计划](active/2026-10-11-consolidated-remaining-work.md)。真实跨午夜、长时间休眠、跨显示器在[独立系统验收待办](system-acceptance-todo.md)维护，均未排期、未标通过。[审计索引](audits/README.md)保留历史时点结论。
+> 常设待办入口：[剩余任务整合与验收计划](active/2026-10-11-consolidated-remaining-work.md)。真实跨午夜、长时间休眠、跨显示器在[独立系统验收待办](system-acceptance-todo.md)维护，均未排期、未标通过。[审计索引](audits/README.md)保留历史时点结论。
 
 ## 现在执行什么
+
+**2026-11-29 功能分支交付：Antigravity CLI 第五来源（0.10.0）**。见 [AG01–AG08 实施计划与本地证据](active/2026-11-28-antigravity-cli-adapter.md)。只读采集、精确更正、历史库 v6、设置格式 v4、隐私修订 4 和五应用界面已实现。实际数据双边对账零偏差。原生验收记录保留首次退出超时的复验结果与单实例托盘待验项。未合并、未发布。
 
 **2026-11-27 v0.9.10 已发布：任意精度 token 汇总、双源展示名、刷新稳定滚动锚点与图表长标签布局**：[实施计划](active/2026-11-27-v0910-bigint-dualname-chart.md)。`BigUint`/`BigTokenCounts` 让分组/历史合计/导入净增/费用明细不再受 u64 回绕，超过 2^53−1 的 IPC 计数改走十进制字符串并以原生 `BigInt` 展示；OpenRouter 快照补名但发布方规范名优先；`row_id` 稳定刷新滚动位置、快照 v25→v26；非时间三维度的长标签逐行测量预留轴宽。PR [#83](https://github.com/ywltby/tokenscope/pull/83) 以 `--match-head-commit` 绑定复核 HEAD `53c47c0` 合并为 `79ba722`；首轮 `native-ui` 暴露的真实展示名回归（隐式同末段 ID 被误判跨源冲突）先写 DN-C18 红测试再修复，最终 HEAD 的 `ui-identity` 22/22 通过。[Release 46047024474](https://github.com/ywltby/tokenscope/actions/runs/46047024474) 19 作业全成功无跳过（构建、安装、12 组单跳含 0.9.9、present/deleted 两条连续升级链、publish），[同提交 CI 46047024242](https://github.com/ywltby/tokenscope/actions/runs/46047024242) 五作业全绿、[Native UI E2E 46047024240](https://github.com/ywltby/tokenscope/actions/runs/46047024240) 通过。[v0.9.10](https://github.com/ywltby/tokenscope/releases/tag/v0.9.10) 预发布已公开，标签解引用与 `build-metadata.json` 均指向 `79ba722`，持久格式与 v0.9.9 一致；安装包 SHA256 `a8a44824…6692f` 下载后与 `SHA256SUMS.txt` 及 GitHub digest 三方一致，四项资产齐全，哈希核对与签名验证分别报告（未做密码学签名验证）。v0.9.10 已在本记录 PR 登记升级基线（`select --current-version 0.9.11` 起点含 0.9.10）。本机未安装、未触碰真实数据。
 

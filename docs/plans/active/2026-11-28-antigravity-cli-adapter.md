@@ -1,6 +1,6 @@
 # 新增 Antigravity CLI（`antigravity-cli`）用量来源实施计划
 
-> 状态：**已按多轮审查意见闭环全部口径与原子提交验收条款（2026-11-28），待最终确认后按 AG01–AG08 开工（方案文档，尚不分配发行版本）**。
+> 状态：**AG01–AG08 功能分支交付（2026-11-29），目标版本 0.10.0，未合并、未发布**。本地证据见 AG07 与 AG08 实测记录。
 >
 > 用户 2026-11-28 已拍板口径与确认项：
 > 1. **数据源与历史模型补齐策略（方案 A）**：主流程只读 `brain/<id>/.system_generated/logs/transcript.jsonl`，并严格只读同根目录 `conversation_summaries.db` 补工作区路径 `workspace_uris`；不打开、不解析内部 `conversations/*.db` Protobuf；
@@ -284,6 +284,14 @@
 - 版本与基线（仅在用户确认并完成实现后执行）：
   - `python -B scripts/bump_version.py --bump minor --summary "新增 Antigravity CLI 用量来源支持"`（`0.9.10 → 0.10.0`），核验 `v0.9.10` 已在 `upgrade_baselines.json` 登记；
   - 跑通全量本地门禁（`TOKENSCOPE_PRECOMMIT_MODE=full`、Rust 普通/acceptance 双模式 clippy+test、前端 typecheck/format/test/build/E2E、PowerShell/Python 契约与原生验收场景），将实测证据回填本计划与 `docs/plans/README.md`。
+
+#### AG08 实测记录
+
+- 历史库格式 v6、设置格式 v4、共同同意修订 4 随同一产品变更交付。版本校验使用新抓取的 `origin/main`，确认 `0.9.10 → 0.10.0` 为 minor，`release: true` 是变更声明，没有创建标签或发布。已发布的 `0.9.10` 基线在登记表内，选点仍为 6 个、单跳矩阵 12 组，未放宽上限。此处只记录本地选点与契约，不代表已运行 12 次安装升级。
+- `build_inputs.py --update` 重建 7 项生成记录。独立运行 `--check`，无缺失、过期、内容变化或工作流覆盖缺口，清单不产生提交差异。
+- AG06 集成树的完整本地钩子已通过 Rust 普通及 acceptance 双模式 clippy 与工作区测试、前端 85 个文件 1,296 项测试、构建与浏览器 4 个基线及 17 个具名契约、Python 432 项、PowerShell 升级契约 109 项及其他脚本和文档检查。AG08 版本提交使用 `TOKENSCOPE_PRECOMMIT_MODE=full` 重验同一完整门禁。
+- AG06 的真实 WebView2 专项检查覆盖身份 24 项、来源目录 23 项和修订 3→4 重新同意 20 项，均无失败、无待验、无隔离违例。AG08 用相同 `0.10.0` 受控程序 SHA-256 汇总 17 轮原生证据，348 项通过、0 项失败、0 条隔离违例。单实例另外 3 项托盘图标观察按原有检查器裁决为待验，不计为通过，不据此关闭 AC10/N12。
+- 两次原生整套启动分别在 `ui-system` 2× 和 `ui-pricing` 的重启前遇到 20 秒后代退出确认超时。两次宿主退出码均为 0，端口已释放，隔离核验通过。2× 单独复跑和整套复跑均为 26/26，价格场景同参数单独复跑为 19/19，剩余场景按原参数实跑并核验同一受控程序摘要。保留失败现场，后代滞留原因未确认，未修改退出预算、断言或越界立即中止。
 
 ---
 

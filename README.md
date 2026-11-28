@@ -6,7 +6,7 @@
 
 ## 功能
 
-- **多 agent 统计**：默认合并全部已装 agent，也可单看某个（当前 Claude Code、Codex、WorkBuddy 国内版与 WorkBuddy AI，更多适配器规划中）
+- **多 agent 统计**：默认合并全部已装 agent，也可单看某个（Claude Code、Codex、WorkBuddy 国内版、WorkBuddy AI 与 Antigravity CLI）
 - **多维度聚合**：按日 / 模型 / 项目 / 应用分组；时间支持预设（近 N 天，统计时区下 `[起始自然日, 今天]` 闭区间）与**自定义区间**（日期区间选择器）
 - **下钻明细**：点击汇总行可查看去重后的请求明细与实际纳入统计的 CCS 日汇总。按模型时，已确认的同版本渠道及计费档（如 Hy3 普通/免费档）合为一行，明细仍可追溯原始模型 ID
 - **Dashboard**：概览卡片、按日堆叠趋势图（ECharts）、明细表、来源采集统计
@@ -27,6 +27,7 @@
 | Codex | ✅ | `~/.codex/sessions/**/*.jsonl` 与 `~/.codex/archived_sessions/**/*.jsonl` |
 | WorkBuddy（国内版） | ✅ | `~/.workbuddy/projects/**/*.jsonl`，含子 agent 日志 |
 | WorkBuddy AI（国际版） | ✅ | `~/.workbuddy-ai/projects/**/*.jsonl`，含子 agent 日志 |
+| Antigravity CLI | ✅ | `~/.gemini/antigravity-cli/brain/<conv_id>/.system_generated/logs/transcript.jsonl`，含子代理日志，不读取桌面版、IDE 或 ACP 数据 |
 | Gemini CLI / OpenCode 等 | 规划中 | — |
 
 这里的 `~` 表示当前登录用户的主目录；`**/*.jsonl` 表示在该来源目录内递归查找日志。自动发现使用当前用户的默认目录与启动时环境变量指定的目录；其他位置可在设置页手动追加。
