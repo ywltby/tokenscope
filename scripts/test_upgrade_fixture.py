@@ -253,6 +253,27 @@ class UpgradeFixtureCase(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "close_action"):
             fixture.verify_settings(self.data, original, 3, 3, consent_revision=3)
 
+    def test_revision_three_agreement_cannot_authorize_revision_four_upgrade(self):
+        from upgrade_baselines import extract_privacy_revision
+
+        source = Path(__file__).resolve().parent.parent / "crates/tokenscope-core/src/settings.rs"
+        current_revision = extract_privacy_revision(source.read_text(encoding="utf-8"))
+        fixture.prepare(self.data, self.sources, "history", consent_revision=3, agreement=True)
+        path = self.data / "settings.toml"
+        original = self.root / "original-v0.9.10.toml"
+        original.write_bytes(path.read_bytes())
+        with self.assertRaisesRegex(ValueError, "当前隐私政策同意修订"):
+            fixture.verify_settings(self.data, original, 3, 3, consent_revision=current_revision)
+        self.assertEqual(path.read_bytes(), original.read_bytes())
+        fixture.ensure_test_consent(self.data, revision=current_revision, agreement=True)
+        after = fixture.consent_state(self.data)
+        self.assertEqual(after["privacy_policy_revision"], 4)
+        self.assertEqual(after["user_agreement_revision"], 4)
+        self.assertEqual(after["privacy_policy_accepted"], True)
+        self.assertEqual(after["user_agreement_accepted"], True)
+        self.assertTrue(fixture.verify_settings(
+            self.data, original, 3, 3, consent_revision=current_revision)["ok"])
+
     def test_verify_settings_requires_integer_consent_revisions(self):
         # 产品按 Option<u8> 解析：TOML 浮点 3.0 会让整份设置不可读，
         # Python 的 3.0 == 3 不能成为放行理由。

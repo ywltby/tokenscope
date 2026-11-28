@@ -2000,6 +2000,19 @@ function strictConsentState(input, expectedRevision) {
   };
 }
 
+function staleConsentFixtureText(text, revision) {
+  if (revision !== 2 && revision !== 3) throw new Error(`不支持的旧同意夹具修订：${revision}`);
+  const privacyLine = /^[ \t]*privacy_policy_revision[ \t]*=[ \t]*\d+[ \t]*(?=\r?$)/m;
+  const agreementLine = /^[ \t]*user_agreement_revision[ \t]*=[ \t]*\d+[ \t]*(?=\r?$)/m;
+  if (!privacyLine.test(text) || !agreementLine.test(text))
+    throw new Error("隔离根未含隐私与协议两份同意修订号");
+  const older = text.replace(privacyLine, "privacy_policy_revision = " + revision);
+  if (revision === 3) return older.replace(agreementLine, "user_agreement_revision = 3");
+  return older
+    .replace(/^[ \t]*user_agreement_accepted[ \t]*=.*\r?\n?/m, "")
+    .replace(/^[ \t]*user_agreement_revision[ \t]*=.*\r?\n?/m, "");
+}
+
 function preseedBusinessFiles(dataDir) {
   const writeFile = (name, text) => {
     const target = path.join(dataDir, name);
@@ -4157,12 +4170,11 @@ const scenarios = {
   },
 
   /**
-   * 2026-10-29 复核：真实 0.6.0 旧用户界面路径——预置隐私政策同意
-   * accepted=true、revision=2、没有协议同意字段，并预置业务文件。确认
-   * 门禁保持关闭（对旧业务数据零读取零写入），再通过真实界面点击
-   * 「同意并继续」完成重新同意，核验四项原子落盘、进入业务与重启不再询问。
+   * 旧用户重新授权路径：修订 2 只有隐私政策记录，修订 3 有两份同意记录。
+   * 预置业务文件，先证实门禁期零业务，再经真实界面点击「同意并继续」，
+   * 核验四项原子落盘、进入业务与重启不再询问。
    */
-  async "privacy-revision2-consent"({ inst, ck, ev }) {
+  async "privacy-revision2-consent"({ inst, ck, ev, priorRevision = 2 }) {
     const page = inst.page;
     const dataDir = path.join(inst.root, "tokenscope");
     const settingsPath = path.join(dataDir, "settings.toml");
@@ -4175,14 +4187,17 @@ const scenarios = {
     const beforeBytes = fs.readFileSync(settingsPath);
     ev.settingsBefore = beforeBytes.toString("utf8");
     const beforeToml = parseToml(ev.settingsBefore);
+    const priorAgreementMatches =
+      priorRevision === 3
+        ? beforeToml.user_agreement_accepted === true && beforeToml.user_agreement_revision === 3
+        : !("user_agreement_accepted" in beforeToml) && !("user_agreement_revision" in beforeToml);
     ck.add(
-      "fixture_is_revision2_privacy_only",
+      priorRevision === 3 ? "fixture_is_revision3_both_documents" : "fixture_is_revision2_privacy_only",
       beforeToml.privacy_policy_accepted === true &&
-        beforeToml.privacy_policy_revision === 2 &&
-        !("user_agreement_accepted" in beforeToml) &&
-        !("user_agreement_revision" in beforeToml),
+        beforeToml.privacy_policy_revision === priorRevision &&
+        priorAgreementMatches,
       `accepted=${beforeToml.privacy_policy_accepted} revision=${beforeToml.privacy_policy_revision} ` +
-        `agreement=${beforeToml.user_agreement_accepted}`,
+        `agreement=${beforeToml.user_agreement_accepted}/${beforeToml.user_agreement_revision}`,
     );
     const legacyState = strictConsentState(beforeBytes, currentConsentRevision());
     ck.add(
@@ -4225,18 +4240,27 @@ const scenarios = {
       ev.businessTraceBeforeConsent.length === 0,
       ev.businessTraceBeforeConsent.join(",") || "无业务追踪事件",
     );
-    // 门禁关闭期间观察 15 秒：预置业务文件集合不得变化，settings 原始字节不得变化。
+    // 从启动前快照到 15 秒观察结束，旧文件、设置与业务追踪均须不变。
+    const prelaunch = { business: inst.prelaunchBusinessFiles, settings: inst.prelaunchSettings };
     await page.waitForTimeout(15000);
-    const afterBusiness = businessFiles();
+    const observationChanges = dataDirChanges(prelaunch, snapshotDataDir(dataDir));
     ck.add(
-      "no_new_business_files_before_reconsent",
-      JSON.stringify(afterBusiness) === JSON.stringify(ev.preseededBusinessFiles),
-      `观察前=${ev.preseededBusinessFiles.join(",") || "无"}；观察后=${afterBusiness.join(",") || "无"}`,
+      "business_files_and_settings_unchanged_before_reconsent",
+      observationChanges.length === 0 && beforeBytes.equals(fs.readFileSync(settingsPath)),
+      observationChanges.join(",") || "启动前与观察后双快照一致",
     );
+    const businessTrace = businessTraceEvents(inst);
     ck.add(
-      "settings_bytes_unchanged_before_reconsent",
-      beforeBytes.equals(fs.readFileSync(settingsPath)),
-      "同意前 settings.toml 原始字节未变化",
+      "no_business_trace_through_observation",
+      businessTrace.length === 0,
+      businessTrace.join(",") || "整个观察期零业务事件",
+    );
+    const counters = inst.opts.controlledIo.snapshot();
+    const hits = Object.values(counters.hits).reduce((total, rows) => total + rows.length, 0);
+    ck.add(
+      "no_price_or_proxy_requests_through_observation",
+      hits === 0 && counters.proxy_attempts.length === 0,
+      `价格桩命中=${hits} 外连次数=${counters.proxy_attempts.length}`,
     );
 
     // 真实界面点击同意 → 同一次原子保存四项当前修订。
@@ -4249,7 +4273,7 @@ const scenarios = {
       currentConsentRevision(),
     );
     ck.add(
-      "revision2_user_click_writes_current_revision",
+      `revision${priorRevision}_user_click_writes_current_revision`,
       afterAcceptState.ok,
       afterAcceptState.detail,
     );
@@ -4275,7 +4299,7 @@ const scenarios = {
       const result = spawnSyncBounded(
         "pwsh",
         ["-NoProfile", "-File", action, "-ProcessId", String(inst.proc.pid), "-Action", "close"],
-        { action: "window-close", stage: "revision2-close" },
+        { action: "window-close", stage: `revision${priorRevision}-close` },
       );
       if (result.status !== 0 || !/CLOSED true/i.test(result.stdout))
         throw new Error(`WM_CLOSE failed: ${result.stderr} ${result.stdout}`);
@@ -4287,7 +4311,7 @@ const scenarios = {
       const deadline = Date.now() + 15000;
       while (inst.proc.exitCode === null && Date.now() < deadline) await sleep(200);
       if (inst.proc.exitCode !== 0)
-        throw new Error(`修订 2 旧用户场景的优雅关闭要求退出码 0，实际 ${inst.proc.exitCode}`);
+        throw new Error(`修订 ${priorRevision} 旧用户场景要求优雅退出码 0，实际 ${inst.proc.exitCode}`);
     }
     const info = await inst.launch();
     ev.relaunchPid = info.pid;
@@ -4296,11 +4320,17 @@ const scenarios = {
     await page2.waitForTimeout(1500);
     ev.relaunchConsentDialog = await page2.locator(".privacy-dialog").count();
     ck.add(
-      "restart_does_not_ask_after_revision2_consent",
+      `restart_does_not_ask_after_revision${priorRevision}_consent`,
       ev.relaunchConsentDialog === 0,
       `重启后政策弹窗数=${ev.relaunchConsentDialog}`,
     );
-    await page2.screenshot({ path: path.join(inst.opts.shots, "revision2-reconsented.png") });
+    await page2.screenshot({
+      path: path.join(inst.opts.shots, `revision${priorRevision}-reconsented.png`),
+    });
+  },
+
+  async "privacy-revision3-consent"(context) {
+    await scenarios["privacy-revision2-consent"]({ ...context, priorRevision: 3 });
   },
 };
 
@@ -4533,6 +4563,7 @@ async function main() {
                 SCENARIO === "privacy-policy-update" ||
                 SCENARIO === "privacy-preseeded" ||
                 SCENARIO === "privacy-revision2-consent" ||
+                SCENARIO === "privacy-revision3-consent" ||
                 SCENARIO === "privacy-denied-ipc" ||
                 SCENARIO === "privacy-accept-order" ||
                 SCENARIO === "privacy-variants-close"
@@ -4555,6 +4586,12 @@ async function main() {
                       .replace(/^[ \t]*user_agreement_accepted[ \t]*=.*\r?\n?/m, "")
                       .replace(/^[ \t]*user_agreement_revision[ \t]*=.*\r?\n?/m, "");
                     fs.writeFileSync(p, legacyOnly, "utf8");
+                    return;
+                  }
+                  if (SCENARIO === "privacy-revision2-consent" || SCENARIO === "privacy-revision3-consent") {
+                    const prior = SCENARIO === "privacy-revision3-consent" ? 3 : 2;
+                    fs.writeFileSync(p, staleConsentFixtureText(text, prior), "utf8");
+                    preseedBusinessFiles(path.join(r, "tokenscope"));
                     return;
                   }
                   if (SCENARIO === "privacy-variants-close") {
@@ -4594,24 +4631,6 @@ async function main() {
                     if (downgraded === text)
                       throw new Error("隔离根 settings.toml 未含修订号行，无法构造旧修订同意场景");
                     fs.writeFileSync(p, downgraded, "utf8");
-                    preseedBusinessFiles(path.join(r, "tokenscope"));
-                    return;
-                  }
-                  if (SCENARIO === "privacy-revision2-consent") {
-                    // 2026-10-29 复核：真实 0.6.0 旧用户形态——隐私政策同意
-                    // accepted=true + revision=2、没有协议同意字段；同时预置
-                    // 业务文件，证明门禁关闭期间对旧业务数据零读取零写入，
-                    // 之后由真实界面点击完成重新同意。
-                    const legacy = text
-                      .replace(
-                        /^[ \t]*privacy_policy_revision[ \t]*=[ \t]*\d+[ \t]*\r?\n?/m,
-                        "privacy_policy_revision = 2\n",
-                      )
-                      .replace(/^[ \t]*user_agreement_accepted[ \t]*=.*\r?\n?/m, "")
-                      .replace(/^[ \t]*user_agreement_revision[ \t]*=.*\r?\n?/m, "");
-                    if (legacy === text)
-                      throw new Error("隔离根 settings.toml 未含修订号行，无法构造修订 2 旧用户");
-                    fs.writeFileSync(p, legacy, "utf8");
                     preseedBusinessFiles(path.join(r, "tokenscope"));
                     return;
                   }

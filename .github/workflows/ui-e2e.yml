@@ -117,6 +117,12 @@ jobs:
         run: |
           node frontend/scripts/native-acceptance.mjs --scenario privacy-revision2-consent --events 8 --port 9545 --out qa-artifacts/ui-adjustment/native-e2e/privacy-revision2-consent
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # v0.9.10 旧用户已有修订 3 两份同意；修订 4 仍先阻断业务读取，再重新同意。
+      - name: Native revision3 old user reconsents through UI
+        shell: pwsh
+        run: |
+          node frontend/scripts/native-acceptance.mjs --scenario privacy-revision3-consent --events 8 --port 9570 --out qa-artifacts/ui-adjustment/native-e2e/privacy-revision3-consent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # AC10（N12）：同一隔离根启动第二个实例——第二实例限时退出、第一窗口恢复、
       # 托盘归属按 PID 的 (hwnd, uID) 观察。Runner 上托盘可能无法观察：该层记
       # pending 并由检查器按"部分验证"放行，**不把 pending 当通过**；其余判定项
