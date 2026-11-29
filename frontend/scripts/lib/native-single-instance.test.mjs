@@ -2303,7 +2303,7 @@ describe("托盘唯一性判定", () => {
 
   it("托盘归属观察：解析脚本输出并按进程图标数判定（1 通过 / 0 与 2 失败 / 不可用 pending）", () => {
     const parsed = parseTrayOwnerObservation(
-      'noise line\n{"ok":true,"pid":42,"windows":1,"count":1,"icons":[{"hwnd":"1","uid":1,"left":1,"top":2,"right":3,"bottom":4}],"error":null,"failure_line":null}\n',
+      'noise line\n{"ok":true,"pid":42,"windows":1,"count":1,"icons":[{"hwnd":"1","uid":1,"left":1,"top":2,"right":3,"bottom":4}],"error":null,"failure_line":null,"panel_restored":true}\n',
     );
     expect(parsed).toMatchObject({ ok: true, pid: 42, windows: 1, count: 1 });
     expect(parsed.icons).toHaveLength(1);
@@ -2382,7 +2382,7 @@ describe("外部观察输出解析", () => {
 
   it("解析托盘 JSON 并用 matches 校准计数", () => {
     const observation = parseTrayObservation(
-      'noise\n{"ok":true,"visible_count":3,"overflow_count":5,"total_count":8,"token_scope_count":1,"matches":[{"area":"visible","text":"TokenScope"}]}',
+      'noise\n{"ok":true,"visible_count":3,"overflow_count":5,"total_count":8,"token_scope_count":1,"matches":[{"area":"visible","text":"TokenScope"}],"panel_restored":true,"display_observation":{"method":"UIAutomation","token_scope_count":1,"matches":[{"area":"visible","text":"TokenScope","rect":"1,2,3,4","offscreen":false}]}}',
     );
     expect(observation).toMatchObject({
       ok: true,
@@ -2394,6 +2394,51 @@ describe("外部观察输出解析", () => {
     expect(countTokenScopeMatches(["TokenScope", "Clash", { text: "tokenscope - 1 window" }])).toBe(
       2,
     );
+  });
+
+  it("真实托盘输出必须保留已恢复面板及 UIA 显示计数，矛盾或缺失不能通过", () => {
+    const display = {
+      ok: true,
+      visible_count: 1,
+      overflow_count: 1,
+      total_count: 2,
+      token_scope_count: 1,
+      matches: [{ area: "overflow", text: "TokenScope" }],
+      panel_initially_visible: false,
+      panel_opened_by_observer: true,
+      panel_restored: true,
+      display_observation: {
+        method: "UIAutomation",
+        token_scope_count: 1,
+        matches: [{ area: "overflow", text: "TokenScope", rect: "10,20,30,40", offscreen: false }],
+      },
+    };
+    const parsed = parseTrayObservation(JSON.stringify(display));
+    expect(parsed.ok).toBe(true);
+    expect(parsed.display_observation).toEqual(display.display_observation);
+    expect(parsed.panel_restored).toBe(true);
+    const toolbarGeometry = {
+      ...display,
+      display_observation: { ...display.display_observation, method: "ExplorerToolbarGeometry" },
+    };
+    expect(parseTrayObservation(JSON.stringify(toolbarGeometry)).ok).toBe(true);
+    for (const candidate of [
+      { ...display, panel_restored: false },
+      { ...display, panel_restored: undefined },
+      { ...display, display_observation: undefined },
+      { ...display, display_observation: { ...display.display_observation, token_scope_count: 0 } },
+      { ...toolbarGeometry, display_observation: { ...toolbarGeometry.display_observation, matches: [{ ...toolbarGeometry.display_observation.matches[0], rect: "10,20,0,40" }] } },
+      { ...display, display_observation: { ...display.display_observation, matches: [{ ...display.display_observation.matches[0], offscreen: true }] } },
+    ]) {
+      expect(parseTrayObservation(JSON.stringify(candidate)).ok).toBe(false);
+    }
+  });
+
+  it("托盘归属输出的面板恢复失败不能通过", () => {
+    const owner = { ok: true, pid: 42, windows: 1, count: 1, icons: [], panel_restored: true };
+    expect(parseTrayOwnerObservation(JSON.stringify(owner)).ok).toBe(true);
+    expect(parseTrayOwnerObservation(JSON.stringify({ ...owner, panel_restored: false })).ok).toBe(false);
+    expect(parseTrayOwnerObservation(JSON.stringify({ ...owner, panel_restored: undefined })).ok).toBe(false);
   });
 });
 

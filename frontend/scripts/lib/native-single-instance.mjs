@@ -1340,10 +1340,37 @@ export function parseTrayObservation(text) {
         total_count: Number.isInteger(data.total_count) ? data.total_count : null,
         token_scope_count: count,
         matches,
+        display_observation: data.display_observation ?? null,
+        panel_initially_visible: data.panel_initially_visible ?? null,
+        panel_opened_by_observer: data.panel_opened_by_observer ?? null,
+        panel_restored: data.panel_restored ?? null,
       };
       const consistency = validateTrayConsistency(observation);
       if (!consistency.ok) {
         return { ...observation, ok: false, error: consistency.reason };
+      }
+      const display = observation.display_observation;
+      if (observation.panel_restored !== true) {
+        return { ...observation, ok: false, error: "托盘面板未确认恢复" };
+      }
+      if (
+        !["UIAutomation", "ExplorerToolbarGeometry"].includes(display?.method) ||
+        !Array.isArray(display.matches) ||
+        display.token_scope_count !== observation.token_scope_count ||
+        display.matches.length !== observation.token_scope_count ||
+        display.matches.some((item) => {
+          if (
+            item?.text !== "TokenScope" ||
+            !["visible", "overflow"].includes(item?.area) ||
+            item?.offscreen !== false ||
+            typeof item?.rect !== "string"
+          ) return true;
+          const rect = item.rect.split(",").map(Number);
+          return rect.length !== 4 || rect.some((value) => !Number.isFinite(value)) || rect[2] <= 0 || rect[3] <= 0;
+        }) ||
+        new Set(display.matches.map((item) => item.rect)).size !== display.matches.length
+      ) {
+        return { ...observation, ok: false, error: "托盘界面显示证据缺失或与工具栏计数不一致" };
       }
       return observation;
     } catch {
@@ -1618,12 +1645,18 @@ export function parseTrayOwnerObservation(stdout) {
     }
     if (typeof parsed?.ok !== "boolean") continue;
     return {
-      ok: parsed.ok === true,
+      ok: parsed.ok === true && parsed.panel_restored === true,
       pid: Number.isInteger(parsed.pid) ? parsed.pid : null,
       windows: Number.isInteger(parsed.windows) ? parsed.windows : null,
       count: Number.isInteger(parsed.count) ? parsed.count : null,
       icons: Array.isArray(parsed.icons) ? parsed.icons : [],
-      error: parsed.error == null ? null : String(parsed.error),
+      error:
+        parsed.ok === true && parsed.panel_restored !== true
+          ? "托盘面板未确认恢复"
+          : parsed.error == null ? null : String(parsed.error),
+      panel_initially_visible: parsed.panel_initially_visible ?? null,
+      panel_opened_by_observer: parsed.panel_opened_by_observer ?? null,
+      panel_restored: parsed.panel_restored ?? null,
     };
   }
   return {

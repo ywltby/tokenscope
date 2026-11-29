@@ -137,7 +137,7 @@ describe("一次 PowerShell 探测（§4.8 第 6 条）", () => {
 
   it("告警混进 stdout 时取最后一行 JSON；完全不是 JSON 时判探测失败", () => {
     const mixed = parseProbeOutput(
-      `WARNING: 需要管理员权限\n${JSON.stringify({ processes: [], listeners: [] })}`,
+      `WARNING: 需要管理员权限\n${JSON.stringify({ processes: [{ ProcessId: 10, ParentProcessId: 4, Name: "tokenscope.exe" }], listeners: [] })}`,
     );
     expect(mixed.ok).toBe(true);
     expect(parseProbeOutput("WARNING: 需要管理员权限").ok).toBe(false);

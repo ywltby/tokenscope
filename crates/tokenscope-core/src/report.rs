@@ -1010,6 +1010,14 @@ fn pricing_file_stamp(path: &std::path::Path) -> String {
     }
 }
 
+fn pricing_input_stamps(opts: &SummaryOptions) -> [String; 3] {
+    [
+        pricing_file_stamp(&pricing_file_path(opts.pricing_path.as_ref())),
+        pricing_file_stamp(&openrouter_file_path(opts.openrouter_path.as_ref())),
+        pricing_file_stamp(&modelsdev_file_path(opts.modelsdev_path.as_ref())),
+    ]
+}
+
 /// 采集键：只含影响**采集**的参数（by/tz/from/to/days 是采集后的过滤，
 /// 不参与——汇总与明细同参并发时必须合并为一次采集）。A03：Claude 项目映射
 /// 修订属于采集输入——配置变化后必须走新采集，不能复用旧航班结果。
@@ -1117,9 +1125,10 @@ pub(crate) fn collection_key_with(opts: &SummaryOptions, ag: &FrozenAntigravity)
     } else {
         "disabled".to_string()
     };
+    let [pricing_stamp, openrouter_stamp, modelsdev_stamp] = pricing_input_stamps(opts);
     let claim_inputs = format!(
         "{}|enabled={:?}|claims={:?}|refresh={}|cache={:?}|history={:?}|pp={:?}|or={:?}|md={:?}|idx={:?}|\
-         ps={}|os={}|ms={}",
+         ps={pricing_stamp}|os={openrouter_stamp}|ms={modelsdev_stamp}",
         plans_key,
         AgentKind::ALL.map(|kind| opts.enabled(kind)),
         AgentKind::ALL.map(|kind| claim_enabled(opts, kind)),
@@ -1130,9 +1139,6 @@ pub(crate) fn collection_key_with(opts: &SummaryOptions, ag: &FrozenAntigravity)
         opts.openrouter_path,
         opts.modelsdev_path,
         opts.pricing_index,
-        pricing_file_stamp(&pricing_file_path(opts.pricing_path.as_ref())),
-        pricing_file_stamp(&openrouter_file_path(opts.openrouter_path.as_ref())),
-        pricing_file_stamp(&modelsdev_file_path(opts.modelsdev_path.as_ref())),
     );
     CollectionKey {
         full: format!(
@@ -1306,6 +1312,9 @@ fn antigravity_request_key(opts: &SummaryOptions, collect: bool) -> String {
                 &opts.openrouter_path,
                 &opts.pricing_index,
             ],
+            // A request that observes changed inputs cannot inherit an
+            // in-flight collection's already-loaded pricing snapshot.
+            pricing_input_stamps(opts),
             opts.refresh,
             collect,
         ),
@@ -4870,6 +4879,108 @@ cache_read = 4.0
         );
         let (_, row) = nm_query(&opts);
         assert_eq!(row.input, 80u64);
+    }
+
+    #[test]
+    fn p3_price_change_does_not_join_an_older_antigravity_flight() {
+        if run_p2_test_in_child("p3_price_change_does_not_join_an_older_antigravity_flight") {
+            return;
+        }
+
+        use crate::collection_status::{CollectionObserver, CollectionStatus, global_tracker};
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        struct HoldFirstSuccess {
+            armed: AtomicBool,
+            published: mpsc::Sender<()>,
+            resume: Mutex<mpsc::Receiver<()>>,
+        }
+
+        impl CollectionObserver for HoldFirstSuccess {
+            fn on_collection_status(&self, status: &CollectionStatus) {
+                if status.phase == "succeeded" && self.armed.swap(false, Ordering::Relaxed) {
+                    // The price table is already in this collection; the
+                    // enclosing AG flight can still admit new callers.
+                    self.published.send(()).unwrap();
+                    self.resume
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(15))
+                        .unwrap();
+                }
+            }
+        }
+
+        let dir = tmp_dir("p3-ag-price-flight");
+        let root = dir.join("source");
+        let path = dir.join("pricing.toml");
+        let model = "p3-price-flight-fixture";
+        let mut opts = ag02_opts(&dir, &[&root], false);
+        opts.pricing_path = Some(path.clone());
+        opts.openrouter_path = Some(dir.join("no-openrouter.json"));
+        opts.modelsdev_path = Some(dir.join("no-modelsdev.json"));
+        nm_transcript(&root, 1_000_000, Some(model));
+        let price = |rate: u32| {
+            std::fs::write(
+                &path,
+                format!("[[model]]\nprefix = {model:?}\ninput = {rate}.0\noutput = 0.0\n"),
+            )
+            .unwrap();
+        };
+        price(1);
+
+        let (published, first_ready) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        let _observer = global_tracker().register_observer(Arc::new(HoldFirstSuccess {
+            armed: AtomicBool::new(true),
+            published,
+            resume: Mutex::new(release),
+        }));
+        let start = |opts: &SummaryOptions| {
+            let opts = opts.clone();
+            std::thread::spawn(move || crate::query::begin_query_with(&opts, true).unwrap())
+        };
+        let old_key = antigravity_request_key(&opts, true);
+        let old = start(&opts);
+        first_ready.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        price(20); // Different length even if the filesystem rounds mtime.
+        let new_key = antigravity_request_key(&opts, true);
+        let new = start(&opts);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let registered = loop {
+            {
+                let active = ANTIGRAVITY_FLIGHTS.lock().unwrap();
+                let joined_old = active
+                    .get(&old_key)
+                    .is_some_and(|cell| cell.waiters.load(Ordering::SeqCst) != 0);
+                let registered_new = new_key != old_key && active.contains_key(&new_key);
+                if joined_old || registered_new {
+                    break true;
+                }
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::yield_now();
+        };
+        resume.send(()).unwrap();
+        let old = old.join().unwrap();
+        let new = new.join().unwrap();
+        assert!(
+            registered,
+            "the newer request must arrive while the older flight is open"
+        );
+        let cost = |snapshot| query_summary_from(snapshot).unwrap().totals.cost_usd;
+        assert_eq!(cost(&old), 1.0);
+        assert_eq!(cost(&new), 20.0, "new prices must not join the old flight");
+        assert_ne!(new.pricing_revision, old.pricing_revision);
+        assert_eq!(
+            new.generation, old.generation,
+            "pricing does not rewrite history"
+        );
     }
 
     fn p2_global_opts(dir: &Path, root: &Path) -> SummaryOptions {

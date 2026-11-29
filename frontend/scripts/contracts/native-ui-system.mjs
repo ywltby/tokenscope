@@ -227,6 +227,7 @@ export async function nativeUiSystem({ inst, ck, ev, markStage, markStageDone, i
   );
   // S00：关闭 → 点击退出 → 等待退出各记一段；取消标志已置位时不得继续产生副作用
   ensureNotCanceled(isCanceled, "close-command");
+  await inst.captureDescendantsBeforeExit();
   markStage("close-command");
   const close = spawnSyncBounded(
     "pwsh",
@@ -329,6 +330,7 @@ export async function nativeUiRelaunch({ inst, ck, ev, markStage, markStageDone,
   /** 走应用自己的「直接退出」，等宿主真实退出（退出码由父进程句柄给出）。 */
   const exitThroughDialog = async () => {
     ensureNotCanceled(isCanceled, "close-command");
+    await inst.captureDescendantsBeforeExit();
     markStage("close-command");
     const close = windowAction("close");
     markStageDone("close-command");

@@ -67,20 +67,26 @@ import {
   createHostExitSignal,
   createLaunchRecord,
   createProbeFn,
-  descendantsAliveByName,
+  descendantsAliveByIdentity,
   findPageByTargetIdBounded,
   hostLogTail,
+  hostProcessExited,
   launchPort,
   listenersOnPort,
   mergePids,
   pageTargetDecision,
   pickTauriTarget,
   rawTargetDecision,
+  rememberProcessIdentities,
+  residualProcessEvidence,
   recordConnectAttempt,
   recordOwnerCheck,
   recordProbe,
   remainingBudgetMs,
+  safeTerminateCommand,
   stopDecision,
+  terminateOwnedHostImmediately,
+  terminableProcessIdentities,
 } from "./lib/native-instance.mjs";
 import {
   SINGLE_INSTANCE_EXIT_BUDGET_MS,
@@ -256,9 +262,10 @@ function ps(scriptPath, argsArray) {
 }
 
 /** 一次 PowerShell 内联调用（只用于结束已记录 PID；其余查询走 probeProcessAndListeners）。 */
-function psCommand(script) {
+function psCommand(script, { timeoutMs } = {}) {
   return spawnSyncBounded(PROBE_SHELL, ["-NoProfile", "-NonInteractive", "-Command", script], {
     action: "powershell-command",
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
   });
 }
 
@@ -289,7 +296,7 @@ function portListening(port, timeoutMs = 400) {
     };
     socket.setTimeout(timeoutMs, () => finish(true));
     socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
+    socket.once("error", (error) => finish(error?.code !== "ECONNREFUSED"));
   });
 }
 
@@ -788,13 +795,14 @@ class Instance {
    * 宿主 pid 752 干净退出后被复用，退出确认把 126 个系统进程当残留）。
    * 既有累计清单保留，由 stop() 的同名身份校验过滤。
    */
-  async refreshDescendants(record) {
-    const snap = await this.probe({ force: true });
-    const hostGone = record.hostExitCode !== null && record.hostExitCode !== undefined;
-    if (!hostGone) {
+  async refreshDescendants(record, { deadlineMs = null } = {}) {
+    const snap = await this.probe({ force: true, deadlineMs });
+    this.markHostExit(record);
+    const hostGone = hostProcessExited(record);
+    if (snap.ok && !hostGone) {
       record.descendantPids = mergePids(
         record.descendantPids,
-        collectDescendants(snap.processes, record.hostPid),
+        rememberProcessIdentities(record, snap.processes),
       );
     }
     recordProbe(record, {
@@ -806,6 +814,20 @@ class Instance {
     });
     return snap;
   }
+  /** 在主动退出前保留当前后代，不能在宿主退出后再从可能复用的 PID 追溯。 */
+  async captureDescendantsBeforeExit() {
+    ensureNotCanceled(this.opts.isCanceled, "pre-exit-process-snapshot");
+    const record = this.current;
+    if (!record || this.attached) throw new Error("退出前无法核实自有宿主身份");
+    const snapshot = await this.refreshDescendants(record, { deadlineMs: Date.now() + 8000 });
+    ensureNotCanceled(this.opts.isCanceled, "pre-exit-process-snapshot");
+    this.markHostExit(record);
+    const host = (record.processIdentities ?? []).find((row) => row.pid === record.hostPid);
+    if (!snapshot.ok || hostProcessExited(record) || host?.trusted !== true) {
+      throw new Error(`退出前无法核实宿主及后代：${snapshot.error ?? "宿主身份不可用"}`);
+    }
+    return snapshot;
+  }
   /**
    * 存活后代判定带进程名身份校验：pid 只在当前名字仍是本应用家族
    * （tokenscope / msedgewebview2）时才认——PID 复用后新名字不匹配，
@@ -813,11 +835,19 @@ class Instance {
    * 保守按存活处理（不因探测缺口漏掉真实后代）。
    */
   aliveDescendantPidsOf(record) {
-    return descendantsAliveByName(record.descendantPids, this.snapshot.processes, isProcessAlive);
+    return descendantsAliveByIdentity(record, this.snapshot.processes, isProcessAlive);
   }
   markHostExit(record) {
     const code = this.proc?.exitCode;
-    if (code !== null && code !== undefined) record.hostExitCode = code;
+    const signal = this.proc?.signalCode;
+    if (code !== null && code !== undefined) {
+      record.hostExitCode = code;
+      record.hostExited = true;
+    }
+    if (signal !== null && signal !== undefined) {
+      record.hostSignal = signal;
+      record.hostExited = true;
+    }
   }
   /**
    * 端口归属核实（§4.8 第 3 条）：刷新后代记录并判定监听该端口的进程是不是自己人。
@@ -825,10 +855,13 @@ class Instance {
    */
   async ownerOf(record, { maxAgeMs = 1000, force = false } = {}) {
     const snap = await this.probe({ maxAgeMs, force });
-    record.descendantPids = mergePids(
-      record.descendantPids,
-      collectDescendants(snap.processes, record.hostPid),
-    );
+    this.markHostExit(record);
+    if (snap.ok && !hostProcessExited(record)) {
+      record.descendantPids = mergePids(
+        record.descendantPids,
+        rememberProcessIdentities(record, snap.processes),
+      );
+    }
     const owner = classifyPortOwner({
       listenerPids: listenersOnPort(snap.listeners, record.port),
       hostPid: record.hostPid,
@@ -1001,34 +1034,33 @@ class Instance {
    * 不再杀 hostPid（该 PID 可能已被复用），且后代按最近快照做进程名身份
    * 校验——复用 PID 的"假后代"不得进入强杀清单。
    */
-  async terminateRecordedPids(record, reason) {
-    let snap = this.snapshot;
-    if (snap.at === 0) {
-      try {
-        snap = await this.probe({ force: true });
-      } catch {
-        /* 探测失败按"身份未知"保守处理，但宿主退出后的 hostPid 仍不杀 */
-      }
+  async terminateRecordedPids(record, reason, { deadlineMs = null } = {}) {
+    // 每次终止前独立刷新，未知身份或探测失败一律不发终止；随后脚本持有进程
+    // 句柄再次比较创建时间，避免从快照到终止之间 PID 被复用。
+    let snap = { ok: false, processes: [] };
+    try {
+      const probeDeadline = Math.min(Date.now() + 3000, deadlineMs ?? Infinity);
+      if (probeDeadline > Date.now()) snap = await this.probe({ force: true, deadlineMs: probeDeadline });
+    } catch {}
+    this.markHostExit(record);
+    if (snap.ok && !hostProcessExited(record)) {
+      record.descendantPids = mergePids(record.descendantPids, rememberProcessIdentities(record, snap.processes));
     }
-    const hostGone = record.hostExitCode !== null && record.hostExitCode !== undefined;
-    const hostPids = hostGone ? [] : [record.hostPid];
-    const oursDescendants = descendantsAliveByName(
-      record.descendantPids ?? [],
-      snap.processes,
-      () => true,
-    );
-    const pids = mergePids(hostPids, oursDescendants).filter(
-      (pid) => pid !== process.pid && pid > 4,
-    );
+    const identities = terminableProcessIdentities(record, snap).filter((row) => row.pid !== process.pid);
+    const pids = identities.map((row) => row.pid);
     record.terminated = record.terminated ?? [];
     if (!pids.length) {
       record.terminated.push({ at: nowIso(), reason, pids: [] });
       return { reason, pids: [] };
     }
     try {
-      psCommand(
-        `@(${pids.join(",")}) | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }`,
-      );
+      const remaining = deadlineMs === null ? undefined : deadlineMs - Date.now();
+      if (remaining === undefined || remaining > 0) {
+        psCommand(safeTerminateCommand(identities), { timeoutMs: remaining });
+      } else {
+        record.terminated.push({ at: nowIso(), reason, pids: [], skipped: "退出预算已耗尽" });
+        return { reason, pids: [] };
+      }
     } catch (e) {
       // S00：终止命令本身超时也不能阻断收尾——记录后继续退出确认（有界）
       record.terminate_error = String(e?.message ?? e);
@@ -1140,8 +1172,10 @@ class Instance {
       },
     });
     this.budgetArmed = true;
-    this.proc.on("exit", (code) => {
+    this.proc.on("exit", (code, signal) => {
       record.hostExitCode = code;
+      record.hostSignal = signal ?? null;
+      record.hostExited = true;
       this.hostExit?.notify(code);
     });
     this.hostExit.start();
@@ -1596,36 +1630,42 @@ class Instance {
       this.opts.markStageDone?.("stop");
       return record.stop;
     }
-    await this.refreshDescendants(record);
+    const deadlineMs = startedAt + STOP_TIMEOUT_MS;
+    await this.refreshDescendants(record, { deadlineMs });
     this.markHostExit(record);
-    if (terminate) await this.terminateRecordedPids(record, `${reason}-terminate`);
+    if (terminate) await this.terminateRecordedPids(record, `${reason}-terminate`, { deadlineMs });
     let decision;
+    let listening = true;
     while (true) {
-      const elapsedMs = Date.now() - startedAt;
+      // 等待期间必须刷新进程表，不能用退出时的一份旧名字判断被复用的 PID。
+      // 探测自身取剩余退出预算；探测失败时身份未知，按存活保守等待。
+      if (Date.now() < deadlineMs) {
+        await this.probe({ maxAgeMs: 750, deadlineMs });
+        if (Date.now() < deadlineMs) {
+          listening = (await portListening(record.port, Math.min(400, Math.max(1, deadlineMs - Date.now())))) ||
+            listenersOnPort(this.snapshot.listeners, record.port).length > 0;
+        }
+      }
       this.markHostExit(record);
-      const hostExited = !(record.hostExitCode === null || record.hostExitCode === undefined);
+      const hostExited = hostProcessExited(record);
       const aliveDescendantPids = this.aliveDescendantPidsOf(record);
-      const listening = await portListening(record.port);
       decision = stopDecision({
         hostPid: record.hostPid,
         hostExited,
         aliveDescendantPids,
         portListening: listening,
-        elapsedMs,
+        probeOk: this.snapshot.ok === true,
+        elapsedMs: Date.now() - startedAt,
         timeoutMs: STOP_TIMEOUT_MS,
       });
       if (decision.action !== "wait") break;
-      await sleep(250);
+      await sleep(Math.min(250, Math.max(0, deadlineMs - Date.now())));
     }
     let ownerPids = [...record.portOwnerPids];
     if (decision.action === "timeout") {
-      // 失败证据要说清端口是谁在占：只重新探测一次，不改动外来进程
-      const finalSnap = await this.probe({ force: true });
+      // 使用预算内最后一份进程表，不能为失败取证额外延长退出等待预算。
+      const finalSnap = this.snapshot;
       ownerPids = listenersOnPort(finalSnap.listeners, record.port);
-      record.descendantPids = mergePids(
-        record.descendantPids,
-        collectDescendants(finalSnap.processes, record.hostPid),
-      );
       recordProbe(record, {
         atMs: Date.now() - record.startedAtMs,
         ms: finalSnap.ms,
@@ -1642,13 +1682,19 @@ class Instance {
       kind: decision.kind,
       elapsedMs: Date.now() - startedAt,
       residual_pids: decision.residualPids,
+      residual_processes: residualProcessEvidence(decision.residualPids, this.snapshot.processes),
       port_owner_pids: ownerPids,
       host_exit_code: record.hostExitCode,
+      host_signal: record.hostSignal ?? null,
       browser_close: browserClose,
       detail: decision.detail,
     };
     if (decision.action === "timeout") {
-      await this.terminateRecordedPids(record, `${reason}-timeout-cleanup`);
+      const cleanupStartedAt = Date.now();
+      record.stop.cleanup = await this.terminateRecordedPids(record, `${reason}-timeout-cleanup`, {
+        deadlineMs: cleanupStartedAt + 3000,
+      });
+      record.stop.cleanup_elapsed_ms = Date.now() - cleanupStartedAt;
       hb(`退出确认失败：${decision.detail}`);
       throw new Error(`${decision.detail}（reason=${reason}）`);
     }
@@ -4672,16 +4718,19 @@ async function main() {
     ck.add("isolation_runtime_guard", false, detail);
     hb(`隔离检查失败，立即停止本次原生实例：${detail}`);
     isolationCleanup = beginIsolationCleanup({
-      terminate: () =>
-        inst?.current && !inst.attached
-          ? terminateAfterSnapshot({
+      terminate: () => {
+        if (inst?.current && !inst.attached) {
+          ev.isolation_host_termination = terminateOwnedHostImmediately(inst);
+          return terminateAfterSnapshot({
               refresh: () => {
                 inst.disarmHostWatch();
                 return inst.refreshDescendants(inst.current);
               },
               terminate: () => inst.terminateRecordedPids(inst.current, "isolation-violation"),
-            })
-          : { pids: [] },
+            });
+        }
+        return { pids: [] };
+      },
       stop: () =>
         inst?.current
           ? inst.stop({ reason: "isolation-violation" })

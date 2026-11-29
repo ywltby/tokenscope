@@ -274,6 +274,7 @@ export function createUnifiedContext({
       new URL("../../../scripts/native-window-action.ps1", import.meta.url),
     );
     ensureNotCanceled(isCanceled, "unified-close-command");
+    await inst.captureDescendantsBeforeExit();
     markStage("unified-close-command");
     const result = spawnSyncBounded(
       "pwsh",
