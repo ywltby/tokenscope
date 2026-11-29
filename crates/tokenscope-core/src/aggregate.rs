@@ -1076,6 +1076,70 @@ mod tests {
     }
 
     #[test]
+    fn mixed_source_unknown_group_keeps_label_but_prices_each_request() {
+        let path = std::env::temp_dir().join(format!(
+            "tokenscope-aggregate-mixed-unknown-{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            "[[model]]\nprefix = \"unknown\"\ninput = 1.0\noutput = 2.0\ncache_write = 3.0\ncache_read = 4.0\n",
+        )
+        .unwrap();
+        let (pricing, warnings) = Pricing::load(Some(&path), None, None);
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let mut codex = event("2026-07-17T08:00:00Z", "UNKNOWN", 100, 20);
+        codex.agent = AgentKind::Codex;
+        codex.cache_write_tokens = 6;
+        codex.cache_read_tokens = 3;
+        let mut ag = event("2026-07-17T08:01:00Z", UNKNOWN_MODEL, 7, 11);
+        ag.agent = AgentKind::AntigravityCli;
+        ag.cache_write_tokens = 13;
+        ag.cache_read_tokens = 17;
+        let ag_tokens = TokenCounts::from_event(&ag);
+        let estimate = pricing
+            .estimate_for_agent(
+                codex.agent,
+                &codex.model,
+                &TokenCounts::from_event(&codex),
+                codex.ts,
+            )
+            .expect("Codex 中同身份的原始模型仍可按正常费率计价");
+        assert!(estimate.cost > 0.0 && estimate.unknown.is_zero());
+
+        let ordinary = aggregate(
+            std::slice::from_ref(&codex),
+            GroupBy::Model,
+            &tz(),
+            &pricing,
+        )
+        .unwrap();
+        assert_eq!(ordinary.groups[0].key, "unknown");
+        assert_eq!(ordinary.groups[0].label.as_deref(), Some("UNKNOWN"));
+
+        let mut events = [codex, ag];
+        for _ in 0..2 {
+            let mixed = aggregate(&events, GroupBy::Model, &tz(), &pricing).unwrap();
+            assert_eq!(mixed.groups.len(), 2, "同身份模型组与合计行");
+            let group = &mixed.groups[0];
+            assert_eq!(group.key, "unknown");
+            assert_eq!(group.label.as_deref(), Some(UNKNOWN_MODEL));
+            for row in [group, &mixed.totals] {
+                assert_eq!(row.requests, 2);
+                assert_eq!(row.tokens.input, 107);
+                assert_eq!(row.tokens.output, 31);
+                assert_eq!(row.tokens.cache_write, 19);
+                assert_eq!(row.tokens.cache_read, 20);
+                assert_eq!(row.total_cost_usd, Some(estimate.cost));
+                assert!(row.cost_partially_unknown);
+                assert_eq!(row.unknown_tokens, ag_tokens);
+            }
+            events.reverse();
+        }
+    }
+
+    #[test]
     fn test_aggregate_by_agent() {
         let mut e2 = event("2026-07-17T08:01:00.000Z", "m", 2, 2);
         e2.agent = AgentKind::Codex;
