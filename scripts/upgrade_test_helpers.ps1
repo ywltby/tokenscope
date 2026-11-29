@@ -520,7 +520,7 @@ function Grant-UpgradeConsent {
     # 幂等：起点已带同意时不动设置文件，0.1.0 起点升级后补上。
     # **这是脚本模拟授权**：直接写 settings.toml，等价于用户重新同意后的
     # 落盘结果，但不是真实界面点击。真实界面点击路径由原生场景
-    # privacy-revision2-consent 和 privacy-revision3-consent 覆盖，不能互相替代。
+    # privacy-revision2/3/4-consent 覆盖，不能互相替代。
     # 按**目标版本自身**语义装配：
     # - 目标要求协议（当前源码或登记的 agreement_revision）：写受测/目标
     #   修订 + 协议两项；

@@ -2001,13 +2001,13 @@ function strictConsentState(input, expectedRevision) {
 }
 
 function staleConsentFixtureText(text, revision) {
-  if (revision !== 2 && revision !== 3) throw new Error(`不支持的旧同意夹具修订：${revision}`);
+  if (![2, 3, 4].includes(revision)) throw new Error(`不支持的旧同意夹具修订：${revision}`);
   const privacyLine = /^[ \t]*privacy_policy_revision[ \t]*=[ \t]*\d+[ \t]*(?=\r?$)/m;
   const agreementLine = /^[ \t]*user_agreement_revision[ \t]*=[ \t]*\d+[ \t]*(?=\r?$)/m;
   if (!privacyLine.test(text) || !agreementLine.test(text))
     throw new Error("隔离根未含隐私与协议两份同意修订号");
   const older = text.replace(privacyLine, "privacy_policy_revision = " + revision);
-  if (revision === 3) return older.replace(agreementLine, "user_agreement_revision = 3");
+  if (revision >= 3) return older.replace(agreementLine, "user_agreement_revision = " + revision);
   return older
     .replace(/^[ \t]*user_agreement_accepted[ \t]*=.*\r?\n?/m, "")
     .replace(/^[ \t]*user_agreement_revision[ \t]*=.*\r?\n?/m, "");
@@ -4175,7 +4175,7 @@ const scenarios = {
    * 核验四项原子落盘、进入业务与重启不再询问。
    */
   async "privacy-revision2-consent"({ inst, ck, ev, priorRevision = 2 }) {
-    const page = inst.page;
+    let page = inst.page;
     const dataDir = path.join(inst.root, "tokenscope");
     const settingsPath = path.join(dataDir, "settings.toml");
     const businessFiles = () =>
@@ -4188,11 +4188,14 @@ const scenarios = {
     ev.settingsBefore = beforeBytes.toString("utf8");
     const beforeToml = parseToml(ev.settingsBefore);
     const priorAgreementMatches =
-      priorRevision === 3
-        ? beforeToml.user_agreement_accepted === true && beforeToml.user_agreement_revision === 3
+      priorRevision >= 3
+        ? beforeToml.user_agreement_accepted === true &&
+          beforeToml.user_agreement_revision === priorRevision
         : !("user_agreement_accepted" in beforeToml) && !("user_agreement_revision" in beforeToml);
     ck.add(
-      priorRevision === 3 ? "fixture_is_revision3_both_documents" : "fixture_is_revision2_privacy_only",
+      priorRevision >= 3
+        ? `fixture_is_revision${priorRevision}_both_documents`
+        : "fixture_is_revision2_privacy_only",
       beforeToml.privacy_policy_accepted === true &&
         beforeToml.privacy_policy_revision === priorRevision &&
         priorAgreementMatches,
@@ -4263,9 +4266,64 @@ const scenarios = {
       `价格桩命中=${hits} 外连次数=${counters.proxy_attempts.length}`,
     );
 
+    if (priorRevision === 4) {
+      const denied = await page.evaluate(async () => {
+        const commands = [
+          ["query_begin", { by: "model", agent: "antigravity-cli", collect: true }],
+          ["source_status", {}],
+          ["source_paths_list", {}],
+        ];
+        const out = [];
+        for (const [command, args] of commands) {
+          try {
+            await window.__TAURI_INTERNALS__.invoke(command, args);
+            out.push({ command, denied: false });
+          } catch (error) {
+            out.push({
+              command,
+              denied: String(error?.message ?? error).includes("privacy_consent_required"),
+            });
+          }
+        }
+        return out;
+      });
+      ck.add(
+        "revision4_before_consent_rejects_antigravity_commands",
+        denied.length === 3 && denied.every((call) => call.denied),
+        JSON.stringify(denied),
+      );
+      await rejectAndExit(page, inst, ck, "revision4_denial");
+      if (inst.proc.exitCode !== 0) throw new Error("拒绝修订 5 后宿主未干净退出，拒绝重启");
+      const rejectionChanges = dataDirChanges(prelaunch, snapshotDataDir(dataDir));
+      ck.add(
+        "revision4_denial_preserves_settings_and_has_no_business_events",
+        rejectionChanges.length === 0 && businessTraceEvents(inst).length === 0,
+        rejectionChanges.join(",") || "拒绝后设置、业务文件与追踪保持原样",
+      );
+      await inst.launch();
+      page = inst.page;
+      await page.waitForSelector(".privacy-dialog", { timeout: 30000 });
+      ck.add(
+        "restart_after_revision4_denial_stays_blocked",
+        beforeBytes.equals(fs.readFileSync(settingsPath)) &&
+          (await page.locator(".app-nav").count()) === 0 &&
+          businessTraceEvents(inst).length === 0,
+        "重启仍阻断，且未改动旧同意记录或触发业务读取",
+      );
+    }
+
     // 真实界面点击同意 → 同一次原子保存四项当前修订。
     await page.locator(".privacy-actions button", { hasText: "同意并继续" }).first().click();
     await page.waitForSelector(".app-nav", { timeout: 60000 });
+    if (priorRevision === 4) {
+      await page.evaluate(() =>
+        window.__TAURI_INTERNALS__.invoke("query_begin", {
+          by: "model",
+          agent: "antigravity-cli",
+          collect: true,
+        }),
+      );
+    }
     const afterAcceptBytes = fs.readFileSync(settingsPath);
     ev.settingsAfterAccept = afterAcceptBytes.toString("utf8");
     const afterAcceptState = strictConsentState(
@@ -4282,6 +4340,7 @@ const scenarios = {
       traceAfterConsent.records.filter((r) => r.event === name).map((r) => r.seq);
     const consentSeqs = seqOf("consent_saved");
     const readySeqs = seqOf("business_ready");
+    const readSeqs = seqOf("source_root_read").concat(seqOf("history_open"));
     ev.consentTraceOrder = { consentSeqs, readySeqs };
     ck.add(
       "business_trace_starts_after_reconsent",
@@ -4290,6 +4349,17 @@ const scenarios = {
         Math.min(...readySeqs) > Math.max(...consentSeqs),
       JSON.stringify(ev.consentTraceOrder),
     );
+    if (priorRevision === 4) {
+      ck.add(
+        "revision5_consent_precedes_sources_and_history",
+        consentSeqs.length === 1 &&
+          readySeqs.length === 1 &&
+          consentSeqs[0] < readySeqs[0] &&
+          readSeqs.length > 0 &&
+          Math.min(...readSeqs) > readySeqs[0],
+        JSON.stringify({ consentSeqs, readySeqs, firstReadSeq: Math.min(...readSeqs) }),
+      );
+    }
 
     // 重启同一隔离根：不再询问（四项当前修订同意有效）。
     {
@@ -4331,6 +4401,10 @@ const scenarios = {
 
   async "privacy-revision3-consent"(context) {
     await scenarios["privacy-revision2-consent"]({ ...context, priorRevision: 3 });
+  },
+
+  async "privacy-revision4-consent"(context) {
+    await scenarios["privacy-revision2-consent"]({ ...context, priorRevision: 4 });
   },
 };
 
@@ -4516,8 +4590,8 @@ async function main() {
     homeDir: process.env.USERPROFILE || "",
     // 关于分区：读取本次受测 EXE 的版本元数据，与运行时 getVersion() 对照。
     exePath: EXE,
-    // AG06：仅身份与来源管理场景加载新增合成数据，既有价格/CCS/缓存基线不变。
-    profile: ["ui-identity", "ui-source-paths"].includes(SCENARIO)
+    // 身份、来源与最新修订的同意场景使用 Antigravity 合成数据，保持其他基线。
+    profile: ["ui-identity", "ui-source-paths", "privacy-revision4-consent"].includes(SCENARIO)
       ? "antigravity"
       : ["ui-ccs-import", "ui-pricing", "ui-cache-tiers"].includes(SCENARIO)
         ? "unified"
@@ -4560,6 +4634,7 @@ async function main() {
                 SCENARIO === "privacy-preseeded" ||
                 SCENARIO === "privacy-revision2-consent" ||
                 SCENARIO === "privacy-revision3-consent" ||
+                SCENARIO === "privacy-revision4-consent" ||
                 SCENARIO === "privacy-denied-ipc" ||
                 SCENARIO === "privacy-accept-order" ||
                 SCENARIO === "privacy-variants-close"
@@ -4584,8 +4659,12 @@ async function main() {
                     fs.writeFileSync(p, legacyOnly, "utf8");
                     return;
                   }
-                  if (SCENARIO === "privacy-revision2-consent" || SCENARIO === "privacy-revision3-consent") {
-                    const prior = SCENARIO === "privacy-revision3-consent" ? 3 : 2;
+                  const prior = {
+                    "privacy-revision2-consent": 2,
+                    "privacy-revision3-consent": 3,
+                    "privacy-revision4-consent": 4,
+                  }[SCENARIO];
+                  if (prior !== undefined) {
                     fs.writeFileSync(p, staleConsentFixtureText(text, prior), "utf8");
                     preseedBusinessFiles(path.join(r, "tokenscope"));
                     return;

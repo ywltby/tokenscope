@@ -38,13 +38,13 @@ export function reject(message) {
 /** P06：未同意基线的政策 DTO（与 src-tauri 下发的 PrivacySnapshot.policy 同形）。 */
 export const PRIVACY_POLICY_DTO = {
   title: "TokenScope 隐私政策",
-  date: "2026 年 11 月 28 日",
+  date: "2026 年 11 月 29 日",
   markdown: [
     "# TokenScope 隐私政策",
     "",
-    "更新日期：2026 年 11 月 28 日",
+    "更新日期：2026 年 11 月 29 日",
     "",
-    "共同同意修订号：4",
+    "共同同意修订号：5",
     "",
     "同意前不读取使用数据。",
     "",
@@ -57,6 +57,7 @@ export const PRIVACY_POLICY_DTO = {
     "读取已启用来源中的会话日志并提取统计字段。",
     "Antigravity CLI 只在内存检查 </USER_REQUEST> 之后的 USER_SETTINGS_CHANGE 模型设置通知，不保存正文。",
     "Antigravity CLI 工作区索引仅查询 conversation_id 和 workspace_uris 两列，来源库不写入。",
+    "Antigravity CLI 只为缺少模型的已完成步骤，短暂在内存读取同根 conversations/<id>.db 及其 WAL 原始页，按步骤查询 steps.metadata 与 gen_metadata.data 的结构化 BLOB，仅保留模型标识。原始页、BLOB 和会话原文均不落盘、不写日志、不上传。",
     "",
     "## 三、本地保存位置",
     "",

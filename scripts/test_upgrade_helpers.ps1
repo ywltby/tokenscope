@@ -392,10 +392,15 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         [IO.File]::WriteAllText($settings, $mixed, $encoding)
         Check (Test-ConsentGateApplies -Case (New-GateCase "0.6.1")) `
             "缺少本版隐私同意：本版协议同意不能代替它"
-        foreach ($oldRevision in @(1, 2, 3)) {
+        $mixed = "privacy_policy_accepted = true`nprivacy_policy_revision = $currentRevision`n" +
+            "user_agreement_accepted = true`nuser_agreement_revision = 3`n"
+        [IO.File]::WriteAllText($settings, $mixed, $encoding)
+        Check (Test-ConsentGateApplies -Case (New-GateCase "0.6.1")) `
+            "缺少本版协议同意：本版隐私同意不能代替它"
+        foreach ($oldRevision in @(1, 2, 3, 4)) {
             $previous = "privacy_policy_accepted = true`nprivacy_policy_revision = $oldRevision`n"
-            if ($oldRevision -eq 3) {
-                $previous += "user_agreement_accepted = true`nuser_agreement_revision = 3`n"
+            if ($oldRevision -ge 3) {
+                $previous += "user_agreement_accepted = true`nuser_agreement_revision = $oldRevision`n"
             }
             [IO.File]::WriteAllText($settings, $previous, $encoding)
             Check (Test-ConsentGateApplies -Case (New-GateCase "0.6.1")) `
@@ -464,7 +469,7 @@ sys.exit(37 if "--fail" in sys.argv else 0)
                 "已同意 0.6.1 到共同同意修订未变的后续版本：无需重复询问"
         }
         Check (Test-ConsentGateApplies -Case (New-CapCase "0.6.2" "0.6.2")) `
-            "后续共同同意修订变化（当前修订 4）：必须重新询问"
+            "后续共同同意修订变化（当前修订 $currentRevision）：必须重新询问"
     }
     # 授权装配：历史跳用目标版本登记的修订号且不写协议；当前版本用受测
     # 源码修订号并同一次写协议两项。受控替换 Python 调用，捕获真实参数。
