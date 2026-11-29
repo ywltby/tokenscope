@@ -1856,9 +1856,7 @@ impl HistoryDb {
         if changed {
             bump_generation(&tx)?;
         }
-        for registration in registrations {
-            Self::touch_source_file_in_tx(&tx, registration)?;
-        }
+        Self::touch_collected_files_in_tx(&tx, registrations)?;
         tx.commit()?;
         if let Some(backup) = correction_backup {
             log::info!(
@@ -2358,6 +2356,54 @@ impl HistoryDb {
 
     fn touch_source_file_in_tx(tx: &Transaction<'_>, rec: &SourceFileRecord) -> Result<()> {
         Self::touch_source_file_on(tx, rec)
+    }
+
+    fn touch_collected_files_in_tx(
+        tx: &Transaction<'_>,
+        registrations: &[SourceFileRecord],
+    ) -> Result<()> {
+        let app = AgentKind::AntigravityCli;
+        let mut roots: BTreeSet<String> = registrations
+            .iter()
+            .filter(|rec| rec.key.app == app)
+            .map(|rec| rec.key.root.clone())
+            .collect();
+        if !roots.is_empty() {
+            // 缓存仍按根保存解析上下文，但观察按物理文件保存。根候选只读一次，
+            // 后续按 (app, root, path) 主键定位，避免每份转写扫描整张登记表。
+            let mut stmt = tx.prepare("SELECT DISTINCT root FROM source_files WHERE app = ?1")?;
+            for root in stmt.query_map([app.as_str()], |row| row.get::<_, String>(0))? {
+                roots.insert(root?);
+            }
+        }
+        let mut invalidate = if roots.len() > 1 {
+            Some(tx.prepare_cached(
+                "UPDATE source_files SET fingerprint = ''
+                 WHERE app = ?1 AND root = ?2 AND path = ?3 AND fingerprint <> ''
+                   AND (fingerprint <> ?4 OR context_revision <> ?5)",
+            )?)
+        } else {
+            None
+        };
+        for rec in registrations {
+            Self::touch_source_file_in_tx(tx, rec)?;
+            if rec.key.app == app
+                && let Some(stmt) = invalidate.as_mut()
+            {
+                // 当前稳定观察（包括全零退选）取代同文件先前观察。其他根仅在
+                // 字节指纹和冻结上下文均一致时仍能命中；不删除路径登记或历史。
+                for root in roots.iter().filter(|root| **root != rec.key.root) {
+                    stmt.execute(params![
+                        app.as_str(),
+                        root,
+                        rec.key.path,
+                        rec.fingerprint,
+                        rec.context_revision,
+                    ])?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn touch_source_file_on(conn: &Connection, rec: &SourceFileRecord) -> Result<()> {
