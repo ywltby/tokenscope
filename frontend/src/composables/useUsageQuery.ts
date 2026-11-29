@@ -20,6 +20,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   AGENT_LABEL,
+  SOURCE_AGENT_IDS,
+  sourceIdOf,
   type AgentFilter,
   type Dim,
   type EventDrill,
@@ -821,7 +823,8 @@ export function useUsageQuery(opts: UsageQueryOptions) {
   function onSummaryRowClick(key: string): void {
     if (by.value === "agent") {
       // Agent 行：切换顶部 agent 过滤，不进入明细下钻
-      agent.value = key === "claude-code" ? "claude" : key === "codex" ? "codex" : "all";
+      const source = sourceIdOf(key);
+      agent.value = SOURCE_AGENT_IDS.find((id) => id === source) ?? "all";
       drill.value = null;
       return;
     }
