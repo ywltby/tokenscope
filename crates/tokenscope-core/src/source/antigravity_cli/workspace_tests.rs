@@ -1,3 +1,4 @@
+use super::super::sqlite_snapshot::replay_wal;
 use super::*;
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, MAIN_DB, params};

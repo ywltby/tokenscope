@@ -19,6 +19,36 @@ use crate::model::{AgentKind, UNKNOWN_MODEL, UNKNOWN_PROJECT, UsageEvent};
 mod workspace;
 pub(crate) use workspace::WorkspaceMapping;
 
+#[path = "antigravity_cli/sqlite_snapshot.rs"]
+mod sqlite_snapshot;
+#[allow(unused_imports, reason = "NM03 will combine capture metrics")]
+pub(crate) use sqlite_snapshot::SnapshotStats as NativeSnapshotStats;
+
+// NM03 wires these primitives behind the new shared consent. Before that
+// commit they are exercised in tests only, not by collection or source status.
+#[path = "antigravity_cli/native_models.rs"]
+#[allow(
+    dead_code,
+    reason = "NM03 will wire the native projection after consent"
+)]
+mod native_models;
+#[allow(unused_imports, reason = "NM03 needs the explicit state for metrics")]
+pub(crate) use native_models::{NativeProjection, NativeState};
+
+#[allow(dead_code, reason = "NM03 will freeze SHA-bound transcript candidates")]
+pub(crate) struct NativeCandidates {
+    pub(crate) transcript_sha256: String,
+    pub(crate) steps: Vec<u64>,
+}
+
+#[allow(dead_code, reason = "NM03 will enable the candidate scanner")]
+static NATIVE_CANDIDATES: std::sync::LazyLock<std::sync::Mutex<BTreeMap<String, Vec<u64>>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(BTreeMap::new()));
+
+#[cfg(all(test, windows))]
+#[path = "antigravity_cli/native_models_tests.rs"]
+mod native_models_tests;
+
 pub(crate) fn load_workspace(root: &Path) -> Arc<WorkspaceMapping> {
     // This is also the query's standalone freeze entry point. Guard here,
     // rather than relying on discovery that runs after the DB/WAL capture.
@@ -92,6 +122,88 @@ impl AntigravityCliSource {
         }
     }
 
+    /// Reads the exact transcript once and keeps only its digest and finalized
+    /// nonzero planner indices with no trustworthy transcript model.
+    #[allow(dead_code, reason = "NM03 will call this after the new consent")]
+    pub(crate) fn scan_native_candidates(&self, path: &Path) -> Option<NativeCandidates> {
+        const MAX_CACHED_TRANSCRIPTS: usize = 256;
+        const MAX_CACHED_STEPS_PER_TRANSCRIPT: usize = 4096;
+        if !self.source_reads_allowed() || !self.current_root_is_selected_identity() {
+            return None;
+        }
+        let (session, bytes) = self.read_authorized_transcript(path)?;
+        let transcript_sha256 = content_sha256(&bytes);
+        if let Ok(cache) = NATIVE_CANDIDATES.lock()
+            && let Some(steps) = cache.get(&transcript_sha256)
+        {
+            return Some(NativeCandidates {
+                transcript_sha256,
+                steps: steps.clone(),
+            });
+        }
+        let mut steps = Vec::new();
+        parse_steps(
+            &bytes,
+            session,
+            None,
+            "",
+            &mut FileParse::default(),
+            Some(&mut steps),
+        );
+        if steps.len() <= MAX_CACHED_STEPS_PER_TRANSCRIPT
+            && let Ok(mut cache) = NATIVE_CANDIDATES.lock()
+        {
+            if cache.len() >= MAX_CACHED_TRANSCRIPTS {
+                cache.clear();
+            }
+            cache.insert(transcript_sha256.clone(), steps.clone());
+        }
+        Some(NativeCandidates {
+            transcript_sha256,
+            steps,
+        })
+    }
+
+    /// Receives the exact, normalized, enabled roots that survived conflicts
+    /// in discovery. A brain-only selection cannot reach its sibling DBs.
+    #[allow(dead_code, reason = "NM03 will resolve models after the new consent")]
+    pub(crate) fn native_projection(
+        &self,
+        path: &Path,
+        authorized_roots: &[PathBuf],
+        candidates: &NativeCandidates,
+    ) -> NativeProjection {
+        if candidates.steps.is_empty() {
+            return NativeProjection::empty(NativeState::NoCandidates);
+        }
+        let denied = || NativeProjection::empty(NativeState::NoAuthorizedRoot);
+        if !authorized_roots.contains(&self.root)
+            || !self.source_reads_allowed()
+            || !self.current_root_is_selected_identity()
+        {
+            return denied();
+        }
+        let Some((session, profile)) = self.session_id(path).zip(self.brain.parent()) else {
+            return denied();
+        };
+        if !authorized_roots.iter().any(|root| root == profile)
+            || session.contains([':', '/', '\\'])
+            || !self.checked_transcript(path).is_ok_and(|safe| safe)
+        {
+            return denied();
+        }
+        native_models::load(profile, session, &candidates.steps)
+    }
+
+    fn current_root_is_selected_identity(&self) -> bool {
+        self.root
+            .canonicalize()
+            .ok()
+            .map(crate::report::strip_verbatim)
+            .as_deref()
+            == Some(&self.root)
+    }
+
     fn session_id<'p>(&self, path: &'p Path) -> Option<&'p str> {
         let mut parts = path.strip_prefix(&self.brain).ok()?.components();
         let Some(Component::Normal(session)) = parts.next() else {
@@ -147,6 +259,15 @@ impl AntigravityCliSource {
             }
         }
         true
+    }
+
+    fn read_authorized_transcript<'p>(&self, path: &'p Path) -> Option<(&'p str, Vec<u8>)> {
+        if !self.source_reads_allowed() {
+            return None;
+        }
+        let session = self.session_id(path)?;
+        self.checked_transcript(path).ok().filter(|&safe| safe)?;
+        Some((session, read_transcript(path).ok()?))
     }
 }
 
@@ -222,15 +343,7 @@ impl Source for AntigravityCliSource {
 
     fn parse_file(&self, path: &Path) -> FileParse {
         let mut out = FileParse::default();
-        if !self.source_reads_allowed() {
-            out.stats.io_errors = 1;
-            return out;
-        }
-        let input = self.session_id(path).and_then(|session| {
-            self.checked_transcript(path).ok().filter(|&safe| safe)?;
-            Some((session, read_transcript(path).ok()?))
-        });
-        let Some((session_id, bytes)) = input else {
+        let Some((session_id, bytes)) = self.read_authorized_transcript(path) else {
             out.stats.io_errors = 1;
             return out;
         };
@@ -244,6 +357,7 @@ impl Source for AntigravityCliSource {
             self.mapping.project(session_id),
             &source_path,
             &mut out,
+            None,
         );
         out.stats.events = out.events.len() as u64;
         out
@@ -251,14 +365,8 @@ impl Source for AntigravityCliSource {
 
     fn content_fingerprint(&self, path: &Path) -> Option<String> {
         // Cache-hit and post-parse verification both open the transcript.
-        if !self.source_reads_allowed() {
-            return None;
-        }
-        self.session_id(path)?;
-        self.checked_transcript(path).ok().filter(|&safe| safe)?;
-        read_transcript(path)
-            .ok()
-            .map(|bytes| content_sha256(&bytes))
+        self.read_authorized_transcript(path)
+            .map(|(_, bytes)| content_sha256(&bytes))
     }
 }
 
@@ -372,7 +480,7 @@ struct UserInput {
 #[derive(Default)]
 struct Step {
     setting: Option<String>,
-    usage: Option<UsageEvent>,
+    usage: Option<(UsageEvent, bool)>,
 }
 
 fn parse_steps(
@@ -381,6 +489,7 @@ fn parse_steps(
     project: Option<&str>,
     source_path: &str,
     out: &mut FileParse,
+    mut native_candidates: Option<&mut Vec<u64>>,
 ) {
     let mut steps: BTreeMap<u64, Step> = BTreeMap::new();
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
@@ -441,7 +550,11 @@ fn parse_steps(
                 *destination = n;
             }
         }
-        let model = row.model.as_str().map(str::trim).filter(|s| !s.is_empty());
+        let model = row
+            .model
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(UNKNOWN_MODEL));
         let usage = UsageEvent {
             ts,
             agent: AGENT,
@@ -469,7 +582,7 @@ fn parse_steps(
             continue;
         }
         // 后来的坏行或未完成行不能替换此前有效观察。
-        steps.entry(index).or_default().usage = Some(usage);
+        steps.entry(index).or_default().usage = Some((usage, kind == Some("PLANNER_RESPONSE")));
     }
 
     let mut model = None;
@@ -477,13 +590,17 @@ fn parse_steps(
         if step.setting.is_some() {
             model = step.setting;
         }
-        if let Some(mut event) = step.usage {
+        if let Some((mut event, planner)) = step.usage {
             if event.model.is_empty() {
                 event.model = model.as_deref().unwrap_or(UNKNOWN_MODEL).to_owned();
             } else {
                 model = Some(event.model.clone());
             }
-            if event.total_tokens_u128() == 0 {
+            if let Some(candidates) = native_candidates.as_deref_mut() {
+                if planner && event.model == UNKNOWN_MODEL && event.total_tokens_u128() != 0 {
+                    candidates.push(index);
+                }
+            } else if event.total_tokens_u128() == 0 {
                 out.stats.skipped_zero_usage += 1;
                 out.retractions.push(format!("{session}|{index}"));
             } else {
@@ -544,7 +661,11 @@ fn model_selection(content: &str) -> Option<String> {
 }
 
 fn selection_slug(name: &str) -> Option<String> {
-    if name.is_empty() || name.eq_ignore_ascii_case("None") || name.contains(['<', '>']) {
+    if name.is_empty()
+        || name.eq_ignore_ascii_case("None")
+        || name.eq_ignore_ascii_case(UNKNOWN_MODEL)
+        || name.contains(['<', '>'])
+    {
         return None;
     }
     let separator = |c: char| c.is_whitespace() || matches!(c, '(' | ')');
