@@ -1,5 +1,5 @@
-//! Antigravity CLI 仅解析指定转写内的用量字段；不打开内部会话数据库。
-//! 转写与项目索引都只读，原始正文不会进入事件或诊断。
+//! Antigravity CLI 从指定转写解析用量，仅为缺模型的步骤读取授权根的会话索引。
+//! 转写与数据库都只读，原始正文和原始页不会进入事件或诊断。
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -21,27 +21,16 @@ pub(crate) use workspace::WorkspaceMapping;
 
 #[path = "antigravity_cli/sqlite_snapshot.rs"]
 mod sqlite_snapshot;
-#[allow(unused_imports, reason = "NM03 will combine capture metrics")]
-pub(crate) use sqlite_snapshot::SnapshotStats as NativeSnapshotStats;
 
-// NM03 wires these primitives behind the new shared consent. Before that
-// commit they are exercised in tests only, not by collection or source status.
 #[path = "antigravity_cli/native_models.rs"]
-#[allow(
-    dead_code,
-    reason = "NM03 will wire the native projection after consent"
-)]
 mod native_models;
-#[allow(unused_imports, reason = "NM03 needs the explicit state for metrics")]
 pub(crate) use native_models::{NativeProjection, NativeState};
 
-#[allow(dead_code, reason = "NM03 will freeze SHA-bound transcript candidates")]
 pub(crate) struct NativeCandidates {
     pub(crate) transcript_sha256: String,
     pub(crate) steps: Vec<u64>,
 }
 
-#[allow(dead_code, reason = "NM03 will enable the candidate scanner")]
 static NATIVE_CANDIDATES: std::sync::LazyLock<std::sync::Mutex<BTreeMap<String, Vec<u64>>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(BTreeMap::new()));
 
@@ -124,7 +113,6 @@ impl AntigravityCliSource {
 
     /// Reads the exact transcript once and keeps only its digest and finalized
     /// nonzero planner indices with no trustworthy transcript model.
-    #[allow(dead_code, reason = "NM03 will call this after the new consent")]
     pub(crate) fn scan_native_candidates(&self, path: &Path) -> Option<NativeCandidates> {
         const MAX_CACHED_TRANSCRIPTS: usize = 256;
         const MAX_CACHED_STEPS_PER_TRANSCRIPT: usize = 4096;
@@ -166,7 +154,6 @@ impl AntigravityCliSource {
 
     /// Receives the exact, normalized, enabled roots that survived conflicts
     /// in discovery. A brain-only selection cannot reach its sibling DBs.
-    #[allow(dead_code, reason = "NM03 will resolve models after the new consent")]
     pub(crate) fn native_projection(
         &self,
         path: &Path,
@@ -274,6 +261,10 @@ impl AntigravityCliSource {
 impl Source for AntigravityCliSource {
     fn agent(&self) -> AgentKind {
         AGENT
+    }
+
+    fn antigravity_cli(&self) -> Option<&Self> {
+        Some(self)
     }
 
     fn root(&self) -> &Path {

@@ -4,13 +4,15 @@
 //! M4 缓存原则：**缓存是纯优化，不是事实源**——任何缓存故障都降级为全量内存
 //! 扫描并告警，数字必须与无缓存一致。
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use anyhow::{Result, anyhow};
 use jiff::tz::TimeZone;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::aggregate::{GroupBy, preset_days_range};
 use crate::bigint::BigUint;
@@ -19,6 +21,7 @@ use crate::collection_status::CollectionStatusTracker;
 use crate::dedupe::dedupe_events;
 use crate::model::{AgentKind, BigTokenCounts, TokenCounts, UsageEvent};
 use crate::pricing::Pricing;
+use crate::source::antigravity_cli::{NativeProjection, NativeState, WorkspaceMapping};
 use crate::source::claude::ClaudeSource;
 use crate::source::claude_projects::ProjectMapping;
 use crate::source::codex::CodexSource;
@@ -294,13 +297,56 @@ fn dir_of(opts: &SummaryOptions, kind: AgentKind) -> Option<PathBuf> {
 }
 
 type AntigravitySource = crate::source::antigravity_cli::AntigravityCliSource;
-pub(crate) type FrozenAntigravity =
-    std::collections::BTreeMap<PathBuf, Arc<crate::source::antigravity_cli::WorkspaceMapping>>;
+
+struct FrozenNativeFile {
+    transcript_sha256: String,
+    projection: NativeProjection,
+}
+
+#[derive(Default)]
+pub(crate) struct FrozenAntigravity {
+    workspaces: BTreeMap<PathBuf, Arc<WorkspaceMapping>>,
+    discovered: Option<DedupedSources>,
+    native_files: BTreeMap<String, FrozenNativeFile>,
+    native_revision: String,
+}
+
+fn native_file_key(path: &Path) -> String {
+    normalize_path(path).to_string_lossy().to_lowercase()
+}
+
+fn hash_part(digest: &mut Sha256, part: &str) {
+    digest.update((part.len() as u64).to_le_bytes());
+    digest.update(part.as_bytes());
+}
+
+fn antigravity_in_scope(opts: &SummaryOptions) -> bool {
+    opts.enabled(AgentKind::AntigravityCli)
+        && opts
+            .agent
+            .is_none_or(|agent| agent == AgentKind::AntigravityCli)
+        && opts.source_plans.as_ref().is_none_or(|plans| {
+            plans
+                .iter()
+                .any(|plan| plan.agent == AgentKind::AntigravityCli)
+        })
+}
+
+static ANTIGRAVITY_ROUND: Mutex<()> = Mutex::new(());
+
+/// Serialize the AG projection-to-commit interval. A querying caller extends
+/// this guard through the read transaction's first SELECT, so no other AG
+/// round can publish a different model into that query's pinned generation.
+pub(crate) fn lock_antigravity_round(
+    opts: &SummaryOptions,
+) -> Option<std::sync::MutexGuard<'static, ()>> {
+    antigravity_in_scope(opts).then(|| ANTIGRAVITY_ROUND.lock().unwrap_or_else(|e| e.into_inner()))
+}
 
 pub(crate) fn freeze_antigravity(opts: &SummaryOptions) -> Result<FrozenAntigravity> {
-    let mut maps = FrozenAntigravity::new();
-    if !opts.enabled(AgentKind::AntigravityCli) {
-        return Ok(maps);
+    let mut ag = FrozenAntigravity::default();
+    if !antigravity_in_scope(opts) {
+        return Ok(ag);
     }
     let roots = match &opts.source_plans {
         Some(plans) => plans
@@ -315,10 +361,90 @@ pub(crate) fn freeze_antigravity(opts: &SummaryOptions) -> Result<FrozenAntigrav
         )?,
     };
     for root in roots.into_iter().map(|path| normalize_path(&path)) {
-        maps.entry(root.clone())
+        ag.workspaces
+            .entry(root.clone())
             .or_insert_with(|| crate::source::antigravity_cli::load_workspace(&root));
     }
-    Ok(maps)
+    if ag.workspaces.is_empty() {
+        return Ok(ag);
+    }
+
+    // Reuse the round's actual file claims: unselected, cross-application-conflicted
+    // and duplicate files do not start a second scan or open a detailed database.
+    let started = std::time::Instant::now();
+    let sources = discover_round(make_sources(opts, &active_agents(opts), &ag)?)?;
+    let roots: Vec<_> = ag.workspaces.keys().cloned().collect();
+    let mut opened = 0usize;
+    let mut bytes_read = 0usize;
+    let mut peak_bytes = 0usize;
+    let mut attempted = 0usize;
+    let mut unreadable = 0usize;
+    let mut missing = 0usize;
+    let mut unusable = 0usize;
+    let mut root_keys = BTreeMap::new();
+    for source in &sources.0 {
+        let Some(adapter) = source.antigravity_cli() else {
+            continue;
+        };
+        for path in source.discover() {
+            let key = native_file_key(&path);
+            root_keys.insert(key.clone(), native_file_key(source.root()));
+            if let Some(candidates) = adapter.scan_native_candidates(&path) {
+                let projection = adapter.native_projection(&path, &roots, &candidates);
+                debug_assert!(
+                    projection
+                        .authorized_root
+                        .as_ref()
+                        .is_none_or(|root| roots.contains(root))
+                );
+                missing += usize::from(projection.state == NativeState::Missing);
+                unusable += usize::from(projection.state == NativeState::Unusable);
+                opened += projection.stats.opened;
+                attempted += projection.stats.attempted;
+                bytes_read += projection.stats.bytes_read;
+                peak_bytes = peak_bytes.max(projection.stats.peak_bytes);
+                ag.native_files.insert(
+                    key,
+                    FrozenNativeFile {
+                        transcript_sha256: candidates.transcript_sha256,
+                        projection,
+                    },
+                );
+            } else {
+                unreadable += 1;
+            }
+        }
+    }
+    let mut digest = Sha256::new();
+    for (path, root) in root_keys {
+        hash_part(&mut digest, &path);
+        hash_part(&mut digest, &root);
+        if let Some(file) = ag.native_files.get(&path) {
+            hash_part(&mut digest, &file.transcript_sha256);
+            hash_part(&mut digest, &file.projection.revision);
+        } else {
+            hash_part(&mut digest, "");
+            hash_part(&mut digest, "");
+        }
+    }
+    ag.native_revision = format!("{:x}", digest.finalize());
+    ag.discovered = Some(sources);
+    log::debug!(
+        "Antigravity CLI native projection: {} transcripts, {unreadable} unreadable, {opened}/{attempted} databases opened ({missing} missing, {unusable} unusable), {bytes_read} bytes read, peak {peak_bytes} bytes, {} ms",
+        ag.native_files.len(),
+        started.elapsed().as_millis()
+    );
+    Ok(ag)
+}
+
+fn active_agents(opts: &SummaryOptions) -> Vec<AgentKind> {
+    match opts.agent {
+        Some(agent) => vec![agent],
+        None => AgentKind::ALL.to_vec(),
+    }
+    .into_iter()
+    .filter(|&agent| opts.enabled(agent))
+    .collect()
 }
 
 fn make_sources(
@@ -352,7 +478,7 @@ fn make_sources(
                     )));
                 }
                 AgentKind::AntigravityCli => {
-                    let mapping = ag.get(&root).ok_or_else(|| {
+                    let mapping = ag.workspaces.get(&root).ok_or_else(|| {
                         anyhow::anyhow!("Antigravity CLI 来源计划与冻结映射不一致")
                     })?;
                     out.push(Box::new(AntigravitySource::with_mapping(
@@ -394,7 +520,7 @@ fn make_sources(
                     root, kind,
                 )));
             }
-            AgentKind::AntigravityCli => out.extend(ag.iter().map(|(root, mapping)| {
+            AgentKind::AntigravityCli => out.extend(ag.workspaces.iter().map(|(root, mapping)| {
                 Box::new(AntigravitySource::with_mapping(
                     root.clone(),
                     mapping.clone(),
@@ -508,6 +634,7 @@ pub fn rebuild_cache(opts: &SummaryOptions) -> Result<CacheInfo> {
 /// 采集产物：去重后事件 + 逐源统计 + 价格表 + 警告。summary / list_events 共用。
 struct Collected {
     generation: u64,
+    retry_required: bool,
     /// U06：本轮历史库是否确有新增或更新（`inserted + updated > 0`）——
     /// 决定定时线程是否向前端发变化通知，以及保留哪一条 info 摘要。
     changed: bool,
@@ -550,6 +677,7 @@ impl CollectionWarning {
 #[derive(Debug)]
 pub(crate) struct CollectionSnapshot {
     pub(crate) generation: u64,
+    retry_required: bool,
     /// U06：本轮历史库是否确有新增或更新（数值/布尔字段，无堆分配，
     /// 因此不进入 [`collection_retained_bytes`] 的字节记账）。
     pub(crate) changed: bool,
@@ -759,10 +887,16 @@ fn pricing_file_stamp(path: &std::path::Path) -> String {
 /// 修订属于采集输入——配置变化后必须走新采集，不能复用旧航班结果。
 #[cfg(test)]
 fn collection_key(opts: &SummaryOptions) -> String {
-    collection_key_with(opts, &freeze_antigravity(opts).unwrap())
+    collection_key_with(opts, &freeze_antigravity(opts).unwrap()).full
 }
 
-pub(crate) fn collection_key_with(opts: &SummaryOptions, ag: &FrozenAntigravity) -> String {
+#[derive(Clone)]
+pub(crate) struct CollectionKey {
+    pub(crate) full: String,
+    without_antigravity_projection: String,
+}
+
+pub(crate) fn collection_key_with(opts: &SummaryOptions, ag: &FrozenAntigravity) -> CollectionKey {
     // PR3：计划模式（§9.4）——复用键包含**实际根集合、每根映射与启用**；
     // 旧单根模型保持原字段。映射修订属采集输入：配置变化后必须走新采集，
     // 不能复用旧航班结果（§9.4 第 6 条：不用随机值/时间，映射修订来自文件内容）。
@@ -814,16 +948,18 @@ pub(crate) fn collection_key_with(opts: &SummaryOptions, ag: &FrozenAntigravity)
     };
     let ag_revision = if opts.enabled(AgentKind::AntigravityCli) {
         format!(
-            "{:?}",
-            ag.iter()
+            "{:?}|native={}",
+            ag.workspaces
+                .iter()
                 .map(|(root, mapping)| (root, mapping.revision()))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>(),
+            ag.native_revision
         )
     } else {
         "disabled".to_string()
     };
-    format!(
-        "agent={:?}|{}|refresh={}|cache={:?}|pp={:?}|or={:?}|md={:?}|idx={:?}|map={}|ag={}|\
+    let without_antigravity_projection = format!(
+        "agent={:?}|{}|refresh={}|cache={:?}|pp={:?}|or={:?}|md={:?}|idx={:?}|map={}|\
          ps={}|os={}|ms={}",
         opts.agent,
         plans_key,
@@ -834,11 +970,14 @@ pub(crate) fn collection_key_with(opts: &SummaryOptions, ag: &FrozenAntigravity)
         opts.modelsdev_path,
         opts.pricing_index,
         mapping_rev,
-        ag_revision,
         pricing_file_stamp(&pricing_file_path(opts.pricing_path.as_ref())),
         pricing_file_stamp(&openrouter_file_path(opts.openrouter_path.as_ref())),
         pricing_file_stamp(&modelsdev_file_path(opts.modelsdev_path.as_ref())),
-    )
+    );
+    CollectionKey {
+        full: format!("{without_antigravity_projection}|ag={ag_revision}"),
+        without_antigravity_projection,
+    }
 }
 
 /// 测试握手（#[doc(hidden)]）：指定航班当前**已阻塞在 wait_flight 里**的
@@ -879,6 +1018,7 @@ fn wait_flight(cell: &FlightCell) -> Result<Arc<CollectionSnapshot>> {
 /// Task 1（RAII）：成功、错误、panic 三条路径都发布结果并释放槽位——
 /// 失败必须可重试，等待者必须拿到真实错误而非悬挂。
 pub(crate) fn collect_flighted(opts: &SummaryOptions) -> Result<Arc<CollectionSnapshot>> {
+    let _round = lock_antigravity_round(opts);
     let ag = freeze_antigravity(opts)?;
     let key = collection_key_with(opts, &ag);
     collect_flighted_frozen(opts, &ag, &key)
@@ -887,12 +1027,12 @@ pub(crate) fn collect_flighted(opts: &SummaryOptions) -> Result<Arc<CollectionSn
 pub(crate) fn collect_flighted_frozen(
     opts: &SummaryOptions,
     ag: &FrozenAntigravity,
-    key: &str,
+    key: &CollectionKey,
 ) -> Result<Arc<CollectionSnapshot>> {
     collect_flighted_with_key(
         crate::collection_status::global_tracker(),
         opts,
-        key.to_owned(),
+        key.clone(),
         &|generation| collect_inner(opts, generation, ag),
     )
 }
@@ -926,12 +1066,12 @@ pub fn collect_only(opts: &SummaryOptions) -> Result<CollectOutcome> {
 /// 持锁只做快照读取/投影/赋值，不在持锁期间调用采集；发布发生在采集串行锁
 /// 内，读取不反向获取该锁。`collection_key` 在槽位锁外求值（可能读项目映射）。
 /// U06："最近一次采集结果"槽位的类型：采集键 + 该轮采集快照。
-type RecentCollection = Option<(String, Arc<CollectionSnapshot>)>;
+type RecentCollection = Option<(CollectionKey, Arc<CollectionSnapshot>)>;
 
 static RECENT_COLLECTION: std::sync::LazyLock<Mutex<RecentCollection>> =
     std::sync::LazyLock::new(|| Mutex::new(None));
 
-fn remember_collection(key: String, snapshot: Arc<CollectionSnapshot>) {
+fn remember_collection(key: CollectionKey, snapshot: Arc<CollectionSnapshot>) {
     let mut slot = RECENT_COLLECTION.lock().unwrap_or_else(|e| e.into_inner());
     *slot = Some((key, snapshot));
 }
@@ -941,7 +1081,7 @@ fn remember_collection(key: String, snapshot: Arc<CollectionSnapshot>) {
 pub(crate) fn recent_collection(
     opts: &SummaryOptions,
     ag: &FrozenAntigravity,
-    key: &str,
+    key: &CollectionKey,
 ) -> Option<Arc<CollectionSnapshot>> {
     // agent 同时决定扫描范围，不能从采集键中删除。只有全应用快照覆盖单应用，
     // 反向（或 Claude -> Codex）必须未命中；其它采集参数仍须完全一致。
@@ -951,22 +1091,42 @@ pub(crate) fn recent_collection(
         collection_key_with(&all, ag)
     });
     let slot = RECENT_COLLECTION.lock().unwrap_or_else(|e| e.into_inner());
+    recent_matching(&slot, opts.agent, key, all_key.as_ref())
+}
+
+fn recent_matching(
+    slot: &RecentCollection,
+    agent: Option<AgentKind>,
+    key: &CollectionKey,
+    all_key: Option<&CollectionKey>,
+) -> Option<Arc<CollectionSnapshot>> {
     match slot.as_ref() {
-        Some((stored, snapshot)) if stored.as_str() == key => Some(snapshot.clone()),
-        Some((stored, snapshot)) if all_key.as_ref() == Some(stored) => {
+        Some((stored, snapshot)) if stored.full == key.full => Some(snapshot.clone()),
+        Some((stored, snapshot))
+            if all_key.is_some_and(|all| {
+                if agent == Some(AgentKind::AntigravityCli) {
+                    stored.full == all.full
+                } else {
+                    // A non-AG query never reads its projections. It can
+                    // reuse the full result when all other inputs match.
+                    stored.without_antigravity_projection == all.without_antigravity_projection
+                }
+            }) =>
+        {
             Some(Arc::new(CollectionSnapshot {
                 generation: snapshot.generation,
+                retry_required: snapshot.retry_required,
                 changed: snapshot.changed,
                 sources: snapshot
                     .sources
                     .iter()
-                    .filter(|source| Some(source.agent) == opts.agent)
+                    .filter(|source| Some(source.agent) == agent)
                     .cloned()
                     .collect(),
                 warnings: snapshot
                     .warnings
                     .iter()
-                    .filter(|warning| warning.agent.is_none() || warning.agent == opts.agent)
+                    .filter(|warning| warning.agent.is_none() || warning.agent == agent)
                     .cloned()
                     .collect(),
                 pricing: snapshot.pricing.clone(),
@@ -1023,6 +1183,10 @@ impl Source for DedupSource {
         self.inner.root()
     }
 
+    fn antigravity_cli(&self) -> Option<&AntigravitySource> {
+        self.inner.antigravity_cli()
+    }
+
     /// H02：多根语义必须转发——包装层丢掉归档根会让清理与告警只看第一个根。
     fn roots(&self) -> Vec<PathBuf> {
         self.inner.roots()
@@ -1068,22 +1232,22 @@ pub(crate) fn collect_flighted_with_on(
     opts: &SummaryOptions,
     leader: &dyn Fn(u64) -> Result<CollectionSnapshot>,
 ) -> Result<Arc<CollectionSnapshot>> {
-    let key = collection_key(opts);
+    let key = collection_key_with(opts, &freeze_antigravity(opts)?);
     collect_flighted_with_key(tracker, opts, key, leader)
 }
 
 fn collect_flighted_with_key(
     tracker: &CollectionStatusTracker,
     opts: &SummaryOptions,
-    key: String,
+    key: CollectionKey,
     leader: &dyn Fn(u64) -> Result<CollectionSnapshot>,
 ) -> Result<Arc<CollectionSnapshot>> {
-    // U06：探针用键的副本（`key` 随后被移进航班守卫）。
-    let probe_key = key.clone();
+    // U06：航班只以完整配置及冻结投影匹配。
+    let probe_key = key.full.clone();
     // entry 分支一次性决定身份：插入者 = 领队，命中者 = 跟随者。
     let (cell, is_leader): (FlightCell, bool) = {
         let mut g = INFLIGHT.lock().unwrap();
-        match g.entry(key.clone()) {
+        match g.entry(probe_key.clone()) {
             std::collections::hash_map::Entry::Occupied(e) => (e.get().clone(), false),
             std::collections::hash_map::Entry::Vacant(e) => {
                 let c: FlightCell = Arc::new(FlightCellInner::default());
@@ -1136,7 +1300,7 @@ fn collect_flighted_with_key(
     }
 
     let mut guard = FlightGuard {
-        key,
+        key: probe_key.clone(),
         cell: cell.clone(),
         published: false,
     };
@@ -1164,7 +1328,14 @@ fn collect_flighted_with_key(
             Ok(()) => leader(generation).map(|snapshot| {
                 let snapshot = Arc::new(snapshot);
                 // 所有入口共用；在串行锁内发布，旧航班的迟到跟随者不再覆盖新价格。
-                remember_collection(probe_key.clone(), snapshot.clone());
+                if snapshot.retry_required {
+                    // Previously good history remains queryable, but an unstable
+                    // transcript must not turn this projection into a recent hit.
+                    let mut slot = RECENT_COLLECTION.lock().unwrap_or_else(|e| e.into_inner());
+                    *slot = None;
+                } else {
+                    remember_collection(key, snapshot.clone());
+                }
                 snapshot
             }),
             Err(msg) => Err(anyhow::anyhow!(msg)),
@@ -1250,16 +1421,18 @@ fn collect_inner(
     generation: u64,
     ag: &FrozenAntigravity,
 ) -> Result<CollectionSnapshot> {
-    let kinds: Vec<AgentKind> = match opts.agent {
-        Some(k) => vec![k],
-        None => AgentKind::ALL.to_vec(),
+    let collected = match &ag.discovered {
+        Some((sources, warnings)) => {
+            collect_discovered_with_sources(sources, warnings, opts, Some(ag))?
+        }
+        None => {
+            let sources = make_sources(opts, &active_agents(opts), ag)?;
+            collect_all_with_sources(sources, opts, generation)?
+        }
     };
-    // C1：停用的来源零采集、零告警，状态由 source_status 呈现。
-    let active: Vec<AgentKind> = kinds.into_iter().filter(|k| opts.enabled(*k)).collect();
-    let sources = make_sources(opts, &active, ag)?;
-    let collected = collect_all_with_sources(sources, opts, generation)?;
     Ok(CollectionSnapshot {
         generation: collected.generation,
+        retry_required: collected.retry_required,
         changed: collected.changed,
         sources: collected.sources,
         warnings: collected.warnings,
@@ -1458,11 +1631,19 @@ fn collect_all_with_sources(
     opts: &SummaryOptions,
     _generation: u64,
 ) -> Result<Collected> {
+    let (sources, warnings) = discover_round(sources)?;
+    collect_discovered_with_sources(&sources, &warnings, opts, None)
+}
+
+fn collect_discovered_with_sources(
+    sources: &[Box<dyn Source>],
+    overlap_warnings: &[String],
+    opts: &SummaryOptions,
+    ag: Option<&FrozenAntigravity>,
+) -> Result<Collected> {
     // U06：自动读取的进度日志降级（见 `path_info!`）；唯一例外是"本轮确有
     // 历史库写入"的那条摘要。
     let auto = opts.trigger.is_auto();
-    // PR3 §8.2：整轮发现与文件认领（跨应用冲突隔离、同应用重复认领一次）。
-    let (sources, overlap_warnings) = discover_round(sources)?;
     let t_total = std::time::Instant::now();
     let pricing_path = pricing_file_path(opts.pricing_path.as_ref());
     let openrouter_path = openrouter_file_path(opts.openrouter_path.as_ref());
@@ -1516,7 +1697,12 @@ fn collect_all_with_sources(
             )));
         }
     }
-    warnings.extend(overlap_warnings.into_iter().map(CollectionWarning::global));
+    warnings.extend(
+        overlap_warnings
+            .iter()
+            .cloned()
+            .map(CollectionWarning::global),
+    );
     #[cfg(test)]
     {
         let d = TEST_COLLECT_DELAY_MS.load(Ordering::Relaxed);
@@ -1531,6 +1717,7 @@ fn collect_all_with_sources(
     let mut all_events: Vec<UsageEvent> = Vec::new();
     let mut registrations: Vec<crate::history::SourceFileRecord> = Vec::new();
     let mut retractions: Vec<crate::history::EventRetraction> = Vec::new();
+    let mut retry_required = false;
     // H04：来源登记（指纹）按 (app, 来源上下文, 规范化路径) 索引——指纹一致
     // 且**根集合未变**的来源文件本轮不重解析，其事件已在库中。换根后同一
     // 文件必须重新解析（子目录日志的项目归属随根变化），不得沿用旧归属。
@@ -1588,12 +1775,21 @@ fn collect_all_with_sources(
             .join(";");
         // N01：解析规则修订进入缓存命中键——规则变化让已登记指纹的文件
         // 重解析一次（存储值无该前缀 → 首轮必然失配 → 重解析并重新登记）。
-        let context_rev = format!("{}|{}", PARSE_RULES_REVISION, src.context_revision());
+        let source_context_rev = format!("{}|{}", PARSE_RULES_REVISION, src.context_revision());
         let antigravity = kind == AgentKind::AntigravityCli;
+        let native = ag.filter(|_| antigravity);
         for file in &files {
             let path_str = file.display().to_string();
             let path_key = normalize_path(file).to_string_lossy().to_lowercase();
             agent_seen.insert(path_key.clone());
+            let frozen = native.and_then(|ag| ag.native_files.get(&path_key));
+            let context_rev = match native {
+                Some(_) => format!(
+                    "{source_context_rev}|nm1:{}",
+                    frozen.map_or("unavailable", |file| file.projection.revision.as_str())
+                ),
+                None => source_context_rev.clone(),
+            };
             let size = file_size(file);
             let mt = mtime_ms(file).ok();
             let fingerprint = size.zip(mt).and_then(|(s, m)| {
@@ -1602,6 +1798,9 @@ fn collect_all_with_sources(
                         return None;
                     }
                     let sha = src.content_fingerprint(file)?;
+                    if native.is_some() && frozen.is_none_or(|file| file.transcript_sha256 != sha) {
+                        return None;
+                    }
                     Some(format!("{s}:{m}:{sha}"))
                 } else {
                     Some(format!("{s}:{m}"))
@@ -1642,7 +1841,12 @@ fn collect_all_with_sources(
             let stable = stable_metadata
                 && (!antigravity
                     || verified_hash.is_some()
-                        && verified_hash.as_deref() == parsed.content_sha256.as_deref());
+                        && verified_hash.as_deref() == parsed.content_sha256.as_deref()
+                        && (native.is_none()
+                            || frozen.is_some_and(|file| {
+                                verified_hash.as_deref() == Some(file.transcript_sha256.as_str())
+                            })));
+            retry_required |= native.is_some() && (!stable || parsed.stats.io_errors != 0);
             if antigravity && parsed.stats.io_errors > 0 {
                 io_failed += 1;
                 warnings.push(CollectionWarning::source(
@@ -1803,6 +2007,17 @@ fn collect_all_with_sources(
     let mut skipped_unwritable: Vec<(AgentKind, u64)> = Vec::new();
     for (ev, copies) in &events {
         let mut write = event_write_of(ev);
+        // The original transcript decides the strong identity, origin, content
+        // fingerprint and dedupe winner. Native evidence changes only this pair.
+        if ev.agent.is_unknown_model(&ev.model)
+            && let Some(file) = ag.and_then(|ag| ag.native_files.get(ev.source_path.as_str()))
+            && let Ok(step) = ev.record_id.parse::<u64>()
+            && let Some(model) = file.projection.models.get(&step)
+        {
+            write.model_raw.clone_from(model);
+            write.model_identity =
+                crate::model_identity::ModelIdentity::parse(model).identity_key();
+        }
         for copy in copies {
             append_copy_evidence(&mut write, copy);
         }
@@ -1887,6 +2102,7 @@ fn collect_all_with_sources(
     );
     Ok(Collected {
         generation: history_generation,
+        retry_required,
         changed,
         sources: reports,
         pricing,
@@ -4077,6 +4293,362 @@ cache_read = 4.0
         path
     }
 
+    fn nm_transcript(root: &Path, input: u64, model: Option<&str>) -> PathBuf {
+        let path = root.join("brain/synthetic/.system_generated/logs/transcript.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let step = serde_json::json!({
+            "step_index": 1, "type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE",
+            "created_at": "2026-11-28T12:00:00Z", "input_tokens": input, "output_tokens": 3,
+            "model": model,
+        });
+        std::fs::write(&path, format!("{step}\n")).unwrap();
+        path
+    }
+
+    fn nm_db(root: &Path, model: &str) -> (PathBuf, rusqlite::Connection) {
+        let path = root.join("conversations/synthetic.db");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE steps (idx INTEGER, step_type INTEGER, metadata BLOB);
+             CREATE TABLE gen_metadata (idx INTEGER, data BLOB);
+             CREATE TABLE unrelated (value TEXT);
+             INSERT INTO steps VALUES(1, 15, X'A20100');",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO gen_metadata VALUES(0, ?1)",
+            [nm_model_blob(model)],
+        )
+        .unwrap();
+        (path, db)
+    }
+
+    fn nm_model_blob(model: &str) -> Vec<u8> {
+        assert!(model.len() < 124);
+        let mut data = vec![0x0a, (model.len() + 3) as u8, 0xaa, 1, model.len() as u8];
+        data.extend_from_slice(model.as_bytes());
+        data
+    }
+
+    fn nm_query(opts: &SummaryOptions) -> (String, EventRow) {
+        let snapshot = crate::query::begin_query_with(opts, false).unwrap();
+        let mut events = query_events_from(&snapshot, &EventFilter::default()).unwrap();
+        assert_eq!(events.total, 1);
+        let old = query_summary_from(&snapshot).unwrap();
+        assert_eq!(old.totals.requests, 1);
+        (
+            snapshot.main_fingerprint.clone(),
+            events.rows.pop().unwrap(),
+        )
+    }
+
+    #[test]
+    fn nm03_query_without_refresh_discovers_late_native_model() {
+        let dir = tmp_dir("nm03-late-native-model");
+        let root = dir.join("source");
+        let transcript = nm_transcript(&root, 80, None);
+        let ts = transcript.metadata().unwrap().modified().unwrap();
+        let bytes = std::fs::read(&transcript).unwrap();
+        let opts = ag02_opts(&dir, &[&root], false);
+        let (before_fp, before) = nm_query(&opts);
+        assert_eq!(before.model, crate::model::UNKNOWN_MODEL);
+        let history = open_history(&opts).unwrap();
+        let generation = history.generation().unwrap();
+
+        drop(nm_db(&root, "gemini-nm03-high"));
+        let (after_fp, after) = nm_query(&opts);
+        assert_eq!(after.model, "gemini-nm03-high");
+        assert_eq!(after.row_id, before.row_id);
+        assert_eq!(after.input, 80u64);
+        assert_eq!(after.output, 3u64);
+        assert_ne!(after_fp, before_fp);
+        assert_eq!(history.generation().unwrap(), generation + 1);
+        let (repeat_fp, repeat) = nm_query(&opts);
+        assert_eq!(repeat_fp, after_fp);
+        assert_eq!(repeat.model, after.model);
+        assert_eq!(history.generation().unwrap(), generation + 1);
+        assert_eq!(std::fs::read(&transcript).unwrap(), bytes);
+        assert_eq!(transcript.metadata().unwrap().modified().unwrap(), ts);
+    }
+
+    fn nm_restore_mtime(path: &Path, time: std::time::SystemTime) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(time))
+            .unwrap();
+    }
+
+    #[test]
+    fn nm03_frozen_model_and_same_size_mtime_db_correction() {
+        let dir = tmp_dir("nm03-frozen-model");
+        let root = dir.join("source");
+        let transcript = nm_transcript(&root, 80, None);
+        let (path, db) = nm_db(&root, "gemini-model-a");
+        drop(db);
+        let opts = ag02_opts(&dir, &[&root], false);
+        let frozen = freeze_antigravity(&opts).unwrap();
+        let key = collection_key_with(&opts, &frozen);
+        let source = &frozen.native_files[&native_file_key(&transcript)];
+        assert_eq!(source.projection.models[&1], "gemini-model-a");
+
+        let initial = path.metadata().unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute(
+            "UPDATE gen_metadata SET data=?1",
+            [nm_model_blob("gemini-model-b")],
+        )
+        .unwrap();
+        drop(db);
+        nm_restore_mtime(&path, initial.modified().unwrap());
+        let edited = path.metadata().unwrap();
+        assert_eq!(edited.len(), initial.len());
+        assert_eq!(edited.modified().unwrap(), initial.modified().unwrap());
+
+        let written = collect_flighted_frozen(&opts, &frozen, &key).unwrap();
+        assert!(written.changed);
+        let history = open_history(&opts).unwrap();
+        assert_eq!(
+            history.stored_events_filtered(opts.agent).unwrap()[0].model_raw,
+            "gemini-model-a",
+        );
+        assert!(
+            history.source_files().unwrap()[0]
+                .context_revision
+                .ends_with(&source.projection.revision)
+        );
+        let (corrected_fp, corrected) = nm_query(&opts);
+        assert_eq!(corrected.model, "gemini-model-b");
+        assert!(!corrected_fp.contains(&frozen.native_revision));
+        assert_eq!(history.generation().unwrap(), written.generation + 1);
+        let stamp = history.source_files().unwrap()[0].last_success_utc.clone();
+
+        // Same model projection even if other data on the SQLite image changes.
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute("INSERT INTO unrelated VALUES('irrelevant')", [])
+            .unwrap();
+        drop(db);
+        let (same_fp, same) = nm_query(&opts);
+        assert_eq!(same_fp, corrected_fp);
+        assert_eq!(same.row_id, corrected.row_id);
+        assert_eq!(history.generation().unwrap(), written.generation + 1);
+        assert_eq!(history.source_files().unwrap()[0].last_success_utc, stamp);
+    }
+
+    #[test]
+    fn nm03_candidate_sha_mismatch_rejects_even_a_stable_replacement() {
+        let dir = tmp_dir("nm03-three-sha");
+        let root = dir.join("source");
+        let transcript = nm_transcript(&root, 80, None);
+        let (path, db) = nm_db(&root, "gemini-candidate-a");
+        drop(db);
+        let opts = ag02_opts(&dir, &[&root], false);
+        let frozen = freeze_antigravity(&opts).unwrap();
+        let key = collection_key_with(&opts, &frozen);
+        let time = transcript.metadata().unwrap().modified().unwrap();
+        let size = transcript.metadata().unwrap().len();
+        nm_transcript(&root, 70, None);
+        nm_restore_mtime(&transcript, time);
+        assert_eq!(transcript.metadata().unwrap().len(), size);
+        assert_eq!(transcript.metadata().unwrap().modified().unwrap(), time);
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute(
+            "UPDATE gen_metadata SET data=?1",
+            [nm_model_blob("gemini-candidate-b")],
+        )
+        .unwrap();
+        drop(db);
+
+        let old = collect_flighted_frozen(&opts, &frozen, &key).unwrap();
+        assert!(!old.changed && old.retry_required);
+        assert!(recent_collection(&opts, &frozen, &key).is_none());
+        let history = open_history(&opts).unwrap();
+        assert!(history.source_files().unwrap().is_empty());
+        assert_eq!(
+            history.event_count_of(AgentKind::AntigravityCli).unwrap(),
+            0
+        );
+        assert_eq!(history.generation().unwrap(), old.generation);
+
+        let (_, new) = nm_query(&opts);
+        assert_eq!(new.input, 70u64);
+        assert_eq!(new.model, "gemini-candidate-b");
+        assert_eq!(history.generation().unwrap(), old.generation + 1);
+    }
+
+    #[test]
+    fn nm03_busy_to_wal_visible_without_refresh_or_shm_write() {
+        use rusqlite::config::DbConfig;
+        let dir = tmp_dir("nm03-busy-wal");
+        let root = dir.join("source");
+        nm_transcript(&root, 80, None);
+        let (path, db) = nm_db(&root, "gemini-before-wal");
+        db.pragma_update(None, "journal_mode", "WAL").unwrap();
+        db.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        db.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        let initial_main = std::fs::read(&path).unwrap();
+        db.execute(
+            "UPDATE gen_metadata SET data=?1",
+            [nm_model_blob("gemini-from-wal")],
+        )
+        .unwrap();
+        let opts = ag02_opts(&dir, &[&root], false);
+        let (_, before) = nm_query(&opts);
+        assert_eq!(before.model, crate::model::UNKNOWN_MODEL);
+        drop(db);
+        let shm = path.with_extension("db-shm");
+        if shm.exists() {
+            std::fs::remove_file(&shm).unwrap();
+        }
+        let wal = path.with_extension("db-wal");
+        let before_wal = std::fs::read(&wal).unwrap();
+        assert!(before_wal.len() > 32);
+        assert_eq!(std::fs::read(&path).unwrap(), initial_main);
+
+        let (_, after) = nm_query(&opts);
+        assert_eq!(after.model, "gemini-from-wal");
+        assert_eq!(after.row_id, before.row_id);
+        assert!(!shm.exists());
+        assert_eq!(std::fs::read(&path).unwrap(), initial_main);
+        assert_eq!(std::fs::read(&wal).unwrap(), before_wal);
+    }
+
+    #[test]
+    fn nm03_projections_are_owned_per_root_and_skip_resolved_transcripts() {
+        let dir = tmp_dir("nm03-owned-projection");
+        let roots: Vec<_> = ["root-a", "root-b", "known"]
+            .map(|name| dir.join(name))
+            .into();
+        let a = nm_transcript(&roots[0], 80, None);
+        let b = nm_transcript(&roots[1], 70, None);
+        let known = nm_transcript(&roots[2], 60, Some("gemini-transcript-model"));
+        for (root, model) in roots
+            .iter()
+            .zip(["gemini-model-a", "gemini-model-b", "decoy"])
+        {
+            drop(nm_db(root, model));
+        }
+        let opts = ag02_opts(&dir, &[&roots[2], &roots[0], &roots[1]], false);
+        let cold = std::time::Instant::now();
+        let first = freeze_antigravity(&opts).unwrap();
+        let cold_time = cold.elapsed();
+        let warm = std::time::Instant::now();
+        let again = freeze_antigravity(&opts).unwrap();
+        let warm_time = warm.elapsed();
+        assert_eq!(first.native_revision, again.native_revision);
+        assert_eq!(
+            first.native_files[&native_file_key(&a)].projection.models[&1],
+            "gemini-model-a"
+        );
+        assert_eq!(
+            first.native_files[&native_file_key(&b)].projection.models[&1],
+            "gemini-model-b"
+        );
+        let skipped = &first.native_files[&native_file_key(&known)].projection;
+        assert!(skipped.models.is_empty());
+        assert_eq!(skipped.stats.attempted, 0);
+        assert_eq!(skipped.stats.opened, 0);
+        assert_eq!(skipped.stats.bytes_read, 0);
+        for (label, measured, elapsed) in [("cold", first, cold_time), ("warm", again, warm_time)] {
+            let stats = measured
+                .native_files
+                .values()
+                .map(|file| &file.projection.stats);
+            assert_eq!(stats.clone().map(|s| s.opened).sum::<usize>(), 2);
+            let bytes: usize = stats.clone().map(|s| s.bytes_read).sum();
+            let peak = stats.map(|s| s.peak_bytes).max().unwrap();
+            assert!(bytes > 0 && peak > 0);
+            eprintln!(
+                "NM03 {label}: two protected opens, {bytes} bytes, {peak} peak bytes, {} us",
+                elapsed.as_micros()
+            );
+        }
+    }
+
+    #[test]
+    fn nm03_global_collection_can_cover_a_non_antigravity_query_without_reading_its_db() {
+        let dir = tmp_dir("nm03-reuse-non-antigravity");
+        let root = dir.join("source");
+        nm_transcript(&root, 80, None);
+        drop(nm_db(&root, "gemini-native-high"));
+        let mut all = ag02_opts(&dir, &[&root], false);
+        all.agent = None;
+        let global = freeze_antigravity(&all).unwrap();
+        assert!(!global.native_files.is_empty());
+        let global_key = collection_key_with(&all, &global);
+        let expected = collect_flighted_frozen(&all, &global, &global_key).unwrap();
+
+        let mut claude = all.clone();
+        claude.agent = Some(AgentKind::ClaudeCode);
+        let subset = freeze_antigravity(&claude).unwrap();
+        assert!(subset.native_files.is_empty());
+        assert!(subset.workspaces.is_empty());
+        let subset_key = collection_key_with(&claude, &subset);
+        let slot = Some((global_key, expected.clone()));
+        let candidate = collection_key_with(&all, &subset);
+        let reused = recent_matching(&slot, claude.agent, &subset_key, Some(&candidate)).expect(
+            "the frozen Antigravity projection does not affect another application's scope",
+        );
+        assert_eq!(reused.generation, expected.generation);
+        assert!(
+            reused
+                .sources
+                .iter()
+                .all(|source| source.agent == AgentKind::ClaudeCode)
+        );
+    }
+
+    #[test]
+    fn nm03_round_pins_history_before_a_queued_projection_can_publish() {
+        let dir = tmp_dir("nm03-pin-read");
+        let root = dir.join("source");
+        nm_transcript(&root, 80, None);
+        let (path, db) = nm_db(&root, "gemini-model-a");
+        drop(db);
+        let opts = ag02_opts(&dir, &[&root], false);
+        let round = lock_antigravity_round(&opts).unwrap();
+        let first = freeze_antigravity(&opts).unwrap();
+        let key = collection_key_with(&opts, &first);
+        let written = collect_flighted_frozen(&opts, &first, &key).unwrap();
+        let id = open_history(&opts)
+            .unwrap()
+            .stored_events_filtered(opts.agent)
+            .unwrap()[0]
+            .id;
+
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.execute(
+            "UPDATE gen_metadata SET data=?1",
+            [nm_model_blob("gemini-model-b")],
+        )
+        .unwrap();
+        drop(db);
+        let (started, wait_started) = std::sync::mpsc::channel();
+        let queued = {
+            let opts = opts.clone();
+            std::thread::spawn(move || {
+                started.send(()).unwrap();
+                nm_query(&opts)
+            })
+        };
+        wait_started.recv().unwrap();
+        let read = open_read_snapshot(&opts).unwrap();
+        assert_eq!(read.generation().unwrap(), written.generation);
+        drop(round);
+
+        let (second, row) = queued.join().unwrap();
+        assert_eq!(row.model, "gemini-model-b");
+        assert!(!second.contains(&first.native_revision));
+        assert_eq!(
+            read.fetch_events(&[id]).unwrap()[0].model_raw,
+            "gemini-model-a"
+        );
+        assert_eq!(read.generation().unwrap(), written.generation);
+    }
+
     fn ag02_replace_preserving_mtime(root: &Path, input: u64) {
         let path = root.join("brain/synthetic/.system_generated/logs/transcript.jsonl");
         let time = path.metadata().unwrap().modified().unwrap();
@@ -4321,7 +4893,7 @@ cache_read = 4.0
             crate::history::HistoryDb::open(&history_file_path(&options).unwrap()).unwrap();
         let files = history.source_files().unwrap();
         assert_eq!(files.len(), 1);
-        let revision = files[0].context_revision.split_once('|').unwrap().1;
+        let revision = files[0].context_revision.split('|').nth(1).unwrap();
         assert!(updated.main_fingerprint.contains(revision));
 
         // 无关摘要字段变化不应触发全根转写重解析。
@@ -4832,6 +5404,7 @@ cache_read = 0.4
     fn retained_bytes_cover_session_metadata_and_row_index() {
         let meta_only = |warnings: Vec<String>| CollectionSnapshot {
             generation: 0,
+            retry_required: false,
             changed: false,
             sources: Vec::new(),
             warnings: warnings
@@ -5511,6 +6084,7 @@ cache_read = 0.0
             let ok2 = |_gen: u64| -> Result<CollectionSnapshot> {
                 Ok(CollectionSnapshot {
                     generation: 9,
+                    retry_required: false,
                     changed: false,
                     sources: Vec::new(),
                     warnings: Vec::new(),
@@ -5542,6 +6116,7 @@ cache_read = 0.0
                 go_rx.recv().unwrap();
                 Ok(CollectionSnapshot {
                     generation: 1,
+                    retry_required: false,
                     changed: false,
                     sources: Vec::new(),
                     warnings: Vec::new(),
@@ -6065,6 +6640,7 @@ cache_read = 0.0
     fn ok_snapshot(generation: u64) -> CollectionSnapshot {
         CollectionSnapshot {
             generation,
+            retry_required: false,
             changed: false,
             sources: Vec::new(),
             warnings: Vec::new(),

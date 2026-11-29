@@ -101,6 +101,12 @@ pub struct FileParse {
 pub trait Source {
     fn agent(&self) -> AgentKind;
 
+    /// The concrete adapter can open a protected, step-scoped model projection.
+    /// Default and injected sources do not read the application database.
+    fn antigravity_cli(&self) -> Option<&antigravity_cli::AntigravityCliSource> {
+        None
+    }
+
     /// 扫描根目录（缺失警告与缓存展示用）。
     fn root(&self) -> &Path;
 
