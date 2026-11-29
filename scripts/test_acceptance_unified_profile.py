@@ -105,7 +105,10 @@ class UnifiedProfileTests(unittest.TestCase):
             manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["profile"], "antigravity")
             source = root / "sources/antigravity-cli"
-            self.assertEqual(Path(manifest["antigravity_cli_source_dir"]), source)
+            manifest_source = Path(manifest["antigravity_cli_source_dir"])
+            # CI may spell TEMP with an 8.3 alias; the manifest uses the long path.
+            self.assertTrue(manifest_source.samefile(source),
+                            f"{manifest_source} does not identify {source}")
             files = sorted(p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file())
             self.assertEqual(files, [
                 "brain/agy-fixture-child/.system_generated/logs/transcript.jsonl",

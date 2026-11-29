@@ -387,12 +387,20 @@ describe("进程身份链与真实终止句柄", () => {
 
   it.skipIf(process.platform !== "win32")("只结束创建时间匹配的自有子进程", async () => {
     await withChild(async (pid) => {
-      const born = execFileSync("powershell.exe", ["-NoProfile", "-Command", `(Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}').CreationDate.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ')`], { encoding: "utf8" }).trim();
-      const run = (creationTime) => execFileSync("powershell.exe", ["-NoProfile", "-Command", nativeInstance.safeTerminateCommand([{ pid, creationTime }])]);
-      run("2000-01-01T00:00:00.000001Z");
-      expect(alive(pid)).toBe(true);
-      run(born);
-      for (let i = 0; i < 20 && alive(pid); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      const wrongTime = "2000-01-01T00:00:00.000001Z";
+      const terminate = nativeInstance.safeTerminateCommand([{ pid, creationTime: wrongTime }]);
+      // 单次启动 PowerShell，仍用 CIM 的时间戳检验真实句柄上的两种终止结果。
+      const script = [
+        "$ErrorActionPreference = 'Stop'",
+        `$observed = Get-Process -Id ${pid}`,
+        "$null = $observed.Handle",
+        `$born = (Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}').CreationDate.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ')`,
+        terminate,
+        "if ($observed.WaitForExit(150)) { throw 'Mismatched identity terminated the child' }",
+        terminate.replace(`'${wrongTime}'`, "$born"),
+        "if (-not $observed.WaitForExit(500)) { throw 'Matching identity did not terminate the child' }",
+      ].join("; ");
+      execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
       expect(alive(pid)).toBe(false);
     });
   });
