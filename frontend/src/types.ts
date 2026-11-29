@@ -74,7 +74,8 @@ export interface Group {
 }
 
 export interface SourceStat {
-  agent: "claude-code" | "codex";
+  /** 采集报告序列化 Claude 为 claude-code，不使用筛选 ID claude。 */
+  agent: Exclude<SourceAgentId, "claude"> | "claude-code";
   stats: Record<string, number>;
 }
 
