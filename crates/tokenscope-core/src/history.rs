@@ -28,8 +28,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::Serialize;
 
 use crate::bigint::BigUint;
-use crate::model::{AgentKind, BigTokenCounts, TokenCounts};
+use crate::model::{AgentKind, BigTokenCounts, TokenCounts, UNKNOWN_MODEL};
 use crate::retry::HISTORY_BUSY_TIMEOUT;
+use crate::source::antigravity_cli::{ModelEvidence, classify_model};
 
 /// 当前库结构版本（`PRAGMA user_version`）。
 ///
@@ -4397,6 +4398,10 @@ impl AntigravityFileObservation {
     }
 }
 
+fn antigravity_confirmed_model(raw: &str, identity: &str) -> bool {
+    !identity.trim().is_empty() && matches!(classify_model(raw), Some(ModelEvidence::Concrete(_)))
+}
+
 fn upsert_antigravity_observation(
     tx: &Transaction<'_>,
     id: i64,
@@ -4404,8 +4409,29 @@ fn upsert_antigravity_observation(
     w: &EventWrite,
 ) -> Result<()> {
     let split = split_params(w.tokens);
-    // 缺少本轮原生证据不能撤销同一强身份、同一来源文件已确认的模型。
-    let preserve_model = w.app.is_unknown_model(&w.model_raw);
+    // 缺少本轮证据不撤销同文件上次确认的模型，但旧版误收的模式、角色和
+    // 无效 ID 不是证据。只在缺少当前具体值时查找该文件以前的配对值。
+    let previous;
+    let (model_raw, model_identity) =
+        if antigravity_confirmed_model(&w.model_raw, &w.model_identity) {
+            (w.model_raw.as_str(), w.model_identity.as_str())
+        } else {
+            previous = tx
+                .prepare_cached(
+                    "SELECT model_raw, model_identity FROM event_file_observations
+                 WHERE event_id=?1 AND source_file=?2",
+                )?
+                .query_row(params![id, file], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .optional()?;
+            previous
+                .as_ref()
+                .filter(|(raw, identity)| antigravity_confirmed_model(raw, identity))
+                .map_or((UNKNOWN_MODEL, UNKNOWN_MODEL), |(raw, identity)| {
+                    (raw.as_str(), identity.as_str())
+                })
+        };
     tx.execute(
         "INSERT INTO event_file_observations(
              event_id, app, source_file, event_key, ts_seconds, ts_nanos, model_raw, model_identity,
@@ -4414,8 +4440,7 @@ fn upsert_antigravity_observation(
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
          ON CONFLICT(event_id, source_file) DO UPDATE SET
              event_key=excluded.event_key, ts_seconds=excluded.ts_seconds, ts_nanos=excluded.ts_nanos,
-             model_raw=CASE WHEN ?19 THEN event_file_observations.model_raw ELSE excluded.model_raw END,
-             model_identity=CASE WHEN ?19 THEN event_file_observations.model_identity ELSE excluded.model_identity END,
+             model_raw=excluded.model_raw, model_identity=excluded.model_identity,
              project_key=excluded.project_key, session_initial_cwd=excluded.session_initial_cwd,
              event_cwd=excluded.event_cwd, input_tokens=excluded.input_tokens,
              output_tokens=excluded.output_tokens, cache_write_tokens=excluded.cache_write_tokens,
@@ -4423,10 +4448,10 @@ fn upsert_antigravity_observation(
              cache_write_1h=excluded.cache_write_1h, parser_revision=excluded.parser_revision",
         params![
             id, w.app.as_str(), file, w.event_key, w.ts.as_second(),
-            i64::from(w.ts.subsec_nanosecond()), w.model_raw, w.model_identity, w.project_key,
+            i64::from(w.ts.subsec_nanosecond()), model_raw, model_identity, w.project_key,
             w.session_initial_cwd, w.event_cwd, w.tokens.input.to_string(),
             w.tokens.output.to_string(), w.tokens.cache_write.to_string(),
-            w.tokens.cache_read.to_string(), split.0, split.1, w.parser_revision(), preserve_model,
+            w.tokens.cache_read.to_string(), split.0, split.1, w.parser_revision(),
         ],
     )?;
     Ok(())
@@ -4566,27 +4591,31 @@ fn apply_antigravity_changes(
         };
         // 用量与来源始终按原始转写定代表。模型只在同一强身份内独立取证，
         // 不用较弱副本的四桶或来源覆盖代表，也不把事实层回退值写回观察。
-        let known_model = if !app.is_unknown_model(&winner.model_raw) {
+        let known_model = if antigravity_confirmed_model(&winner.model_raw, &winner.model_identity)
+        {
             Some(winner)
         } else {
             observations
                 .iter()
-                .filter(|o| !app.is_unknown_model(&o.model_raw))
+                .filter(|o| antigravity_confirmed_model(&o.model_raw, &o.model_identity))
                 .max_by(|a, b| antigravity_observation_order(a.rank(), b.rank()))
         };
         let (model_raw, model_identity) = if let Some(model) = known_model {
-            (&model.model_raw, &model.model_identity)
-        } else if !app.is_unknown_model(&existing.model_raw) {
-            (&existing.model_raw, &existing.model_identity)
+            (model.model_raw.as_str(), model.model_identity.as_str())
+        } else if antigravity_confirmed_model(&existing.model_raw, &existing.model_identity) {
+            (
+                existing.model_raw.as_str(),
+                existing.model_identity.as_str(),
+            )
         } else {
-            (&winner.model_raw, &winner.model_identity)
+            (UNKNOWN_MODEL, UNKNOWN_MODEL)
         };
         let materialized = EventWrite {
             event_key: winner.event_key.clone(),
             app,
             ts: winner.ts,
-            model_raw: model_raw.clone(),
-            model_identity: model_identity.clone(),
+            model_raw: model_raw.to_owned(),
+            model_identity: model_identity.to_owned(),
             session_id: existing.session_id.clone(),
             record_id: existing.record_id.clone(),
             project_key: project_key.clone(),
@@ -5580,6 +5609,90 @@ mod tests {
         assert_eq!(corrected.tokens, original.tokens);
         assert_eq!(corrected.model_raw, new_proof.model_raw);
         assert_eq!(corrected.model_identity, new_proof.model_identity);
+    }
+
+    #[test]
+    fn nm05_hot_replay_does_not_keep_unconfirmed_historical_models() {
+        let p = "C:/synthetic/main/brain/transcript.jsonl";
+        let q = "C:/synthetic/replica/brain/transcript.jsonl";
+        for (legacy_raw, legacy_identity, replica_raw, expected) in [
+            ("", "", "provider/---", "unknown"),
+            (
+                "ORCHESTRATOR-CARBON",
+                "orchestratorcarbon",
+                "gemini-flash-worker-agy",
+                "unknown",
+            ),
+            (
+                "Gemini Pro Orchestrator Argon",
+                "geminiproorchestratorargon",
+                "provider/Real-Model",
+                "provider/Real-Model",
+            ),
+            ("None", "none", "unknown", "unknown"),
+            ("provider/model", "", "orchestrator-neon", "unknown"),
+        ] {
+            let db = HistoryDb::open(Path::new(":memory:")).unwrap();
+            let p_before = nm04_write(p, 80, "provider/old-model");
+            let q_before = nm04_write(q, 70, replica_raw);
+            db.write_collected_batch(&[p_before.clone(), nm04_write(q, 70, "provider/seed")])
+                .unwrap();
+            let before = db.stored_events().unwrap().pop().unwrap();
+            // Emulate v6 rows from the old parser, then reparse only P under
+            // the repaired context. Q may still have a current legacy observation.
+            db.conn
+                .execute(
+                    "UPDATE usage_events SET model_raw=?1, model_identity=?2 WHERE id=?3",
+                    params![legacy_raw, legacy_identity, before.id],
+                )
+                .unwrap();
+            for (file, raw, identity) in [
+                (p, legacy_raw, legacy_identity),
+                (q, replica_raw, q_before.model_identity.as_str()),
+            ] {
+                db.conn.execute(
+                    "UPDATE event_file_observations SET model_raw=?1, model_identity=?2 WHERE event_id=?3 AND source_file=?4",
+                    params![raw, identity, before.id, file],
+                ).unwrap();
+            }
+            let old_gen = db.generation().unwrap();
+            let write = nm04_write(p, 80, "UnKnOwN");
+            let mut registration = antigravity_registration(p, "same-transcript");
+            registration.context_revision = "nm-corrected".into();
+            let collect = || {
+                db.write_collected_batch_with_retractions(
+                    std::slice::from_ref(&write),
+                    &[],
+                    std::slice::from_ref(&registration),
+                )
+                .unwrap()
+            };
+            let change = collect();
+            assert_eq!(change.events.updated, 1, "legacy model: {legacy_raw:?}");
+            assert_eq!(change.events.aliases_added, 0);
+            assert_eq!(change.events.origins_added, 0);
+            assert_eq!(db.generation().unwrap(), old_gen + 1);
+            let current = db.stored_events().unwrap().pop().unwrap();
+            let expected_identity =
+                crate::model_identity::ModelIdentity::parse(expected).identity_key();
+            assert_eq!(
+                current,
+                StoredEvent {
+                    model_raw: expected.into(),
+                    model_identity: expected_identity,
+                    ..before.clone()
+                },
+                "legacy model: {legacy_raw:?}"
+            );
+            let reloaded: (String, String) = db.conn.query_row(
+                "SELECT model_raw,model_identity FROM event_file_observations WHERE event_id=?1 AND source_file=?2",
+                params![before.id, p],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            ).unwrap();
+            assert_eq!(reloaded, ("unknown".into(), "unknown".into()));
+            assert_eq!(collect().events.changed_events(), 0);
+            assert_eq!(db.generation().unwrap(), old_gen + 1);
+        }
     }
 
     #[test]

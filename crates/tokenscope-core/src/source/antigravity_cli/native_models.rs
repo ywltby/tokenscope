@@ -8,8 +8,8 @@ use std::sync::{LazyLock, Mutex};
 use rusqlite::{Connection, PrepFlags, Statement};
 use sha2::{Digest, Sha256};
 
-use super::selection_slug;
 use super::sqlite_snapshot::{SnapshotError, SnapshotStats, capture, hash_bytes};
+use super::{ModelEvidence, classify_model};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NativeState {
@@ -312,24 +312,11 @@ fn model_from_generation(mut generation: &[u8]) -> Option<String> {
 
 fn concrete_model(raw: &[u8]) -> Option<String> {
     let name = std::str::from_utf8(raw).ok()?.trim();
-    if name.len() > 512 || name.chars().any(char::is_control) {
+    if name.len() > 512 {
         return None;
     }
-    let id = selection_slug(name)?;
-    // Full normalized mode/role names from CC Switch, not guesses by substring
-    // or the upstream role-to-model inference. IDs not on this list may price
-    // through the normal catalog. See session_usage_agy.rs lines 124-154:
-    // https://github.com/farion1231/cc-switch/blob/cc325d987d598ff9ac16faf44e859ded4083c952/src-tauri/src/services/session_usage_agy.rs#L124-L154
-    match id.to_ascii_lowercase().as_str() {
-        "orchestrator-carbon"
-        | "orchestrator-argon"
-        | "orchestrator-neon"
-        | "gemini-pro-orchestrator"
-        | "gemini-pro-orchestrator-argon"
-        | "gemini-pro-orchestrator-g1-pro"
-        | "gemini-pro-orchestrator-neon"
-        | "gemini-flash-worker-agy"
-        | "gemini-flash" => None,
-        _ => Some(id),
+    match classify_model(name)? {
+        ModelEvidence::Concrete(id) => Some(id),
+        ModelEvidence::ModeOrRole => None,
     }
 }

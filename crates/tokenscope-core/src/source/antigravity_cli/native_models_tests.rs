@@ -145,6 +145,99 @@ fn candidates_match_finalized_unknown_nonzero_planner_transcript_sha() {
 }
 
 #[test]
+fn nonconcrete_roles_do_not_take_or_replace_trusted_transcript_context() {
+    let root = case("role-context");
+    let selected = |step, model| {
+        serde_json::json!({
+            "type":"USER_INPUT", "source":"USER_EXPLICIT", "step_index":step,
+            "content":format!(
+                "<USER_REQUEST>synthetic</USER_REQUEST><USER_SETTINGS_CHANGE>\
+                 The user changed setting \x60Model Selection\x60 from Existing to {model}.\
+                 </USER_SETTINGS_CHANGE>"
+            ),
+        })
+    };
+    let mut checkpoint = row(7, Some("gemini-flash-worker-agy"), 9);
+    checkpoint["type"] = "CHECKPOINT".into();
+    checkpoint["source"] = "SYSTEM".into();
+    let path = transcript(
+        &root,
+        "role-context",
+        &[
+            row(0, Some("---"), 1),
+            selected(1, "Known Concrete (High)"),
+            row(2, Some("GeMiNi-FlAsH-WoRkEr-AgY"), 2),
+            row(3, None, 3),
+            selected(4, "Orchestrator (Neon)"),
+            row(5, None, 5),
+            row(6, Some("Orchestrator (Argon)"), 6),
+            checkpoint,
+            row(8, Some("Vendor/Future-Worker.Model:v1"), 8),
+            row(9, None, 9),
+        ],
+    );
+    let source = AntigravityCliSource::for_discovery(root);
+    let candidates = source.scan_native_candidates(&path).unwrap();
+    assert_eq!(candidates.steps, [0, 2, 5, 6]);
+    let parsed = source.parse_file(&path);
+    assert_eq!(parsed.stats.bad_lines, 0);
+    assert_eq!(
+        parsed
+            .events
+            .iter()
+            .map(|e| (e.record_id.as_str(), e.model.as_str(), e.input_tokens))
+            .collect::<Vec<_>>(),
+        [
+            ("0", "unknown", 1),
+            ("2", "unknown", 2),
+            ("3", "known-concrete-high", 3),
+            ("5", "unknown", 5),
+            ("6", "unknown", 6),
+            ("7", "unknown", 9),
+            ("8", "Vendor/Future-Worker.Model:v1", 8),
+            ("9", "Vendor/Future-Worker.Model:v1", 9),
+        ]
+    );
+}
+
+#[test]
+fn invalid_model_identity_in_native_field_21_falls_back_without_losing_usage() {
+    let root = case("invalid-native-identity");
+    let mut a = row(1, None, 80);
+    a["output_tokens"] = 3.into();
+    let mut b = row(2, None, 20);
+    b["output_tokens"] = 4.into();
+    let path = transcript(&root, "session", &[a, b]);
+    let (_, conn) = db(&root, "session");
+    put_step(&conn, 1, 0);
+    put_step(&conn, 2, 1);
+    put_generation(
+        &conn,
+        0,
+        &model_blob("Provider/Concrete:v1", &wire_msg(21, b"---")),
+    );
+    put_generation(&conn, 1, &model_blob("provider/_._", &wire_msg(21, b"---")));
+    drop(conn);
+    let source = AntigravityCliSource::for_discovery(root.clone());
+    let candidates = source.scan_native_candidates(&path).unwrap();
+    assert_eq!(candidates.steps, [1, 2]);
+    let native = source.native_projection(&path, &[root], &candidates);
+    assert_eq!(
+        native.models,
+        BTreeMap::from([(1, "Provider/Concrete:v1".to_owned())])
+    );
+    let parsed = source.parse_file(&path);
+    assert_eq!(
+        parsed
+            .events
+            .iter()
+            .map(|r| (r.model.as_str(), r.input_tokens, r.output_tokens))
+            .collect::<Vec<_>>(),
+        [("unknown", 80, 3), ("unknown", 20, 4)]
+    );
+}
+
+#[test]
 #[cfg(windows)]
 fn native_uses_exact_step_rows_and_field_evidence_without_cross_step_inheritance() {
     let root = case("wire");

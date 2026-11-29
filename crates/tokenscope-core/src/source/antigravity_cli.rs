@@ -480,8 +480,19 @@ struct UserInput {
 
 #[derive(Default)]
 struct Step {
-    setting: Option<String>,
-    usage: Option<(UsageEvent, bool)>,
+    setting: Option<ModelEvidence>,
+    usage: Option<StepUsage>,
+}
+
+struct StepUsage {
+    event: UsageEvent,
+    planner: bool,
+    explicit_nonconcrete_model: bool,
+}
+
+pub(crate) enum ModelEvidence {
+    Concrete(String),
+    ModeOrRole,
 }
 
 fn parse_steps(
@@ -551,15 +562,18 @@ fn parse_steps(
                 *destination = n;
             }
         }
-        let model = row
-            .model
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(UNKNOWN_MODEL));
+        let raw_model = row.model.as_str().unwrap_or_default().trim();
+        let (model, explicit_nonconcrete_model) = match classify_model(raw_model) {
+            // Per-row models preserve their original spelling. Only models
+            // from display-name settings or the native DB need slug output.
+            Some(ModelEvidence::Concrete(_)) => (raw_model, false),
+            Some(ModelEvidence::ModeOrRole) => ("", true),
+            None => ("", false),
+        };
         let usage = UsageEvent {
             ts,
             agent: AGENT,
-            model: model.unwrap_or_default().to_owned(),
+            model: model.to_owned(),
             session_id: session.to_owned(),
             project: project.unwrap_or(UNKNOWN_PROJECT).to_owned(),
             session_initial_cwd: project.map(str::to_owned),
@@ -583,16 +597,34 @@ fn parse_steps(
             continue;
         }
         // 后来的坏行或未完成行不能替换此前有效观察。
-        steps.entry(index).or_default().usage = Some((usage, kind == Some("PLANNER_RESPONSE")));
+        steps.entry(index).or_default().usage = Some(StepUsage {
+            event: usage,
+            planner: kind == Some("PLANNER_RESPONSE"),
+            explicit_nonconcrete_model,
+        });
     }
 
     let mut model = None;
     for (index, step) in steps {
-        if step.setting.is_some() {
-            model = step.setting;
+        if let Some(settings) = step.setting {
+            model = match settings {
+                ModelEvidence::Concrete(model) => Some(model),
+                // Selecting a mode is a context change, not a concrete
+                // model selection that can backfill subsequent steps.
+                ModelEvidence::ModeOrRole => None,
+            };
         }
-        if let Some((mut event, planner)) = step.usage {
-            if event.model.is_empty() {
+        if let Some(StepUsage {
+            mut event,
+            planner,
+            explicit_nonconcrete_model,
+        }) = step.usage
+        {
+            if explicit_nonconcrete_model {
+                // A role names this dispatch, so it must resolve its own
+                // model instead of borrowing (or replacing) the selection.
+                event.model = UNKNOWN_MODEL.to_owned();
+            } else if event.model.is_empty() {
                 event.model = model.as_deref().unwrap_or(UNKNOWN_MODEL).to_owned();
             } else {
                 model = Some(event.model.clone());
@@ -618,7 +650,7 @@ fn timestamp_utc(raw: &str) -> Option<Timestamp> {
     raw.parse().ok()
 }
 
-fn model_selection(content: &str) -> Option<String> {
+fn model_selection(content: &str) -> Option<ModelEvidence> {
     const OPEN: &str = "<USER_SETTINGS_CHANGE>";
     const CLOSE: &str = "</USER_SETTINGS_CHANGE>";
     const PREFIX: &str = "The user changed setting `Model Selection` from ";
@@ -653,31 +685,54 @@ fn model_selection(content: &str) -> Option<String> {
                 continue;
             };
             let name = new[..period].trim().trim_matches('`');
-            if let Some(normalized) = selection_slug(name) {
-                chosen = Some(normalized);
+            if let Some(evidence) = classify_model(name) {
+                chosen = Some(evidence);
             }
         }
     }
     chosen
 }
 
-fn selection_slug(name: &str) -> Option<String> {
+/// Distinguish absent/invalid values, explicit modes and concrete models the
+/// same way for transcript rows, settings notifications and native metadata.
+pub(crate) fn classify_model(name: &str) -> Option<ModelEvidence> {
+    let name = name.trim();
     if name.is_empty()
         || name.eq_ignore_ascii_case("None")
         || name.eq_ignore_ascii_case(UNKNOWN_MODEL)
         || name.contains(['<', '>'])
+        || name.chars().any(char::is_control)
     {
         return None;
     }
     let separator = |c: char| c.is_whitespace() || matches!(c, '(' | ')');
-    if !name.contains(separator) {
-        return Some(name.to_owned());
+    let id = if name.contains(separator) {
+        name.split(separator)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect::<Vec<_>>()
+            .join("-")
+    } else {
+        name.to_owned()
+    };
+    // Separators such as "---" can make the storage identity empty. An
+    // empty base is also invalid when a provider or variant remains visible.
+    if crate::model_identity::ModelIdentity::parse(&id).is_empty_key() {
+        return None;
     }
-    let result = name
-        .split(separator)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect::<Vec<_>>()
-        .join("-");
-    (!result.is_empty()).then_some(result)
+    // Compare only these exact normalized aliases, without borrowing the
+    // upstream role-to-model inference. See CC Switch, lines 124–154:
+    // https://github.com/farion1231/cc-switch/blob/cc325d987d598ff9ac16faf44e859ded4083c952/src-tauri/src/services/session_usage_agy.rs#L124-L154
+    match id.to_ascii_lowercase().as_str() {
+        "orchestrator-carbon"
+        | "orchestrator-argon"
+        | "orchestrator-neon"
+        | "gemini-pro-orchestrator"
+        | "gemini-pro-orchestrator-argon"
+        | "gemini-pro-orchestrator-g1-pro"
+        | "gemini-pro-orchestrator-neon"
+        | "gemini-flash-worker-agy"
+        | "gemini-flash" => Some(ModelEvidence::ModeOrRole),
+        _ => Some(ModelEvidence::Concrete(id)),
+    }
 }

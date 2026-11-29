@@ -230,3 +230,171 @@ fn failing_obsolete_fingerprint_invalidation_rolls_back_retraction_and_registrat
     assert!(collect_only(&child).unwrap().changed);
     state(&parent, 0);
 }
+
+#[cfg(windows)]
+fn planner(step: u8, model: Option<&str>, input: u64) -> serde_json::Value {
+    serde_json::json!({
+        "step_index": step,
+        "type": "PLANNER_RESPONSE",
+        "source": "MODEL",
+        "status": "DONE",
+        "created_at": "2026-11-28T12:00:00Z",
+        "input_tokens": input,
+        "output_tokens": 3,
+        "model": model,
+    })
+}
+
+#[cfg(windows)]
+fn fixture_with_native_models(
+    root: &Path,
+    rows: &[serde_json::Value],
+    models: &[(u8, &str, &str)],
+) {
+    let path = transcript(root);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let lines: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    std::fs::write(&path, lines).unwrap();
+
+    let conversations = root.join("conversations");
+    std::fs::create_dir(&conversations).unwrap();
+    let db = rusqlite::Connection::open(conversations.join("synthetic.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB);
+         CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);",
+    )
+    .unwrap();
+    for &(step, base, display) in models {
+        assert!(step < 128 && base.len() + display.len() + 6 < 128);
+        let metadata = [0xa2, 0x01, 2, 0x18, step]; // message 20, varint 3
+        let mut response = vec![0x9a, 0x01, base.len() as u8]; // string 19
+        response.extend_from_slice(base.as_bytes());
+        response.extend_from_slice(&[0xaa, 0x01, display.len() as u8]); // string 21
+        response.extend_from_slice(display.as_bytes());
+        let mut data = vec![0x0a, response.len() as u8]; // message 1
+        data.append(&mut response);
+        db.execute(
+            "INSERT INTO steps VALUES (?1,15,?2)",
+            rusqlite::params![step, &metadata[..]],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO gen_metadata VALUES (?1,?2)",
+            rusqlite::params![step, data],
+        )
+        .unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn query_keeps_usage_when_native_fields_have_invalid_model_identities() {
+    use tokenscope::query::{begin_query_with, query_events, query_summary};
+
+    for (tag, base, expected) in [
+        (
+            "invalid-tier",
+            "Provider/Concrete:v1",
+            "Provider/Concrete:v1",
+        ),
+        ("invalid-both", "provider/-._", "unknown"),
+    ] {
+        let dir = isolated(tag);
+        let root = dir.join("source");
+        fixture_with_native_models(&root, &[planner(1, None, 80)], &[(1, base, "---")]);
+        let opts = options(&dir.join("state"), &root);
+        assert!(!opts.refresh);
+        let history_path = history_file_path(&opts).unwrap();
+        let run = || {
+            let snapshot = begin_query_with(&opts, true).unwrap();
+            let summary = query_summary(&snapshot.query_id).unwrap();
+            assert_eq!(summary.totals.requests, 1);
+            assert_eq!(summary.totals.tokens.input, 80_u64);
+            assert_eq!(summary.totals.tokens.output, 3_u64);
+            let page = query_events(&snapshot.query_id, &Default::default()).unwrap();
+            assert_eq!(page.rows.len(), 1);
+            let row = &page.rows[0];
+            assert_eq!(row.model, expected);
+            assert_eq!(row.input, 80_u64);
+            assert_eq!(row.output, 3_u64);
+            (snapshot.generation, row.row_id.clone())
+        };
+        let first = run();
+        let history = HistoryDb::open(&history_path).unwrap();
+        let fingerprint = history.source_files().unwrap();
+        assert_eq!(fingerprint.len(), 1);
+        assert!(!fingerprint[0].fingerprint.is_empty());
+
+        assert_eq!(
+            run(),
+            first,
+            "unchanged input must retain its published row"
+        );
+        assert_eq!(
+            history.source_files().unwrap(),
+            fingerprint,
+            "repeat must hit the fingerprint"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn query_backfills_worker_and_orchestrator_steps_without_inheriting_native_models() {
+    use tokenscope::query::{begin_query_with, query_events, query_summary};
+
+    let dir = isolated("worker-and-mode");
+    let root = dir.join("source");
+    let selection = |step, model| {
+        serde_json::json!({
+            "step_index": step,
+            "type": "USER_INPUT",
+            "source": "USER_EXPLICIT",
+            "content": format!(
+                "<USER_REQUEST>synthetic</USER_REQUEST><USER_SETTINGS_CHANGE>\
+                 The user changed setting \x60Model Selection\x60 from Existing to {model}.\
+                 </USER_SETTINGS_CHANGE>"
+            ),
+        })
+    };
+    let mut checkpoint = planner(7, Some("gemini-flash-worker-agy"), 70);
+    checkpoint["type"] = "CHECKPOINT".into();
+    checkpoint["source"] = "SYSTEM".into();
+    fixture_with_native_models(
+        &root,
+        &[
+            selection(1, "Trusted Concrete (High)"),
+            planner(2, Some("gemini-flash-worker-agy"), 20),
+            planner(3, None, 30),
+            selection(4, "Orchestrator (Neon)"),
+            planner(5, None, 50),
+            planner(6, None, 60),
+            checkpoint,
+        ],
+        &[
+            (2, "worker-base", "Worker Concrete (High)"),
+            (5, "planner-base", "Planner Concrete (High)"),
+            (7, "checkpoint-base", "Must Not Backfill"),
+        ],
+    );
+    let opts = options(&dir.join("state"), &root);
+    let snapshot = begin_query_with(&opts, true).unwrap();
+    let summary = query_summary(&snapshot.query_id).unwrap();
+    assert_eq!(summary.totals.requests, 5);
+    assert_eq!(summary.totals.tokens.input, 230_u64);
+    assert_eq!(summary.totals.tokens.output, 15_u64);
+    let page = query_events(&snapshot.query_id, &Default::default()).unwrap();
+    assert_eq!(page.rows.len(), 5);
+    for (step, expected, input) in [
+        ("2", "worker-concrete-high", 20_u64),
+        ("3", "trusted-concrete-high", 30),
+        ("5", "planner-concrete-high", 50),
+        ("6", "unknown", 60),
+        ("7", "unknown", 70),
+    ] {
+        let row = page.rows.iter().find(|row| row.record_id == step).unwrap();
+        assert_eq!(row.model, expected, "step {step}");
+        assert_eq!(row.input, input);
+        assert_eq!(row.output, 3_u64);
+    }
+}

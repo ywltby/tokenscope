@@ -1785,7 +1785,7 @@ fn collect_discovered_with_sources(
             let frozen = native.and_then(|ag| ag.native_files.get(&path_key));
             let context_rev = match native {
                 Some(_) => format!(
-                    "{source_context_rev}|nm1:{}",
+                    "{source_context_rev}|nm2:{}",
                     frozen.map_or("unavailable", |file| file.projection.revision.as_str())
                 ),
                 None => source_context_rev.clone(),
