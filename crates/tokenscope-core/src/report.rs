@@ -1695,8 +1695,8 @@ fn collect_inner(
     ag: &FrozenAntigravity,
 ) -> Result<CollectionSnapshot> {
     let collected = match &ag.discovered {
-        Some((sources, warnings, _)) => {
-            collect_discovered_with_sources(sources, warnings, opts, Some(ag))?
+        Some((sources, diagnostics, _)) => {
+            collect_discovered_with_sources(sources, &diagnostics.warnings, opts, Some(ag))?
         }
         None => {
             let sources = make_sources(opts, &claim_agents(opts), ag)?;
@@ -1732,7 +1732,14 @@ struct AgClaims {
     peer_topology: crate::source::PeerTopology,
 }
 
-type DedupedSources = (Vec<Box<dyn Source>>, Vec<String>, Arc<AgClaims>);
+#[derive(Default)]
+struct DiscoveryDiagnostics {
+    warnings: Vec<String>,
+    // Indices into the original source list, preserved in the wrapped result.
+    file_conflict_sources: std::collections::BTreeSet<usize>,
+}
+
+type DedupedSources = (Vec<Box<dyn Source>>, DiscoveryDiagnostics, Arc<AgClaims>);
 
 #[cfg(test)]
 thread_local! {
@@ -1820,11 +1827,14 @@ fn discover_round(sources: Vec<Box<dyn Source>>, resolved_roots: bool) -> Result
         }
     }
     let mut keep: Vec<Vec<PathBuf>> = vec![Vec::new(); sources.len()];
-    let mut warnings: Vec<String> = Vec::new();
+    let mut diagnostics = DiscoveryDiagnostics::default();
     for (identity, group) in claims {
         let agents: std::collections::HashSet<AgentKind> = group.iter().map(|c| c.agent).collect();
         if agents.len() > 1 {
             // 跨应用同文件：整组隔离 + 双侧诊断（不按扫描顺序选择）
+            diagnostics
+                .file_conflict_sources
+                .extend(group.iter().map(|claim| claim.src));
             let mut names: Vec<&str> = agents.iter().map(|a| a.as_str()).collect();
             names.sort_unstable();
             let msg = format!(
@@ -1832,7 +1842,7 @@ fn discover_round(sources: Vec<Box<dyn Source>>, resolved_roots: bool) -> Result
                 group[0].file.display(),
                 names.join(" 与 ")
             );
-            warnings.push(msg);
+            diagnostics.warnings.push(msg);
             continue;
         }
         // 同 agent：发现顺序已按根键排序 → 首个认领者即最小规范化根
@@ -1860,7 +1870,7 @@ fn discover_round(sources: Vec<Box<dyn Source>>, resolved_roots: bool) -> Result
             _discovered: files,
         }));
     }
-    Ok((wrapped, warnings, Arc::new(antigravity_claims)))
+    Ok((wrapped, diagnostics, Arc::new(antigravity_claims)))
 }
 
 /// 供集成测试注入 mock source（Task 2）。
@@ -1954,8 +1964,8 @@ fn collect_all_with_sources(
     opts: &SummaryOptions,
     _generation: u64,
 ) -> Result<Collected> {
-    let (sources, warnings, _) = discover_round(sources, opts.source_plans.is_some())?;
-    collect_discovered_with_sources(&sources, &warnings, opts, None)
+    let (sources, diagnostics, _) = discover_round(sources, opts.source_plans.is_some())?;
+    collect_discovered_with_sources(&sources, &diagnostics.warnings, opts, None)
 }
 
 fn collect_discovered_with_sources(
@@ -4330,7 +4340,7 @@ fn file_size(path: &std::path::Path) -> Option<u64> {
 
 /// 各 agent 来源状态（仪表盘；只读统计可采集的日志文件）。
 /// state（C1）：disabled=已停用；missing=目录不存在；empty=无日志；
-/// ready=正常；conflict=无可读取目录且有启用的来源根因跨应用冲突被排除。
+/// ready=正常；conflict=无可采集日志且发生文件认领冲突，或无可用根且存在冲突根。
 #[derive(Debug, Serialize)]
 pub struct SourceStatus {
     pub agent: AgentKind,
@@ -4379,9 +4389,10 @@ pub fn source_status_with(
             }
         })
         .collect();
-    let (sources, _, _) = discover_round(sources, true)?;
+    let (sources, diagnostics, _) = discover_round(sources, true)?;
     let counts: Vec<_> = selected
-        .into_iter()
+        .iter()
+        .copied()
         .zip(sources.iter().map(|source| source.discover().len() as u64))
         .collect();
     let mut out = Vec::new();
@@ -4396,19 +4407,27 @@ pub fn source_status_with(
             .sum();
         let ready =
             active().find(|row| row.conflict_with.is_none() && row.state == ProbeState::Ready);
-        let conflict = active()
+        let file_conflict = diagnostics
+            .file_conflict_sources
+            .iter()
+            .map(|&index| selected[index])
+            .find(|row| row.agent == kind);
+        let root_conflict = active()
             .filter(|row| row.conflict_with.is_some())
             .min_by_key(|row| row.state != ProbeState::Ready);
         let exists = files > 0
+            || file_conflict.is_some()
             || ready.is_some()
-            || conflict.is_some_and(|row| row.state == ProbeState::Ready);
+            || root_conflict.is_some_and(|row| row.state == ProbeState::Ready);
         let state = if !enabled || active().next().is_none() {
             "disabled"
         } else if files > 0 {
             "ready"
+        } else if file_conflict.is_some() {
+            "conflict"
         } else if ready.is_some() {
             "empty"
-        } else if conflict.is_some() {
+        } else if root_conflict.is_some() {
             "conflict"
         } else {
             "missing"
@@ -4417,8 +4436,9 @@ pub fn source_status_with(
             .iter()
             .find(|(row, count)| row.agent == kind && *count > 0)
             .map(|(row, _)| *row)
+            .or(file_conflict)
             .or(ready)
-            .or(conflict)
+            .or(root_conflict)
             .or_else(|| active().next())
             .or_else(|| roots().next())
             .map(|row| row.display_path.clone())
@@ -7422,6 +7442,63 @@ cache_read = 0.0
             ("missing", false, 0)
         );
         assert_eq!(status.dir, missing.display().to_string());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn source_status_reports_file_conflict_instead_of_empty() {
+        use crate::settings::{AdditionalSourcePath, Settings, SourceConfig};
+        use crate::source::discovery::{DiscoveryContext, StartupEnv, filesystem_probe};
+
+        let dir = tmp_dir("p3-file-conflict");
+        let ctx =
+            DiscoveryContext::for_test(dir.join("home"), StartupEnv::default(), filesystem_probe());
+        let empty_root = dir.join("0-empty");
+        let ag_root = dir.join("ag");
+        let claude_root = dir.join(AgentKind::ClaudeCode.as_str());
+        std::fs::create_dir_all(&empty_root).unwrap();
+        std::fs::create_dir_all(&claude_root).unwrap();
+        let transcript = nm_transcript(&ag_root, 80, None);
+        let manual_roots = |roots: &[&Path]| SourceConfig {
+            auto_discover: false,
+            additional_paths: roots
+                .iter()
+                .map(|root| AdditionalSourcePath {
+                    path: root.display().to_string(),
+                    enabled: true,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut settings = Settings::default();
+        settings.sources.antigravity_cli = Some(manual_roots(&[&empty_root, &ag_root]));
+        settings.sources.claude = Some(manual_roots(&[&claude_root]));
+        let statuses = || source_status_with(&settings, &ctx).unwrap();
+        let by_agent = |rows: Vec<SourceStatus>, agent| {
+            let row = rows.into_iter().find(|row| row.agent == agent).unwrap();
+            (row.state, row.files, row.exists, row.dir)
+        };
+        let ag = |rows| by_agent(rows, AgentKind::AntigravityCli);
+        let claude = |rows| by_agent(rows, AgentKind::ClaudeCode);
+
+        let before = ag(statuses());
+        let clean = claude(statuses());
+        let link = p2_link_claude_peer(&dir, transcript.ancestors().nth(3).unwrap());
+        let isolated_ag = ag(statuses());
+        let isolated_claude = claude(statuses());
+        let healthy = dir.join("healthy");
+        nm_transcript(&healthy, 40, None);
+        settings.sources.antigravity_cli = Some(manual_roots(&[&empty_root, &ag_root, &healthy]));
+        let mixed = ag(source_status_with(&settings, &ctx).unwrap());
+        std::fs::remove_dir(link).unwrap();
+
+        let ag_path = ag_root.display().to_string();
+        let claude_path = claude_root.display().to_string();
+        assert_eq!(before, ("ready", 1, true, ag_path.clone()));
+        assert_eq!(clean, ("empty", 0, true, claude_path.clone()));
+        assert_eq!(isolated_ag, ("conflict", 0, true, ag_path));
+        assert_eq!(isolated_claude, ("conflict", 0, true, claude_path));
+        assert_eq!(mixed, ("ready", 1, true, healthy.display().to_string()));
     }
 
     #[test]
