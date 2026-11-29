@@ -398,3 +398,90 @@ fn query_backfills_worker_and_orchestrator_steps_without_inheriting_native_model
         assert_eq!(row.output, 3_u64);
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn query_rejects_parenthesized_native_placeholders_after_normalization() {
+    use tokenscope::query::{begin_query_with, query_events};
+
+    let dir = isolated("native-parenthesized-placeholders");
+    let root = dir.join("source");
+    fixture_with_native_models(
+        &root,
+        &[
+            planner(1, None, 80),
+            planner(2, None, 81),
+            planner(3, None, 82),
+            planner(4, None, 83),
+        ],
+        &[
+            (1, "Model/Base:v1", " (UnKnOwN) "),
+            (2, "Model/Base:v2", "(NoNe)"),
+            (3, "Model/Base:v3", "Model/None-XL:v2"),
+            (4, "(Unknown)", "(NONE)"),
+        ],
+    );
+    let opts = options(&dir.join("state"), &root);
+    let snapshot = begin_query_with(&opts, true).unwrap();
+    let page = query_events(&snapshot.query_id, &Default::default()).unwrap();
+    let mut facts: Vec<_> = page
+        .rows
+        .iter()
+        .map(|row| (row.record_id.as_str(), row.model.as_str()))
+        .collect();
+    facts.sort_unstable();
+    assert_eq!(
+        facts,
+        [
+            ("1", "Model/Base:v1"),
+            ("2", "Model/Base:v2"),
+            ("3", "Model/None-XL:v2"),
+            ("4", "unknown"),
+        ]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn query_uses_native_models_for_parenthesized_transcript_placeholders() {
+    use tokenscope::query::{begin_query_with, query_events, query_summary};
+
+    let dir = isolated("transcript-parenthesized-placeholders");
+    let root = dir.join("source");
+    fixture_with_native_models(
+        &root,
+        &[
+            planner(1, Some(" (uNKNOWN) "), 40),
+            planner(2, Some("(NoNe)"), 41),
+            planner(3, None, 42),
+            planner(4, Some("Provider/Unknown-XL:v1"), 43),
+        ],
+        &[
+            (1, "base-visible", "Certain Native (High)"),
+            (2, "base-visible", "Certain Native (Low)"),
+            (4, "base-visible", "Must Not Override"),
+        ],
+    );
+    let opts = options(&dir.join("state"), &root);
+    let snapshot = begin_query_with(&opts, true).unwrap();
+    let summary = query_summary(&snapshot.query_id).unwrap();
+    assert_eq!(summary.totals.requests, 4);
+    assert_eq!(summary.totals.tokens.input, 166_u64);
+    assert_eq!(summary.totals.tokens.output, 12_u64);
+    let page = query_events(&snapshot.query_id, &Default::default()).unwrap();
+    let mut facts: Vec<_> = page
+        .rows
+        .iter()
+        .map(|row| (row.record_id.as_str(), row.model.as_str()))
+        .collect();
+    facts.sort_unstable();
+    assert_eq!(
+        facts,
+        [
+            ("1", "certain-native-high"),
+            ("2", "certain-native-low"),
+            ("3", "unknown"),
+            ("4", "Provider/Unknown-XL:v1"),
+        ]
+    );
+}

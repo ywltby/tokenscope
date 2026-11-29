@@ -696,13 +696,13 @@ fn model_selection(content: &str) -> Option<ModelEvidence> {
 /// Distinguish absent/invalid values, explicit modes and concrete models the
 /// same way for transcript rows, settings notifications and native metadata.
 pub(crate) fn classify_model(name: &str) -> Option<ModelEvidence> {
+    let missing = |value: &str| {
+        value.is_empty()
+            || value.eq_ignore_ascii_case("None")
+            || value.eq_ignore_ascii_case(UNKNOWN_MODEL)
+    };
     let name = name.trim();
-    if name.is_empty()
-        || name.eq_ignore_ascii_case("None")
-        || name.eq_ignore_ascii_case(UNKNOWN_MODEL)
-        || name.contains(['<', '>'])
-        || name.chars().any(char::is_control)
-    {
+    if missing(name) || name.contains(['<', '>']) || name.chars().any(char::is_control) {
         return None;
     }
     let separator = |c: char| c.is_whitespace() || matches!(c, '(' | ')');
@@ -715,9 +715,9 @@ pub(crate) fn classify_model(name: &str) -> Option<ModelEvidence> {
     } else {
         name.to_owned()
     };
-    // Separators such as "---" can make the storage identity empty. An
-    // empty base is also invalid when a provider or variant remains visible.
-    if crate::model_identity::ModelIdentity::parse(&id).is_empty_key() {
+    // Removing parentheses may expose a placeholder such as "(Unknown)".
+    // Separators such as "---" may also leave an empty base.
+    if missing(&id) || crate::model_identity::ModelIdentity::parse(&id).is_empty_key() {
         return None;
     }
     // Compare only these exact normalized aliases, without borrowing the

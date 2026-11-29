@@ -321,16 +321,21 @@ fn hash_part(digest: &mut Sha256, part: &str) {
     digest.update(part.as_bytes());
 }
 
+fn antigravity_configured(opts: &SummaryOptions) -> bool {
+    claim_enabled(opts, AgentKind::AntigravityCli)
+        && match &opts.source_plans {
+            Some(plans) => plans
+                .iter()
+                .any(|plan| plan.agent == AgentKind::AntigravityCli),
+            None => true,
+        }
+}
+
 fn antigravity_in_scope(opts: &SummaryOptions) -> bool {
-    opts.enabled(AgentKind::AntigravityCli)
+    antigravity_configured(opts)
         && opts
             .agent
             .is_none_or(|agent| agent == AgentKind::AntigravityCli)
-        && opts.source_plans.as_ref().is_none_or(|plans| {
-            plans
-                .iter()
-                .any(|plan| plan.agent == AgentKind::AntigravityCli)
-        })
 }
 
 static ANTIGRAVITY_ROUND: Mutex<()> = Mutex::new(());
@@ -341,7 +346,8 @@ static ANTIGRAVITY_ROUND: Mutex<()> = Mutex::new(());
 pub(crate) fn lock_antigravity_round(
     opts: &SummaryOptions,
 ) -> Option<std::sync::MutexGuard<'static, ()>> {
-    antigravity_in_scope(opts).then(|| ANTIGRAVITY_ROUND.lock().unwrap_or_else(|e| e.into_inner()))
+    antigravity_configured(opts)
+        .then(|| ANTIGRAVITY_ROUND.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 pub(crate) fn freeze_antigravity(opts: &SummaryOptions) -> Result<FrozenAntigravity> {
@@ -379,11 +385,16 @@ fn discover_and_project_antigravity(
     opts: &SummaryOptions,
     ag: &mut FrozenAntigravity,
 ) -> Result<()> {
-    if !ag.workspaces.is_empty() {
+    if antigravity_configured(opts) {
         // A collection miss or a forced collection always revalidates
-        // current cross-application claims before it can publish writes.
-        let discovery = discover_round(make_sources(opts, &active_agents(opts), ag)?)?;
-        project_antigravity(ag, &discovery.0, None);
+        // the whole claim universe before it can publish scoped writes.
+        let discovery = discover_round(
+            make_sources(opts, &claim_agents(opts), ag)?,
+            opts.source_plans.is_some(),
+        )?;
+        if antigravity_in_scope(opts) {
+            project_antigravity(ag, &discovery.0, None);
+        }
         ag.discovered = Some(discovery);
     }
     Ok(())
@@ -485,21 +496,24 @@ fn prepare_antigravity_collection(
         .then(|| {
             let slot = RECENT_COLLECTION.lock().unwrap_or_else(|e| e.into_inner());
             slot.as_ref()
-                .filter(|(key, _)| {
-                    key.without_antigravity_projection == common.without_antigravity_projection
-                })
+                .filter(|(key, _)| key.claim_inputs == common.claim_inputs)
                 .and_then(|(key, _)| key.ag_claims.clone())
         })
         .flatten();
 
     if let Some(claims) = prior_claims {
-        let ag_only = discover_round(make_sources(opts, &[AgentKind::AntigravityCli], &ag)?)?;
+        let ag_only = discover_round(
+            make_sources(opts, &[AgentKind::AntigravityCli], &ag)?,
+            opts.source_plans.is_some(),
+        )?;
         if ag_only.2.provisional == claims.provisional && claims.peer_topology.unchanged() {
             // A view-only reuse observes only AG. It trusts the previous
             // committed ownership, not new or previously quarantined claims.
-            project_antigravity(&mut ag, &ag_only.0, Some(&claims.retained));
+            if antigravity_in_scope(opts) {
+                project_antigravity(&mut ag, &ag_only.0, Some(&claims.retained));
+            }
             let key = collection_key_with(opts, &ag);
-            if let Some(recent) = recent_collection(opts, &ag, &key) {
+            if let Some(recent) = recent_collection(&key) {
                 return Ok((key, recent));
             }
         }
@@ -514,14 +528,41 @@ fn prepare_antigravity_collection(
     Ok((key, collection))
 }
 
-fn active_agents(opts: &SummaryOptions) -> Vec<AgentKind> {
-    match opts.agent {
-        Some(agent) => vec![agent],
-        None => AgentKind::ALL.to_vec(),
+fn claim_agents(opts: &SummaryOptions) -> Vec<AgentKind> {
+    AgentKind::ALL
+        .into_iter()
+        .filter(|&agent| claim_enabled(opts, agent))
+        .collect()
+}
+
+fn claim_enabled(opts: &SummaryOptions, kind: AgentKind) -> bool {
+    opts.enabled(kind)
+        && opts.agent.is_none_or(|agent| opts.enabled(agent))
+        // The desktop always passes the globally resolved plans. Legacy callers
+        // without plans can also supply explicit peer roots, but a single-app
+        // legacy call must not silently start reading unrelated default roots.
+        && (opts.source_plans.is_some()
+            || opts.agent.is_none_or(|agent| agent == kind)
+            || dir_of(opts, kind).is_some())
+}
+
+fn collects_agent(opts: &SummaryOptions, kind: AgentKind) -> bool {
+    opts.enabled(kind) && opts.agent.is_none_or(|agent| agent == kind)
+}
+
+fn make_antigravity_source(
+    opts: &SummaryOptions,
+    root: PathBuf,
+    ag: &FrozenAntigravity,
+) -> Result<AntigravitySource> {
+    if !collects_agent(opts, AgentKind::AntigravityCli) {
+        return Ok(AntigravitySource::for_discovery(root));
     }
-    .into_iter()
-    .filter(|&agent| opts.enabled(agent))
-    .collect()
+    let mapping = ag
+        .workspaces
+        .get(&root)
+        .ok_or_else(|| anyhow::anyhow!("Antigravity CLI 来源计划与冻结映射不一致"))?;
+    Ok(AntigravitySource::with_mapping(root, mapping.clone()))
 }
 
 fn make_sources(
@@ -541,10 +582,10 @@ fn make_sources(
             match plan.agent {
                 AgentKind::ClaudeCode => {
                     let mapping = match &plan.claude_mapping {
-                        Some(p) => crate::source::claude_projects::ProjectMapping::load_cached(p),
-                        None => std::sync::Arc::new(
-                            crate::source::claude_projects::ProjectMapping::disabled(),
-                        ),
+                        Some(p) if collects_agent(opts, plan.agent) => {
+                            ProjectMapping::load_cached(p)
+                        }
+                        _ => Arc::new(ProjectMapping::disabled()),
                     };
                     out.push(Box::new(ClaudeSource::with_mapping(root, mapping)));
                 }
@@ -555,13 +596,7 @@ fn make_sources(
                     )));
                 }
                 AgentKind::AntigravityCli => {
-                    let mapping = ag.workspaces.get(&root).ok_or_else(|| {
-                        anyhow::anyhow!("Antigravity CLI 来源计划与冻结映射不一致")
-                    })?;
-                    out.push(Box::new(AntigravitySource::with_mapping(
-                        root,
-                        mapping.clone(),
-                    )));
+                    out.push(Box::new(make_antigravity_source(opts, root, ag)?));
                 }
             }
         }
@@ -574,10 +609,11 @@ fn make_sources(
                     Some(p) => p.clone(),
                     None => ClaudeSource::default_root()?,
                 };
-                out.push(Box::new(ClaudeSource::with_mapping(
-                    root,
-                    claude_project_mapping(opts),
-                )));
+                out.push(Box::new(if collects_agent(opts, kind) {
+                    ClaudeSource::with_mapping(root, claude_project_mapping(opts))
+                } else {
+                    ClaudeSource::new(root)
+                }));
             }
             AgentKind::Codex => {
                 out.push(Box::new(match opts.codex_dir.as_ref() {
@@ -597,12 +633,16 @@ fn make_sources(
                     root, kind,
                 )));
             }
-            AgentKind::AntigravityCli => out.extend(ag.workspaces.iter().map(|(root, mapping)| {
-                Box::new(AntigravitySource::with_mapping(
-                    root.clone(),
-                    mapping.clone(),
-                )) as Box<dyn Source>
-            })),
+            AgentKind::AntigravityCli => {
+                for root in effective_source_roots(kind, true, opts.antigravity_cli_dir.as_deref())?
+                {
+                    out.push(Box::new(make_antigravity_source(
+                        opts,
+                        normalize_path(&root),
+                        ag,
+                    )?));
+                }
+            }
         }
     }
     Ok(out)
@@ -981,7 +1021,10 @@ fn collection_key(opts: &SummaryOptions) -> String {
 #[derive(Clone)]
 pub(crate) struct CollectionKey {
     pub(crate) full: String,
-    without_antigravity_projection: String,
+    claim_inputs: String,
+    agent: Option<AgentKind>,
+    claude_revision: String,
+    antigravity_revision: String,
     ag_claims: Option<Arc<AgClaims>>,
 }
 
@@ -1019,26 +1062,22 @@ pub(crate) fn collection_key_with(opts: &SummaryOptions, ag: &FrozenAntigravity)
     // PR3：计划模式（§9.4）——复用键包含**实际根集合、每根映射与启用**；
     // 旧单根模型保持原字段。映射修订属采集输入：配置变化后必须走新采集，
     // 不能复用旧航班结果（§9.4 第 6 条：不用随机值/时间，映射修订来自文件内容）。
-    let (plans_key, mapping_rev) = match &opts.source_plans {
+    let (plans_key, claude_revision) = match &opts.source_plans {
         Some(plans) => {
             let mut mapping_revs: Vec<String> = Vec::new();
             let mut plan_parts: Vec<String> = Vec::new();
             for p in plans {
                 let root = normalize_path(&p.root).to_string_lossy().to_lowercase();
-                let mapping = p
-                    .claude_mapping
-                    .as_ref()
-                    .map(|m| {
-                        let rev = crate::source::claude_projects::ProjectMapping::load_cached(m)
-                            .revision()
-                            .to_string();
-                        normalize_path(m).to_string_lossy().to_lowercase() + "@" + &rev
-                    })
-                    .unwrap_or_else(|| "disabled".to_string());
-                if p.agent == AgentKind::ClaudeCode {
-                    mapping_revs.push(mapping.clone());
+                let mapping = p.claude_mapping.as_deref();
+                if p.agent == AgentKind::ClaudeCode && collects_agent(opts, p.agent) {
+                    mapping_revs.push(mapping.map_or_else(
+                        || "disabled".to_string(),
+                        |m| ProjectMapping::load_cached(m).revision().to_string(),
+                    ));
                 }
-                plan_parts.push(format!("{}|{}|{}", p.agent.as_str(), root, mapping));
+                let mapping_path =
+                    mapping.map(|m| normalize_path(m).to_string_lossy().to_lowercase());
+                plan_parts.push(format!("{}|{}|{:?}", p.agent.as_str(), root, mapping_path));
             }
             if mapping_revs.is_empty() {
                 mapping_revs.push("none".to_string());
@@ -1058,15 +1097,15 @@ pub(crate) fn collection_key_with(opts: &SummaryOptions, ag: &FrozenAntigravity)
                 opts.antigravity_cli_dir,
                 opts.claude_projects_path
             ),
-            // Claude 停用时映射不参与采集，键里固定为 disabled（不读账户配置）。
-            if opts.enabled(AgentKind::ClaudeCode) {
+            // 只做归属判定的来源不读取项目映射。
+            if collects_agent(opts, AgentKind::ClaudeCode) {
                 claude_project_mapping(opts).revision().to_string()
             } else {
                 "disabled".to_string()
             },
         ),
     };
-    let ag_revision = if opts.enabled(AgentKind::AntigravityCli) {
+    let antigravity_revision = if opts.enabled(AgentKind::AntigravityCli) {
         format!(
             "{:?}|native={}",
             ag.workspaces
@@ -1078,12 +1117,12 @@ pub(crate) fn collection_key_with(opts: &SummaryOptions, ag: &FrozenAntigravity)
     } else {
         "disabled".to_string()
     };
-    let without_antigravity_projection = format!(
-        "agent={:?}|{}|enabled={:?}|refresh={}|cache={:?}|history={:?}|pp={:?}|or={:?}|md={:?}|idx={:?}|map={}|\
+    let claim_inputs = format!(
+        "{}|enabled={:?}|claims={:?}|refresh={}|cache={:?}|history={:?}|pp={:?}|or={:?}|md={:?}|idx={:?}|\
          ps={}|os={}|ms={}",
-        opts.agent,
         plans_key,
         AgentKind::ALL.map(|kind| opts.enabled(kind)),
+        AgentKind::ALL.map(|kind| claim_enabled(opts, kind)),
         opts.refresh,
         opts.cache_dir,
         history_key(opts),
@@ -1091,14 +1130,19 @@ pub(crate) fn collection_key_with(opts: &SummaryOptions, ag: &FrozenAntigravity)
         opts.openrouter_path,
         opts.modelsdev_path,
         opts.pricing_index,
-        mapping_rev,
         pricing_file_stamp(&pricing_file_path(opts.pricing_path.as_ref())),
         pricing_file_stamp(&openrouter_file_path(opts.openrouter_path.as_ref())),
         pricing_file_stamp(&modelsdev_file_path(opts.modelsdev_path.as_ref())),
     );
     CollectionKey {
-        full: format!("{without_antigravity_projection}|ag={ag_revision}"),
-        without_antigravity_projection,
+        full: format!(
+            "agent={:?}|{claim_inputs}|map={claude_revision}|ag={antigravity_revision}",
+            opts.agent
+        ),
+        claim_inputs,
+        agent: opts.agent,
+        claude_revision,
+        antigravity_revision,
         ag_claims: ag.discovered.as_ref().map(|discovery| discovery.2.clone()),
     }
 }
@@ -1216,7 +1260,7 @@ fn run_flight<T>(
 /// Task 1（RAII）：成功、错误、panic 三条路径都发布结果并释放槽位——
 /// 失败必须可重试，等待者必须拿到真实错误而非悬挂。
 pub(crate) fn collect_flighted(opts: &SummaryOptions) -> Result<Arc<CollectionSnapshot>> {
-    if antigravity_in_scope(opts) {
+    if antigravity_configured(opts) {
         return Ok(antigravity_flight(opts, true, false)?.collection.clone());
     }
     let ag = freeze_antigravity(opts)?;
@@ -1316,7 +1360,7 @@ pub(crate) fn prepare_query_collection(
     opts: &SummaryOptions,
     collect: bool,
 ) -> Result<Arc<QueryCollection>> {
-    if antigravity_in_scope(opts) {
+    if antigravity_configured(opts) {
         return antigravity_flight(opts, collect, true)?
             .query
             .as_ref()
@@ -1326,7 +1370,7 @@ pub(crate) fn prepare_query_collection(
     }
     let ag = FrozenAntigravity::default();
     let key = collection_key_with(opts, &ag);
-    let collection = if !collect && let Some(recent) = recent_collection(opts, &ag, &key) {
+    let collection = if !collect && let Some(recent) = recent_collection(&key) {
         recent
     } else {
         collect_flighted_frozen(opts, &ag, &key)?
@@ -1388,40 +1432,31 @@ fn remember_collection(key: CollectionKey, snapshot: Arc<CollectionSnapshot>) {
 
 /// U06：最近一次采集结果——同键或仅应用范围为其子集时返回；来源配置、目录、
 /// 价格路径或刷新标记不同都不复用。未命中返回 `None`，调用方退回采集。
-pub(crate) fn recent_collection(
-    opts: &SummaryOptions,
-    ag: &FrozenAntigravity,
-    key: &CollectionKey,
-) -> Option<Arc<CollectionSnapshot>> {
-    // agent 同时决定扫描范围，不能从采集键中删除。只有全应用快照覆盖单应用，
-    // 反向（或 Claude -> Codex）必须未命中；其它采集参数仍须完全一致。
-    let all_key = opts.agent.map(|_| {
-        let mut all = opts.clone();
-        all.agent = None;
-        collection_key_with(&all, ag)
-    });
+pub(crate) fn recent_collection(key: &CollectionKey) -> Option<Arc<CollectionSnapshot>> {
     let slot = RECENT_COLLECTION.lock().unwrap_or_else(|e| e.into_inner());
-    recent_matching(&slot, opts.agent, key, all_key.as_ref())
+    recent_matching(&slot, key)
 }
 
 fn recent_matching(
     slot: &RecentCollection,
-    agent: Option<AgentKind>,
     key: &CollectionKey,
-    all_key: Option<&CollectionKey>,
 ) -> Option<Arc<CollectionSnapshot>> {
+    let agent = key.agent;
     match slot.as_ref() {
         Some((stored, snapshot)) if stored.full == key.full => Some(snapshot.clone()),
+        // 采集范围只能从全部投影到单应用。只比对所选来源的映射修订，
+        // 此处绝不重读未选应用的数据以构造另一个键。
         Some((stored, snapshot))
-            if all_key.is_some_and(|all| {
-                if agent == Some(AgentKind::AntigravityCli) {
-                    stored.full == all.full
-                } else {
-                    // A non-AG query never reads its projections. It can
-                    // reuse the full result when all other inputs match.
-                    stored.without_antigravity_projection == all.without_antigravity_projection
-                }
-            }) =>
+            if stored.agent.is_none()
+                && agent.is_some()
+                && stored.claim_inputs == key.claim_inputs
+                && match agent {
+                    Some(AgentKind::ClaudeCode) => stored.claude_revision == key.claude_revision,
+                    Some(AgentKind::AntigravityCli) => {
+                        stored.antigravity_revision == key.antigravity_revision
+                    }
+                    _ => true,
+                } =>
         {
             Some(Arc::new(CollectionSnapshot {
                 generation: snapshot.generation,
@@ -1664,7 +1699,7 @@ fn collect_inner(
             collect_discovered_with_sources(sources, warnings, opts, Some(ag))?
         }
         None => {
-            let sources = make_sources(opts, &active_agents(opts), ag)?;
+            let sources = make_sources(opts, &claim_agents(opts), ag)?;
             collect_all_with_sources(sources, opts, generation)?
         }
     };
@@ -1706,7 +1741,7 @@ thread_local! {
     static AG_DB_ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn discover_round(sources: Vec<Box<dyn Source>>) -> Result<DedupedSources> {
+fn discover_round(sources: Vec<Box<dyn Source>>, resolved_roots: bool) -> Result<DedupedSources> {
     // 1) 排序：(agent, 最小规范化根键, 原顺序) —— 稳定认领者（§9.4 第 3 条）
     let root_keys: Vec<String> = sources
         .iter()
@@ -1727,8 +1762,8 @@ fn discover_round(sources: Vec<Box<dyn Source>>) -> Result<DedupedSources> {
             .then_with(|| root_keys[a].cmp(&root_keys[b]))
             .then_with(|| a.cmp(&b))
     });
-    // 2) 共享台账遍历：目录整轮只进一次；链接显式解析；子项错误保留
-    let mut ledger = crate::source::DirVisitLedger::default();
+    // 2) 同应用目录只进一次；保留跨应用子目录认领，由文件身份统一仲裁。
+    let mut ledger = crate::source::DirVisitLedger::for_round(resolved_roots);
     if sources
         .iter()
         .any(|source| source.agent() == AgentKind::AntigravityCli)
@@ -1919,7 +1954,7 @@ fn collect_all_with_sources(
     opts: &SummaryOptions,
     _generation: u64,
 ) -> Result<Collected> {
-    let (sources, warnings, _) = discover_round(sources)?;
+    let (sources, warnings, _) = discover_round(sources, opts.source_plans.is_some())?;
     collect_discovered_with_sources(&sources, &warnings, opts, None)
 }
 
@@ -2018,7 +2053,10 @@ fn collect_discovered_with_sources(
         .map(|f| ((f.key.app, f.key.root.clone(), f.key.path.clone()), f))
         .collect();
 
-    for src in sources {
+    for src in sources
+        .iter()
+        .filter(|src| collects_agent(opts, src.agent()))
+    {
         let kind = src.agent();
         let t_agent = std::time::Instant::now();
         let mut stats = CollectStats::default();
@@ -2073,7 +2111,7 @@ fn collect_discovered_with_sources(
             let frozen = native.and_then(|ag| ag.native_files.get(&path_key));
             let context_rev = match native {
                 Some(_) => format!(
-                    "{source_context_rev}|nm2:{}",
+                    "{source_context_rev}|nm3:{}",
                     frozen.map_or("unavailable", |file| file.projection.revision.as_str())
                 ),
                 None => source_context_rev.clone(),
@@ -4341,7 +4379,7 @@ pub fn source_status_with(
             }
         })
         .collect();
-    let (sources, _, _) = discover_round(sources)?;
+    let (sources, _, _) = discover_round(sources, true)?;
     let counts: Vec<_> = selected
         .into_iter()
         .zip(sources.iter().map(|source| source.discover().len() as u64))
@@ -4888,6 +4926,124 @@ cache_read = 4.0
 
     #[cfg(windows)]
     #[test]
+    fn p2_app_filter_never_unquarantines_a_shared_file() {
+        if run_p2_test_in_child("p2_app_filter_never_unquarantines_a_shared_file") {
+            return;
+        }
+        let dir = tmp_dir("p2-ag-peer-filter");
+        let root = dir.join("ag");
+        let transcript = nm_transcript(&root, 80, None);
+        drop(nm_db(&root, "gemini-quarantined"));
+        let mut opts = p2_global_opts(&dir, &root);
+        let link = p2_link_claude_peer(&dir, transcript.parent().unwrap());
+
+        let all = p2_conflict_query(&opts, false);
+        opts.agent = Some(AgentKind::AntigravityCli);
+        DISCOVERY_COUNTS.with(|probe| probe.set(Some([0; 5])));
+        let ag_only = p2_conflict_query(&opts, false);
+        let rediscovered = DISCOVERY_COUNTS.with(|probe| probe.replace(None).unwrap());
+        opts.cache_dir = Some(dir.join("other-history"));
+        let cold_ag = p2_conflict_query(&opts, true);
+        opts.agent = Some(AgentKind::ClaudeCode);
+        opts.cache_dir = Some(dir.join("claude-only-history"));
+        let cold_claude = p2_conflict_query(&opts, false);
+        opts.agent = Some(AgentKind::AntigravityCli);
+        opts.claude_enabled = Some(false);
+        let peer_disabled = p2_conflict_query(&opts, false);
+        std::fs::remove_dir(link).unwrap();
+
+        assert_eq!(all, (0, true, 0, 0), "all applications");
+        assert_eq!(ag_only, all, "filtered recent lookup");
+        for (i, agent) in AgentKind::ALL.into_iter().enumerate() {
+            assert_eq!(
+                rediscovered[i],
+                usize::from(agent == AgentKind::AntigravityCli)
+            );
+        }
+        assert_eq!(cold_ag, all, "cold filtered forced query");
+        assert_eq!(cold_claude, all, "cold peer query");
+        assert_eq!(
+            peer_disabled,
+            (1, false, 1, 1),
+            "an excluded peer cannot claim"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn p2_nested_junction_does_not_hide_a_peer_configured_root() {
+        if run_p2_test_in_child("p2_nested_junction_does_not_hide_a_peer_configured_root") {
+            return;
+        }
+        let dir = tmp_dir("p2-peer-root");
+        let root = dir.join("ag");
+        std::fs::create_dir(&root).unwrap();
+        let opts = p2_global_opts(&dir, &root);
+        let peer = dir.join(AgentKind::WorkBuddy.as_str());
+        std::fs::write(peer.join("synthetic.jsonl"), b"{}\n").unwrap();
+        let link = p2_link_claude_peer(&dir, &peer);
+
+        let view = crate::query::begin_query_with(&opts, false).unwrap();
+        let has_conflict = query_summary_from(&view).unwrap().warnings.iter().any(|w| {
+            w.contains("文件归属冲突") && w.contains("claude-code") && w.contains("workbuddy")
+        });
+        let registered = open_history(&opts).unwrap().source_files().unwrap().len();
+        std::fs::remove_dir(link).unwrap();
+        assert_eq!((has_conflict, registered), (true, 0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn p2_conversation_junction_preserves_cross_app_claims() {
+        if run_p2_test_in_child("p2_conversation_junction_preserves_cross_app_claims") {
+            return;
+        }
+        let dir = tmp_dir("p2-ag-conversation-junction");
+        let root = dir.join("ag");
+        let transcript = nm_transcript(&root, 80, None);
+        drop(nm_db(&root, "gemini-quarantined"));
+        let opts = p2_global_opts(&dir, &root);
+        let conversation = transcript.ancestors().nth(3).unwrap();
+        let link = p2_link_claude_peer(&dir, conversation);
+        let result = p2_conflict_query(&opts, false);
+        std::fs::remove_dir(link).unwrap();
+        assert_eq!(result, (0, true, 0, 0), "conversation-directory junction");
+    }
+
+    #[cfg(windows)]
+    fn p2_link_claude_peer(dir: &Path, target: &Path) -> PathBuf {
+        let link = dir.join(AgentKind::ClaudeCode.as_str()).join("alias");
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(strip_verbatim(target.canonicalize().unwrap()))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+        link
+    }
+
+    #[cfg(windows)]
+    fn p2_conflict_query(opts: &SummaryOptions, collect: bool) -> (u64, bool, usize, usize) {
+        AG_DB_ATTEMPTS.with(|count| count.set(0));
+        let snapshot = crate::query::begin_query_with(opts, collect).unwrap();
+        let rows = query_events_from(&snapshot, &EventFilter::default()).unwrap();
+        let summary = query_summary_from(&snapshot).unwrap();
+        let conflict = summary.warnings.iter().any(|warning| {
+            warning.contains("文件归属冲突")
+                && warning.contains("claude-code")
+                && warning.contains("antigravity-cli")
+        });
+        (
+            rows.total,
+            conflict,
+            AG_DB_ATTEMPTS.with(|count| count.get()),
+            open_history(opts).unwrap().source_files().unwrap().len(),
+        )
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn p2_recent_reuse_never_promotes_a_quarantined_peer_alias() {
         if run_p2_test_in_child("p2_recent_reuse_never_promotes_a_quarantined_peer_alias") {
             return;
@@ -5127,7 +5283,7 @@ cache_read = 4.0
 
         let old = collect_flighted_frozen(&opts, &frozen, &key).unwrap();
         assert!(!old.changed && old.retry_required);
-        assert!(recent_collection(&opts, &frozen, &key).is_none());
+        assert!(recent_collection(&key).is_none());
         let history = open_history(&opts).unwrap();
         assert!(history.source_files().unwrap().is_empty());
         assert_eq!(
@@ -5247,13 +5403,25 @@ cache_read = 4.0
 
         let mut claude = all.clone();
         claude.agent = Some(AgentKind::ClaudeCode);
+        let mut cold_claude = claude.clone();
+        cold_claude.cache_dir = Some(dir.join("claude-history"));
+        AG_DB_ATTEMPTS.with(|count| count.set(0));
+        let scoped = crate::query::begin_query_with(&cold_claude, true).unwrap();
+        assert_eq!(query_summary_from(&scoped).unwrap().totals.requests, 0);
+        assert_eq!(AG_DB_ATTEMPTS.with(|count| count.get()), 0);
+        assert!(
+            open_history(&cold_claude)
+                .unwrap()
+                .source_files()
+                .unwrap()
+                .is_empty()
+        );
         let subset = freeze_antigravity(&claude).unwrap();
         assert!(subset.native_files.is_empty());
         assert!(subset.workspaces.is_empty());
         let subset_key = collection_key_with(&claude, &subset);
         let slot = Some((global_key, expected.clone()));
-        let candidate = collection_key_with(&all, &subset);
-        let reused = recent_matching(&slot, claude.agent, &subset_key, Some(&candidate)).expect(
+        let reused = recent_matching(&slot, &subset_key).expect(
             "the frozen Antigravity projection does not affect another application's scope",
         );
         assert_eq!(reused.generation, expected.generation);

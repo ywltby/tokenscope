@@ -131,8 +131,8 @@ pub trait Source {
         self.discover_with_ledger(&mut ledger)
     }
 
-    /// PR3 §8.2：使用**整轮共享**的目录台账发现——环、别名根与同应用嵌套
-    /// 根在整轮范围内只进入一次，文件由更小规范化根认领。适配器实现它；
+    /// PR3 §8.2：使用**整轮共享**的目录台账发现——同应用的环、别名、嵌套
+    /// 根只进入一次。不同应用的别名文件认领交给后续裁决。适配器实现它；
     /// 注入来源（mock/测试）沿用 [`discover_with_errors`](Self::discover_with_errors)。
     fn discover_with_ledger(&self, _ledger: &mut DirVisitLedger) -> (Vec<PathBuf>, Vec<String>) {
         self.discover_with_errors()
@@ -205,13 +205,20 @@ pub trait Source {
 
 // ── PR3 §4.2/§8.2：防环遍历与整轮目录台账 ─────────────────────────
 
-/// 整轮共享的目录访问台账：键 = 规范化目录路径（canonical 优先，不可访问退
-/// 逻辑折叠），值 = 首个进入它的来源。环、别名根、同应用嵌套根靠它保证
-/// "每个可解析目录整轮只进入一次"；跨应用根重叠在进入时暴露给调用方隔离。
+/// 规范化目录保留首个来源用于根重叠兜底，同时记录各应用的访问。
+/// 同应用别名、嵌套根和环只遍历一次。别的应用通过联接到达同一目录时，
+/// 必须能提交文件认领，不能在目录层静默吞掉冲突证据。
 #[derive(Debug, Default)]
 pub struct DirVisitLedger {
-    visited: std::collections::HashMap<String, AgentKind>,
+    visited: std::collections::HashMap<String, DirectoryVisits>,
     peer_topology: Option<PeerTopology>,
+    resolved_roots: bool,
+}
+
+#[derive(Debug)]
+struct DirectoryVisits {
+    first: AgentKind,
+    app_mask: u32,
 }
 
 /// A cheap witness for the directory walk that resolved Antigravity's file
@@ -230,12 +237,23 @@ enum PeerPathStamp {
         directory: bool,
         created: Option<std::time::SystemTime>,
         modified: std::time::SystemTime,
-        link_target: Option<PathBuf>,
+        // Kind is separate from the link's own metadata. If type changes at
+        // an unchanged resolved path, a leaf link can start adding a subtree.
+        link_target: Option<(PathBuf, bool)>,
     },
 }
 
 impl PeerPathStamp {
     fn read(path: &Path) -> std::io::Result<Self> {
+        Self::read_with_resolution(path, |path| {
+            path.canonicalize().map(crate::report::strip_verbatim)
+        })
+    }
+
+    fn read_with_resolution(
+        path: &Path,
+        resolve_link: impl FnOnce(&Path) -> std::io::Result<PathBuf>,
+    ) -> std::io::Result<Self> {
         let meta = match std::fs::symlink_metadata(path) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::Missing),
@@ -257,7 +275,11 @@ impl PeerPathStamp {
             created: meta.created().ok(),
             modified: meta.modified()?,
             link_target: link
-                .then(|| path.canonicalize().map(crate::report::strip_verbatim))
+                .then(|| {
+                    let target = resolve_link(path)?;
+                    let is_dir = std::fs::metadata(&target)?.is_dir();
+                    Ok::<_, std::io::Error>((target, is_dir))
+                })
                 .transpose()?,
         })
     }
@@ -278,11 +300,18 @@ impl PeerTopology {
 pub enum DirEnter {
     /// 首次进入（调用方继续遍历）。
     Fresh,
-    /// 已被访问过（同 agent 或跨 agent）——不再进入。
+    /// 按当前进入策略已访问，不再进入。
     Already(AgentKind),
 }
 
 impl DirVisitLedger {
+    pub(crate) fn for_round(resolved_roots: bool) -> Self {
+        Self {
+            resolved_roots,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn track_peer_topology(&mut self) {
         self.peer_topology = Some(PeerTopology::default());
     }
@@ -315,15 +344,41 @@ impl DirVisitLedger {
         self.peer_topology.take().unwrap_or_default()
     }
 
-    /// 登记进入一个目录：首次返回 `Fresh`，重复返回 `Already(首个来源)`。
+    /// 进入来源根或适配器自身的固定路径。已解析计划的根冲突由上层排除，
+    /// 另一应用提前从联接到达该根不能吞掉其认领。没有计划的旧入口仍保留根重叠兜底。
     pub fn enter(&mut self, dir: &Path, agent: AgentKind) -> DirEnter {
+        self.enter_with(dir, agent, self.resolved_roots)
+    }
+
+    /// 递归发现只在同应用内防环和去重。另一应用可到达同一个物理目录并
+    /// 提交文件路径，由上层裁决。发现阶段不读取叶子内容。
+    fn enter_claim_dir(&mut self, dir: &Path, agent: AgentKind) -> DirEnter {
+        self.enter_with(dir, agent, true)
+    }
+
+    fn enter_with(&mut self, dir: &Path, agent: AgentKind, allow_other_app: bool) -> DirEnter {
+        use std::collections::hash_map::Entry;
         let key = crate::report::normalize_path(dir)
             .to_string_lossy()
             .to_lowercase();
-        match self.visited.get(&key) {
-            Some(prev) => DirEnter::Already(*prev),
-            None => {
-                self.visited.insert(key, agent);
+        let bit = 1u32 << (agent as u32);
+        match self.visited.entry(key) {
+            Entry::Occupied(mut entry) => {
+                let visit = entry.get_mut();
+                if visit.app_mask & bit != 0 {
+                    DirEnter::Already(agent)
+                } else if allow_other_app {
+                    visit.app_mask |= bit;
+                    DirEnter::Fresh
+                } else {
+                    DirEnter::Already(visit.first)
+                }
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(DirectoryVisits {
+                    first: agent,
+                    app_mask: bit,
+                });
                 DirEnter::Fresh
             }
         }
@@ -435,7 +490,7 @@ pub fn walk_jsonl_guarded(
                     }
                 };
                 if meta.is_dir() {
-                    match ledger.enter(&target, agent) {
+                    match ledger.enter_claim_dir(&target, agent) {
                         DirEnter::Fresh => stack.push(target),
                         DirEnter::Already(_) => {}
                     }
@@ -446,7 +501,7 @@ pub fn walk_jsonl_guarded(
             }
             if file_type.is_dir() {
                 // 普通目录也在进入前加入台账（§9.4 第 3 条）——祖先环由此终止
-                match ledger.enter(&child, agent) {
+                match ledger.enter_claim_dir(&child, agent) {
                     DirEnter::Fresh => stack.push(child),
                     DirEnter::Already(_) => {}
                 }
@@ -460,4 +515,143 @@ pub fn walk_jsonl_guarded(
 pub(crate) fn read_text(path: &Path) -> Result<String, std::io::Error> {
     // lossy 容错：个别非法字节不应让整份文件失败，垃圾行由坏行计数接住。
     std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+#[cfg(all(test, any(windows, unix)))]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    fn make_directory_alias(path: &Path, target: &Path) {
+        let result = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(path)
+            .arg(crate::report::normalize_path(target))
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+
+    #[cfg(unix)]
+    fn make_directory_alias(path: &Path, target: &Path) {
+        std::os::unix::fs::symlink(target, path).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn detach_directory_alias(path: &Path) {
+        // Unlink only this test's junction. The temporary root itself is
+        // recycled by the Rust test wrapper.
+        std::fs::remove_dir(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn detach_directory_alias(path: &Path) {
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn p2_peer_session_alias_keeps_both_app_claims_and_one_per_app_walk() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "tokenscope-peer-dir-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let session = sandbox.join("agy/brain/session-id");
+        let logs = session.join(".system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let transcript = logs.join("transcript.jsonl");
+        std::fs::write(&transcript, b"{}\n").unwrap();
+        let peer = sandbox.join("peer");
+        std::fs::create_dir(&peer).unwrap();
+        make_directory_alias(&peer.join("first"), &session);
+        make_directory_alias(&peer.join("second"), &session);
+        make_directory_alias(&peer.join("loop"), &peer);
+
+        let mut ledger = DirVisitLedger::default();
+        ledger.track_peer_topology();
+        // AG's exact transcript lookup enters the session but not all its
+        // descendants. An unrelated peer follows a real alias to that session.
+        assert_eq!(
+            ledger.enter(&session, AgentKind::AntigravityCli),
+            DirEnter::Fresh
+        );
+        let mut found = Vec::new();
+        let mut warnings = Vec::new();
+        walk_jsonl_guarded(
+            &peer,
+            AgentKind::ClaudeCode,
+            &mut ledger,
+            &mut found,
+            &mut warnings,
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            found
+                .iter()
+                .map(|p| crate::report::normalize_path(p))
+                .collect::<Vec<_>>(),
+            [crate::report::normalize_path(&transcript)],
+            "the peer must supply conflict evidence, but duplicate aliases must not duplicate it"
+        );
+
+        let witness = ledger.take_peer_topology();
+        assert!(witness.unchanged());
+        // The witness must cover the visited overlapping directory, not just
+        // the junction path. Replacing that directory's metadata invalidates it.
+        let far_past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        #[cfg(windows)]
+        let directory = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .access_mode(0x0100) // FILE_WRITE_ATTRIBUTES
+                .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+                .open(&logs)
+                .unwrap()
+        };
+        #[cfg(unix)]
+        let directory = std::fs::File::open(&logs).unwrap();
+        directory
+            .set_times(std::fs::FileTimes::new().set_modified(far_past))
+            .unwrap();
+        assert!(!witness.unchanged());
+        for name in ["first", "second", "loop"] {
+            detach_directory_alias(&peer.join(name));
+        }
+    }
+
+    #[test]
+    fn p2_peer_link_target_type_change_invalidates_witness() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "tokenscope-peer-target-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let directory = sandbox.join("linked-directory");
+        std::fs::create_dir(&directory).unwrap();
+        let alias = sandbox.join("peer-alias");
+        make_directory_alias(&alias, &directory);
+        let target = sandbox.join("resolved-path");
+        std::fs::write(&target, b"synthetic file").unwrap();
+        // Exercise a filesystem that successfully resolves the same link
+        // name after the target changes kind. Windows file links can reject
+        // that transition during canonicalize, so supply its successful
+        // resolution here and keep the alias's own metadata untouched.
+        let stamp = || PeerPathStamp::read_with_resolution(&alias, |_| Ok(target.clone())).unwrap();
+        let old = stamp();
+        std::fs::rename(&target, sandbox.join("renamed-file")).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        assert_ne!(
+            old,
+            stamp(),
+            "the link can now add recursive directory claims"
+        );
+        detach_directory_alias(&alias);
+    }
 }
