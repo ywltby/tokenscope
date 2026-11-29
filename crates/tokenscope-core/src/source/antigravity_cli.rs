@@ -252,6 +252,10 @@ impl Source for AntigravityCliSource {
     }
 
     fn content_fingerprint(&self, path: &Path) -> Option<String> {
+        // Cache-hit and post-parse verification both open the transcript.
+        if !self.source_reads_allowed() {
+            return None;
+        }
         self.session_id(path)?;
         self.checked_transcript(path).ok().filter(|&safe| safe)?;
         read_transcript(path)

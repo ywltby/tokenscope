@@ -137,7 +137,7 @@ fn source_path_guard_blocks_snapshot_discovery_and_direct_parse() {
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .filter(|record| record["event"] == "source_root_read")
         .collect();
-    // Once for each initial source request, not again for discovery/parse when
+    // Once for each initial source request, not again for discovery/parse/hash when
     // the root has not changed or was already rejected.
     assert_eq!(reads.len(), 2);
     assert!(
@@ -174,7 +174,13 @@ fn child_source_path_guard_blocks_snapshot_discovery_and_direct_parse() {
     assert_eq!(warnings.len(), 1);
     assert!(!warnings[0].contains("synthetic-must-not-be-read"));
     assert!(!warnings[0].contains(&*outside.to_string_lossy()));
-    let parsed = source.parse_file(&acceptance_test_transcript(&outside));
+    let outside_transcript = acceptance_test_transcript(&outside);
+    assert_eq!(
+        source.content_fingerprint(&outside_transcript),
+        None,
+        "a denied source must not read transcript bytes to compute a fingerprint"
+    );
+    let parsed = source.parse_file(&outside_transcript);
     assert_eq!(parsed.stats.io_errors, 1);
     assert!(parsed.events.is_empty());
     assert!(parsed.content_sha256.is_none());
@@ -189,6 +195,8 @@ fn child_source_path_guard_blocks_snapshot_discovery_and_direct_parse() {
     assert_eq!(parsed.events.len(), 1);
     assert_ne!(parsed.events[0].project, crate::model::UNKNOWN_PROJECT);
     assert_eq!(parsed.stats.io_errors, 0);
+    let hash = source.content_fingerprint(&transcript).unwrap();
+    assert_eq!(parsed.content_sha256.as_deref(), Some(hash.as_str()));
 }
 
 fn main_only_project(root: &Path) -> String {
