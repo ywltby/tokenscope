@@ -15,7 +15,7 @@ use std::sync::Arc;
 use anyhow::Result;
 
 use crate::model::AgentKind;
-use crate::settings::{SourceConfig, normalized_key};
+use crate::settings::{Settings, SourceConfig, normalized_key};
 
 /// 探测分类（§9.3 第 8 条：缺失/无权限/普通文件/失效链接不合成"缺失"）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,6 +192,20 @@ impl ResolvedRoot {
         matches!(self.state, ProbeState::Missing)
             && self.origins.iter().all(|o| o.kind == OriginKind::Default)
     }
+
+    /// 采集与来源状态共用同一根过滤。缺失的手动根仍由采集报告诊断，
+    /// 不可遍历的纯自动根只保留状态行；跨应用冲突的根不扫描。
+    pub fn selected_for_collection(&self) -> bool {
+        if !self.effective_enabled || self.conflict_with.is_some() {
+            return false;
+        }
+        let has_manual = self.origins.iter().any(|o| o.kind == OriginKind::Manual);
+        has_manual
+            || !matches!(
+                self.state,
+                ProbeState::Missing | ProbeState::NotADirectory(_)
+            )
+    }
 }
 
 /// 一次来源解析的结果。
@@ -202,6 +216,17 @@ pub struct ResolvedSources {
     /// 上下文签名：根集合、映射、启停与探测状态的稳定摘要（采集复用键用；
     /// 不含随机值/当前时间，热轮不因此失效）。
     pub signature: String,
+}
+
+pub fn resolve_source_settings(ctx: &DiscoveryContext, settings: &Settings) -> ResolvedSources {
+    resolve_sources(
+        ctx,
+        &settings.source_config(AgentKind::ClaudeCode),
+        &settings.source_config(AgentKind::Codex),
+        &settings.source_config(AgentKind::WorkBuddy),
+        &settings.source_config(AgentKind::WorkBuddyAi),
+        &settings.source_config(AgentKind::AntigravityCli),
+    )
 }
 
 /// 发现上下文：注入默认锚点、启动环境与探测器（§9.3 第 1、2 条）。

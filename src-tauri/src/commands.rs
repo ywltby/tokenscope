@@ -14,11 +14,9 @@ use tokenscope::pricing::Pricing;
 use tokenscope::report::{
     CacheInfo, EventFilter, EventList, SourceStatus, SummaryOptions, SummaryReport,
     cache_stats as cache_stats_impl, modelsdev_file_path, openrouter_file_path, pricing_file_path,
-    rebuild_cache as rebuild_cache_impl, source_status as source_status_impl, summary,
-    view_cache_path,
+    rebuild_cache as rebuild_cache_impl, source_status_with, summary, view_cache_path,
 };
 use tokenscope::settings::{CloseAction, Settings};
-use tokenscope::source::discovery::{OriginKind, ProbeState};
 
 use crate::privacy;
 
@@ -328,7 +326,8 @@ pub async fn source_status(app: tauri::AppHandle) -> Result<Vec<SourceStatus>, S
         // AP02：严格读取——配置存在但坏掉时**拒绝**，绝不用默认来源顶替
         //（那会把用户停用的来源重新拉回统计，并谎报数据范围）。
         let s = load_settings_strict()?;
-        source_status_impl(&s)
+        let ctx = tokenscope::source::discovery::DiscoveryContext::production(startup_env())?;
+        source_status_with(&s, &ctx)
     })
     .await
 }
@@ -360,35 +359,11 @@ pub(crate) fn source_plans_from_with(
     s: &tokenscope::settings::Settings,
     ctx: &tokenscope::source::discovery::DiscoveryContext,
 ) -> Vec<tokenscope::report::SourcePlan> {
-    let resolved = tokenscope::source::discovery::resolve_sources(
-        ctx,
-        &s.source_config(AgentKind::ClaudeCode),
-        &s.source_config(AgentKind::Codex),
-        &s.source_config(AgentKind::WorkBuddy),
-        &s.source_config(AgentKind::WorkBuddyAi),
-        &s.source_config(AgentKind::AntigravityCli),
-    );
+    let resolved = tokenscope::source::discovery::resolve_source_settings(ctx, s);
     resolved
         .roots
         .iter()
-        .filter(|row| {
-            if !row.effective_enabled {
-                return false;
-            }
-            // 缺失/非目录的**纯自动**根（默认/环境）不进采集计划（计划 §2：
-            // "不存在的绝对根显示缺失、不每轮报错"；"默认根不存在可不显示"）。
-            // 每根一实例下它们只会触发每轮"目录不存在"警告，把常态缺失变成
-            // 常驻"部分异常"胶囊。列表行照常返回（环境缺失根保留行）；目录
-            // 出现后下一轮解析状态变化，自然回到计划（复用键含实际集合与状态）。
-            // 手动配置的缺失根仍进计划，采集层保留"目录不存在"提示。
-            let has_manual = row.origins.iter().any(|o| o.kind == OriginKind::Manual);
-            let nothing_to_walk = matches!(
-                row.state,
-                ProbeState::Missing | ProbeState::NotADirectory(_)
-            );
-            // 跨应用根冲突（发现层已双侧标记）：双方都不进本轮计划（§4.1/§8.5）。
-            !(nothing_to_walk && !has_manual) && row.conflict_with.is_none()
-        })
+        .filter(|row| row.selected_for_collection())
         .map(|row| tokenscope::report::SourcePlan {
             agent: row.agent,
             root: std::path::PathBuf::from(&row.display_path),
@@ -1912,6 +1887,7 @@ mod autostart_shim_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokenscope::source::discovery::ProbeState;
 
     #[test]
     fn test_pricing_status_missing_modelsdev_snapshot() {

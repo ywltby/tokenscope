@@ -71,11 +71,9 @@ impl AntigravityCliSource {
         Self::with_mapping(root, mapping)
     }
 
-    /// 状态列表只统计符合布局的文件，不读取摘要库或转写正文。
-    pub(crate) fn count_transcripts(root: &Path) -> u64 {
-        Self::with_mapping(root.to_path_buf(), workspace::missing())
-            .discover()
-            .len() as u64
+    /// 状态列表只发现符合布局的文件，不读取摘要库或转写正文。
+    pub(crate) fn for_discovery(root: PathBuf) -> Self {
+        Self::with_mapping(root, workspace::missing())
     }
 
     pub(crate) fn with_mapping(root: PathBuf, mapping: Arc<WorkspaceMapping>) -> Self {

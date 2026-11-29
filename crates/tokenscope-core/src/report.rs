@@ -3786,7 +3786,7 @@ fn file_size(path: &std::path::Path) -> Option<u64> {
     std::fs::metadata(path).map(|m| m.len()).ok()
 }
 
-/// 各 agent 来源状态（GUI 设置页；只读统计 jsonl 数量）。
+/// 各 agent 来源状态（仪表盘；只读统计可采集的日志文件）。
 /// state（C1）：disabled=已停用；missing=目录不存在；empty=无日志；
 /// ready=正常。四态可区分是"首用纠正路径"的基础（计划 3.3.2）。
 #[derive(Debug, Serialize)]
@@ -3800,34 +3800,61 @@ pub struct SourceStatus {
 }
 
 pub fn source_status(settings: &crate::settings::Settings) -> Result<Vec<SourceStatus>> {
+    use crate::source::discovery::{DiscoveryContext, capture_startup_env};
+
+    let ctx = DiscoveryContext::production(capture_startup_env())?;
+    source_status_with(settings, &ctx)
+}
+
+pub fn source_status_with(
+    settings: &crate::settings::Settings,
+    ctx: &crate::source::discovery::DiscoveryContext,
+) -> Result<Vec<SourceStatus>> {
+    use crate::source::discovery::{ProbeState, resolve_source_settings};
+
+    let resolved = resolve_source_settings(ctx, settings);
+    let selected: Vec<_> = resolved
+        .roots
+        .iter()
+        .filter(|row| row.selected_for_collection())
+        .collect();
+    // 与采集同样的发现与归属规则，但状态查询不需要加载项目映射、
+    // 摘要库，也不读转写内容。
+    let sources: Vec<Box<dyn Source>> = selected
+        .iter()
+        .map(|row| -> Box<dyn Source> {
+            let root = normalize_path(std::path::Path::new(&row.display_path));
+            match row.agent {
+                AgentKind::ClaudeCode => Box::new(ClaudeSource::with_mapping(
+                    root,
+                    Arc::new(ProjectMapping::disabled()),
+                )),
+                AgentKind::Codex => Box::new(CodexSource::new(root)),
+                AgentKind::WorkBuddy | AgentKind::WorkBuddyAi => Box::new(
+                    crate::source::workbuddy::WorkBuddySource::new(root, row.agent),
+                ),
+                AgentKind::AntigravityCli => Box::new(AntigravitySource::for_discovery(root)),
+            }
+        })
+        .collect();
+    let (sources, _) = discover_round(sources)?;
+    let counts: Vec<_> = selected
+        .into_iter()
+        .zip(sources.iter().map(|source| source.discover().len() as u64))
+        .collect();
     let mut out = Vec::new();
     for kind in AgentKind::ALL {
-        let cfg = settings.source_config(kind);
-        let dir: Option<PathBuf> = cfg.dir.map(PathBuf::from);
-        let root = match dir {
-            Some(p) => p,
-            // 默认来源：直接取适配器默认根（不构造 source——状态查询不需要
-            // 解析上下文，也不应触发映射加载）。
-            None => match kind {
-                AgentKind::ClaudeCode => ClaudeSource::default_root()?,
-                AgentKind::Codex => CodexSource::default_root()?,
-                AgentKind::WorkBuddy | AgentKind::WorkBuddyAi => {
-                    crate::source::workbuddy::WorkBuddySource::default_root(kind)?
-                }
-                AgentKind::AntigravityCli => AntigravitySource::default_root()?,
-            },
-        };
-        let exists = root.is_dir();
-        let files = if kind == AgentKind::AntigravityCli {
-            if cfg.enabled {
-                AntigravitySource::count_transcripts(&root)
-            } else {
-                0
-            }
-        } else {
-            count_jsonl(&root)
-        };
-        let state = if !cfg.enabled {
+        let roots = || resolved.roots.iter().filter(|row| row.agent == kind);
+        let active = || roots().filter(|row| row.effective_enabled);
+        let enabled = settings.source_config(kind).enabled;
+        let files = counts
+            .iter()
+            .filter(|(row, _)| row.agent == kind)
+            .map(|(_, count)| count)
+            .sum();
+        let ready = active().find(|row| row.state == ProbeState::Ready);
+        let exists = files > 0 || ready.is_some();
+        let state = if !enabled || active().next().is_none() {
             "disabled"
         } else if !exists {
             "missing"
@@ -3836,35 +3863,25 @@ pub fn source_status(settings: &crate::settings::Settings) -> Result<Vec<SourceS
         } else {
             "ready"
         };
+        let dir = counts
+            .iter()
+            .find(|(row, count)| row.agent == kind && *count > 0)
+            .map(|(row, _)| *row)
+            .or(ready)
+            .or_else(|| active().next())
+            .or_else(|| roots().next())
+            .map(|row| row.display_path.clone())
+            .unwrap_or_default();
         out.push(SourceStatus {
             agent: kind,
-            dir: root.display().to_string(),
-            enabled: cfg.enabled,
+            dir,
+            enabled,
             exists,
             files,
             state,
         });
     }
     Ok(out)
-}
-
-fn count_jsonl(root: &std::path::Path) -> u64 {
-    let mut n = 0u64;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if crate::source::is_jsonl(&p) {
-                n += 1;
-            }
-        }
-    }
-    n
 }
 
 #[cfg(test)]
@@ -5746,28 +5763,151 @@ cache_read = 0.0
     }
 
     #[test]
+    fn source_status_only_counts_roots_selected_for_collection() {
+        use crate::settings::{AdditionalSourcePath, Settings, SourceConfig};
+        use crate::source::discovery::{DiscoveryContext, StartupEnv, filesystem_probe};
+
+        let sandbox = tmp_dir("source-status-manual");
+        let ctx = DiscoveryContext::for_test(
+            sandbox.join("home"),
+            StartupEnv::default(),
+            filesystem_probe(),
+        );
+        let default_root = &ctx.antigravity_cli_default_root;
+        let manual = sandbox.join("manual-antigravity");
+        let write_transcript = |root: &Path, session: &str| {
+            let logs = root
+                .join("brain")
+                .join(session)
+                .join(".system_generated/logs");
+            std::fs::create_dir_all(&logs).unwrap();
+            std::fs::write(logs.join("transcript.jsonl"), "{}").unwrap();
+            std::fs::write(logs.join("transcript_full.jsonl"), "{}").unwrap();
+        };
+        write_transcript(&manual, "selected");
+        assert!(!default_root.exists());
+        let disabled = |dir: &Path| {
+            Some(SourceConfig {
+                enabled: false,
+                dir: Some(dir.display().to_string()),
+                ..Default::default()
+            })
+        };
+        let mut settings = Settings::default();
+        settings.sources.claude = disabled(&ctx.claude_default_root);
+        settings.sources.codex = disabled(&ctx.codex_default_roots[0]);
+        settings.sources.workbuddy = disabled(&ctx.workbuddy_default_root);
+        settings.sources.workbuddy_ai = disabled(&ctx.workbuddy_ai_default_root);
+        settings.sources.antigravity_cli = Some(SourceConfig {
+            dir: Some(default_root.display().to_string()),
+            auto_discover: false,
+            additional_paths: vec![AdditionalSourcePath {
+                path: manual.display().to_string(),
+                enabled: true,
+            }],
+            ..Default::default()
+        });
+        let lookup = |s: &Settings| {
+            source_status_with(s, &ctx)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.agent == AgentKind::AntigravityCli)
+                .unwrap()
+        };
+        let status = lookup(&settings);
+        assert_eq!(
+            (status.state, status.exists, status.files),
+            ("ready", true, 1)
+        );
+        assert_eq!(status.dir, manual.display().to_string());
+
+        write_transcript(default_root, "ignored-first");
+        write_transcript(default_root, "ignored-second");
+        let status = lookup(&settings);
+        assert_eq!(
+            (status.state, status.exists, status.files),
+            ("ready", true, 1)
+        );
+        assert_eq!(status.dir, manual.display().to_string());
+
+        // 手动追加父根及 brain 子根时，同一转写仍只计一次。
+        settings
+            .sources
+            .antigravity_cli
+            .as_mut()
+            .unwrap()
+            .additional_paths
+            .push(AdditionalSourcePath {
+                path: manual.join("brain").display().to_string(),
+                enabled: true,
+            });
+        assert_eq!(lookup(&settings).files, 1);
+
+        // 打开自动发现但排除默认根，或停用所有手动根，都不得回扫默认根。
+        let config = settings.sources.antigravity_cli.as_mut().unwrap();
+        config.auto_discover = true;
+        config
+            .excluded_auto_paths
+            .push(default_root.display().to_string());
+        assert_eq!(lookup(&settings).files, 1);
+        let config = settings.sources.antigravity_cli.as_mut().unwrap();
+        for entry in &mut config.additional_paths {
+            entry.enabled = false;
+        }
+        let status = lookup(&settings);
+        assert_eq!((status.state, status.files), ("disabled", 0));
+
+        let missing = sandbox.join("missing-manual");
+        settings
+            .sources
+            .antigravity_cli
+            .as_mut()
+            .unwrap()
+            .additional_paths
+            .push(AdditionalSourcePath {
+                path: missing.display().to_string(),
+                enabled: true,
+            });
+        let status = lookup(&settings);
+        assert_eq!(
+            (status.state, status.exists, status.files),
+            ("missing", false, 0)
+        );
+        assert_eq!(status.dir, missing.display().to_string());
+    }
+
+    #[test]
     fn test_source_status() {
         // C1：四态可区分（ready/missing/disabled）+ 目录配置生效。
+        use crate::source::discovery::{DiscoveryContext, StartupEnv, filesystem_probe};
         let mut s = crate::settings::Settings::default();
         let roots = tmp_dir("source-status-roots");
+        let ctx = DiscoveryContext::for_test(
+            roots.join("home"),
+            StartupEnv::default(),
+            filesystem_probe(),
+        );
         s.sources.claude = Some(crate::settings::SourceConfig {
             enabled: true,
             dir: Some(fixture("claude", "basic").display().to_string()),
+            legacy_format: true,
             ..Default::default()
         });
         s.sources.codex = Some(crate::settings::SourceConfig {
             enabled: false,
             dir: Some(fixture("codex", "no-such-dir").display().to_string()),
+            legacy_format: true,
             ..Default::default()
         });
         let isolated = |name: &str| crate::settings::SourceConfig {
             dir: Some(roots.join(name).display().to_string()),
+            legacy_format: true,
             ..Default::default()
         };
         s.sources.workbuddy = Some(isolated(".workbuddy"));
         s.sources.workbuddy_ai = Some(isolated(".workbuddy-ai"));
         s.sources.antigravity_cli = Some(isolated("antigravity-cli"));
-        let st = source_status(&s).unwrap();
+        let st = source_status_with(&s, &ctx).unwrap();
         assert_eq!(st.len(), 5);
         let by_agent = |a: AgentKind| st.iter().find(|x| x.agent == a).unwrap();
         assert_eq!(by_agent(AgentKind::ClaudeCode).state, "ready");
@@ -5794,9 +5934,10 @@ cache_read = 0.0
         s2.sources.claude = Some(crate::settings::SourceConfig {
             enabled: true,
             dir: Some(empty_dir.display().to_string()),
+            legacy_format: true,
             ..Default::default()
         });
-        let st2 = source_status(&s2).unwrap();
+        let st2 = source_status_with(&s2, &ctx).unwrap();
         assert_eq!(
             st2.iter()
                 .find(|x| x.agent == AgentKind::ClaudeCode)
