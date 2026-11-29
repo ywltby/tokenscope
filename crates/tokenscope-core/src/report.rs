@@ -3788,7 +3788,7 @@ fn file_size(path: &std::path::Path) -> Option<u64> {
 
 /// 各 agent 来源状态（仪表盘；只读统计可采集的日志文件）。
 /// state（C1）：disabled=已停用；missing=目录不存在；empty=无日志；
-/// ready=正常。四态可区分是"首用纠正路径"的基础（计划 3.3.2）。
+/// ready=正常；conflict=无可读取目录且有启用的来源根因跨应用冲突被排除。
 #[derive(Debug, Serialize)]
 pub struct SourceStatus {
     pub agent: AgentKind,
@@ -3852,22 +3852,31 @@ pub fn source_status_with(
             .filter(|(row, _)| row.agent == kind)
             .map(|(_, count)| count)
             .sum();
-        let ready = active().find(|row| row.state == ProbeState::Ready);
-        let exists = files > 0 || ready.is_some();
+        let ready =
+            active().find(|row| row.conflict_with.is_none() && row.state == ProbeState::Ready);
+        let conflict = active()
+            .filter(|row| row.conflict_with.is_some())
+            .min_by_key(|row| row.state != ProbeState::Ready);
+        let exists = files > 0
+            || ready.is_some()
+            || conflict.is_some_and(|row| row.state == ProbeState::Ready);
         let state = if !enabled || active().next().is_none() {
             "disabled"
-        } else if !exists {
-            "missing"
-        } else if files == 0 {
-            "empty"
-        } else {
+        } else if files > 0 {
             "ready"
+        } else if ready.is_some() {
+            "empty"
+        } else if conflict.is_some() {
+            "conflict"
+        } else {
+            "missing"
         };
         let dir = counts
             .iter()
             .find(|(row, count)| row.agent == kind && *count > 0)
             .map(|(row, _)| *row)
             .or(ready)
+            .or(conflict)
             .or_else(|| active().next())
             .or_else(|| roots().next())
             .map(|row| row.display_path.clone())

@@ -229,8 +229,8 @@ export interface SourceStatus {
   enabled: boolean;
   exists: boolean;
   files: number;
-  /** C1 四态：disabled / missing / empty / ready */
-  state: string;
+  /** conflict 表示该来源目录因跨应用冲突未纳入本轮采集。 */
+  state: "disabled" | "missing" | "empty" | "ready" | "conflict";
 }
 
 /** Task 2：定价可用性状态（结构化 DTO，横幅据 needs_sync 渲染） */

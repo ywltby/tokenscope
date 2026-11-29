@@ -116,6 +116,7 @@ const zhCN = {
     sourceDisabled: "{agent} 已在设置中停用，不参与统计。",
     sourceMissing: "{agent} 数据目录不存在（{dir}）。",
     sourceNoLogs: "{agent} 目录存在但没有发现会话日志（{dir}）。",
+    sourceDirectoryConflict: "{agent} 来源目录{status}（{dir}），本轮未采集该目录。",
     collectWarnCount: "{count} 条采集警告",
     ioErrorCount: "{count} 个文件读取失败",
     badLineCount: "{count} 行解析失败（已跳过）",

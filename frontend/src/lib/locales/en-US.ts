@@ -124,6 +124,8 @@ const enUS: AppMessages = {
     sourceDisabled: "{agent} is disabled in Settings and excluded from statistics.",
     sourceMissing: "{agent} data directory does not exist ({dir}).",
     sourceNoLogs: "{agent} directory exists but no session logs were found ({dir}).",
+    sourceDirectoryConflict:
+      "{agent} source directory ({dir}) — {status}. Skipped this round because it overlaps another app's source.",
     collectWarnCount: "{count} collection warning(s)",
     ioErrorCount: "{count} file(s) failed to read",
     badLineCount: "{count} line(s) failed to parse (skipped)",

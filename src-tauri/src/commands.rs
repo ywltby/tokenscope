@@ -2585,6 +2585,140 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_source_status_distinguishes_conflict_from_empty() {
+        use tokenscope::settings::AdditionalSourcePath;
+        use tokenscope::source::discovery::{DiscoveryContext, StartupEnv, filesystem_probe};
+
+        let dir = tmp_dir("dashboard-source-conflict");
+        let path = dir.join("settings.toml");
+        let shared = dir.join("shared");
+        let own = dir.join("antigravity-own");
+        let ctx =
+            DiscoveryContext::for_test(dir.join("home"), StartupEnv::default(), filesystem_probe());
+        let write_transcript = |root: &std::path::Path, input: u64| {
+            let logs = root.join("brain/synthetic/.system_generated/logs");
+            std::fs::create_dir_all(&logs).unwrap();
+            let line = serde_json::json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "status": "DONE",
+                "created_at": "2026-11-28T12:00:00Z",
+                "input_tokens": input,
+                "model": "fixture"
+            });
+            std::fs::write(logs.join("transcript.jsonl"), format!("{line}\n")).unwrap();
+        };
+        write_transcript(&shared, 80);
+        let manual = |root: &std::path::Path| AdditionalSourcePath {
+            path: root.display().to_string(),
+            enabled: true,
+        };
+        tokenscope::settings::update(&path, |settings| {
+            for agent in AgentKind::ALL {
+                let enabled = matches!(agent, AgentKind::Codex | AgentKind::AntigravityCli);
+                set_source_config(
+                    settings,
+                    agent,
+                    tokenscope::settings::SourceConfig {
+                        enabled,
+                        auto_discover: false,
+                        additional_paths: if enabled {
+                            vec![manual(&shared)]
+                        } else {
+                            vec![]
+                        },
+                        ..Default::default()
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let statuses =
+            || source_status_with(&tokenscope::settings::load(&path).unwrap(), &ctx).unwrap();
+        let collection_options = || {
+            let opts = collection_opts_from_in(tokenscope::settings::load(&path), &ctx).unwrap();
+            SummaryOptions {
+                cache_dir: Some(dir.join("cache")),
+                history_path: Some(dir.join("history.db")),
+                pricing_path: Some(dir.join("no-pricing.toml")),
+                openrouter_path: Some(dir.join("no-openrouter.json")),
+                modelsdev_path: Some(dir.join("no-modelsdev.json")),
+                pricing_index: Some(dir.join("pricing-index.json")),
+                ..opts
+            }
+        };
+        let assert_settings_conflict = || {
+            assert_eq!(
+                source_paths_list_impl(&path, &ctx)
+                    .unwrap()
+                    .iter()
+                    .filter(
+                        |row| row.state == "conflicted" && row.path == shared.display().to_string()
+                    )
+                    .count(),
+                2
+            );
+        };
+        assert_settings_conflict();
+        let none = collection_options();
+        assert!(none.source_plans.as_ref().unwrap().is_empty());
+        assert!(!tokenscope::report::collect_only(&none).unwrap().changed);
+        for row in statuses()
+            .into_iter()
+            .filter(|row| matches!(row.agent, AgentKind::Codex | AgentKind::AntigravityCli))
+        {
+            assert_eq!((row.state, row.exists, row.files), ("conflict", true, 0));
+            assert_eq!(row.dir, shared.display().to_string());
+        }
+
+        std::fs::create_dir_all(&own).unwrap();
+        tokenscope::settings::update(&path, |settings| {
+            settings
+                .sources
+                .antigravity_cli
+                .as_mut()
+                .unwrap()
+                .additional_paths
+                .push(manual(&own));
+            Ok(())
+        })
+        .unwrap();
+        let ag_status = || {
+            statuses()
+                .into_iter()
+                .find(|row| row.agent == AgentKind::AntigravityCli)
+                .unwrap()
+        };
+        let empty = ag_status();
+        assert_eq!((empty.state, empty.exists, empty.files), ("empty", true, 0));
+        assert_eq!(empty.dir, own.display().to_string());
+
+        write_transcript(&own, 9);
+        tokenscope::settings::update(&path, |settings| {
+            settings
+                .sources
+                .antigravity_cli
+                .as_mut()
+                .unwrap()
+                .additional_paths
+                .push(manual(&own.join("brain")));
+            Ok(())
+        })
+        .unwrap();
+        let ready = ag_status();
+        assert_eq!((ready.state, ready.exists, ready.files), ("ready", true, 1));
+        assert_settings_conflict();
+        let selected = collection_options();
+        assert_eq!(selected.source_plans.as_ref().unwrap().len(), 2);
+        assert!(tokenscope::report::collect_only(&selected).unwrap().changed);
+        let history = tokenscope::history::HistoryDb::open(&dir.join("history.db")).unwrap();
+        assert_eq!(history.totals().unwrap().input, 9);
+    }
+
+    #[test]
     fn test_source_config_set_invalid_settings_keeps_file() {
         // Task 7.1：损坏设置直接报错，绝不 unwrap_or_default 后覆盖用户文件。
         let dir = std::env::temp_dir().join(format!("tokenscope-t71-{}", std::process::id()));

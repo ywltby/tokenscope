@@ -1053,11 +1053,16 @@ export function useUsageQuery(opts: UsageQueryOptions) {
   const problemSources = computed(() => sourceStatus.value.filter((x) => x.state !== "ready"));
 
   function sourceNoticeText(s: SourceStatus): string {
-    if (s.state === "disabled")
-      return t("dashboard.sourceDisabled", { agent: AGENT_LABEL[s.agent] ?? s.agent });
-    if (s.state === "missing")
-      return t("dashboard.sourceMissing", { agent: AGENT_LABEL[s.agent] ?? s.agent, dir: s.dir });
-    return t("dashboard.sourceNoLogs", { agent: AGENT_LABEL[s.agent] ?? s.agent, dir: s.dir });
+    const agent = AGENT_LABEL[s.agent] ?? s.agent;
+    if (s.state === "disabled") return t("dashboard.sourceDisabled", { agent });
+    if (s.state === "missing") return t("dashboard.sourceMissing", { agent, dir: s.dir });
+    if (s.state === "conflict")
+      return t("dashboard.sourceDirectoryConflict", {
+        agent,
+        dir: s.dir,
+        status: t("settings.stateConflicted"),
+      });
+    return t("dashboard.sourceNoLogs", { agent, dir: s.dir });
   }
 
   /// U04 通知合并：页面上**只显示一条通知**（原来最多七条并存），展示最高
@@ -1103,13 +1108,16 @@ export function useUsageQuery(opts: UsageQueryOptions) {
     }
     const problems = problemSources.value;
     if (problems.length > 0) {
+      const headline =
+        problems.length === 1
+          ? sourceNoticeText(problems[0])
+          : t("dashboard.sourcesProblem", { count: problems.length });
+      const conflict =
+        problems.length > 1 ? problems.find((s) => s.state === "conflict") : undefined;
       list.push({
         id: "source-problem",
         severity: "warning",
-        text:
-          problems.length === 1
-            ? sourceNoticeText(problems[0])
-            : t("dashboard.sourcesProblem", { count: problems.length }),
+        text: conflict ? `${headline} ${sourceNoticeText(conflict)}` : headline,
         details: problems.length > 1 ? problems.map((s) => sourceNoticeText(s)) : undefined,
         actions:
           problems.some((s) => s.state !== "disabled") && opts.goSettings
