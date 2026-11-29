@@ -94,7 +94,7 @@ $env:TOKENSCOPE_REAL_PERF = "1"; python -B scripts/run_rust_tests.py -- cargo te
 - **先写失败测试，再写实现**：每个 bug 修复先有能红的最小回归测试；解析类改动必须带「样例日志 → 期望事件」的 fixture 用例。
 - 新适配器测试三件套：路径发现（含目录不存在的情形）、典型日志解析、畸形行容错（坏行跳过并计数，不 panic）。
 - **WorkBuddy 口径要点（WB03/WB09）**：只读 `projects/` 下的 `*.jsonl`（主文件与 `<sessionId>/subagents/agent-*.jsonl`），不打开 `workbuddy.db`、不读 `traces/`、`file-history/`、`models.json`；一次调用 = 一行 = 一个 `providerData.messageId`（跨文件全局唯一），三处用量容器只取 `rawUsage` 一处；缓存真值只在 `prompt_tokens_details.cached_tokens`（缺失回退 `prompt_cache_hit_tokens`），`input = prompt − cached`（OpenAI 语义）、输出不叠加 reasoning；失败调用（`status: incomplete`）与无 `messageId` 用量行不补造事件；模型取 `providerData.model`（缺失回退 `requestModelId`）；云端会话本机无用量记录，不在统计范围。权威口径见 `docs/stats-semantics.md` §2.3。
-- **Antigravity CLI 口径要点**：仅采集目标 `transcript.jsonl`，工作区摘要在写保护下读入内存且仅查询两列，不直接打开源 SQLite 库；FRESH 四桶、同会话步骤强身份、哈希复核门控和显式退选见 `docs/stats-semantics.md` §2.4、§3.3.2。`unknown` 不借名、不计价。隐私修订 4 同意前不读业务数据。专项本机真实数据对账仅在明确授权时单独执行，全部历史库、缓存、价格与脚本输出隔离；不使用会写真实缓存的预热命令。只回填脱敏计数、采样时刻与一致输入清单摘要前 12 位，不保留真实正文或路径。
+- **Antigravity CLI 口径要点**：请求与四桶只来自目标 `transcript.jsonl`。工作区摘要与候选步骤的会话库均取受保护的只读内存快照，分别限定两列及 `steps.metadata` / `gen_metadata.data`。后者只给转写仍缺模型的同一步补值，不覆写已知转写和 checkpoint，不为无候选会话读库。冻结映射、FRESH 四桶、同会话步骤强身份、哈希复核门控和显式退选见 `docs/stats-semantics.md` §2.4、§3.3.2。`unknown` 不借名、不计价。共同同意修订 5 生效前不读业务数据。专项本机真实数据对账仅在明确授权时单独执行，全部历史库、缓存、价格与脚本输出隔离；不使用会写真实缓存的预热命令。只回填脱敏计数、采样时刻与一致输入清单摘要前 12 位，不保留真实正文或路径。
 - 全量 `cargo test` 绿只能证明已有测试通过，不能证明本次设计目标被覆盖；关键边界（跨日聚合、去重、时区）必须有定向测试。
 
 ## 协作约定

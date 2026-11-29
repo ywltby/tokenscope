@@ -619,6 +619,7 @@ class Instance {
     if (this.opts.events && this.opts.events > 0) {
       const prepareArgs = ["-Root", this.root, "-Events", String(this.opts.events)];
       if (this.opts.profile) prepareArgs.push("-Profile", this.opts.profile);
+      if (this.opts.nativeModelFixture) prepareArgs.push("-NativeModelFixture");
       const r = ps(PREP, prepareArgs, { encoding: "utf8" });
       if (r.status !== 0) throw new Error(`prepare failed: ${r.stdout}${r.stderr}`);
     } else if (!fs.existsSync(path.join(this.root, "manifest.json"))) {
@@ -2123,6 +2124,61 @@ function dataDirChanges(before, after) {
       ? []
       : ["settings.toml"]),
   ];
+}
+
+/** 真 IPC：只记录合成子代理相关的模型、桶、行标识和估算状态。 */
+async function antigravityNativeFixtureResult(page, collect) {
+  return page.evaluate(async (collect) => {
+    const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
+    const { queryId } = await invoke("query_begin", {
+      by: "model",
+      agent: "antigravity-cli",
+      collect,
+    });
+    const [summary, events] = await Promise.all([
+      invoke("query_summary", { queryId }),
+      invoke("query_events", { queryId, limit: 20 }),
+    ]);
+    const row = events.rows.find((r) => r.session_id === "agy-fixture-child" && r.record_id === "0");
+    const group = summary.groups.find((g) => g.key === "claudesonnet45");
+    return {
+      requests: summary.totals.requests,
+      eventTotal: events.total,
+      tokens: summary.totals.tokens,
+      row: row
+        ? {
+            agent: row.agent,
+            model: row.model,
+            rowId: row.row_id,
+            tokens: {
+              input: row.input,
+              output: row.output,
+              cache_write: row.cache_write,
+              cache_read: row.cache_read,
+            },
+            priced: typeof row.cost_usd === "number" && row.cost_usd > 0,
+          }
+        : null,
+      group: group
+        ? {
+            label: group.label,
+            requests: group.requests,
+            tokens: group.tokens,
+            priced: !group.unknown_pricing,
+          }
+        : null,
+      unknownGroup: summary.groups.some((g) => g.key === "unknown" || g.label === "unknown"),
+    };
+  }, collect);
+}
+
+function tokenFixtureEquals(tokens, input, output, cacheWrite, cacheRead) {
+  return (
+    tokens?.input === input &&
+    tokens?.output === output &&
+    tokens?.cache_write === cacheWrite &&
+    tokens?.cache_read === cacheRead
+  );
 }
 
 /** AC06：拒绝路径退出（不同意 → 退出程序 → 进程干净退出）。 */
@@ -4178,6 +4234,19 @@ const scenarios = {
     let page = inst.page;
     const dataDir = path.join(inst.root, "tokenscope");
     const settingsPath = path.join(dataDir, "settings.toml");
+    const nativeDb =
+      priorRevision === 4
+        ? path.join(
+            inst.root,
+            "sources",
+            "antigravity-cli",
+            "conversations",
+            "agy-fixture-child.db",
+          )
+        : null;
+    const beforeNative = nativeDb
+      ? { sha256: sha256File(nativeDb), mtimeMs: fs.statSync(nativeDb).mtimeMs }
+      : null;
     const businessFiles = () =>
       listFiles(dataDir).filter((f) =>
         /^(logs\/|cache\.db|history\.db|window-state\.json|view-cache\.json|pricing-)/.test(f),
@@ -4316,12 +4385,28 @@ const scenarios = {
     await page.locator(".privacy-actions button", { hasText: "同意并继续" }).first().click();
     await page.waitForSelector(".app-nav", { timeout: 60000 });
     if (priorRevision === 4) {
-      await page.evaluate(() =>
-        window.__TAURI_INTERNALS__.invoke("query_begin", {
-          by: "model",
-          agent: "antigravity-cli",
-          collect: true,
-        }),
+      const result = await antigravityNativeFixtureResult(page, true);
+      ev.antigravityNativeModelAfterConsent = result;
+      ck.add(
+        "revision5_consent_backfills_exact_antigravity_step",
+        result.row?.agent === "antigravity-cli" &&
+          result.row?.model === "claude-sonnet-4-5" &&
+          /^event:\d+$/.test(result.row.rowId) &&
+          result.row.priced &&
+          tokenFixtureEquals(result.row.tokens, 13, 7, 0, 11) &&
+          result.group?.label === "Claude Sonnet 4.5 (latest)" &&
+          result.group.requests === 1 &&
+          result.group.priced &&
+          tokenFixtureEquals(result.group.tokens, 13, 7, 0, 11) &&
+          !result.unknownGroup,
+        JSON.stringify(result),
+      );
+      ck.add(
+        "revision5_backfill_keeps_antigravity_requests_and_tokens",
+        result.requests === 5 &&
+          result.eventTotal === 5 &&
+          tokenFixtureEquals(result.tokens, 110, 38, 5, 26),
+        JSON.stringify({ requests: result.requests, eventTotal: result.eventTotal, tokens: result.tokens }),
       );
     }
     const afterAcceptBytes = fs.readFileSync(settingsPath);
@@ -4350,6 +4435,19 @@ const scenarios = {
       JSON.stringify(ev.consentTraceOrder),
     );
     if (priorRevision === 4) {
+      const nativeReadSeqs = traceAfterConsent.records
+        .filter(
+          (record) =>
+            record.event === "source_root_read" && record.projection === "native-step-model",
+        )
+        .map((record) => record.seq);
+      ck.add(
+        "revision5_consent_precedes_native_model_projection",
+        readySeqs.length === 1 &&
+          nativeReadSeqs.length > 0 &&
+          Math.min(...nativeReadSeqs) > readySeqs[0],
+        JSON.stringify({ readySeqs, nativeReadSeqs }),
+      );
       ck.add(
         "revision5_consent_precedes_sources_and_history",
         consentSeqs.length === 1 &&
@@ -4394,6 +4492,28 @@ const scenarios = {
       ev.relaunchConsentDialog === 0,
       `重启后政策弹窗数=${ev.relaunchConsentDialog}`,
     );
+    if (nativeDb) {
+      const result = await antigravityNativeFixtureResult(page2, false);
+      ev.antigravityNativeModelAfterRestart = result;
+      const initial = ev.antigravityNativeModelAfterConsent;
+      ck.add(
+        "revision5_backfill_keeps_same_request_after_restart",
+        !!initial?.row?.rowId &&
+          result.row?.rowId === initial.row.rowId &&
+          result.row.model === initial.row.model &&
+          result.requests === initial.requests &&
+          result.eventTotal === initial.eventTotal &&
+          tokenFixtureEquals(result.tokens, 110, 38, 5, 26),
+        JSON.stringify({ before: initial?.row?.rowId, after: result.row?.rowId }),
+      );
+      ck.add(
+        "antigravity_native_fixture_stays_read_only",
+        sha256File(nativeDb) === beforeNative.sha256 &&
+          fs.statSync(nativeDb).mtimeMs === beforeNative.mtimeMs &&
+          ["-journal", "-wal", "-shm"].every((suffix) => !fs.existsSync(nativeDb + suffix)),
+        "合成源库摘要与修改时间不变，且无新添的伴随文件",
+      );
+    }
     await page2.screenshot({
       path: path.join(inst.opts.shots, `revision${priorRevision}-reconsented.png`),
     });
@@ -4591,6 +4711,7 @@ async function main() {
     // 关于分区：读取本次受测 EXE 的版本元数据，与运行时 getVersion() 对照。
     exePath: EXE,
     // 身份、来源与最新修订的同意场景使用 Antigravity 合成数据，保持其他基线。
+    nativeModelFixture: SCENARIO === "privacy-revision4-consent",
     profile: ["ui-identity", "ui-source-paths", "privacy-revision4-consent"].includes(SCENARIO)
       ? "antigravity"
       : ["ui-ccs-import", "ui-pricing", "ui-cache-tiers"].includes(SCENARIO)

@@ -179,6 +179,16 @@ impl AntigravityCliSource {
         {
             return denied();
         }
+        #[cfg(feature = "acceptance")]
+        if crate::acceptance::record_path(
+            "source_root_read",
+            profile,
+            serde_json::json!({"agent": AGENT.as_str(), "projection": "native-step-model"}),
+        )
+        .is_err()
+        {
+            return denied();
+        }
         native_models::load(profile, session, &candidates.steps)
     }
 

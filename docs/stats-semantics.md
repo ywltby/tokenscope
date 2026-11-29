@@ -176,10 +176,10 @@ Anthropic Messages API 的 usage 四字段本身就是互斥桶，逐一映射�
 
 ### 2.4 Antigravity CLI（`~/.gemini/antigravity-cli`）
 
-- **采集面**：只读 `<root>/brain/<conv_id>/.system_generated/logs/transcript.jsonl`。
+- **用量来源**：只从 `<root>/brain/<conv_id>/.system_generated/logs/transcript.jsonl` 提取请求与用量。
   手动根直接指向 `brain/` 时，从其下一层会话目录匹配同一相对结构。子代理的
   独立会话照常统计。桌面版、IDE、ACP、`transcript_full.jsonl`、`chunks/`、
-  `conversations/*.db`、`history.jsonl` 与 `scratch/` 均不参与采集。
+  `history.jsonl` 与 `scratch/` 不参与采集。会话库不产生请求或用量，只按下述条件补模型。
 - **完成步骤**：只统计 `PLANNER_RESPONSE | MODEL | DONE` 与至少带一个
   token 字段的 `CHECKPOINT | SYSTEM | DONE`（上下文压缩摘要）。未完成
   步骤与旧格式无 token 的 `CHECKPOINT` 不纳入。使用 `created_at` 的
@@ -193,7 +193,14 @@ Anthropic Messages API 的 usage 四字段本身就是互斥桶，逐一映射�
   只在 `USER_INPUT | USER_EXPLICIT` 的最后一个 `</USER_REQUEST>` 之后，
   从 `<USER_SETTINGS_CHANGE>` 块识别 `Model Selection` 切换；提问中
   引用的模板、伪造标签与其他步骤的正文均不用于识别。原文不保存、不进诊断。
-  无可信记录仍保留用量，模型为 `unknown`。该应用的 `unknown` 哨兵（忽略
+  只有转写仍缺可信模型的非零完成 planner 步骤，才补查授权同根的
+  `conversations/<conv_id>.db`。以 `steps.idx = step_index`、`step_type = 15`
+  关联元数据中的 protobuf `20 → 3`（生成索引 0 有效），精确查询
+  `gen_metadata.idx` 的 `data`，取 `1 → 21`，无有效值时取 `1 → 19`。
+  生成记录只补当前步骤，基础模型不猜档位，不覆盖转写已经给出的模型，也不传给
+  checkpoint 或其他会话。只选 `brain/` 不向上借库，明确启用父根时才可读取。
+  受保护快照的文件读入和内存映像各不超过 64 MiB，故障不影响用量采集。
+  无候选不打开库。无可信记录仍保留用量，模型为 `unknown`。该应用的 `unknown` 哨兵（忽略
   大小写）在汇总与请求明细中均未定价，外置前缀和线上价格都不能命中；
   展示名目录不解析，模型组标签保留 `unknown`，不显示为 0 美元。
 - **项目**：同根 `conversation_summaries.db` 的 `workspace_uris` 取首个
@@ -434,7 +441,17 @@ v7 后新格式以强身份天然去重；弱记录（旧格式）沿用保守�
 - **稳定输入门控**：仅该应用按 `size:mtime_ms:sha256` 判断文件缓存，
   所以等长、同修改时间的内容更正也会采集。解析器一次读入实际字节并计算
   SHA-256，解析后复核大小、修改时间与该实际内容摘要一致且没有 I/O 错误。
+  原生模型候选绑定提取时的转写摘要，必须与解析时、登记前复读的摘要同时一致。
   正用量观察、全零退选和指纹登记共用这一个门控，任何复核失败均整文件不提交。
+- **普通查询回填**：每轮冻结认领文件的工作区映射和步骤模型投影。最近结果、
+  航班、采集写入和查询指纹共用这一份修订，读事务固定后才放行另一轮 Antigravity
+  采集。逐文件只使用自己的投影与原工作区修订。转写未变而详细库出现、恢复可读
+  或有生效更正时，普通查询也重评；无关页不改变会话模型修订。转写发生竞态的
+  结果不登记为可复用的最近采集。
+- **独立模型取证**：原始转写先确定事件键、来源证据和用量代表。模型与归一化身份
+  成对更新，取代表的已知模型，其次取同强身份下最佳的已知观察，最后才沿用事实层
+  已确认值。同一文件暂失原生证据时保留该观察的确认模型，不从相邻步骤借名，
+  也不改写事件键、请求数或四桶。新证据可以更正同一步骤，沿用原有明细行标识。
 - **可验证更正**：只有成功完整解析且稳定的文件中，合法完成步骤的最新观察
   为四桶全零，才撤掉该文件先前对该步骤的观察。还有其他观察则重算代表
   （例如两个文件分别报 80 / 70，前者改为 0 后取 70）；

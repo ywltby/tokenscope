@@ -54,12 +54,17 @@ param(
     [ValidateSet('default', 'unified', 'antigravity')]
     [string]$AcceptanceProfile = 'default',
 
+    [switch]$NativeModelFixture,
+
     # 合成 Claude 事件总条数。默认 4 条（小样本，够看空/满两种状态）；
     # 需要验证明细分页 / 会话过期（RC02）时传 >200（前端单页 limit=200）。
     [int]$Events = 4
 )
 
 $ErrorActionPreference = 'Stop'
+if ($NativeModelFixture -and $AcceptanceProfile -ne 'antigravity') {
+    throw '-NativeModelFixture requires -Profile antigravity'
+}
 
 # 2026-10-23 取证装配：各阶段用单调时钟（Stopwatch）输出累计毫秒。正常路径进
 # job 日志；prepare 挂起时这些输出留在子进程 stdout，由 spawnSyncBounded 超时
@@ -303,6 +308,15 @@ if ($AcceptanceProfile -eq 'antigravity') {
         $plannedFiles += (Join-Path $agyDir $leaf)
     }
 }
+if ($NativeModelFixture) {
+    $agyNativeDbDir = Join-Path $agyDir 'conversations'
+    $agyNativeDb = Join-Path $agyNativeDbDir 'agy-fixture-child.db'
+    if ($null -ne [TokenScopeAcceptancePath]::Inspect($agyNativeDb)) {
+        throw 'Native model fixture already exists; use a fresh acceptance root'
+    }
+    $plannedDirs += $agyNativeDbDir
+    $plannedFiles += @($agyNativeDb, "$agyNativeDb-journal", "$agyNativeDb-wal", "$agyNativeDb-shm")
+}
 foreach ($d in $plannedDirs) { Assert-AcceptanceWriteTarget -Path $d -Directory }
 foreach ($f in $plannedFiles) { Assert-AcceptanceWriteTarget -Path $f }
 foreach ($d in @($dataDir, $claudeDir, $codexDir, $webviewDir)) {
@@ -529,6 +543,15 @@ if ($AcceptanceProfile -eq 'antigravity') {
     & python -B $maker $agyDb
     if ($LASTEXITCODE -ne 0) { throw "Antigravity workspace fixture failed: $LASTEXITCODE" }
     Record-File -Path $agyDb
+    if ($NativeModelFixture) {
+        New-AcceptanceDirectory -Path $agyNativeDbDir
+        foreach ($target in @($agyNativeDb, "$agyNativeDb-journal", "$agyNativeDb-wal", "$agyNativeDb-shm")) {
+            Assert-AcceptanceWriteTarget -Path $target
+        }
+        & python -B $maker --native-model $agyNativeDb
+        if ($LASTEXITCODE -ne 0) { throw "Antigravity native model fixture failed: $LASTEXITCODE" }
+        Record-File -Path $agyNativeDb
+    }
     Write-Stage 'antigravity-fixture'
 }
 
