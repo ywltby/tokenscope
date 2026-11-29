@@ -299,6 +299,7 @@ fn dir_of(opts: &SummaryOptions, kind: AgentKind) -> Option<PathBuf> {
 type AntigravitySource = crate::source::antigravity_cli::AntigravityCliSource;
 
 struct FrozenNativeFile {
+    owner_root: String,
     transcript_sha256: String,
     projection: NativeProjection,
 }
@@ -344,6 +345,12 @@ pub(crate) fn lock_antigravity_round(
 }
 
 pub(crate) fn freeze_antigravity(opts: &SummaryOptions) -> Result<FrozenAntigravity> {
+    let mut ag = freeze_antigravity_workspaces(opts)?;
+    discover_and_project_antigravity(opts, &mut ag)?;
+    Ok(ag)
+}
+
+fn freeze_antigravity_workspaces(opts: &SummaryOptions) -> Result<FrozenAntigravity> {
     let mut ag = FrozenAntigravity::default();
     if !antigravity_in_scope(opts) {
         return Ok(ag);
@@ -365,14 +372,30 @@ pub(crate) fn freeze_antigravity(opts: &SummaryOptions) -> Result<FrozenAntigrav
             .entry(root.clone())
             .or_insert_with(|| crate::source::antigravity_cli::load_workspace(&root));
     }
-    if ag.workspaces.is_empty() {
-        return Ok(ag);
-    }
+    Ok(ag)
+}
 
-    // Reuse the round's actual file claims: unselected, cross-application-conflicted
-    // and duplicate files do not start a second scan or open a detailed database.
+fn discover_and_project_antigravity(
+    opts: &SummaryOptions,
+    ag: &mut FrozenAntigravity,
+) -> Result<()> {
+    if !ag.workspaces.is_empty() {
+        // A collection miss or a forced collection always revalidates
+        // current cross-application claims before it can publish writes.
+        let discovery = discover_round(make_sources(opts, &active_agents(opts), ag)?)?;
+        project_antigravity(ag, &discovery.0, None);
+        ag.discovered = Some(discovery);
+    }
+    Ok(())
+}
+
+fn project_antigravity(
+    ag: &mut FrozenAntigravity,
+    sources: &[Box<dyn Source>],
+    prior_owners: Option<&std::collections::BTreeSet<AgClaim>>,
+) {
     let started = std::time::Instant::now();
-    let sources = discover_round(make_sources(opts, &active_agents(opts), &ag)?)?;
+    let mut prior_projection = std::mem::take(&mut ag.native_files);
     let roots: Vec<_> = ag.workspaces.keys().cloned().collect();
     let mut opened = 0usize;
     let mut bytes_read = 0usize;
@@ -382,15 +405,31 @@ pub(crate) fn freeze_antigravity(opts: &SummaryOptions) -> Result<FrozenAntigrav
     let mut missing = 0usize;
     let mut unusable = 0usize;
     let mut root_keys = BTreeMap::new();
-    for source in &sources.0 {
+    for source in sources {
         let Some(adapter) = source.antigravity_cli() else {
             continue;
         };
+        let owner_root = native_file_key(source.root());
         for path in source.discover() {
             let key = native_file_key(&path);
-            root_keys.insert(key.clone(), native_file_key(source.root()));
+            if prior_owners
+                .is_some_and(|owners| !owners.contains(&(owner_root.clone(), key.clone())))
+            {
+                continue;
+            }
+            root_keys.insert(key.clone(), owner_root.clone());
+            if let Some(previous) = prior_projection.remove(&key)
+                && previous.owner_root == owner_root
+            {
+                // A recent miss already froze this same approved transcript.
+                // Keep that input; the three-SHA gate still covers any change.
+                ag.native_files.insert(key, previous);
+                continue;
+            }
             if let Some(candidates) = adapter.scan_native_candidates(&path) {
                 let projection = adapter.native_projection(&path, &roots, &candidates);
+                #[cfg(test)]
+                AG_DB_ATTEMPTS.with(|count| count.set(count.get() + projection.stats.attempted));
                 debug_assert!(
                     projection
                         .authorized_root
@@ -406,6 +445,7 @@ pub(crate) fn freeze_antigravity(opts: &SummaryOptions) -> Result<FrozenAntigrav
                 ag.native_files.insert(
                     key,
                     FrozenNativeFile {
+                        owner_root: owner_root.clone(),
                         transcript_sha256: candidates.transcript_sha256,
                         projection,
                     },
@@ -428,13 +468,50 @@ pub(crate) fn freeze_antigravity(opts: &SummaryOptions) -> Result<FrozenAntigrav
         }
     }
     ag.native_revision = format!("{:x}", digest.finalize());
-    ag.discovered = Some(sources);
     log::debug!(
         "Antigravity CLI native projection: {} transcripts, {unreadable} unreadable, {opened}/{attempted} databases opened ({missing} missing, {unusable} unusable), {bytes_read} bytes read, peak {peak_bytes} bytes, {} ms",
         ag.native_files.len(),
         started.elapsed().as_millis()
     );
-    Ok(ag)
+}
+
+fn prepare_antigravity_collection(
+    opts: &SummaryOptions,
+    collect: bool,
+    common: &CollectionKey,
+) -> Result<(CollectionKey, Arc<CollectionSnapshot>)> {
+    let mut ag = freeze_antigravity_workspaces(opts)?;
+    let prior_claims = (!collect)
+        .then(|| {
+            let slot = RECENT_COLLECTION.lock().unwrap_or_else(|e| e.into_inner());
+            slot.as_ref()
+                .filter(|(key, _)| {
+                    key.without_antigravity_projection == common.without_antigravity_projection
+                })
+                .and_then(|(key, _)| key.ag_claims.clone())
+        })
+        .flatten();
+
+    if let Some(claims) = prior_claims {
+        let ag_only = discover_round(make_sources(opts, &[AgentKind::AntigravityCli], &ag)?)?;
+        if ag_only.2.provisional == claims.provisional && claims.peer_topology.unchanged() {
+            // A view-only reuse observes only AG. It trusts the previous
+            // committed ownership, not new or previously quarantined claims.
+            project_antigravity(&mut ag, &ag_only.0, Some(&claims.retained));
+            let key = collection_key_with(opts, &ag);
+            if let Some(recent) = recent_collection(opts, &ag, &key) {
+                return Ok((key, recent));
+            }
+        }
+    }
+
+    discover_and_project_antigravity(opts, &mut ag)?;
+    let key = collection_key_with(opts, &ag);
+    // Full discovery may have found a new conflict that leaves no retained
+    // projection at all. Publish its diagnostics and ownership even if the
+    // final projection digest still equals the old one.
+    let collection = collect_flighted_frozen(opts, &ag, &key)?;
+    Ok((key, collection))
 }
 
 fn active_agents(opts: &SummaryOptions) -> Vec<AgentKind> {
@@ -787,18 +864,29 @@ pub(crate) fn collection_retained_bytes(c: &CollectionSnapshot) -> Result<usize,
 /// 单飞槽：互斥结果 + 条件变量 + 该航班的等待者计数。None = 空闲。
 /// RC05：结果持有 `Arc<CollectionSnapshot>`——领队与所有跟随者共享同一份
 /// 快照，不再各自深拷贝事件（此前 `Arc::new(s.clone())`）。
-#[derive(Default)]
-struct FlightCellInner {
-    slot: Mutex<Option<Result<Arc<CollectionSnapshot>, String>>>,
+struct FlightCellInner<T> {
+    slot: Mutex<Option<Result<Arc<T>, String>>>,
     cv: Condvar,
+    wants_read: std::sync::atomic::AtomicBool,
     /// 当前阻塞在本航班等待里的跟随者数（测试握手确认"已进入等待"）。
     waiters: AtomicU64,
 }
-type FlightCell = Arc<FlightCellInner>;
+impl<T> Default for FlightCellInner<T> {
+    fn default() -> Self {
+        Self {
+            slot: Mutex::new(None),
+            cv: Condvar::new(),
+            wants_read: std::sync::atomic::AtomicBool::new(false),
+            waiters: AtomicU64::new(0),
+        }
+    }
+}
+type FlightCell<T> = Arc<FlightCellInner<T>>;
+type Flights<T> = Mutex<std::collections::HashMap<String, FlightCell<T>>>;
 
 /// 占用中的航班表（Task 1）：key → cell。按 key 管理——不同参数的采集
 /// 可并发进行，同参跟随者共享同一航班；清理时以 cell 指针身份核对。
-static INFLIGHT: std::sync::LazyLock<Mutex<std::collections::HashMap<String, FlightCell>>> =
+static INFLIGHT: std::sync::LazyLock<Flights<CollectionSnapshot>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 static COLLECT_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -894,6 +982,37 @@ fn collection_key(opts: &SummaryOptions) -> String {
 pub(crate) struct CollectionKey {
     pub(crate) full: String,
     without_antigravity_projection: String,
+    ag_claims: Option<Arc<AgClaims>>,
+}
+
+// Normalize even when the state directory has not yet been created. The
+// first write must not change the identity used to join the ongoing flight.
+fn history_key(opts: &SummaryOptions) -> Option<String> {
+    let path = history_file_path(opts).ok()?;
+    let path = if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mut ancestor = path.as_path();
+    let mut suffix = Vec::new();
+    let key = loop {
+        if let Ok(mut existing) = ancestor.canonicalize() {
+            existing.extend(suffix.into_iter().rev());
+            break strip_verbatim(existing);
+        }
+        let Some((leaf, parent)) = ancestor.file_name().zip(ancestor.parent()) else {
+            break path;
+        };
+        suffix.push(leaf);
+        ancestor = parent;
+    };
+    let text = key.to_string_lossy();
+    #[cfg(windows)]
+    let text = text.to_lowercase();
+    #[cfg(not(windows))]
+    let text = text.into_owned();
+    Some(text)
 }
 
 pub(crate) fn collection_key_with(opts: &SummaryOptions, ag: &FrozenAntigravity) -> CollectionKey {
@@ -931,11 +1050,12 @@ pub(crate) fn collection_key_with(opts: &SummaryOptions, ag: &FrozenAntigravity)
         }
         None => (
             format!(
-                "cd={:?}|xd={:?}|ce={:?}|xe={:?}|cpm={:?}",
+                "cd={:?}|xd={:?}|wd={:?}|wid={:?}|agd={:?}|cpm={:?}",
                 opts.claude_dir,
                 opts.codex_dir,
-                opts.claude_enabled,
-                opts.codex_enabled,
+                opts.workbuddy_dir,
+                opts.workbuddy_ai_dir,
+                opts.antigravity_cli_dir,
                 opts.claude_projects_path
             ),
             // Claude 停用时映射不参与采集，键里固定为 disabled（不读账户配置）。
@@ -959,12 +1079,14 @@ pub(crate) fn collection_key_with(opts: &SummaryOptions, ag: &FrozenAntigravity)
         "disabled".to_string()
     };
     let without_antigravity_projection = format!(
-        "agent={:?}|{}|refresh={}|cache={:?}|pp={:?}|or={:?}|md={:?}|idx={:?}|map={}|\
+        "agent={:?}|{}|enabled={:?}|refresh={}|cache={:?}|history={:?}|pp={:?}|or={:?}|md={:?}|idx={:?}|map={}|\
          ps={}|os={}|ms={}",
         opts.agent,
         plans_key,
+        AgentKind::ALL.map(|kind| opts.enabled(kind)),
         opts.refresh,
         opts.cache_dir,
+        history_key(opts),
         opts.pricing_path,
         opts.openrouter_path,
         opts.modelsdev_path,
@@ -977,6 +1099,7 @@ pub(crate) fn collection_key_with(opts: &SummaryOptions, ag: &FrozenAntigravity)
     CollectionKey {
         full: format!("{without_antigravity_projection}|ag={ag_revision}"),
         without_antigravity_projection,
+        ag_claims: ag.discovered.as_ref().map(|discovery| discovery.2.clone()),
     }
 }
 
@@ -992,9 +1115,9 @@ pub fn flight_waiters_for_tests(key: &str) -> u64 {
         .unwrap_or(0)
 }
 
-fn wait_flight(cell: &FlightCell) -> Result<Arc<CollectionSnapshot>> {
-    struct WaiterGuard(FlightCell);
-    impl Drop for WaiterGuard {
+fn wait_flight<T>(cell: &FlightCell<T>) -> Result<Arc<T>> {
+    struct WaiterGuard<T>(FlightCell<T>);
+    impl<T> Drop for WaiterGuard<T> {
         fn drop(&mut self) {
             self.0.waiters.fetch_sub(1, Ordering::SeqCst);
         }
@@ -1014,14 +1137,201 @@ fn wait_flight(cell: &FlightCell) -> Result<Arc<CollectionSnapshot>> {
     }
 }
 
+struct FlightLeader<'a, T> {
+    flights: &'a Flights<T>,
+    key: &'a str,
+    cell: FlightCell<T>,
+    result: Option<Result<Arc<T>, String>>,
+}
+
+impl<T> FlightLeader<'_, T> {
+    /// Freeze enrollment under the same lock used by joiners, and report
+    /// whether any admitted caller requires a pinned read transaction.
+    fn seal(&self) -> bool {
+        let mut active = self.flights.lock().unwrap_or_else(|e| e.into_inner());
+        if active
+            .get(self.key)
+            .is_some_and(|c| Arc::ptr_eq(c, &self.cell))
+        {
+            active.remove(self.key);
+        }
+        self.cell.wants_read.load(Ordering::Relaxed)
+    }
+}
+
+impl<T> Drop for FlightLeader<'_, T> {
+    fn drop(&mut self) {
+        let mut slot = self.cell.slot.lock().unwrap_or_else(|e| e.into_inner());
+        self.seal();
+        *slot = Some(
+            self.result
+                .take()
+                .unwrap_or_else(|| Err("采集线程异常退出".into())),
+        );
+        self.cell.cv.notify_all();
+    }
+}
+
+fn run_flight<T>(
+    flights: &Flights<T>,
+    key: &str,
+    wants_read: bool,
+    leader: impl FnOnce(&FlightLeader<'_, T>) -> Result<Arc<T>>,
+) -> Result<Arc<T>> {
+    let cell = {
+        use std::collections::hash_map::Entry;
+        let mut active = flights.lock().unwrap_or_else(|e| e.into_inner());
+        match active.entry(key.to_owned()) {
+            Entry::Occupied(entry) => {
+                let cell = entry.get().clone();
+                if wants_read {
+                    cell.wants_read.store(true, Ordering::Relaxed);
+                }
+                drop(active);
+                return wait_flight(&cell);
+            }
+            Entry::Vacant(entry) => {
+                let cell = entry.insert(Arc::default()).clone();
+                cell.wants_read.store(wants_read, Ordering::Relaxed);
+                cell
+            }
+        }
+    };
+    let mut guard = FlightLeader {
+        flights,
+        key,
+        cell,
+        result: None,
+    };
+    let result = leader(&guard);
+    guard.result = Some(match &result {
+        Ok(value) => Ok(value.clone()),
+        Err(error) => Err(error.to_string()),
+    });
+    drop(guard);
+    result
+}
+
 /// 单飞入口：领队采集并发布快照；同参跟随者等待复用。
 /// Task 1（RAII）：成功、错误、panic 三条路径都发布结果并释放槽位——
 /// 失败必须可重试，等待者必须拿到真实错误而非悬挂。
 pub(crate) fn collect_flighted(opts: &SummaryOptions) -> Result<Arc<CollectionSnapshot>> {
-    let _round = lock_antigravity_round(opts);
+    if antigravity_in_scope(opts) {
+        return Ok(antigravity_flight(opts, true, false)?.collection.clone());
+    }
     let ag = freeze_antigravity(opts)?;
     let key = collection_key_with(opts, &ag);
     collect_flighted_frozen(opts, &ag, &key)
+}
+
+pub(crate) struct QueryCollection {
+    pub(crate) key: String,
+    pub(crate) collection: Arc<CollectionSnapshot>,
+    pub(crate) read: Arc<crate::history::ReadSnapshot>,
+    pub(crate) generation: u64,
+}
+
+struct AntigravityFlightResult {
+    collection: Arc<CollectionSnapshot>,
+    query: Option<Result<Arc<QueryCollection>, String>>,
+}
+
+static ANTIGRAVITY_FLIGHTS: std::sync::LazyLock<Flights<AntigravityFlightResult>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+fn antigravity_request_key(opts: &SummaryOptions, collect: bool) -> String {
+    format!(
+        "{:?}",
+        (
+            opts.agent,
+            AgentKind::ALL.map(|kind| opts.enabled(kind)),
+            &opts.source_plans,
+            [
+                &opts.claude_dir,
+                &opts.codex_dir,
+                &opts.workbuddy_dir,
+                &opts.workbuddy_ai_dir,
+                &opts.antigravity_cli_dir,
+                &opts.claude_projects_path,
+            ],
+            history_key(opts),
+            [
+                &opts.cache_dir,
+                &opts.pricing_path,
+                &opts.modelsdev_path,
+                &opts.openrouter_path,
+                &opts.pricing_index,
+            ],
+            opts.refresh,
+            collect,
+        ),
+    )
+}
+
+fn antigravity_flight(
+    opts: &SummaryOptions,
+    collect: bool,
+    wants_read: bool,
+) -> Result<Arc<AntigravityFlightResult>> {
+    // Register before taking the projection-to-read guard. Do not let a
+    // forced collector join a flight that may only reuse recent history.
+    let request = antigravity_request_key(opts, collect);
+    run_flight(&ANTIGRAVITY_FLIGHTS, &request, wants_read, |flight| {
+        let _round = lock_antigravity_round(opts);
+        let common = collection_key_with(opts, &FrozenAntigravity::default());
+        let collected = prepare_antigravity_collection(opts, collect, &common);
+        // Close to new followers while holding the AG guard, not after it.
+        // The cohort either has a query waiter now or will never need a read.
+        let pin = flight.seal();
+        let (key, collection) = collected?;
+        let query = pin.then(|| {
+            pin_query_collection(opts, key, collection.clone()).map_err(|error| error.to_string())
+        });
+        Ok(Arc::new(AntigravityFlightResult { collection, query }))
+    })
+}
+
+fn pin_query_collection(
+    opts: &SummaryOptions,
+    key: CollectionKey,
+    collection: Arc<CollectionSnapshot>,
+) -> Result<Arc<QueryCollection>> {
+    #[cfg(test)]
+    if FAIL_QUERY_PIN.with(|fail| fail.replace(false)) {
+        anyhow::bail!("synthetic read pin failure");
+    }
+    let read = open_read_snapshot(opts)?;
+    // BEGIN is deferred: the first SELECT pins the WAL generation before
+    // another Antigravity configuration can publish different models.
+    let generation = read.generation()?;
+    Ok(Arc::new(QueryCollection {
+        key: key.full,
+        collection,
+        read,
+        generation,
+    }))
+}
+
+pub(crate) fn prepare_query_collection(
+    opts: &SummaryOptions,
+    collect: bool,
+) -> Result<Arc<QueryCollection>> {
+    if antigravity_in_scope(opts) {
+        return antigravity_flight(opts, collect, true)?
+            .query
+            .as_ref()
+            .expect("query registered for a pinned read")
+            .clone()
+            .map_err(anyhow::Error::msg);
+    }
+    let ag = FrozenAntigravity::default();
+    let key = collection_key_with(opts, &ag);
+    let collection = if !collect && let Some(recent) = recent_collection(opts, &ag, &key) {
+        recent
+    } else {
+        collect_flighted_frozen(opts, &ag, &key)?
+    };
+    pin_query_collection(opts, key, collection)
 }
 
 pub(crate) fn collect_flighted_frozen(
@@ -1242,126 +1552,54 @@ fn collect_flighted_with_key(
     key: CollectionKey,
     leader: &dyn Fn(u64) -> Result<CollectionSnapshot>,
 ) -> Result<Arc<CollectionSnapshot>> {
-    // U06：航班只以完整配置及冻结投影匹配。
     let probe_key = key.full.clone();
-    // entry 分支一次性决定身份：插入者 = 领队，命中者 = 跟随者。
-    let (cell, is_leader): (FlightCell, bool) = {
-        let mut g = INFLIGHT.lock().unwrap();
-        match g.entry(probe_key.clone()) {
-            std::collections::hash_map::Entry::Occupied(e) => (e.get().clone(), false),
-            std::collections::hash_map::Entry::Vacant(e) => {
-                let c: FlightCell = Arc::new(FlightCellInner::default());
-                e.insert(c.clone());
-                (c, true)
-            }
-        }
-    };
-    if !is_leader {
-        return wait_flight(&cell);
-    }
-
-    /// RAII 守卫：显式 publish 成功/错误；Drop 兜底 panic 路径并清槽。
-    /// 锁顺序固定为先 cell 后 INFLIGHT，且不在持有 INFLIGHT 时等 cell。
-    struct FlightGuard {
-        key: String,
-        cell: FlightCell,
-        published: bool,
-    }
-    impl FlightGuard {
-        fn publish_ok(&mut self, snap: Arc<CollectionSnapshot>) {
-            let mut r = self.cell.slot.lock().unwrap_or_else(|e| e.into_inner());
-            *r = Some(Ok(snap));
-            self.cell.cv.notify_all();
-            self.published = true;
-        }
-
-        fn publish_error(&mut self, msg: String) {
-            let mut r = self.cell.slot.lock().unwrap_or_else(|e| e.into_inner());
-            *r = Some(Err(msg));
-            self.cell.cv.notify_all();
-            self.published = true;
-        }
-    }
-    impl Drop for FlightGuard {
-        fn drop(&mut self) {
-            if !self.published {
-                let mut r = self.cell.slot.lock().unwrap_or_else(|e| e.into_inner());
-                if r.is_none() {
-                    *r = Some(Err("采集线程异常退出".to_string()));
+    run_flight(&INFLIGHT, &probe_key, false, |_| {
+        let generation = COLLECT_GENERATION.fetch_add(1, Ordering::Relaxed);
+        // 串行闸门：不同参数的采集排队执行（同参跟随者不经过这里，仍在航班上等待）。
+        {
+            let _serial = COLLECT_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            // U06 测试观察：领队工作开始计一轮（跟随者不计——它们没有真的采集）。
+            #[cfg(test)]
+            note_collect_round(&probe_key);
+            let in_flight = COLLECT_IN_FLIGHT.fetch_add(1, Ordering::SeqCst) + 1;
+            COLLECT_MAX_IN_FLIGHT.fetch_max(in_flight, Ordering::SeqCst);
+            // N06：领队工作（采集 + 历史库写入提交）登记为"进行中的提交"——
+            // 手动与定时入口同样被覆盖，退出路径的等待因此完整。
+            let _submission = SubmissionGuard::enter();
+            // PR2 F01：取得串行锁后才进入 running——排队等待不算正在读取；
+            // 终态在采集闭包与历史提交结果确定后、释放串行锁前完成内存转换，
+            // 下一领队的 start 不可能被上一领队的 end 覆盖。观察者通知在状态锁
+            // 外（tracker 内部保证）；观察者不得同步重入采集（会与本锁互等）。
+            let mut status = tracker.begin_run(opts.trigger.into());
+            // F04：受控延迟/一次性失败注入只存在于验收构建；生产构建没有这条
+            // 环境变量通道，恒为 Ok(())。
+            let injected = crate::acceptance::before_leader_work();
+            let r = match injected {
+                Ok(()) => leader(generation).map(|snapshot| {
+                    let snapshot = Arc::new(snapshot);
+                    // 所有入口共用；在串行锁内发布，旧航班的迟到跟随者不再覆盖新价格。
+                    if snapshot.retry_required {
+                        // Previously good history remains queryable, but an unstable
+                        // transcript must not turn this projection into a recent hit.
+                        let mut slot = RECENT_COLLECTION.lock().unwrap_or_else(|e| e.into_inner());
+                        *slot = None;
+                    } else {
+                        remember_collection(key, snapshot.clone());
+                    }
+                    snapshot
+                }),
+                Err(msg) => Err(anyhow::anyhow!(msg)),
+            };
+            COLLECT_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+            match &r {
+                Ok(snap) => {
+                    status.finish_success(snap.generation, snap.changed, !snap.warnings.is_empty())
                 }
-                self.cell.cv.notify_all();
+                Err(e) => status.finish_error(e.to_string()),
             }
-            // 释放槽位：仅当仍是本航班（旧 leader 不能清理被顶替的槽）。
-            let mut g = INFLIGHT.lock().unwrap();
-            if g.get(&self.key).is_some_and(|c| Arc::ptr_eq(c, &self.cell)) {
-                g.remove(&self.key);
-            }
+            r
         }
-    }
-
-    let mut guard = FlightGuard {
-        key: probe_key.clone(),
-        cell: cell.clone(),
-        published: false,
-    };
-    let generation = COLLECT_GENERATION.fetch_add(1, Ordering::Relaxed);
-    // 串行闸门：不同参数的采集排队执行（同参跟随者不经过这里，仍在航班上等待）。
-    let result = {
-        let _serial = COLLECT_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        // U06 测试观察：领队工作开始计一轮（跟随者不计——它们没有真的采集）。
-        #[cfg(test)]
-        note_collect_round(&probe_key);
-        let in_flight = COLLECT_IN_FLIGHT.fetch_add(1, Ordering::SeqCst) + 1;
-        COLLECT_MAX_IN_FLIGHT.fetch_max(in_flight, Ordering::SeqCst);
-        // N06：领队工作（采集 + 历史库写入提交）登记为"进行中的提交"——
-        // 手动与定时入口同样被覆盖，退出路径的等待因此完整。
-        let _submission = SubmissionGuard::enter();
-        // PR2 F01：取得串行锁后才进入 running——排队等待不算正在读取；
-        // 终态在采集闭包与历史提交结果确定后、释放串行锁前完成内存转换，
-        // 下一领队的 start 不可能被上一领队的 end 覆盖。观察者通知在状态锁
-        // 外（tracker 内部保证）；观察者不得同步重入采集（会与本锁互等）。
-        let mut status = tracker.begin_run(opts.trigger.into());
-        // F04：受控延迟/一次性失败注入只存在于验收构建；生产构建没有这条
-        // 环境变量通道，恒为 Ok(())。
-        let injected = crate::acceptance::before_leader_work();
-        let r = match injected {
-            Ok(()) => leader(generation).map(|snapshot| {
-                let snapshot = Arc::new(snapshot);
-                // 所有入口共用；在串行锁内发布，旧航班的迟到跟随者不再覆盖新价格。
-                if snapshot.retry_required {
-                    // Previously good history remains queryable, but an unstable
-                    // transcript must not turn this projection into a recent hit.
-                    let mut slot = RECENT_COLLECTION.lock().unwrap_or_else(|e| e.into_inner());
-                    *slot = None;
-                } else {
-                    remember_collection(key, snapshot.clone());
-                }
-                snapshot
-            }),
-            Err(msg) => Err(anyhow::anyhow!(msg)),
-        };
-        COLLECT_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
-        match &r {
-            Ok(snap) => {
-                status.finish_success(snap.generation, snap.changed, !snap.warnings.is_empty())
-            }
-            Err(e) => status.finish_error(e.to_string()),
-        }
-        r
-    };
-    match result {
-        Ok(arc) => {
-            guard.publish_ok(arc.clone());
-            drop(guard);
-            Ok(arc)
-        }
-        Err(e) => {
-            let msg = e.to_string();
-            guard.publish_error(msg.clone());
-            drop(guard);
-            Err(anyhow::anyhow!(msg))
-        }
-    }
+    })
 }
 
 /// Task 2：路径规范化——canonicalize 优先；不存在时用绝对路径 +
@@ -1422,7 +1660,7 @@ fn collect_inner(
     ag: &FrozenAntigravity,
 ) -> Result<CollectionSnapshot> {
     let collected = match &ag.discovered {
-        Some((sources, warnings)) => {
+        Some((sources, warnings, _)) => {
             collect_discovered_with_sources(sources, warnings, opts, Some(ag))?
         }
         None => {
@@ -1450,7 +1688,23 @@ static TEST_COLLECT_DELAY_MS: AtomicU64 = AtomicU64::new(0);
 /// 两个 adapter 认领 → **隔离**该文件并在两侧诊断（不再整体报错，其余来源
 /// 继续）；同应用重复（别名/嵌套根）只认领一次。返回包装后的来源
 /// （discover 固定为认领清单）与全局诊断。
-type DedupedSources = (Vec<Box<dyn Source>>, Vec<String>);
+type AgClaim = (String, String);
+
+#[derive(Default)]
+struct AgClaims {
+    provisional: std::collections::BTreeSet<AgClaim>,
+    retained: std::collections::BTreeSet<AgClaim>,
+    peer_topology: crate::source::PeerTopology,
+}
+
+type DedupedSources = (Vec<Box<dyn Source>>, Vec<String>, Arc<AgClaims>);
+
+#[cfg(test)]
+thread_local! {
+    static DISCOVERY_COUNTS: std::cell::Cell<Option<[usize; 5]>> = const { std::cell::Cell::new(None) };
+    static FAIL_QUERY_PIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AG_DB_ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 fn discover_round(sources: Vec<Box<dyn Source>>) -> Result<DedupedSources> {
     // 1) 排序：(agent, 最小规范化根键, 原顺序) —— 稳定认领者（§9.4 第 3 条）
@@ -1475,10 +1729,30 @@ fn discover_round(sources: Vec<Box<dyn Source>>) -> Result<DedupedSources> {
     });
     // 2) 共享台账遍历：目录整轮只进一次；链接显式解析；子项错误保留
     let mut ledger = crate::source::DirVisitLedger::default();
+    if sources
+        .iter()
+        .any(|source| source.agent() == AgentKind::AntigravityCli)
+    {
+        ledger.track_peer_topology();
+    }
     let mut discovered: Vec<(Vec<PathBuf>, Vec<String>)> =
         vec![(Vec::new(), Vec::new()); sources.len()];
     for &i in &order {
+        let agent = sources[i].agent();
+        for root in sources[i].roots() {
+            ledger.observe_peer_path(&root, agent);
+        }
+        #[cfg(test)]
+        DISCOVERY_COUNTS.with(|probe| {
+            if let Some(mut counts) = probe.get() {
+                counts[AgentKind::ALL.iter().position(|&a| a == agent).unwrap()] += 1;
+                probe.set(Some(counts));
+            }
+        });
         let (mut files, errors) = sources[i].discover_with_ledger(&mut ledger);
+        if !errors.is_empty() {
+            ledger.peer_discovery_incomplete(agent);
+        }
         files.sort();
         discovered[i] = (files, errors);
     }
@@ -1490,10 +1764,19 @@ fn discover_round(sources: Vec<Box<dyn Source>>) -> Result<DedupedSources> {
     }
     let mut claims: std::collections::HashMap<String, Vec<Claim>> =
         std::collections::HashMap::new();
+    let mut antigravity_claims = AgClaims {
+        peer_topology: ledger.take_peer_topology(),
+        ..AgClaims::default()
+    };
     for (idx, (files, _)) in discovered.iter().enumerate() {
         let agent = sources[idx].agent();
         for f in files {
             let key = normalize_path(f).to_string_lossy().to_lowercase();
+            if agent == AgentKind::AntigravityCli {
+                antigravity_claims
+                    .provisional
+                    .insert((root_keys[idx].clone(), key.clone()));
+            }
             claims.entry(key).or_default().push(Claim {
                 src: idx,
                 agent,
@@ -1503,7 +1786,7 @@ fn discover_round(sources: Vec<Box<dyn Source>>) -> Result<DedupedSources> {
     }
     let mut keep: Vec<Vec<PathBuf>> = vec![Vec::new(); sources.len()];
     let mut warnings: Vec<String> = Vec::new();
-    for (_identity, group) in claims {
+    for (identity, group) in claims {
         let agents: std::collections::HashSet<AgentKind> = group.iter().map(|c| c.agent).collect();
         if agents.len() > 1 {
             // 跨应用同文件：整组隔离 + 双侧诊断（不按扫描顺序选择）
@@ -1522,6 +1805,11 @@ fn discover_round(sources: Vec<Box<dyn Source>>) -> Result<DedupedSources> {
             .iter()
             .min_by_key(|c| (root_keys[c.src].clone(), c.src))
             .expect("分组非空");
+        if winner.agent == AgentKind::AntigravityCli {
+            antigravity_claims
+                .retained
+                .insert((root_keys[winner.src].clone(), identity));
+        }
         keep[winner.src].push(winner.file.clone());
     }
     for k in &mut keep {
@@ -1537,7 +1825,7 @@ fn discover_round(sources: Vec<Box<dyn Source>>) -> Result<DedupedSources> {
             _discovered: files,
         }));
     }
-    Ok((wrapped, warnings))
+    Ok((wrapped, warnings, Arc::new(antigravity_claims)))
 }
 
 /// 供集成测试注入 mock source（Task 2）。
@@ -1631,7 +1919,7 @@ fn collect_all_with_sources(
     opts: &SummaryOptions,
     _generation: u64,
 ) -> Result<Collected> {
-    let (sources, warnings) = discover_round(sources)?;
+    let (sources, warnings, _) = discover_round(sources)?;
     collect_discovered_with_sources(&sources, &warnings, opts, None)
 }
 
@@ -4053,7 +4341,7 @@ pub fn source_status_with(
             }
         })
         .collect();
-    let (sources, _) = discover_round(sources)?;
+    let (sources, _, _) = discover_round(sources)?;
     let counts: Vec<_> = selected
         .into_iter()
         .zip(sources.iter().map(|source| source.discover().len() as u64))
@@ -4342,6 +4630,380 @@ cache_read = 4.0
             snapshot.main_fingerprint.clone(),
             events.rows.pop().unwrap(),
         )
+    }
+
+    fn run_p2_test_in_child(name: &str) -> bool {
+        const CHILD: &str = "TOKENSCOPE_AG_P2_REGRESSION_CHILD";
+        if std::env::var_os(CHILD).is_some_and(|key| key == name) {
+            return false;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("report::tests::{name}"), "--nocapture"])
+            .env(CHILD, name)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        true
+    }
+
+    #[test]
+    fn p2_antigravity_collect_only_followers_share_the_changed_result() {
+        if run_p2_test_in_child("p2_antigravity_collect_only_followers_share_the_changed_result") {
+            return;
+        }
+        let dir = tmp_dir("p2-ag-flight");
+        let root = dir.join("source");
+        nm_transcript(&root, 80, None);
+        drop(nm_db(&root, "gemini-shared-flight"));
+        let opts = ag02_opts(&dir, &[&root], false);
+        TEST_COLLECT_DELAY_MS.store(300, Ordering::Relaxed);
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let barrier = barrier.clone();
+                let opts = opts.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    collect_only(&opts).unwrap()
+                })
+            })
+            .collect();
+        let results: Vec<_> = threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect();
+        TEST_COLLECT_DELAY_MS.store(0, Ordering::Relaxed);
+        assert!(
+            results
+                .iter()
+                .all(|outcome| outcome.changed && *outcome == results[0]),
+            "{results:?}"
+        );
+        assert_eq!(nm_query(&opts).1.model, "gemini-shared-flight");
+    }
+
+    #[test]
+    fn p2_queries_share_a_pinned_read_even_when_grouping_differs() {
+        if run_p2_test_in_child("p2_queries_share_a_pinned_read_even_when_grouping_differs") {
+            return;
+        }
+        let dir = tmp_dir("p2-ag-shared-read");
+        let root = dir.join("ag");
+        nm_transcript(&root, 80, None);
+        let (path, writer) = nm_db(&root, "gemini-flight-old");
+        drop(writer);
+        let opts = ag02_opts(&dir, &[&root], false);
+        let guard = lock_antigravity_round(&opts).unwrap();
+        let key = antigravity_request_key(&opts, true);
+        let callers: Vec<_> = [GroupBy::Model, GroupBy::Project, GroupBy::Day]
+            .into_iter()
+            .map(|by| {
+                let opts = SummaryOptions { by, ..opts.clone() };
+                std::thread::spawn(move || prepare_query_collection(&opts, true).unwrap())
+            })
+            .collect();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let waiting = ANTIGRAVITY_FLIGHTS
+                .lock()
+                .unwrap()
+                .get(&key)
+                .map_or(0, |cell| cell.waiters.load(Ordering::SeqCst));
+            if waiting == 2 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "two followers must join before freezing"
+            );
+            std::thread::yield_now();
+        }
+        drop(guard);
+        let results: Vec<_> = callers
+            .into_iter()
+            .map(|task| task.join().unwrap())
+            .collect();
+        assert!(
+            results
+                .iter()
+                .all(|result| Arc::ptr_eq(result, &results[0]))
+        );
+        let first = &results[0];
+        assert_eq!(first.generation, first.collection.generation);
+        let id = open_history(&opts)
+            .unwrap()
+            .stored_events_filtered(opts.agent)
+            .unwrap()[0]
+            .id;
+
+        let writer = rusqlite::Connection::open(path).unwrap();
+        writer
+            .execute(
+                "UPDATE gen_metadata SET data=?1",
+                [nm_model_blob("gemini-flight-new")],
+            )
+            .unwrap();
+        drop(writer);
+        let (_, new) = nm_query(&opts);
+        assert_eq!(new.model, "gemini-flight-new");
+        assert_eq!(first.read.generation().unwrap(), first.generation);
+        assert_eq!(
+            first.read.fetch_events(&[id]).unwrap()[0].model_raw,
+            "gemini-flight-old"
+        );
+    }
+
+    #[test]
+    fn p2_committed_collection_survives_a_query_pin_failure() {
+        if run_p2_test_in_child("p2_committed_collection_survives_a_query_pin_failure") {
+            return;
+        }
+        let dir = tmp_dir("p2-ag-read-failure");
+        let root = dir.join("ag");
+        nm_transcript(&root, 80, None);
+        let opts = ag02_opts(&dir, &[&root], false);
+        let guard = lock_antigravity_round(&opts).unwrap();
+        let key = antigravity_request_key(&opts, true);
+        let state = || {
+            ANTIGRAVITY_FLIGHTS
+                .lock()
+                .unwrap()
+                .get(&key)
+                .map(|cell| cell.waiters.load(Ordering::SeqCst))
+        };
+        let wait = |followers| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while state() != Some(followers) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "flight waiters {followers}"
+                );
+                std::thread::yield_now();
+            }
+        };
+        let collector_opts = opts.clone();
+        let collector = std::thread::spawn(move || {
+            FAIL_QUERY_PIN.with(|fail| fail.set(true));
+            collect_only(&collector_opts)
+        });
+        wait(0);
+        let query_opts = opts.clone();
+        let query = std::thread::spawn(move || {
+            crate::query::begin_query_with(&query_opts, true)
+                .err()
+                .map(|error| error.to_string())
+        });
+        wait(1);
+        drop(guard);
+        let committed = collector.join().unwrap().unwrap();
+        assert!(committed.changed);
+        assert!(
+            query
+                .join()
+                .unwrap()
+                .unwrap()
+                .contains("synthetic read pin failure")
+        );
+        let (_, row) = nm_query(&opts);
+        assert_eq!(row.input, 80u64);
+    }
+
+    fn p2_global_opts(dir: &Path, root: &Path) -> SummaryOptions {
+        let mut opts = ag02_opts(dir, &[root], false);
+        opts.agent = None;
+        opts.workbuddy_enabled = Some(true);
+        opts.workbuddy_ai_enabled = Some(true);
+        for agent in AgentKind::ALL
+            .into_iter()
+            .filter(|&a| a != AgentKind::AntigravityCli)
+        {
+            let peer = dir.join(agent.as_str());
+            std::fs::create_dir(&peer).unwrap();
+            opts.source_plans.as_mut().unwrap().push(SourcePlan {
+                agent,
+                root: peer,
+                claude_mapping: None,
+            });
+        }
+        opts
+    }
+
+    #[test]
+    fn p2_recent_global_view_skips_all_four_other_discoveries() {
+        if run_p2_test_in_child("p2_recent_global_view_skips_all_four_other_discoveries") {
+            return;
+        }
+        let dir = tmp_dir("p2-ag-hot-view");
+        let root = dir.join("ag");
+        nm_transcript(&root, 80, None);
+        let (db, writer) = nm_db(&root, "gemini-recent-flight");
+        drop(writer);
+        let mut opts = p2_global_opts(&dir, &root);
+        let count = || DISCOVERY_COUNTS.with(|probe| probe.replace(Some([0; 5])).unwrap());
+        DISCOVERY_COUNTS.with(|probe| probe.set(Some([0; 5])));
+        let (key, first) = nm_query(&opts);
+        assert_eq!(count(), [1; 5]);
+        assert_eq!(first.model, "gemini-recent-flight");
+
+        opts.by = GroupBy::Model;
+        let (same_key, second) = nm_query(&opts);
+        let hot = count();
+        assert_eq!(same_key, key, "group by is not a collection input");
+        assert_eq!(second.row_id, first.row_id);
+        opts.from = Some("2026-11-28".into());
+        let (_, date_changed) = nm_query(&opts);
+        assert_eq!(date_changed.row_id, first.row_id);
+        assert_eq!(count(), hot, "date filters must use the same recent path");
+
+        let writer = rusqlite::Connection::open(db).unwrap();
+        writer
+            .execute(
+                "UPDATE gen_metadata SET data=?1",
+                [nm_model_blob("gemini-recent-new")],
+            )
+            .unwrap();
+        drop(writer);
+        let (_, corrected) = nm_query(&opts);
+        assert_eq!(corrected.model, "gemini-recent-new");
+        assert_eq!(corrected.row_id, first.row_id);
+        let miss = count();
+        for (index, agent) in AgentKind::ALL.into_iter().enumerate() {
+            if agent == AgentKind::AntigravityCli {
+                assert_eq!(hot[index], 1, "{hot:?}");
+            } else {
+                assert_eq!(hot[index], 0, "{agent:?} walked on a recent hit: {hot:?}");
+                assert_eq!(
+                    miss[index], 1,
+                    "{agent:?} must revalidate on miss: {miss:?}"
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn p2_recent_reuse_never_promotes_a_quarantined_peer_alias() {
+        if run_p2_test_in_child("p2_recent_reuse_never_promotes_a_quarantined_peer_alias") {
+            return;
+        }
+        let dir = tmp_dir("p2-ag-peer-alias");
+        let root = dir.join("ag");
+        std::fs::create_dir(&root).unwrap();
+        let opts = p2_global_opts(&dir, &root);
+        let check = |conflict| {
+            let snapshot = crate::query::begin_query_with(&opts, false).unwrap();
+            let events = query_events_from(&snapshot, &EventFilter::default()).unwrap();
+            assert_eq!(events.total, 0);
+            let summary = query_summary_from(&snapshot).unwrap();
+            assert_eq!(
+                summary
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains("文件归属冲突")),
+                conflict,
+                "{:?}",
+                summary.warnings
+            );
+            snapshot.main_fingerprint.clone()
+        };
+        check(false);
+        let transcript = nm_transcript(&root, 80, None);
+        let (db, writer) = nm_db(&root, "gemini-quarantined");
+        drop(writer);
+        let link = dir.join(AgentKind::ClaudeCode.as_str()).join("alias");
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(strip_verbatim(
+                transcript.parent().unwrap().canonicalize().unwrap(),
+            ))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+        let initial = check(true);
+        let cold = freeze_antigravity(&opts).unwrap();
+        assert!(
+            cold.native_files.is_empty(),
+            "a conflicted transcript cannot open its native DB"
+        );
+        assert_eq!(cold.discovered.as_ref().unwrap().2.provisional.len(), 1);
+        assert!(cold.discovered.as_ref().unwrap().2.retained.is_empty());
+        let writer = rusqlite::Connection::open(db).unwrap();
+        writer
+            .execute(
+                "UPDATE gen_metadata SET data=?1",
+                [nm_model_blob("gemini-no-longer-quarantined")],
+            )
+            .unwrap();
+        drop(writer);
+        DISCOVERY_COUNTS.with(|probe| probe.set(Some([0; 5])));
+        assert_eq!(check(true), initial);
+        assert_eq!(
+            DISCOVERY_COUNTS
+                .with(|probe| probe.get())
+                .unwrap()
+                .iter()
+                .sum::<usize>(),
+            1
+        );
+        // Remove the synthetic link itself; the real fixture stays unchanged.
+        std::fs::remove_dir(&link).unwrap();
+        assert!(collect_only(&opts).unwrap().changed);
+        assert_eq!(nm_query(&opts).1.model, "gemini-no-longer-quarantined");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn p2_new_nested_peer_alias_invalidates_warm_ownership_before_native_open() {
+        if run_p2_test_in_child(
+            "p2_new_nested_peer_alias_invalidates_warm_ownership_before_native_open",
+        ) {
+            return;
+        }
+        let dir = tmp_dir("p2-new-peer-alias");
+        let root = dir.join("ag");
+        let transcript = nm_transcript(&root, 80, None);
+        drop(nm_db(&root, "gemini-already-collected"));
+        let opts = p2_global_opts(&dir, &root);
+        let peer = dir.join(AgentKind::ClaudeCode.as_str());
+        let peer_nested = peer.join("first").join("second");
+        std::fs::create_dir_all(&peer_nested).unwrap();
+        let (_, prior) = nm_query(&opts);
+        let peer_root_time = peer.metadata().unwrap().modified().unwrap();
+        let target = strip_verbatim(transcript.parent().unwrap().canonicalize().unwrap());
+        let link = peer_nested.join("new-alias");
+        let junction = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(junction.status.success(), "{:?}", junction.stderr);
+        assert_eq!(peer.metadata().unwrap().modified().unwrap(), peer_root_time);
+        AG_DB_ATTEMPTS.with(|count| count.set(0));
+        let snapshot = crate::query::begin_query_with(&opts, false).unwrap();
+        let summary = query_summary_from(&snapshot).unwrap();
+        let rows = query_events_from(&snapshot, &EventFilter::default()).unwrap();
+        let opened = AG_DB_ATTEMPTS.with(|count| count.get());
+        std::fs::remove_dir(&link).unwrap();
+        assert_eq!(
+            opened, 0,
+            "newly conflicted transcript must not open its native DB"
+        );
+        assert!(
+            summary
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("文件归属冲突"))
+        );
+        assert_eq!(rows.total, 1, "confirmed historical usage is retained");
+        assert_eq!(rows.rows[0].row_id, prior.row_id);
     }
 
     #[test]

@@ -211,6 +211,66 @@ pub trait Source {
 #[derive(Debug, Default)]
 pub struct DirVisitLedger {
     visited: std::collections::HashMap<String, AgentKind>,
+    peer_topology: Option<PeerTopology>,
+}
+
+/// A cheap witness for the directory walk that resolved Antigravity's file
+/// ownership. Reopening the recorded metadata is not a directory enumeration.
+/// A changed, unresolved or unobservable peer path requires full discovery.
+#[derive(Debug, Default)]
+pub(crate) struct PeerTopology {
+    paths: std::collections::BTreeMap<PathBuf, PeerPathStamp>,
+    incomplete: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PeerPathStamp {
+    Missing,
+    Present {
+        directory: bool,
+        created: Option<std::time::SystemTime>,
+        modified: std::time::SystemTime,
+        link_target: Option<PathBuf>,
+    },
+}
+
+impl PeerPathStamp {
+    fn read(path: &Path) -> std::io::Result<Self> {
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::Missing),
+            Err(error) => return Err(error),
+        };
+        let link = meta.file_type().is_symlink() || {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                meta.file_attributes() & 0x0400 != 0
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        };
+        Ok(Self::Present {
+            directory: meta.is_dir(),
+            created: meta.created().ok(),
+            modified: meta.modified()?,
+            link_target: link
+                .then(|| path.canonicalize().map(crate::report::strip_verbatim))
+                .transpose()?,
+        })
+    }
+}
+
+impl PeerTopology {
+    pub(crate) fn unchanged(&self) -> bool {
+        !self.incomplete
+            && self
+                .paths
+                .iter()
+                .all(|(path, previous)| PeerPathStamp::read(path).is_ok_and(|now| &now == previous))
+    }
 }
 
 /// 台账进入判定。
@@ -223,6 +283,38 @@ pub enum DirEnter {
 }
 
 impl DirVisitLedger {
+    pub(crate) fn track_peer_topology(&mut self) {
+        self.peer_topology = Some(PeerTopology::default());
+    }
+
+    pub(crate) fn observe_peer_path(&mut self, path: &Path, agent: AgentKind) {
+        if agent == AgentKind::AntigravityCli {
+            return;
+        }
+        if let Some(topology) = self.peer_topology.as_mut()
+            && !topology.paths.contains_key(path)
+        {
+            match PeerPathStamp::read(path) {
+                Ok(stamp) => {
+                    topology.paths.insert(path.to_path_buf(), stamp);
+                }
+                Err(_) => topology.incomplete = true,
+            }
+        }
+    }
+
+    pub(crate) fn peer_discovery_incomplete(&mut self, agent: AgentKind) {
+        if agent != AgentKind::AntigravityCli
+            && let Some(topology) = &mut self.peer_topology
+        {
+            topology.incomplete = true;
+        }
+    }
+
+    pub(crate) fn take_peer_topology(&mut self) -> PeerTopology {
+        self.peer_topology.take().unwrap_or_default()
+    }
+
     /// 登记进入一个目录：首次返回 `Fresh`，重复返回 `Already(首个来源)`。
     pub fn enter(&mut self, dir: &Path, agent: AgentKind) -> DirEnter {
         let key = crate::report::normalize_path(dir)
@@ -293,6 +385,7 @@ pub fn walk_jsonl_guarded(
     }
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
+        ledger.observe_peer_path(&dir, agent);
         let entries = match std::fs::read_dir(&dir) {
             Ok(e) => e,
             Err(e) => {
@@ -320,6 +413,7 @@ pub fn walk_jsonl_guarded(
             let is_link =
                 file_type.is_symlink() || (file_type.is_dir() && entry_is_reparse_point(&child));
             if is_link {
+                ledger.observe_peer_path(&child, agent);
                 // 链接显式解析目标（§4.2）：目录目标按规范化路径进台账后压栈
                 // （台账挡下环与别名重复）；文件目标按访问路径收集，身份去重
                 // 在文件层完成；解析失败跳过并诊断，绝不能无界递归。
