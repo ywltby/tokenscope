@@ -13,7 +13,7 @@ import Dashboard from "./Dashboard.vue";
 // UX08：样式契约断言需要 SFC 源文本（项目无 @types/node，用 Vite ?raw）
 import dashboardSource from "./Dashboard.vue?raw";
 import TrendChart from "../components/TrendChart.vue";
-import type { Dim, EventList, EventRow, Group, SummaryReport } from "../types";
+import type { Dim, EventList, EventRow, Group, SourceStatus, SummaryReport } from "../types";
 import {
   SNAPSHOT_VERSION,
   resetSnapshotQueueForTests,
@@ -23,6 +23,7 @@ import { initTimezone, resetTimezoneForTests, useTimezone } from "../composables
 import { adoptCollectInterval, resetCollectIntervalForTests } from "../composables/collectInterval";
 import { MODEL_KEY_VERSION, VIEW_FILTERS_KEY } from "../lib/viewFilters";
 import type { RangePreset } from "../lib/rangePreset";
+import { applyLocale, DEFAULT_LOCALE } from "../lib/translate";
 
 function group(key: string, input: number): Group {
   return {
@@ -1254,14 +1255,14 @@ describe("Dashboard 来源筛选（纯图标分段）", () => {
     const group = w.find('[role="radiogroup"][aria-label="数据来源"]');
     expect(group.exists()).toBe(true);
     const items = group.findAll('[role="radio"]');
-    // WB06 产品口径变化：来源控件从三图标扩为五图标（+ WorkBuddy / WorkBuddy AI）。
-    expect(items.map((t) => t.text())).toEqual(["", "", "", "", ""]);
+    expect(items.map((t) => t.text())).toEqual(["", "", "", "", "", ""]);
     expect(items.map((t) => t.attributes("aria-label"))).toEqual([
       "全部",
       "Claude Code",
       "Codex",
       "WorkBuddy",
       "WorkBuddy AI",
+      "Antigravity CLI",
     ]);
     expect(items.map((t) => t.attributes("title"))).toEqual([
       "全部",
@@ -1269,6 +1270,7 @@ describe("Dashboard 来源筛选（纯图标分段）", () => {
       "Codex",
       "WorkBuddy",
       "WorkBuddy AI",
+      "Antigravity CLI",
     ]);
     expect(items[0].attributes("aria-checked")).toBe("true");
     // AgentIcon 保留品牌身份，文字由可访问名称与悬停提示承载。
@@ -1276,6 +1278,17 @@ describe("Dashboard 来源筛选（纯图标分段）", () => {
     await items[2].trigger("click");
     await flushPromises();
     expect(state(w)["agent"]).toBe("codex");
+    const antigravity = group.get('[role="radio"][aria-label="Antigravity CLI"]');
+    expect(antigravity.get("agent-icon-stub").attributes("name")).toBe("antigravity-cli");
+    await antigravity.trigger("click");
+    await flushPromises();
+    expect(antigravity.attributes("aria-checked")).toBe("true");
+    expect(
+      invokeMock.mock.calls.filter(([cmd]) => cmd === "query_begin").at(-1)?.[1],
+    ).toMatchObject({
+      agent: "antigravity-cli",
+    });
+    w.unmount();
   });
 });
 
@@ -1401,6 +1414,117 @@ describe("Dashboard 页头与通知（设计系统 Task 3）", () => {
     // 展开后逐条明细可见
     expect(w.text()).toContain("数据目录不存在");
     expect(w.text()).toContain("没有发现会话日志");
+  });
+
+  const conflictedAntigravity: SourceStatus = {
+    agent: "antigravity-cli",
+    dir: "C:/fixture/shared-ag-root",
+    enabled: true,
+    exists: true,
+    files: 0,
+    state: "conflict",
+  };
+
+  it.each([
+    ["zh-CN", "Antigravity CLI 来源目录冲突", "没有发现会话日志", "去设置"],
+    ["en-US", "— Conflicted. Skipped this round", "no session logs were found", "Go to Settings"],
+  ] as const)(
+    "source_status_directory_conflict_is_not_empty (%s)",
+    async (locale, message, emptyMessage, settingsLabel) => {
+      applyLocale(locale);
+      invokeMock.mockImplementation((cmd: string) => {
+        if (cmd === "query_begin") return Promise.resolve(queryInfo);
+        if (cmd === "query_summary") return Promise.resolve(summaryA);
+        if (cmd === "query_events") return Promise.resolve(events);
+        if (cmd === "source_status") return Promise.resolve([conflictedAntigravity]);
+        return Promise.resolve(null);
+      });
+      const w = mountDashboard();
+      try {
+        await flushPromises();
+        const notices = w.findAll(".ts-notice");
+        expect(notices).toHaveLength(1);
+        expect(notices[0].text()).toContain(message);
+        expect(notices[0].text()).toContain(conflictedAntigravity.dir);
+        expect(notices[0].text()).not.toContain(emptyMessage);
+        const action = notices[0].findAll("button").find((b) => b.text().startsWith(settingsLabel));
+        expect(action).toBeDefined();
+        await action!.trigger("click");
+        expect(w.emitted("go-settings")).toBeTruthy();
+      } finally {
+        w.unmount();
+        applyLocale(DEFAULT_LOCALE);
+      }
+    },
+  );
+
+  it("source_status_directory_conflict_coexists_with_rollup_conflict", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "query_begin") return Promise.resolve(queryInfo);
+      if (cmd === "query_summary")
+        return Promise.resolve({
+          ...summaryA,
+          rollup_coverage: {
+            detail_buckets: 1,
+            rollup_buckets: 0,
+            conflict_kinds: ["crossed_token_buckets"],
+            unresolved_buckets: 1,
+            unresolved_covered_tokens: { input: 0, output: 0, cache_write: 0, cache_read: 0 },
+          },
+        });
+      if (cmd === "query_events") return Promise.resolve(events);
+      if (cmd === "source_status") return Promise.resolve([conflictedAntigravity]);
+      return Promise.resolve(null);
+    });
+    const w = mountDashboard();
+    try {
+      await flushPromises();
+      const notices = w.findAll(".ts-notice");
+      expect(notices).toHaveLength(1);
+      expect(notices[0].text()).toContain("共 2 条通知");
+      const toggle = notices[0].findAll("button").find((b) => b.text().includes("详情"));
+      expect(toggle).toBeDefined();
+      await toggle!.trigger("click");
+      const detail = w.findAll(".source-detail-line").map((row) => row.text());
+      const pathDetails = detail.filter((row) => row.includes(conflictedAntigravity.dir));
+      expect(pathDetails).toHaveLength(1);
+      expect(pathDetails[0]).toContain("来源目录冲突");
+      expect(detail.join("\n")).not.toContain("没有发现会话日志");
+      expect(detail.filter((row) => row.includes("统计来源冲突"))).toHaveLength(1);
+      expect(detail.find((row) => row.includes("统计来源冲突"))).toContain("四桶方向交叉");
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("surfaces a shared source directory conflict before expanding the source notice", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "query_begin") return Promise.resolve(queryInfo);
+      if (cmd === "query_summary") return Promise.resolve(summaryA);
+      if (cmd === "query_events") return Promise.resolve(events);
+      if (cmd === "source_status")
+        return Promise.resolve([
+          { ...conflictedAntigravity, agent: "codex" },
+          conflictedAntigravity,
+        ]);
+      return Promise.resolve(null);
+    });
+    const w = mountDashboard();
+    try {
+      await flushPromises();
+      const notice = w.get(".ts-notice");
+      expect(notice.text()).toContain("2 个来源异常");
+      expect(notice.text()).toContain("来源目录冲突");
+      expect(notice.text()).toContain("本轮未采集该目录");
+      const toggle = notice.findAll("button").find((b) => b.text().includes("详情"));
+      expect(toggle).toBeDefined();
+      await toggle!.trigger("click");
+      expect(w.text()).toContain("Codex 来源目录");
+      expect(w.text()).toContain("Antigravity CLI 来源目录");
+      expect(w.text()).not.toContain("没有发现会话日志");
+    } finally {
+      w.unmount();
+    }
   });
 
   it("notices_merge_into_one_row：三类问题并存时只渲染一条通知，展开后逐条且动作可用", async () => {

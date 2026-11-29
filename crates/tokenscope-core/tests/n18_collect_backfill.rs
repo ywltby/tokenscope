@@ -31,6 +31,8 @@ fn opts(dir: &Path, claude: Option<PathBuf>) -> SummaryOptions {
     SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("data").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
         by: GroupBy::Agent,
         claude_dir: claude.clone(),
         codex_dir: Some(dir.join("no-such-codex")),

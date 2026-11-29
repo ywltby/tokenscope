@@ -122,13 +122,15 @@ cache_read = 0.2
         // 新增默认来源按计划显式禁用（不注入会读到真实 WorkBuddy 数据）。
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
         claude_dir: Some(claude_dir),
         codex_dir: Some(codex_dir),
         cache_dir: Some(dir.join("cache")),
         pricing_index: Some(dir.join("idx.json")),
         pricing_path: Some(pricing),
-        openrouter_path: Some(PathBuf::from("Z:/no-such/openrouter-snapshot.json")),
-        modelsdev_path: Some(PathBuf::from("Z:/no-such/modelsdev-snapshot.json")),
+        openrouter_path: Some(dir.join("cache").join("pricing-openrouter.json")),
+        modelsdev_path: Some(dir.join("cache").join("pricing-modelsdev.json")),
         tz: Some("Asia/Shanghai".to_string()),
         ..Default::default()
     }
@@ -347,6 +349,7 @@ fn test_frozen_settings_serialization_and_source_config() {
             codex: Some(codex_cfg.clone()),
             workbuddy: None,
             workbuddy_ai: None,
+            antigravity_cli: None,
         },
         ..Default::default()
     };

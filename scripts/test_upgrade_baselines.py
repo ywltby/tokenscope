@@ -879,13 +879,18 @@ class PrivacyRevisionLexerCase(RegistryCase):
                     f"{name}：真实提取函数必须读到 2（生命周期/字符字面量不得吞掉常量）")
 
     def test_registered_baselines_keep_reading_current_revision(self):
-        # 当前树的真实读取必须等于源码常量（词法器变更不得改变实际值）。
-        source = (baselines.ROOT / "crates/tokenscope-core/src/settings.rs").read_text(
-            encoding="utf-8"
-        )
+        # 标签读取与对照值必须来自同一个 Git 快照。提交钩子中工作区
+        # 可能已提高修订号，尚未提交的修订不能改变历史基线。
+        source = subprocess.run(
+            ["git", "-C", str(baselines.ROOT), "show",
+             "HEAD:crates/tokenscope-core/src/settings.rs"],
+            capture_output=True, encoding="utf-8", check=True,
+        ).stdout
+        expected = baselines.extract_privacy_revision(source)
+        self.assertIsNotNone(expected)
         self.assertEqual(
             baselines.read_tag_privacy_revision("HEAD"),
-            baselines.extract_privacy_revision(source),
+            expected,
         )
         # 已登记基线 0.6.0（44c026d）：CI 的浅克隆可能不含该提交——
         # 仅在对象存在时断言，缺失时按可用历史优雅跳过（本地已验证为 2）。

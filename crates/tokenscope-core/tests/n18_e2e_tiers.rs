@@ -70,6 +70,8 @@ fn begin(dir: &Path) -> std::sync::Arc<tokenscope::query::QuerySnapshot> {
         codex_enabled: Some(false),
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
         claude_dir: Some(dir.join("unused-claude")),
         codex_dir: Some(dir.join("unused-codex")),
         claude_projects_path: Some(dir.join("unused-claude.json")),

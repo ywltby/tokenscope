@@ -371,6 +371,8 @@ fn v2_fingerprint_reparses_unchanged_codex_file_once_and_keeps_old_fact() {
     let opts = SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(data.join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by: GroupBy::Agent,
         agent: Some(AgentKind::Codex),
@@ -616,6 +618,8 @@ fn model_upgrade_fixture(parser_revision: i64) -> ModelUpgradeFixture {
     let opts = SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(data.join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by: GroupBy::Agent,
         agent: Some(AgentKind::Codex),

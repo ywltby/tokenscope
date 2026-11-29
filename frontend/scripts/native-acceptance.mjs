@@ -67,20 +67,26 @@ import {
   createHostExitSignal,
   createLaunchRecord,
   createProbeFn,
-  descendantsAliveByName,
+  descendantsAliveByIdentity,
   findPageByTargetIdBounded,
   hostLogTail,
+  hostProcessExited,
   launchPort,
   listenersOnPort,
   mergePids,
   pageTargetDecision,
   pickTauriTarget,
   rawTargetDecision,
+  rememberProcessIdentities,
+  residualProcessEvidence,
   recordConnectAttempt,
   recordOwnerCheck,
   recordProbe,
   remainingBudgetMs,
+  safeTerminateCommand,
   stopDecision,
+  terminateOwnedHostImmediately,
+  terminableProcessIdentities,
 } from "./lib/native-instance.mjs";
 import {
   SINGLE_INSTANCE_EXIT_BUDGET_MS,
@@ -256,9 +262,10 @@ function ps(scriptPath, argsArray) {
 }
 
 /** 一次 PowerShell 内联调用（只用于结束已记录 PID；其余查询走 probeProcessAndListeners）。 */
-function psCommand(script) {
+function psCommand(script, { timeoutMs } = {}) {
   return spawnSyncBounded(PROBE_SHELL, ["-NoProfile", "-NonInteractive", "-Command", script], {
     action: "powershell-command",
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
   });
 }
 
@@ -289,7 +296,7 @@ function portListening(port, timeoutMs = 400) {
     };
     socket.setTimeout(timeoutMs, () => finish(true));
     socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
+    socket.once("error", (error) => finish(error?.code !== "ECONNREFUSED"));
   });
 }
 
@@ -619,6 +626,7 @@ class Instance {
     if (this.opts.events && this.opts.events > 0) {
       const prepareArgs = ["-Root", this.root, "-Events", String(this.opts.events)];
       if (this.opts.profile) prepareArgs.push("-Profile", this.opts.profile);
+      if (this.opts.nativeModelFixture) prepareArgs.push("-NativeModelFixture");
       const r = ps(PREP, prepareArgs, { encoding: "utf8" });
       if (r.status !== 0) throw new Error(`prepare failed: ${r.stdout}${r.stderr}`);
     } else if (!fs.existsSync(path.join(this.root, "manifest.json"))) {
@@ -787,13 +795,14 @@ class Instance {
    * 宿主 pid 752 干净退出后被复用，退出确认把 126 个系统进程当残留）。
    * 既有累计清单保留，由 stop() 的同名身份校验过滤。
    */
-  async refreshDescendants(record) {
-    const snap = await this.probe({ force: true });
-    const hostGone = record.hostExitCode !== null && record.hostExitCode !== undefined;
-    if (!hostGone) {
+  async refreshDescendants(record, { deadlineMs = null } = {}) {
+    const snap = await this.probe({ force: true, deadlineMs });
+    this.markHostExit(record);
+    const hostGone = hostProcessExited(record);
+    if (snap.ok && !hostGone) {
       record.descendantPids = mergePids(
         record.descendantPids,
-        collectDescendants(snap.processes, record.hostPid),
+        rememberProcessIdentities(record, snap.processes),
       );
     }
     recordProbe(record, {
@@ -805,6 +814,20 @@ class Instance {
     });
     return snap;
   }
+  /** 在主动退出前保留当前后代，不能在宿主退出后再从可能复用的 PID 追溯。 */
+  async captureDescendantsBeforeExit() {
+    ensureNotCanceled(this.opts.isCanceled, "pre-exit-process-snapshot");
+    const record = this.current;
+    if (!record || this.attached) throw new Error("退出前无法核实自有宿主身份");
+    const snapshot = await this.refreshDescendants(record, { deadlineMs: Date.now() + 8000 });
+    ensureNotCanceled(this.opts.isCanceled, "pre-exit-process-snapshot");
+    this.markHostExit(record);
+    const host = (record.processIdentities ?? []).find((row) => row.pid === record.hostPid);
+    if (!snapshot.ok || hostProcessExited(record) || host?.trusted !== true) {
+      throw new Error(`退出前无法核实宿主及后代：${snapshot.error ?? "宿主身份不可用"}`);
+    }
+    return snapshot;
+  }
   /**
    * 存活后代判定带进程名身份校验：pid 只在当前名字仍是本应用家族
    * （tokenscope / msedgewebview2）时才认——PID 复用后新名字不匹配，
@@ -812,11 +835,19 @@ class Instance {
    * 保守按存活处理（不因探测缺口漏掉真实后代）。
    */
   aliveDescendantPidsOf(record) {
-    return descendantsAliveByName(record.descendantPids, this.snapshot.processes, isProcessAlive);
+    return descendantsAliveByIdentity(record, this.snapshot.processes, isProcessAlive);
   }
   markHostExit(record) {
     const code = this.proc?.exitCode;
-    if (code !== null && code !== undefined) record.hostExitCode = code;
+    const signal = this.proc?.signalCode;
+    if (code !== null && code !== undefined) {
+      record.hostExitCode = code;
+      record.hostExited = true;
+    }
+    if (signal !== null && signal !== undefined) {
+      record.hostSignal = signal;
+      record.hostExited = true;
+    }
   }
   /**
    * 端口归属核实（§4.8 第 3 条）：刷新后代记录并判定监听该端口的进程是不是自己人。
@@ -824,10 +855,13 @@ class Instance {
    */
   async ownerOf(record, { maxAgeMs = 1000, force = false } = {}) {
     const snap = await this.probe({ maxAgeMs, force });
-    record.descendantPids = mergePids(
-      record.descendantPids,
-      collectDescendants(snap.processes, record.hostPid),
-    );
+    this.markHostExit(record);
+    if (snap.ok && !hostProcessExited(record)) {
+      record.descendantPids = mergePids(
+        record.descendantPids,
+        rememberProcessIdentities(record, snap.processes),
+      );
+    }
     const owner = classifyPortOwner({
       listenerPids: listenersOnPort(snap.listeners, record.port),
       hostPid: record.hostPid,
@@ -1000,34 +1034,33 @@ class Instance {
    * 不再杀 hostPid（该 PID 可能已被复用），且后代按最近快照做进程名身份
    * 校验——复用 PID 的"假后代"不得进入强杀清单。
    */
-  async terminateRecordedPids(record, reason) {
-    let snap = this.snapshot;
-    if (snap.at === 0) {
-      try {
-        snap = await this.probe({ force: true });
-      } catch {
-        /* 探测失败按"身份未知"保守处理，但宿主退出后的 hostPid 仍不杀 */
-      }
+  async terminateRecordedPids(record, reason, { deadlineMs = null } = {}) {
+    // 每次终止前独立刷新，未知身份或探测失败一律不发终止；随后脚本持有进程
+    // 句柄再次比较创建时间，避免从快照到终止之间 PID 被复用。
+    let snap = { ok: false, processes: [] };
+    try {
+      const probeDeadline = Math.min(Date.now() + 3000, deadlineMs ?? Infinity);
+      if (probeDeadline > Date.now()) snap = await this.probe({ force: true, deadlineMs: probeDeadline });
+    } catch {}
+    this.markHostExit(record);
+    if (snap.ok && !hostProcessExited(record)) {
+      record.descendantPids = mergePids(record.descendantPids, rememberProcessIdentities(record, snap.processes));
     }
-    const hostGone = record.hostExitCode !== null && record.hostExitCode !== undefined;
-    const hostPids = hostGone ? [] : [record.hostPid];
-    const oursDescendants = descendantsAliveByName(
-      record.descendantPids ?? [],
-      snap.processes,
-      () => true,
-    );
-    const pids = mergePids(hostPids, oursDescendants).filter(
-      (pid) => pid !== process.pid && pid > 4,
-    );
+    const identities = terminableProcessIdentities(record, snap).filter((row) => row.pid !== process.pid);
+    const pids = identities.map((row) => row.pid);
     record.terminated = record.terminated ?? [];
     if (!pids.length) {
       record.terminated.push({ at: nowIso(), reason, pids: [] });
       return { reason, pids: [] };
     }
     try {
-      psCommand(
-        `@(${pids.join(",")}) | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }`,
-      );
+      const remaining = deadlineMs === null ? undefined : deadlineMs - Date.now();
+      if (remaining === undefined || remaining > 0) {
+        psCommand(safeTerminateCommand(identities), { timeoutMs: remaining });
+      } else {
+        record.terminated.push({ at: nowIso(), reason, pids: [], skipped: "退出预算已耗尽" });
+        return { reason, pids: [] };
+      }
     } catch (e) {
       // S00：终止命令本身超时也不能阻断收尾——记录后继续退出确认（有界）
       record.terminate_error = String(e?.message ?? e);
@@ -1139,8 +1172,10 @@ class Instance {
       },
     });
     this.budgetArmed = true;
-    this.proc.on("exit", (code) => {
+    this.proc.on("exit", (code, signal) => {
       record.hostExitCode = code;
+      record.hostSignal = signal ?? null;
+      record.hostExited = true;
       this.hostExit?.notify(code);
     });
     this.hostExit.start();
@@ -1595,36 +1630,42 @@ class Instance {
       this.opts.markStageDone?.("stop");
       return record.stop;
     }
-    await this.refreshDescendants(record);
+    const deadlineMs = startedAt + STOP_TIMEOUT_MS;
+    await this.refreshDescendants(record, { deadlineMs });
     this.markHostExit(record);
-    if (terminate) await this.terminateRecordedPids(record, `${reason}-terminate`);
+    if (terminate) await this.terminateRecordedPids(record, `${reason}-terminate`, { deadlineMs });
     let decision;
+    let listening = true;
     while (true) {
-      const elapsedMs = Date.now() - startedAt;
+      // 等待期间必须刷新进程表，不能用退出时的一份旧名字判断被复用的 PID。
+      // 探测自身取剩余退出预算；探测失败时身份未知，按存活保守等待。
+      if (Date.now() < deadlineMs) {
+        await this.probe({ maxAgeMs: 750, deadlineMs });
+        if (Date.now() < deadlineMs) {
+          listening = (await portListening(record.port, Math.min(400, Math.max(1, deadlineMs - Date.now())))) ||
+            listenersOnPort(this.snapshot.listeners, record.port).length > 0;
+        }
+      }
       this.markHostExit(record);
-      const hostExited = !(record.hostExitCode === null || record.hostExitCode === undefined);
+      const hostExited = hostProcessExited(record);
       const aliveDescendantPids = this.aliveDescendantPidsOf(record);
-      const listening = await portListening(record.port);
       decision = stopDecision({
         hostPid: record.hostPid,
         hostExited,
         aliveDescendantPids,
         portListening: listening,
-        elapsedMs,
+        probeOk: this.snapshot.ok === true,
+        elapsedMs: Date.now() - startedAt,
         timeoutMs: STOP_TIMEOUT_MS,
       });
       if (decision.action !== "wait") break;
-      await sleep(250);
+      await sleep(Math.min(250, Math.max(0, deadlineMs - Date.now())));
     }
     let ownerPids = [...record.portOwnerPids];
     if (decision.action === "timeout") {
-      // 失败证据要说清端口是谁在占：只重新探测一次，不改动外来进程
-      const finalSnap = await this.probe({ force: true });
+      // 使用预算内最后一份进程表，不能为失败取证额外延长退出等待预算。
+      const finalSnap = this.snapshot;
       ownerPids = listenersOnPort(finalSnap.listeners, record.port);
-      record.descendantPids = mergePids(
-        record.descendantPids,
-        collectDescendants(finalSnap.processes, record.hostPid),
-      );
       recordProbe(record, {
         atMs: Date.now() - record.startedAtMs,
         ms: finalSnap.ms,
@@ -1641,13 +1682,19 @@ class Instance {
       kind: decision.kind,
       elapsedMs: Date.now() - startedAt,
       residual_pids: decision.residualPids,
+      residual_processes: residualProcessEvidence(decision.residualPids, this.snapshot.processes),
       port_owner_pids: ownerPids,
       host_exit_code: record.hostExitCode,
+      host_signal: record.hostSignal ?? null,
       browser_close: browserClose,
       detail: decision.detail,
     };
     if (decision.action === "timeout") {
-      await this.terminateRecordedPids(record, `${reason}-timeout-cleanup`);
+      const cleanupStartedAt = Date.now();
+      record.stop.cleanup = await this.terminateRecordedPids(record, `${reason}-timeout-cleanup`, {
+        deadlineMs: cleanupStartedAt + 3000,
+      });
+      record.stop.cleanup_elapsed_ms = Date.now() - cleanupStartedAt;
       hb(`退出确认失败：${decision.detail}`);
       throw new Error(`${decision.detail}（reason=${reason}）`);
     }
@@ -2000,6 +2047,19 @@ function strictConsentState(input, expectedRevision) {
   };
 }
 
+function staleConsentFixtureText(text, revision) {
+  if (![2, 3, 4].includes(revision)) throw new Error(`不支持的旧同意夹具修订：${revision}`);
+  const privacyLine = /^[ \t]*privacy_policy_revision[ \t]*=[ \t]*\d+[ \t]*(?=\r?$)/m;
+  const agreementLine = /^[ \t]*user_agreement_revision[ \t]*=[ \t]*\d+[ \t]*(?=\r?$)/m;
+  if (!privacyLine.test(text) || !agreementLine.test(text))
+    throw new Error("隔离根未含隐私与协议两份同意修订号");
+  const older = text.replace(privacyLine, "privacy_policy_revision = " + revision);
+  if (revision >= 3) return older.replace(agreementLine, "user_agreement_revision = " + revision);
+  return older
+    .replace(/^[ \t]*user_agreement_accepted[ \t]*=.*\r?\n?/m, "")
+    .replace(/^[ \t]*user_agreement_revision[ \t]*=.*\r?\n?/m, "");
+}
+
 function preseedBusinessFiles(dataDir) {
   const writeFile = (name, text) => {
     const target = path.join(dataDir, name);
@@ -2110,6 +2170,61 @@ function dataDirChanges(before, after) {
       ? []
       : ["settings.toml"]),
   ];
+}
+
+/** 真 IPC：只记录合成子代理相关的模型、桶、行标识和估算状态。 */
+async function antigravityNativeFixtureResult(page, collect) {
+  return page.evaluate(async (collect) => {
+    const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
+    const { queryId } = await invoke("query_begin", {
+      by: "model",
+      agent: "antigravity-cli",
+      collect,
+    });
+    const [summary, events] = await Promise.all([
+      invoke("query_summary", { queryId }),
+      invoke("query_events", { queryId, limit: 20 }),
+    ]);
+    const row = events.rows.find((r) => r.session_id === "agy-fixture-child" && r.record_id === "0");
+    const group = summary.groups.find((g) => g.key === "claudesonnet45");
+    return {
+      requests: summary.totals.requests,
+      eventTotal: events.total,
+      tokens: summary.totals.tokens,
+      row: row
+        ? {
+            agent: row.agent,
+            model: row.model,
+            rowId: row.row_id,
+            tokens: {
+              input: row.input,
+              output: row.output,
+              cache_write: row.cache_write,
+              cache_read: row.cache_read,
+            },
+            priced: typeof row.cost_usd === "number" && row.cost_usd > 0,
+          }
+        : null,
+      group: group
+        ? {
+            label: group.label,
+            requests: group.requests,
+            tokens: group.tokens,
+            priced: !group.unknown_pricing,
+          }
+        : null,
+      unknownGroup: summary.groups.some((g) => g.key === "unknown" || g.label === "unknown"),
+    };
+  }, collect);
+}
+
+function tokenFixtureEquals(tokens, input, output, cacheWrite, cacheRead) {
+  return (
+    tokens?.input === input &&
+    tokens?.output === output &&
+    tokens?.cache_write === cacheWrite &&
+    tokens?.cache_read === cacheRead
+  );
 }
 
 /** AC06：拒绝路径退出（不同意 → 退出程序 → 进程干净退出）。 */
@@ -4157,15 +4272,27 @@ const scenarios = {
   },
 
   /**
-   * 2026-10-29 复核：真实 0.6.0 旧用户界面路径——预置隐私政策同意
-   * accepted=true、revision=2、没有协议同意字段，并预置业务文件。确认
-   * 门禁保持关闭（对旧业务数据零读取零写入），再通过真实界面点击
-   * 「同意并继续」完成重新同意，核验四项原子落盘、进入业务与重启不再询问。
+   * 旧用户重新授权路径：修订 2 只有隐私政策记录，修订 3 有两份同意记录。
+   * 预置业务文件，先证实门禁期零业务，再经真实界面点击「同意并继续」，
+   * 核验四项原子落盘、进入业务与重启不再询问。
    */
-  async "privacy-revision2-consent"({ inst, ck, ev }) {
-    const page = inst.page;
+  async "privacy-revision2-consent"({ inst, ck, ev, priorRevision = 2 }) {
+    let page = inst.page;
     const dataDir = path.join(inst.root, "tokenscope");
     const settingsPath = path.join(dataDir, "settings.toml");
+    const nativeDb =
+      priorRevision === 4
+        ? path.join(
+            inst.root,
+            "sources",
+            "antigravity-cli",
+            "conversations",
+            "agy-fixture-child.db",
+          )
+        : null;
+    const beforeNative = nativeDb
+      ? { sha256: sha256File(nativeDb), mtimeMs: fs.statSync(nativeDb).mtimeMs }
+      : null;
     const businessFiles = () =>
       listFiles(dataDir).filter((f) =>
         /^(logs\/|cache\.db|history\.db|window-state\.json|view-cache\.json|pricing-)/.test(f),
@@ -4175,14 +4302,20 @@ const scenarios = {
     const beforeBytes = fs.readFileSync(settingsPath);
     ev.settingsBefore = beforeBytes.toString("utf8");
     const beforeToml = parseToml(ev.settingsBefore);
+    const priorAgreementMatches =
+      priorRevision >= 3
+        ? beforeToml.user_agreement_accepted === true &&
+          beforeToml.user_agreement_revision === priorRevision
+        : !("user_agreement_accepted" in beforeToml) && !("user_agreement_revision" in beforeToml);
     ck.add(
-      "fixture_is_revision2_privacy_only",
+      priorRevision >= 3
+        ? `fixture_is_revision${priorRevision}_both_documents`
+        : "fixture_is_revision2_privacy_only",
       beforeToml.privacy_policy_accepted === true &&
-        beforeToml.privacy_policy_revision === 2 &&
-        !("user_agreement_accepted" in beforeToml) &&
-        !("user_agreement_revision" in beforeToml),
+        beforeToml.privacy_policy_revision === priorRevision &&
+        priorAgreementMatches,
       `accepted=${beforeToml.privacy_policy_accepted} revision=${beforeToml.privacy_policy_revision} ` +
-        `agreement=${beforeToml.user_agreement_accepted}`,
+        `agreement=${beforeToml.user_agreement_accepted}/${beforeToml.user_agreement_revision}`,
     );
     const legacyState = strictConsentState(beforeBytes, currentConsentRevision());
     ck.add(
@@ -4225,23 +4358,103 @@ const scenarios = {
       ev.businessTraceBeforeConsent.length === 0,
       ev.businessTraceBeforeConsent.join(",") || "无业务追踪事件",
     );
-    // 门禁关闭期间观察 15 秒：预置业务文件集合不得变化，settings 原始字节不得变化。
+    // 从启动前快照到 15 秒观察结束，旧文件、设置与业务追踪均须不变。
+    const prelaunch = { business: inst.prelaunchBusinessFiles, settings: inst.prelaunchSettings };
     await page.waitForTimeout(15000);
-    const afterBusiness = businessFiles();
+    const observationChanges = dataDirChanges(prelaunch, snapshotDataDir(dataDir));
     ck.add(
-      "no_new_business_files_before_reconsent",
-      JSON.stringify(afterBusiness) === JSON.stringify(ev.preseededBusinessFiles),
-      `观察前=${ev.preseededBusinessFiles.join(",") || "无"}；观察后=${afterBusiness.join(",") || "无"}`,
+      "business_files_and_settings_unchanged_before_reconsent",
+      observationChanges.length === 0 && beforeBytes.equals(fs.readFileSync(settingsPath)),
+      observationChanges.join(",") || "启动前与观察后双快照一致",
     );
+    const businessTrace = businessTraceEvents(inst);
     ck.add(
-      "settings_bytes_unchanged_before_reconsent",
-      beforeBytes.equals(fs.readFileSync(settingsPath)),
-      "同意前 settings.toml 原始字节未变化",
+      "no_business_trace_through_observation",
+      businessTrace.length === 0,
+      businessTrace.join(",") || "整个观察期零业务事件",
     );
+    const counters = inst.opts.controlledIo.snapshot();
+    const hits = Object.values(counters.hits).reduce((total, rows) => total + rows.length, 0);
+    ck.add(
+      "no_price_or_proxy_requests_through_observation",
+      hits === 0 && counters.proxy_attempts.length === 0,
+      `价格桩命中=${hits} 外连次数=${counters.proxy_attempts.length}`,
+    );
+
+    if (priorRevision === 4) {
+      const denied = await page.evaluate(async () => {
+        const commands = [
+          ["query_begin", { by: "model", agent: "antigravity-cli", collect: true }],
+          ["source_status", {}],
+          ["source_paths_list", {}],
+        ];
+        const out = [];
+        for (const [command, args] of commands) {
+          try {
+            await window.__TAURI_INTERNALS__.invoke(command, args);
+            out.push({ command, denied: false });
+          } catch (error) {
+            out.push({
+              command,
+              denied: String(error?.message ?? error).includes("privacy_consent_required"),
+            });
+          }
+        }
+        return out;
+      });
+      ck.add(
+        "revision4_before_consent_rejects_antigravity_commands",
+        denied.length === 3 && denied.every((call) => call.denied),
+        JSON.stringify(denied),
+      );
+      await rejectAndExit(page, inst, ck, "revision4_denial");
+      if (inst.proc.exitCode !== 0) throw new Error("拒绝修订 5 后宿主未干净退出，拒绝重启");
+      const rejectionChanges = dataDirChanges(prelaunch, snapshotDataDir(dataDir));
+      ck.add(
+        "revision4_denial_preserves_settings_and_has_no_business_events",
+        rejectionChanges.length === 0 && businessTraceEvents(inst).length === 0,
+        rejectionChanges.join(",") || "拒绝后设置、业务文件与追踪保持原样",
+      );
+      await inst.launch();
+      page = inst.page;
+      await page.waitForSelector(".privacy-dialog", { timeout: 30000 });
+      ck.add(
+        "restart_after_revision4_denial_stays_blocked",
+        beforeBytes.equals(fs.readFileSync(settingsPath)) &&
+          (await page.locator(".app-nav").count()) === 0 &&
+          businessTraceEvents(inst).length === 0,
+        "重启仍阻断，且未改动旧同意记录或触发业务读取",
+      );
+    }
 
     // 真实界面点击同意 → 同一次原子保存四项当前修订。
     await page.locator(".privacy-actions button", { hasText: "同意并继续" }).first().click();
     await page.waitForSelector(".app-nav", { timeout: 60000 });
+    if (priorRevision === 4) {
+      const result = await antigravityNativeFixtureResult(page, true);
+      ev.antigravityNativeModelAfterConsent = result;
+      ck.add(
+        "revision5_consent_backfills_exact_antigravity_step",
+        result.row?.agent === "antigravity-cli" &&
+          result.row?.model === "claude-sonnet-4-5" &&
+          /^event:\d+$/.test(result.row.rowId) &&
+          result.row.priced &&
+          tokenFixtureEquals(result.row.tokens, 13, 7, 0, 11) &&
+          result.group?.label === "Claude Sonnet 4.5 (latest)" &&
+          result.group.requests === 1 &&
+          result.group.priced &&
+          tokenFixtureEquals(result.group.tokens, 13, 7, 0, 11) &&
+          !result.unknownGroup,
+        JSON.stringify(result),
+      );
+      ck.add(
+        "revision5_backfill_keeps_antigravity_requests_and_tokens",
+        result.requests === 5 &&
+          result.eventTotal === 5 &&
+          tokenFixtureEquals(result.tokens, 110, 38, 5, 26),
+        JSON.stringify({ requests: result.requests, eventTotal: result.eventTotal, tokens: result.tokens }),
+      );
+    }
     const afterAcceptBytes = fs.readFileSync(settingsPath);
     ev.settingsAfterAccept = afterAcceptBytes.toString("utf8");
     const afterAcceptState = strictConsentState(
@@ -4249,7 +4462,7 @@ const scenarios = {
       currentConsentRevision(),
     );
     ck.add(
-      "revision2_user_click_writes_current_revision",
+      `revision${priorRevision}_user_click_writes_current_revision`,
       afterAcceptState.ok,
       afterAcceptState.detail,
     );
@@ -4258,6 +4471,7 @@ const scenarios = {
       traceAfterConsent.records.filter((r) => r.event === name).map((r) => r.seq);
     const consentSeqs = seqOf("consent_saved");
     const readySeqs = seqOf("business_ready");
+    const readSeqs = seqOf("source_root_read").concat(seqOf("history_open"));
     ev.consentTraceOrder = { consentSeqs, readySeqs };
     ck.add(
       "business_trace_starts_after_reconsent",
@@ -4266,6 +4480,30 @@ const scenarios = {
         Math.min(...readySeqs) > Math.max(...consentSeqs),
       JSON.stringify(ev.consentTraceOrder),
     );
+    if (priorRevision === 4) {
+      const nativeReadSeqs = traceAfterConsent.records
+        .filter(
+          (record) =>
+            record.event === "source_root_read" && record.projection === "native-step-model",
+        )
+        .map((record) => record.seq);
+      ck.add(
+        "revision5_consent_precedes_native_model_projection",
+        readySeqs.length === 1 &&
+          nativeReadSeqs.length > 0 &&
+          Math.min(...nativeReadSeqs) > readySeqs[0],
+        JSON.stringify({ readySeqs, nativeReadSeqs }),
+      );
+      ck.add(
+        "revision5_consent_precedes_sources_and_history",
+        consentSeqs.length === 1 &&
+          readySeqs.length === 1 &&
+          consentSeqs[0] < readySeqs[0] &&
+          readSeqs.length > 0 &&
+          Math.min(...readSeqs) > readySeqs[0],
+        JSON.stringify({ consentSeqs, readySeqs, firstReadSeq: Math.min(...readSeqs) }),
+      );
+    }
 
     // 重启同一隔离根：不再询问（四项当前修订同意有效）。
     {
@@ -4275,7 +4513,7 @@ const scenarios = {
       const result = spawnSyncBounded(
         "pwsh",
         ["-NoProfile", "-File", action, "-ProcessId", String(inst.proc.pid), "-Action", "close"],
-        { action: "window-close", stage: "revision2-close" },
+        { action: "window-close", stage: `revision${priorRevision}-close` },
       );
       if (result.status !== 0 || !/CLOSED true/i.test(result.stdout))
         throw new Error(`WM_CLOSE failed: ${result.stderr} ${result.stdout}`);
@@ -4287,7 +4525,7 @@ const scenarios = {
       const deadline = Date.now() + 15000;
       while (inst.proc.exitCode === null && Date.now() < deadline) await sleep(200);
       if (inst.proc.exitCode !== 0)
-        throw new Error(`修订 2 旧用户场景的优雅关闭要求退出码 0，实际 ${inst.proc.exitCode}`);
+        throw new Error(`修订 ${priorRevision} 旧用户场景要求优雅退出码 0，实际 ${inst.proc.exitCode}`);
     }
     const info = await inst.launch();
     ev.relaunchPid = info.pid;
@@ -4296,11 +4534,43 @@ const scenarios = {
     await page2.waitForTimeout(1500);
     ev.relaunchConsentDialog = await page2.locator(".privacy-dialog").count();
     ck.add(
-      "restart_does_not_ask_after_revision2_consent",
+      `restart_does_not_ask_after_revision${priorRevision}_consent`,
       ev.relaunchConsentDialog === 0,
       `重启后政策弹窗数=${ev.relaunchConsentDialog}`,
     );
-    await page2.screenshot({ path: path.join(inst.opts.shots, "revision2-reconsented.png") });
+    if (nativeDb) {
+      const result = await antigravityNativeFixtureResult(page2, false);
+      ev.antigravityNativeModelAfterRestart = result;
+      const initial = ev.antigravityNativeModelAfterConsent;
+      ck.add(
+        "revision5_backfill_keeps_same_request_after_restart",
+        !!initial?.row?.rowId &&
+          result.row?.rowId === initial.row.rowId &&
+          result.row.model === initial.row.model &&
+          result.requests === initial.requests &&
+          result.eventTotal === initial.eventTotal &&
+          tokenFixtureEquals(result.tokens, 110, 38, 5, 26),
+        JSON.stringify({ before: initial?.row?.rowId, after: result.row?.rowId }),
+      );
+      ck.add(
+        "antigravity_native_fixture_stays_read_only",
+        sha256File(nativeDb) === beforeNative.sha256 &&
+          fs.statSync(nativeDb).mtimeMs === beforeNative.mtimeMs &&
+          ["-journal", "-wal", "-shm"].every((suffix) => !fs.existsSync(nativeDb + suffix)),
+        "合成源库摘要与修改时间不变，且无新添的伴随文件",
+      );
+    }
+    await page2.screenshot({
+      path: path.join(inst.opts.shots, `revision${priorRevision}-reconsented.png`),
+    });
+  },
+
+  async "privacy-revision3-consent"(context) {
+    await scenarios["privacy-revision2-consent"]({ ...context, priorRevision: 3 });
+  },
+
+  async "privacy-revision4-consent"(context) {
+    await scenarios["privacy-revision2-consent"]({ ...context, priorRevision: 4 });
   },
 };
 
@@ -4448,16 +4718,19 @@ async function main() {
     ck.add("isolation_runtime_guard", false, detail);
     hb(`隔离检查失败，立即停止本次原生实例：${detail}`);
     isolationCleanup = beginIsolationCleanup({
-      terminate: () =>
-        inst?.current && !inst.attached
-          ? terminateAfterSnapshot({
+      terminate: () => {
+        if (inst?.current && !inst.attached) {
+          ev.isolation_host_termination = terminateOwnedHostImmediately(inst);
+          return terminateAfterSnapshot({
               refresh: () => {
                 inst.disarmHostWatch();
                 return inst.refreshDescendants(inst.current);
               },
               terminate: () => inst.terminateRecordedPids(inst.current, "isolation-violation"),
-            })
-          : { pids: [] },
+            });
+        }
+        return { pids: [] };
+      },
       stop: () =>
         inst?.current
           ? inst.stop({ reason: "isolation-violation" })
@@ -4486,16 +4759,13 @@ async function main() {
     homeDir: process.env.USERPROFILE || "",
     // 关于分区：读取本次受测 EXE 的版本元数据，与运行时 getVersion() 对照。
     exePath: EXE,
-    // WB07：ui-source-paths 也用统一 fixture（两版 WorkBuddy 合成转写）。
-    profile: [
-      "ui-identity",
-      "ui-ccs-import",
-      "ui-pricing",
-      "ui-source-paths",
-      "ui-cache-tiers",
-    ].includes(SCENARIO)
-      ? "unified"
-      : undefined,
+    // 身份、来源与最新修订的同意场景使用 Antigravity 合成数据，保持其他基线。
+    nativeModelFixture: SCENARIO === "privacy-revision4-consent",
+    profile: ["ui-identity", "ui-source-paths", "privacy-revision4-consent"].includes(SCENARIO)
+      ? "antigravity"
+      : ["ui-ccs-import", "ui-pricing", "ui-cache-tiers"].includes(SCENARIO)
+        ? "unified"
+        : undefined,
     env: {
       ...controlledIo.env,
       ...(SCENARIO === "sync-failure"
@@ -4533,6 +4803,8 @@ async function main() {
                 SCENARIO === "privacy-policy-update" ||
                 SCENARIO === "privacy-preseeded" ||
                 SCENARIO === "privacy-revision2-consent" ||
+                SCENARIO === "privacy-revision3-consent" ||
+                SCENARIO === "privacy-revision4-consent" ||
                 SCENARIO === "privacy-denied-ipc" ||
                 SCENARIO === "privacy-accept-order" ||
                 SCENARIO === "privacy-variants-close"
@@ -4555,6 +4827,16 @@ async function main() {
                       .replace(/^[ \t]*user_agreement_accepted[ \t]*=.*\r?\n?/m, "")
                       .replace(/^[ \t]*user_agreement_revision[ \t]*=.*\r?\n?/m, "");
                     fs.writeFileSync(p, legacyOnly, "utf8");
+                    return;
+                  }
+                  const prior = {
+                    "privacy-revision2-consent": 2,
+                    "privacy-revision3-consent": 3,
+                    "privacy-revision4-consent": 4,
+                  }[SCENARIO];
+                  if (prior !== undefined) {
+                    fs.writeFileSync(p, staleConsentFixtureText(text, prior), "utf8");
+                    preseedBusinessFiles(path.join(r, "tokenscope"));
                     return;
                   }
                   if (SCENARIO === "privacy-variants-close") {
@@ -4594,24 +4876,6 @@ async function main() {
                     if (downgraded === text)
                       throw new Error("隔离根 settings.toml 未含修订号行，无法构造旧修订同意场景");
                     fs.writeFileSync(p, downgraded, "utf8");
-                    preseedBusinessFiles(path.join(r, "tokenscope"));
-                    return;
-                  }
-                  if (SCENARIO === "privacy-revision2-consent") {
-                    // 2026-10-29 复核：真实 0.6.0 旧用户形态——隐私政策同意
-                    // accepted=true + revision=2、没有协议同意字段；同时预置
-                    // 业务文件，证明门禁关闭期间对旧业务数据零读取零写入，
-                    // 之后由真实界面点击完成重新同意。
-                    const legacy = text
-                      .replace(
-                        /^[ \t]*privacy_policy_revision[ \t]*=[ \t]*\d+[ \t]*\r?\n?/m,
-                        "privacy_policy_revision = 2\n",
-                      )
-                      .replace(/^[ \t]*user_agreement_accepted[ \t]*=.*\r?\n?/m, "")
-                      .replace(/^[ \t]*user_agreement_revision[ \t]*=.*\r?\n?/m, "");
-                    if (legacy === text)
-                      throw new Error("隔离根 settings.toml 未含修订号行，无法构造修订 2 旧用户");
-                    fs.writeFileSync(p, legacy, "utf8");
                     preseedBusinessFiles(path.join(r, "tokenscope"));
                     return;
                   }

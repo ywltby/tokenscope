@@ -8,7 +8,8 @@
 # 自增计数器。用 Shell_NotifyIconGetRect 对 (hwnd, uID) 探测即可确认：
 #   - 图标是否属于目标进程（hwnd 归属该 PID）；
 #   - 该进程注册了几个图标（唯一性）。
-# 本脚本不读 Explorer 工具栏、不发消息、不点击、不修改任何状态。
+# 本脚本不读 Explorer 工具栏；在交互桌面仅短暂展开溢出面板，读取完成后
+# 恢复原可见状态。面板不可用或恢复失败都不报告归属成功。
 #
 # 输出：单行 JSON
 #   { ok, pid, windows, count, icons: [{ hwnd, uid, left, top, right, bottom }],
@@ -120,4 +121,21 @@ namespace TokenScopeTrayOwner {
     Add-Type -TypeDefinition $typeSource
 }
 
-[TokenScopeTrayOwner.Probe]::ProbeProcess($ProcessId, $MaxUid)
+. (Join-Path $PSScriptRoot 'tray-ui-observation.ps1')
+$guarded = Invoke-TrayUiObservation -Open ${function:Open-TrayUiPanel} -Restore ${function:Restore-TrayUiPanel} -Observe {
+    param($panel)
+    return ([TokenScopeTrayOwner.Probe]::ProbeProcess($ProcessId, $MaxUid) | ConvertFrom-Json)
+}
+if (-not $guarded.ok) {
+    [pscustomobject]@{
+        ok=$false; pid=$ProcessId; windows=$null; count=$null; icons=@(); error=$guarded.error;
+        panel_initially_visible=$guarded.panel_initially_visible;
+        panel_opened_by_observer=$guarded.panel_opened_by_observer; panel_restored=$guarded.panel_restored
+    } | ConvertTo-Json -Depth 6 -Compress
+} else {
+    $result = $guarded.value
+    $result | Add-Member -NotePropertyName panel_initially_visible -NotePropertyValue $guarded.panel_initially_visible
+    $result | Add-Member -NotePropertyName panel_opened_by_observer -NotePropertyValue $guarded.panel_opened_by_observer
+    $result | Add-Member -NotePropertyName panel_restored -NotePropertyValue $guarded.panel_restored
+    $result | ConvertTo-Json -Depth 6 -Compress
+}

@@ -1,6 +1,19 @@
 const C = "C:/acceptance/workspace/tokenscope";
 const D = "D:/acceptance/workspace/tokenscope";
 const B = "C:/acceptance/workspace/bee";
+const AGY = "antigravity-cli";
+const UNKNOWN_PROJECT = "(未知)";
+export const NATIVE_IDENTITY_REQUESTS = 21;
+const AGY_SHARED_REQUESTS = 14;
+const AGY_REQUESTS = 5;
+const AGY_TOKENS = { input: 110, output: 38, cache_write: 5, cache_read: 26 };
+const AGY_EXPECTED = [
+  ["agy-fixture-main", "1", "synthetic-agy-model-high", C, [40, 20, 0, 10]],
+  ["agy-fixture-main", "3", "synthetic-agy-model-high", C, [9, 2, 0, 3]],
+  ["agy-fixture-main", "4", "agy-fixture-explicit", C, [31, 5, 0, 2]],
+  ["agy-fixture-child", "0", "unknown", C, [13, 7, 0, 11]],
+  ["agy-fixture-unmapped", "0", "agy-fixture-explicit", UNKNOWN_PROJECT, [17, 4, 5, 0]],
+];
 const buckets = ["input", "output", "cache_write", "cache_read"];
 const rows = (snapshot) => snapshot?.events?.rows ?? [];
 const groups = (snapshot) =>
@@ -55,17 +68,18 @@ export function judgeIdentity(name, evidence = {}) {
   switch (name) {
     case "project_same_path_merges_across_agents": {
       const matches = groups(e.project).filter((group) => group.key === C);
-      // WB07：共享项目覆盖四应用（Claude 2 + Codex 2 + 两版 WorkBuddy 各 3）。
+      // AG06：共享项目覆盖五应用，新增三条 Antigravity CLI 主请求和一条子代理请求。
       ok =
         same(e.project) &&
         same(e.detail) &&
         matches.length === 1 &&
-        matches[0].requests === 10 &&
-        ["claude-code", "codex", "workbuddy", "workbuddy-ai"].every(
+        matches[0].requests === AGY_SHARED_REQUESTS &&
+        e.detail.events.total === AGY_SHARED_REQUESTS &&
+        ["claude-code", "codex", "workbuddy", "workbuddy-ai", AGY].every(
           (agent) =>
             matches[0].agents?.includes(agent) && rows(e.detail).some((row) => row.agent === agent),
         ) &&
-        ["Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI"].every((label) =>
+        ["Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI"].every((label) =>
           e.detailText?.includes(label),
         );
       break;
@@ -98,8 +112,8 @@ export function judgeIdentity(name, evidence = {}) {
         same(e.project) &&
         [C, D].every((key) => list.filter((group) => group.key === key).length === 1) &&
         list.length > 1 &&
-        list.every((group) => group.label === group.key.split("/").at(-1)) &&
-        list.every((group) => e.visibleLabels?.includes(group.label)) &&
+        list.every((group) => (group.label ?? group.key) === group.key.split("/").at(-1)) &&
+        list.every((group) => e.visibleLabels?.includes(group.label ?? group.key)) &&
         e.visibleLabels?.filter((label) => label === "tokenscope").length === 2;
       break;
     }
@@ -150,9 +164,9 @@ export function judgeIdentity(name, evidence = {}) {
                   : row.project === drill.key,
             ) &&
             same(drill.cleared) &&
-            // WB07：unified fixture 基线 10 → 16（两版 WorkBuddy 各 3 条）
-            drill.cleared.summary.totals.requests === 16 &&
-            drill.cleared.events.total === 16 &&
+            // AG06：既有 16 请求，加 5 条 Antigravity CLI 合成使用量。
+            drill.cleared.summary.totals.requests === NATIVE_IDENTITY_REQUESTS &&
+            drill.cleared.events.total === NATIVE_IDENTITY_REQUESTS &&
             drill.clearedFilter,
           );
         });
@@ -232,8 +246,8 @@ export function judgeIdentity(name, evidence = {}) {
         wbOk &&
         wbaiOk &&
         same(e.all) &&
-        e.all.summary.totals.requests === 16 &&
-        e.all.events.total === 16;
+        e.all.summary.totals.requests === NATIVE_IDENTITY_REQUESTS &&
+        e.all.events.total === NATIVE_IDENTITY_REQUESTS;
       break;
     }
     case "workbuddy_subagent_usage_counted":
@@ -256,6 +270,49 @@ export function judgeIdentity(name, evidence = {}) {
             .sort(),
         ) === JSON.stringify(["wb-msg-1", "wb-msg-2", "wb-sub-msg-1"]);
       break;
+    case "antigravity_step_usage_and_unknown_are_preserved": {
+      const model = e.model;
+      const unknown = groups(model).find((group) => group.key === "unknown");
+      const unknownProject = groups(e.project).find((group) => group.key === UNKNOWN_PROJECT);
+      const unmapped = rows(e.detail)[0];
+      ok =
+        same(model) &&
+        model.beginCall?.args?.agent === AGY &&
+        model.summary.by === "model" &&
+        totalsEqual(model.summary.totals, { requests: AGY_REQUESTS, tokens: AGY_TOKENS }) &&
+        model.events.total === AGY_REQUESTS &&
+        rows(model).length === AGY_EXPECTED.length &&
+        AGY_EXPECTED.every(([sessionId, recordId, rawModel, project, tokens]) => {
+          const row = rows(model).find(
+            (item) => item.session_id === sessionId && item.record_id === recordId,
+          );
+          return (
+            row?.agent === AGY &&
+            row.model === rawModel &&
+            row.project === project &&
+            buckets.every((bucket, index) => row[bucket] === tokens[index]) &&
+            (rawModel !== "unknown" || (row.cost_usd === null && row.cost_breakdown === null)) &&
+            (rawModel !== "synthetic-agy-model-high" ||
+              (Number.isFinite(row.cost_usd) && row.cost_usd > 0 && Boolean(row.cost_breakdown)))
+          );
+        }) &&
+        unknown?.requests === 1 &&
+        unknown.label === "unknown" &&
+        unknown.unknown_pricing === true &&
+        unknown.total_cost_usd == null &&
+        e.visibleLabels?.includes("unknown") &&
+        same(e.project) &&
+        same(e.detail) &&
+        unknownProject?.requests === 1 &&
+        e.detail.eventArgs?.project === UNKNOWN_PROJECT &&
+        e.detail.events.total === 1 &&
+        rows(e.detail).length === 1 &&
+        unmapped?.session_id === "agy-fixture-unmapped" &&
+        unmapped.project === UNKNOWN_PROJECT &&
+        unmapped.session_initial_cwd === null &&
+        unmapped.event_cwd === null;
+      break;
+    }
     default:
       throw new Error(`未知 AC03 断言：${name}`);
   }

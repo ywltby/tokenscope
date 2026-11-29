@@ -48,7 +48,7 @@ fn test_agent_kind_roundtrip_and_display() {
     assert_eq!(AgentKind::WorkBuddyAi.as_str(), "workbuddy-ai");
     assert!(AgentKind::parse("claude-code").is_ok());
     assert!(AgentKind::parse("workbuddyx").is_err(), "未知应用必须报错");
-    assert_eq!(AgentKind::ALL.len(), 4);
+    assert_eq!(AgentKind::ALL.len(), 5);
     // serde 往返（存储 app 为 TEXT）
     assert_eq!(
         serde_json::to_value(AgentKind::WorkBuddy).unwrap(),
@@ -58,6 +58,28 @@ fn test_agent_kind_roundtrip_and_display() {
         serde_json::to_value(AgentKind::WorkBuddyAi).unwrap(),
         serde_json::json!("workbuddy-ai")
     );
+}
+
+#[test]
+fn antigravity_cli_is_an_isolated_step_identity() {
+    let app = AgentKind::parse("antigravity-cli").expect("Antigravity CLI 是独立来源");
+    assert_eq!(app.as_str(), "antigravity-cli");
+    assert_eq!(serde_json::to_value(app).unwrap(), "antigravity-cli");
+    assert!(AgentKind::ALL.contains(&app));
+    let ts = "2026-11-28T02:00:00Z";
+    let mut p = event(app, ts, "conv", "1");
+    p.source_path = "C:/test/p/transcript.jsonl".into();
+    let mut q = p.clone();
+    q.source_path = "C:/test/q/transcript.jsonl".into();
+    q.input_tokens -= 1;
+    let expected = Some(("antigravity-cli-step", "conv|1".into()));
+    assert_eq!(p.native_identity(), expected);
+    assert_eq!(p.same_source_identity(), expected);
+    let r = dedupe_events(vec![q, event(AgentKind::ClaudeCode, ts, "conv", "1"), p]);
+    assert_eq!(r.events.len(), 2);
+    assert_eq!(r.dropped, [(app, 1)]);
+    assert_eq!(r.antigravity_observations.len(), 1);
+    assert_eq!(r.antigravity_observations[0].input_tokens, 9);
 }
 
 #[test]

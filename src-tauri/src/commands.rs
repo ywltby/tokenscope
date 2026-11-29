@@ -14,11 +14,9 @@ use tokenscope::pricing::Pricing;
 use tokenscope::report::{
     CacheInfo, EventFilter, EventList, SourceStatus, SummaryOptions, SummaryReport,
     cache_stats as cache_stats_impl, modelsdev_file_path, openrouter_file_path, pricing_file_path,
-    rebuild_cache as rebuild_cache_impl, source_status as source_status_impl, summary,
-    view_cache_path,
+    rebuild_cache as rebuild_cache_impl, source_status_with, summary, view_cache_path,
 };
 use tokenscope::settings::{CloseAction, Settings};
-use tokenscope::source::discovery::{OriginKind, ProbeState};
 
 use crate::privacy;
 
@@ -39,6 +37,7 @@ pub fn parse_agent(agent: Option<&str>) -> Result<Option<AgentKind>, String> {
         Some("codex") => Ok(Some(AgentKind::Codex)),
         Some("workbuddy") => Ok(Some(AgentKind::WorkBuddy)),
         Some("workbuddy-ai") => Ok(Some(AgentKind::WorkBuddyAi)),
+        Some("antigravity-cli") => Ok(Some(AgentKind::AntigravityCli)),
         Some(other) => Err(format!("未知 agent: {other}")),
     }
 }
@@ -51,6 +50,7 @@ pub(crate) fn parse_agent_str(agent: &str) -> anyhow::Result<AgentKind> {
         "codex" => Ok(AgentKind::Codex),
         "workbuddy" => Ok(AgentKind::WorkBuddy),
         "workbuddy-ai" => Ok(AgentKind::WorkBuddyAi),
+        "antigravity-cli" => Ok(AgentKind::AntigravityCli),
         other => Err(anyhow::anyhow!("未知 agent: {other}")),
     }
 }
@@ -66,6 +66,7 @@ pub(crate) fn set_source_config(
         AgentKind::Codex => s.sources.codex = Some(cfg),
         AgentKind::WorkBuddy => s.sources.workbuddy = Some(cfg),
         AgentKind::WorkBuddyAi => s.sources.workbuddy_ai = Some(cfg),
+        AgentKind::AntigravityCli => s.sources.antigravity_cli = Some(cfg),
     }
     Ok(())
 }
@@ -124,6 +125,7 @@ pub async fn list_events(
         codex_enabled: Some(set.codex_enabled),
         workbuddy_enabled: Some(set.workbuddy_enabled),
         workbuddy_ai_enabled: Some(set.workbuddy_ai_enabled),
+        antigravity_cli_enabled: Some(set.antigravity_cli_enabled),
         tz,
         from,
         to,
@@ -174,6 +176,7 @@ fn query_opts(
         codex_enabled: Some(set.codex_enabled),
         workbuddy_enabled: Some(set.workbuddy_enabled),
         workbuddy_ai_enabled: Some(set.workbuddy_ai_enabled),
+        antigravity_cli_enabled: Some(set.antigravity_cli_enabled),
         tz,
         from,
         to,
@@ -323,7 +326,8 @@ pub async fn source_status(app: tauri::AppHandle) -> Result<Vec<SourceStatus>, S
         // AP02：严格读取——配置存在但坏掉时**拒绝**，绝不用默认来源顶替
         //（那会把用户停用的来源重新拉回统计，并谎报数据范围）。
         let s = load_settings_strict()?;
-        source_status_impl(&s)
+        let ctx = tokenscope::source::discovery::DiscoveryContext::production(startup_env())?;
+        source_status_with(&s, &ctx)
     })
     .await
 }
@@ -347,6 +351,7 @@ pub(crate) struct ResolvedSourceSet {
     /// WB04：两个 WorkBuddy 应用的总开关。
     pub workbuddy_enabled: bool,
     pub workbuddy_ai_enabled: bool,
+    pub antigravity_cli_enabled: bool,
 }
 
 /// PR3：由设置解析整轮来源计划（注入形态，测试用隔离上下文）。
@@ -354,34 +359,11 @@ pub(crate) fn source_plans_from_with(
     s: &tokenscope::settings::Settings,
     ctx: &tokenscope::source::discovery::DiscoveryContext,
 ) -> Vec<tokenscope::report::SourcePlan> {
-    let resolved = tokenscope::source::discovery::resolve_sources(
-        ctx,
-        &s.source_config(AgentKind::ClaudeCode),
-        &s.source_config(AgentKind::Codex),
-        &s.source_config(AgentKind::WorkBuddy),
-        &s.source_config(AgentKind::WorkBuddyAi),
-    );
+    let resolved = tokenscope::source::discovery::resolve_source_settings(ctx, s);
     resolved
         .roots
         .iter()
-        .filter(|row| {
-            if !row.effective_enabled {
-                return false;
-            }
-            // 缺失/非目录的**纯自动**根（默认/环境）不进采集计划（计划 §2：
-            // "不存在的绝对根显示缺失、不每轮报错"；"默认根不存在可不显示"）。
-            // 每根一实例下它们只会触发每轮"目录不存在"警告，把常态缺失变成
-            // 常驻"部分异常"胶囊。列表行照常返回（环境缺失根保留行）；目录
-            // 出现后下一轮解析状态变化，自然回到计划（复用键含实际集合与状态）。
-            // 手动配置的缺失根仍进计划，采集层保留"目录不存在"提示。
-            let has_manual = row.origins.iter().any(|o| o.kind == OriginKind::Manual);
-            let nothing_to_walk = matches!(
-                row.state,
-                ProbeState::Missing | ProbeState::NotADirectory(_)
-            );
-            // 跨应用根冲突（发现层已双侧标记）：双方都不进本轮计划（§4.1/§8.5）。
-            !(nothing_to_walk && !has_manual) && row.conflict_with.is_none()
-        })
+        .filter(|row| row.selected_for_collection())
         .map(|row| tokenscope::report::SourcePlan {
             agent: row.agent,
             root: std::path::PathBuf::from(&row.display_path),
@@ -411,6 +393,7 @@ pub(crate) fn resolve_source_set_in(
         codex_enabled: s.source_config(AgentKind::Codex).enabled,
         workbuddy_enabled: s.source_config(AgentKind::WorkBuddy).enabled,
         workbuddy_ai_enabled: s.source_config(AgentKind::WorkBuddyAi).enabled,
+        antigravity_cli_enabled: s.source_config(AgentKind::AntigravityCli).enabled,
     })
 }
 
@@ -476,6 +459,7 @@ pub(crate) fn collection_opts_from_in(
         codex_enabled: Some(set.codex_enabled),
         workbuddy_enabled: Some(set.workbuddy_enabled),
         workbuddy_ai_enabled: Some(set.workbuddy_ai_enabled),
+        antigravity_cli_enabled: Some(set.antigravity_cli_enabled),
         ..Default::default()
     })
 }
@@ -909,6 +893,7 @@ pub(crate) fn source_paths_list_impl(
         &s.source_config(AgentKind::Codex),
         &s.source_config(AgentKind::WorkBuddy),
         &s.source_config(AgentKind::WorkBuddyAi),
+        &s.source_config(AgentKind::AntigravityCli),
     );
     Ok(resolved
         .roots
@@ -978,6 +963,7 @@ pub(crate) fn source_path_add_impl(
         &s.source_config(tokenscope::model::AgentKind::Codex),
         &s.source_config(tokenscope::model::AgentKind::WorkBuddy),
         &s.source_config(tokenscope::model::AgentKind::WorkBuddyAi),
+        &s.source_config(tokenscope::model::AgentKind::AntigravityCli),
     );
     // 同应用：全部已有行（含停用与缺失）参与相同/父子比较
     let mut same_app: Vec<std::path::PathBuf> = Vec::new();
@@ -1080,6 +1066,7 @@ pub(crate) fn source_path_remove_impl(
         &s.source_config(tokenscope::model::AgentKind::Codex),
         &s.source_config(tokenscope::model::AgentKind::WorkBuddy),
         &s.source_config(tokenscope::model::AgentKind::WorkBuddyAi),
+        &s.source_config(tokenscope::model::AgentKind::AntigravityCli),
     );
     if !tokenscope::source::discovery::row_exists(&resolved.roots, kind, id) {
         return Err(anyhow::anyhow!("来源已变化，请重试"));
@@ -1146,6 +1133,7 @@ pub(crate) fn source_path_set_enabled_impl(
         &s.source_config(tokenscope::model::AgentKind::Codex),
         &s.source_config(tokenscope::model::AgentKind::WorkBuddy),
         &s.source_config(tokenscope::model::AgentKind::WorkBuddyAi),
+        &s.source_config(tokenscope::model::AgentKind::AntigravityCli),
     );
     let row = resolved
         .roots
@@ -1372,6 +1360,7 @@ pub(crate) fn rebuild_opts_in(
         codex_enabled: Some(set.codex_enabled),
         workbuddy_enabled: Some(set.workbuddy_enabled),
         workbuddy_ai_enabled: Some(set.workbuddy_ai_enabled),
+        antigravity_cli_enabled: Some(set.antigravity_cli_enabled),
         refresh: true,
         ..Default::default()
     })
@@ -1898,6 +1887,7 @@ mod autostart_shim_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokenscope::source::discovery::ProbeState;
 
     #[test]
     fn test_pricing_status_missing_modelsdev_snapshot() {
@@ -2029,22 +2019,24 @@ mod tests {
         let path = dir.join("settings.toml");
         std::fs::write(
             &path,
-            "[sources.claude]\nenabled = false\ndir = \"D:/logs/claude\"\n[sources.codex]\nenabled = false\n[sources.workbuddy]\nenabled = false\n[sources.workbuddy_ai]\nenabled = false\n",
+            "[sources.claude]\nenabled = false\ndir = \"D:/logs/claude\"\n[sources.codex]\nenabled = false\n[sources.workbuddy]\nenabled = false\n[sources.workbuddy_ai]\nenabled = false\n[sources.antigravity_cli]\nenabled = false\n",
         )
         .unwrap();
-        let set = resolve_source_set_impl(tokenscope::settings::load(&path)).unwrap();
+        let ctx = test_discovery_ctx(&dir);
+        let set = resolve_source_set_in(tokenscope::settings::load(&path), &ctx).unwrap();
         assert!(
             !set.claude_enabled
                 && !set.codex_enabled
                 && !set.workbuddy_enabled
-                && !set.workbuddy_ai_enabled,
-            "基线：四来源显式停用（WB04 口径）"
+                && !set.workbuddy_ai_enabled
+                && !set.antigravity_cli_enabled,
+            "基线：五来源显式停用"
         );
         // 停用来源不产生采集计划（历史保留是查询层的事）。
         assert!(set.plans.is_empty(), "停用来源零计划: {:?}", set.plans);
-        // 同一路径被破坏后：拒绝，而不是变成"两来源默认启用 + 默认根"。
+        // 同一路径被破坏后：拒绝，而不是恢复默认启用和默认根。
         std::fs::write(&path, "not [valid toml").unwrap();
-        assert!(resolve_source_set_impl(tokenscope::settings::load(&path)).is_err());
+        assert!(resolve_source_set_in(tokenscope::settings::load(&path), &ctx).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -2060,11 +2052,10 @@ mod tests {
             set.claude_enabled && set.codex_enabled,
             "首次启动：两个来源默认启用"
         );
-        // WB04 产品口径变化：默认候选集 3 根 → 5 根（+ WorkBuddy 2 根）
         assert_eq!(
             set.plans.len(),
-            5,
-            "Claude 1 根 + Codex 2 根 + WorkBuddy 2 根: {:?}",
+            6,
+            "Claude 1 根 + Codex 2 根 + WorkBuddy 2 根 + Antigravity CLI 1 根: {:?}",
             set.plans
         );
         assert!(
@@ -2072,6 +2063,15 @@ mod tests {
             "两个 WorkBuddy 默认启用"
         );
         let claude_default = dir.join("home").join(".claude").join("projects");
+        assert!(set.antigravity_cli_enabled);
+        let ag_default = dir.join("home").join(".gemini").join("antigravity-cli");
+        assert!(
+            set.plans
+                .iter()
+                .any(|plan| plan.agent == AgentKind::AntigravityCli
+                    && tokenscope::settings::normalized_key(&plan.root)
+                        == tokenscope::settings::normalized_key(&ag_default))
+        );
         assert!(
             set.plans
                 .iter()
@@ -2159,6 +2159,9 @@ mod tests {
         let opts = tokenscope::report::SummaryOptions {
             workbuddy_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_enabled: Some(false),
+            antigravity_cli_dir: Some(dir.join("no-antigravity")),
+            pricing_path: Some(dir.join("no-pricing.toml")),
             by: GroupBy::Day,
             claude_dir: Some(claude),
             codex_enabled: Some(false),
@@ -2342,6 +2345,7 @@ mod tests {
             &s.source_config(AgentKind::Codex),
             &s.source_config(AgentKind::WorkBuddy),
             &s.source_config(AgentKind::WorkBuddyAi),
+            &s.source_config(AgentKind::AntigravityCli),
         );
         let manual_row = resolved
             .roots
@@ -2425,15 +2429,15 @@ mod tests {
         let plans1 = o1.source_plans.clone().unwrap();
         assert_eq!(
             plans1.len(),
-            5,
-            "默认 Claude 1 + Codex 2 + WorkBuddy 2（WB04 口径）"
+            6,
+            "默认 Claude 1 + Codex 2 + WorkBuddy 2 + Antigravity CLI 1"
         );
 
         // 追加手动目录 → 下一轮计划并入（本轮已冻结的由运行时持有）
         source_path_add_impl(&path, &ctx, &home, "claude", &manual.display().to_string()).unwrap();
         let o2 = collection_opts_from_in(tokenscope::settings::load(&path), &ctx).unwrap();
         let plans2 = o2.source_plans.clone().unwrap();
-        assert_eq!(plans2.len(), 6, "新目录下一轮出现");
+        assert_eq!(plans2.len(), 7, "新目录下一轮出现");
         assert!(
             plans2
                 .iter()
@@ -2441,7 +2445,7 @@ mod tests {
                     == tokenscope::settings::normalized_key(&manual))
         );
 
-        // 停用 claude → 计划只剩 codex
+        // 停用 Claude → 下一轮不含该应用，其他来源仍参与。
         source_config_set_impl(&path, "claude", false, None).unwrap();
         let o3 = collection_opts_from_in(tokenscope::settings::load(&path), &ctx).unwrap();
         assert!(
@@ -2451,6 +2455,17 @@ mod tests {
                 .iter()
                 .all(|p| p.agent != tokenscope::model::AgentKind::ClaudeCode)
         );
+        source_config_set_impl(&path, "antigravity-cli", false, None).unwrap();
+        let o4 = collection_opts_from_in(tokenscope::settings::load(&path), &ctx).unwrap();
+        assert_eq!(o4.antigravity_cli_enabled, Some(false));
+        assert!(
+            o4.source_plans
+                .as_ref()
+                .unwrap()
+                .iter()
+                .all(|p| p.agent != AgentKind::AntigravityCli)
+        );
+        assert!(plans1.iter().any(|p| p.agent == AgentKind::AntigravityCli));
 
         // 损坏设置：拒绝且不扩范围（Err，非默认来源）
         std::fs::write(&path, "not [valid toml").unwrap();
@@ -2567,6 +2582,140 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn dashboard_source_status_distinguishes_conflict_from_empty() {
+        use tokenscope::settings::AdditionalSourcePath;
+        use tokenscope::source::discovery::{DiscoveryContext, StartupEnv, filesystem_probe};
+
+        let dir = tmp_dir("dashboard-source-conflict");
+        let path = dir.join("settings.toml");
+        let shared = dir.join("shared");
+        let own = dir.join("antigravity-own");
+        let ctx =
+            DiscoveryContext::for_test(dir.join("home"), StartupEnv::default(), filesystem_probe());
+        let write_transcript = |root: &std::path::Path, input: u64| {
+            let logs = root.join("brain/synthetic/.system_generated/logs");
+            std::fs::create_dir_all(&logs).unwrap();
+            let line = serde_json::json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "status": "DONE",
+                "created_at": "2026-11-28T12:00:00Z",
+                "input_tokens": input,
+                "model": "fixture"
+            });
+            std::fs::write(logs.join("transcript.jsonl"), format!("{line}\n")).unwrap();
+        };
+        write_transcript(&shared, 80);
+        let manual = |root: &std::path::Path| AdditionalSourcePath {
+            path: root.display().to_string(),
+            enabled: true,
+        };
+        tokenscope::settings::update(&path, |settings| {
+            for agent in AgentKind::ALL {
+                let enabled = matches!(agent, AgentKind::Codex | AgentKind::AntigravityCli);
+                set_source_config(
+                    settings,
+                    agent,
+                    tokenscope::settings::SourceConfig {
+                        enabled,
+                        auto_discover: false,
+                        additional_paths: if enabled {
+                            vec![manual(&shared)]
+                        } else {
+                            vec![]
+                        },
+                        ..Default::default()
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let statuses =
+            || source_status_with(&tokenscope::settings::load(&path).unwrap(), &ctx).unwrap();
+        let collection_options = || {
+            let opts = collection_opts_from_in(tokenscope::settings::load(&path), &ctx).unwrap();
+            SummaryOptions {
+                cache_dir: Some(dir.join("cache")),
+                history_path: Some(dir.join("history.db")),
+                pricing_path: Some(dir.join("no-pricing.toml")),
+                openrouter_path: Some(dir.join("no-openrouter.json")),
+                modelsdev_path: Some(dir.join("no-modelsdev.json")),
+                pricing_index: Some(dir.join("pricing-index.json")),
+                ..opts
+            }
+        };
+        let assert_settings_conflict = || {
+            assert_eq!(
+                source_paths_list_impl(&path, &ctx)
+                    .unwrap()
+                    .iter()
+                    .filter(
+                        |row| row.state == "conflicted" && row.path == shared.display().to_string()
+                    )
+                    .count(),
+                2
+            );
+        };
+        assert_settings_conflict();
+        let none = collection_options();
+        assert!(none.source_plans.as_ref().unwrap().is_empty());
+        assert!(!tokenscope::report::collect_only(&none).unwrap().changed);
+        for row in statuses()
+            .into_iter()
+            .filter(|row| matches!(row.agent, AgentKind::Codex | AgentKind::AntigravityCli))
+        {
+            assert_eq!((row.state, row.exists, row.files), ("conflict", true, 0));
+            assert_eq!(row.dir, shared.display().to_string());
+        }
+
+        std::fs::create_dir_all(&own).unwrap();
+        tokenscope::settings::update(&path, |settings| {
+            settings
+                .sources
+                .antigravity_cli
+                .as_mut()
+                .unwrap()
+                .additional_paths
+                .push(manual(&own));
+            Ok(())
+        })
+        .unwrap();
+        let ag_status = || {
+            statuses()
+                .into_iter()
+                .find(|row| row.agent == AgentKind::AntigravityCli)
+                .unwrap()
+        };
+        let empty = ag_status();
+        assert_eq!((empty.state, empty.exists, empty.files), ("empty", true, 0));
+        assert_eq!(empty.dir, own.display().to_string());
+
+        write_transcript(&own, 9);
+        tokenscope::settings::update(&path, |settings| {
+            settings
+                .sources
+                .antigravity_cli
+                .as_mut()
+                .unwrap()
+                .additional_paths
+                .push(manual(&own.join("brain")));
+            Ok(())
+        })
+        .unwrap();
+        let ready = ag_status();
+        assert_eq!((ready.state, ready.exists, ready.files), ("ready", true, 1));
+        assert_settings_conflict();
+        let selected = collection_options();
+        assert_eq!(selected.source_plans.as_ref().unwrap().len(), 2);
+        assert!(tokenscope::report::collect_only(&selected).unwrap().changed);
+        let history = tokenscope::history::HistoryDb::open(&dir.join("history.db")).unwrap();
+        assert_eq!(history.totals().unwrap().input, 9);
     }
 
     #[test]

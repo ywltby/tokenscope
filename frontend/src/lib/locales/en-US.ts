@@ -124,6 +124,8 @@ const enUS: AppMessages = {
     sourceDisabled: "{agent} is disabled in Settings and excluded from statistics.",
     sourceMissing: "{agent} data directory does not exist ({dir}).",
     sourceNoLogs: "{agent} directory exists but no session logs were found ({dir}).",
+    sourceDirectoryConflict:
+      "{agent} source directory ({dir}) — {status}. Skipped this round because it overlaps another app's source.",
     collectWarnCount: "{count} collection warning(s)",
     ioErrorCount: "{count} file(s) failed to read",
     badLineCount: "{count} line(s) failed to parse (skipped)",
@@ -329,7 +331,7 @@ const enUS: AppMessages = {
     rebuildDone:
       "Logs re-scanned (re-parsed under the current source config; saved usage is unaffected)",
     ccsHelp:
-      "One-time manual import of cc-switch Claude Code history (requests + daily rollups): the source database is opened {readonly} only after you click; no automatic sync and no retries. The result is merged into TokenScope history with deduplication; importing twice never double-counts. Other apps (Codex, WorkBuddy, ...) use TokenScope's own collection and saved native history, not CCS.",
+      "One-time manual import of cc-switch Claude Code history (requests + daily rollups): the source database is opened {readonly} only after you click; no automatic sync and no retries. The result is merged into TokenScope history with deduplication; importing twice never double-counts. Other apps, including Antigravity CLI, use TokenScope's local collection and saved native history, not CCS.",
     readonly: "read-only",
     ccsFound: "Default path found",
     ccsNotFound: "Default path not found (you can pick another copy)",
@@ -373,11 +375,13 @@ const enUS: AppMessages = {
     refreshAfterSaveFailed: "Saved, but refreshing the list failed ({message}; retryable)",
     workbuddyNote:
       "Counts local sessions only; cloud sessions and scheduled-task usage live on the server and cannot be read locally.",
+    antigravityCliNote:
+      "Counts Antigravity CLI local sessions only, not the desktop app or IDE. Historical sessions without a recorded workspace or model show that field as unknown.",
     logRootLine: "{agent} log root ({origins}): {path}",
     ccsHelpBefore:
-      "One-time manual import of cc-switch history (requests + daily rollups): the source database is opened ",
+      "One-time manual import of cc-switch Claude Code history (requests + daily rollups): the source database is opened ",
     ccsHelpAfter:
-      " only after you click; no automatic sync and no retries. The result is merged into TokenScope history with deduplication; importing twice never double-counts.",
+      " only after you click; no automatic sync and no retries. The result is merged into TokenScope history with deduplication; importing twice never double-counts. Other apps, including Antigravity CLI, use local collection and saved native history, not CCS.",
     ccsSourceTzHelpBefore:
       "The source DB builds day keys in the local time zone: daily rollups count toward the day view only when ",
     ccsSourceTzHelpAfter:

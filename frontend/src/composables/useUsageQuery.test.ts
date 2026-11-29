@@ -852,6 +852,63 @@ describe("useUsageQuery 切页保留与待刷新标记（U04）", () => {
   });
 });
 
+describe("useUsageQuery 按应用行筛选", () => {
+  it.each([
+    ["claude-code", "claude"],
+    ["codex", "codex"],
+    ["workbuddy", "workbuddy"],
+    ["workbuddy-ai", "workbuddy-ai"],
+    ["antigravity-cli", "antigravity-cli"],
+    ["unknown-source", "all"],
+    ["", "all"],
+    [null, "all"],
+  ] as const)("row %s applies source filter %s", async (key, expected) => {
+    const initialAgent = expected === "codex" ? "claude" : "codex";
+    localStorage.setItem(
+      VIEW_FILTERS_KEY,
+      JSON.stringify({
+        by: "agent",
+        agent: initialAgent,
+        drill: { type: "project", key: "C:/fixture/old-project" },
+        modelKeyVersion: MODEL_KEY_VERSION,
+      }),
+    );
+    okMock({
+      query_summary: () =>
+        Promise.resolve({
+          ...reportA,
+          by: "agent",
+          groups: key ? [group(key, 10)] : [],
+        }),
+    });
+    const w = mountHost();
+    try {
+      await flushPromises();
+      expect(api.by.value).toBe("agent");
+      expect(api.agent.value).toBe(initialAgent);
+      expect(api.drill.value?.key).toBe("C:/fixture/old-project");
+      expect(lastBegin()).toMatchObject({ by: "agent", agent: initialAgent });
+      const before = beginCalls();
+
+      if (key === null) api.onTotalRowClick();
+      else api.onSummaryRowClick(key);
+      await flushPromises();
+
+      expect(api.agent.value).toBe(expected);
+      expect(api.drill.value).toBeNull();
+      expect(beginCalls()).toBe(before + 1);
+      expect(lastBegin()).toMatchObject({
+        by: "agent",
+        agent: expected,
+        collect: false,
+        trigger: "filter",
+      });
+    } finally {
+      w.unmount();
+    }
+  });
+});
+
 describe("useUsageQuery 快照首帧（U04）", () => {
   function snapshotPayload(report: SummaryReport, filters: Record<string, unknown>) {
     return {

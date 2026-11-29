@@ -409,7 +409,11 @@ impl Cache {
         };
         stats.events = events.len() as u64;
         Ok(Some(CachedFile {
-            parse: FileParse { stats, events },
+            parse: FileParse {
+                stats,
+                events,
+                ..FileParse::default()
+            },
         }))
     }
 
@@ -918,7 +922,11 @@ mod tests {
             events: n as u64,
             ..crate::source::CollectStats::default()
         };
-        FileParse { stats, events }
+        FileParse {
+            stats,
+            events,
+            ..FileParse::default()
+        }
     }
 
     #[test]

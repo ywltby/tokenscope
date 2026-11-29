@@ -116,6 +116,7 @@ const zhCN = {
     sourceDisabled: "{agent} 已在设置中停用，不参与统计。",
     sourceMissing: "{agent} 数据目录不存在（{dir}）。",
     sourceNoLogs: "{agent} 目录存在但没有发现会话日志（{dir}）。",
+    sourceDirectoryConflict: "{agent} 来源目录{status}（{dir}），本轮未采集该目录。",
     collectWarnCount: "{count} 条采集警告",
     ioErrorCount: "{count} 个文件读取失败",
     badLineCount: "{count} 行解析失败（已跳过）",
@@ -314,7 +315,7 @@ const zhCN = {
       "重置采集指纹并按当前来源配置重新扫描日志，可能需要一段时间（已保存的历史用量不会被删除）。",
     rebuildDone: "已重扫日志（按当前来源配置重新解析，已保存的历史用量不受影响）",
     ccsHelp:
-      "手动一次性导入 cc-switch 的 Claude Code 历史用量（请求明细 + 日汇总）：只在点击后{readonly}打开来源库，不自动同步、不重试；导入结果与 TokenScope 已有历史去重求并集，重复导入不会重复计费。其他应用（Codex、WorkBuddy 等）以 TokenScope 自身采集与已保存的原生历史为准，不由 CCS 导入。",
+      "手动一次性导入 cc-switch 的 Claude Code 历史用量（请求明细 + 日汇总）：只在点击后{readonly}打开来源库，不自动同步、不重试；导入结果与 TokenScope 已有历史去重求并集，重复导入不会重复计费。其他应用（含 Antigravity CLI）以 TokenScope 自身采集与已保存的原生历史为准，不由 CCS 导入。",
     readonly: "只读",
     ccsFound: "默认路径已找到",
     ccsNotFound: "默认路径未找到（可改选其它副本）",
@@ -349,10 +350,13 @@ const zhCN = {
     tieredDetailAria: "{prefix} 档位计价明细",
     refreshAfterSaveFailed: "已保存，列表刷新失败（{message}，可重试）",
     workbuddyNote: "只统计本机会话；云端会话与定时任务的用量只保存在服务端，本机无法读取。",
+    antigravityCliNote:
+      "只统计 Antigravity CLI 的本地会话，不含桌面版或 IDE。历史会话未记录工作区或模型时，相应字段显示为未知。",
     logRootLine: "{agent} 日志根（{origins}）：{path}",
-    ccsHelpBefore: "手动一次性导入 cc-switch 的历史用量（请求明细 + 日汇总）：只在点击后",
+    ccsHelpBefore:
+      "手动一次性导入 cc-switch 的 Claude Code 历史用量（请求明细 + 日汇总）：只在点击后",
     ccsHelpAfter:
-      "打开来源库，不自动同步、不重试；导入结果与 TokenScope 已有历史去重求并集，重复导入不会重复计费。",
+      "打开来源库，不自动同步、不重试；导入结果与 TokenScope 已有历史去重求并集，重复导入不会重复计费。其他应用（含 Antigravity CLI）以本机采集与已保存的原生历史为准，不由 CCS 导入。",
     ccsSourceTzHelpBefore: "来源库按本机时区生成日键：日汇总只在",
     ccsSourceTzHelpAfter:
       "下与展示时区一致时才参与按日统计（不一致时按日视图会提示切换或只看请求明细）。",

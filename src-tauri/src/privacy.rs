@@ -1066,6 +1066,98 @@ mod tests {
         assert!(ran.load(Ordering::SeqCst));
     }
 
+    #[test]
+    fn historical_disk_consents_cannot_read_usage_until_revision_five_is_saved() {
+        struct DiskGate {
+            settings: std::path::PathBuf,
+            started: AtomicUsize,
+        }
+
+        impl GateIo for DiskGate {
+            fn read_consent(&self) -> ConsentRead {
+                tokenscope::settings::read_consent(&self.settings)
+            }
+            fn save_accept(&self) -> Result<(), String> {
+                tokenscope::settings::accept_privacy_policy(&self.settings)
+                    .map_err(|error| error.to_string())
+            }
+            fn init_runtime(&self) -> Result<Vec<String>, String> {
+                let saved = std::fs::read_to_string(&self.settings).unwrap();
+                let parsed: toml::Value = toml::from_str(&saved).unwrap();
+                assert_eq!(parsed["privacy_policy_revision"].as_integer(), Some(5));
+                assert_eq!(parsed["user_agreement_revision"].as_integer(), Some(5));
+                assert_eq!(self.read_consent(), ConsentRead::Granted);
+                self.started.fetch_add(1, Ordering::SeqCst);
+                Ok(Vec::new())
+            }
+        }
+
+        for (privacy, agreement) in [
+            (1, None),
+            (2, None),
+            (3, Some(3)),
+            (4, Some(4)),
+            (4, Some(5)),
+            (5, Some(4)),
+        ] {
+            let root = std::env::temp_dir().join(format!(
+                "tokenscope-reconsent-five-{privacy}-{agreement:?}-{}",
+                std::process::id()
+            ));
+            std::fs::create_dir(&root).unwrap();
+            let gate = DiskGate {
+                settings: root.join("settings.toml"),
+                started: AtomicUsize::new(0),
+            };
+            let mut old =
+                format!("privacy_policy_accepted = true\nprivacy_policy_revision = {privacy}\n");
+            if let Some(agreement) = agreement {
+                old.push_str(&format!(
+                    "user_agreement_accepted = true\nuser_agreement_revision = {agreement}\n"
+                ));
+            }
+            std::fs::write(&gate.settings, &old).unwrap();
+
+            let state = PrivacyState::new();
+            let business_calls = AtomicUsize::new(0);
+            let read_usage = || {
+                business_calls.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, String>(())
+            };
+            assert_eq!(
+                run_bootstrap(&state, &gate).phase,
+                Phase::NeedsConsent.as_str()
+            );
+            assert!(guarded(&state, read_usage).is_err());
+            assert_eq!(business_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(gate.started.load(Ordering::SeqCst), 0);
+            assert_eq!(std::fs::read_to_string(&gate.settings).unwrap(), old);
+
+            assert!(state.begin_exit());
+            assert!(guarded(&state, read_usage).is_err());
+            assert_eq!(business_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(gate.started.load(Ordering::SeqCst), 0);
+            assert_eq!(std::fs::read_to_string(&gate.settings).unwrap(), old);
+
+            let state = PrivacyState::new();
+            assert_eq!(
+                run_bootstrap(&state, &gate).phase,
+                Phase::NeedsConsent.as_str()
+            );
+            assert_eq!(
+                run_accept(&state, &gate).unwrap().phase,
+                Phase::Ready.as_str()
+            );
+            guarded(&state, read_usage).unwrap();
+            assert_eq!(gate.started.load(Ordering::SeqCst), 1);
+            assert_eq!(business_calls.load(Ordering::SeqCst), 1);
+
+            let restart = PrivacyState::new();
+            assert_eq!(run_bootstrap(&restart, &gate).phase, Phase::Ready.as_str());
+            assert_eq!(gate.started.load(Ordering::SeqCst), 2);
+        }
+    }
+
     /// 未同意时 bootstrap 只做「必要设置检查」：不保存、不初始化、不碰业务。
     #[test]
     fn privacy_bootstrap_has_no_business_io() {

@@ -60,6 +60,7 @@ public class TrayButtonRow {
     public string text;
     public string error;
     public bool truncated;
+    public string display_rect;
 }
 public class TrayAreaResult {
     public bool ok;
@@ -68,9 +69,16 @@ public class TrayAreaResult {
     public TrayButtonRow[] buttons;
 }
 public static class TsTray {
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int x, y; }
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int left, top, right, bottom; }
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out Rect rect);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref Point point);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
     [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
     [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
     [DllImport("kernel32.dll")] public static extern IntPtr VirtualAllocEx(IntPtr proc, IntPtr addr, UIntPtr size, uint type, uint protect);
@@ -82,6 +90,7 @@ public static class TsTray {
 
     public const uint TB_BUTTONCOUNT = 0x0418;
     public const uint TB_GETBUTTON = 0x0417;
+    const uint TB_GETITEMRECT = 0x041D;
     public const uint TB_GETBUTTONTEXTW = 0x044B;
     public const uint PROCESS_ACCESS = 0x0008 | 0x0010 | 0x0020 | 0x0400;
     public const uint MEM_COMMIT_RESERVE = 0x1000 | 0x2000;
@@ -181,6 +190,32 @@ public static class TsTray {
         return Encoding.Unicode.GetString(buf, 0, byteLength);
     }
 
+    // Legacy toolbars can be visibly laid out even when their UI Automation
+    // provider does not enumerate buttons. Verify the actual control geometry,
+    // never substitute Shell_NotifyIconGetRect (which can report the arrow).
+    static string DisplayedButtonRect(IntPtr toolbar, IntPtr proc, IntPtr mem, int index, int timeoutMs) {
+        if (!IsWindowVisible(toolbar)) return null;
+        Rect client;
+        if (!GetClientRect(toolbar, out client)) return null;
+        IntPtr result;
+        if (SendMessageTimeout(toolbar, TB_GETITEMRECT, (IntPtr)index, mem,
+                SMTO_FLAGS, (uint)timeoutMs, out result) == IntPtr.Zero || result == IntPtr.Zero) return null;
+        byte[] data = new byte[16];
+        UIntPtr read;
+        if (!ReadProcessMemory(proc, mem, data, (UIntPtr)data.Length, out read) || read.ToUInt64() != (ulong)data.Length) return null;
+        var start = new Point { x = BitConverter.ToInt32(data, 0), y = BitConverter.ToInt32(data, 4) };
+        var end = new Point { x = BitConverter.ToInt32(data, 8), y = BitConverter.ToInt32(data, 12) };
+        if (start.x < client.left || start.y < client.top || end.x > client.right || end.y > client.bottom ||
+            end.x <= start.x || end.y <= start.y) return null;
+        if (!ClientToScreen(toolbar, ref start) || !ClientToScreen(toolbar, ref end)) return null;
+        var center = new Point { x = start.x + (end.x - start.x)/2, y = start.y + (end.y - start.y)/2 };
+        IntPtr hit = WindowFromPoint(center);
+        IntPtr owner = GetAncestor(toolbar, 2); // GA_ROOT
+        if (hit == IntPtr.Zero || owner == IntPtr.Zero || GetAncestor(hit, 2) != owner) return null;
+        return String.Format(System.Globalization.CultureInfo.InvariantCulture, "{0},{1},{2},{3}",
+            start.x, start.y, end.x - start.x, end.y - start.y);
+    }
+
     public static TrayAreaResult ReadButtons(IntPtr toolbar, int timeoutMs) {
         TrayAreaResult result = new TrayAreaResult();
         result.ok = false;
@@ -261,6 +296,9 @@ public static class TsTray {
                 }
                 row.text = text;
                 row.truncated = truncated;
+                if (!truncated && (buttonBytes[8] & 8) == 0 && text.IndexOf("TokenScope", StringComparison.OrdinalIgnoreCase) >= 0) {
+                    row.display_rect = DisplayedButtonRect(toolbar, proc, buttonMem, index, timeoutMs);
+                }
             }
             result.buttons = new TrayButtonRow[writtenRows];
             Array.Copy(rows, result.buttons, writtenRows);
@@ -307,6 +345,7 @@ function Read-Area([string]$area, [IntPtr]$toolbar, [bool]$present, [string]$mis
             text = $_.text
             error = $_.error
             truncated = $_.truncated
+            display_rect = $_.display_rect
         }
     })
     $errors = @($buttons | Where-Object { $_.error } | ForEach-Object { $_.error })
@@ -654,29 +693,59 @@ if ($SelfTest) {
     exit 0
 }
 
-$shell = [TsTray]::FindWindow('Shell_TrayWnd', $null)
-$visibleToolbar = [IntPtr]::Zero
-$visibleError = 'Shell_TrayWnd not found'
-if ($shell -ne [IntPtr]::Zero) {
-    $visibleToolbar = [TsTray]::Toolbar($shell, @('TrayNotifyWnd', 'SysPager', 'ToolbarWindow32'))
+. (Join-Path $PSScriptRoot 'tray-ui-observation.ps1')
+$guarded = Invoke-TrayUiObservation -Open ${function:Open-TrayUiPanel} -Restore ${function:Restore-TrayUiPanel} -Observe {
+    param($panel)
+    $visibleToolbar = [TsTray]::Toolbar($panel.shell, @('TrayNotifyWnd', 'SysPager', 'ToolbarWindow32'))
     if ($visibleToolbar -eq [IntPtr]::Zero) {
-        $visibleToolbar = [TsTray]::Toolbar($shell, @('TrayNotifyWnd', 'ToolbarWindow32'))
+        $visibleToolbar = [TsTray]::Toolbar($panel.shell, @('TrayNotifyWnd', 'ToolbarWindow32'))
     }
-    if ($visibleToolbar -eq [IntPtr]::Zero) { $visibleError = 'visible tray ToolbarWindow32 not found' }
-    else { $visibleError = $null }
+    $overflowToolbar = [TsTray]::Toolbar($panel.overflow, @('ToolbarWindow32'))
+    $visible = Read-Area 'visible' $visibleToolbar ($visibleToolbar -ne [IntPtr]::Zero) 'visible tray ToolbarWindow32 not found'
+    $overflow = Read-Area 'overflow' $overflowToolbar ($overflowToolbar -ne [IntPtr]::Zero) 'overflow ToolbarWindow32 not found'
+    $result = New-TrayResult $visible $overflow
+    if (-not $result.ok) { throw "toolbar observation unavailable: $($result.error)" }
+    # UIA is an independent display observation; Shell_NotifyIconGetRect can
+    # report the overflow arrow instead of the actual icon. Any mismatch or
+    # offscreen item means the display count is not fully observable.
+    $visibleArea = [TsTray]::FindWindowEx($panel.shell, [IntPtr]::Zero, 'TrayNotifyWnd', $null)
+    $displayMethod = 'UIAutomation'
+    try {
+        $displayMatches = @(Get-TrayVisibleMatches $visibleArea $panel.overflow)
+    } catch { $displayMatches = $null }
+    if ($null -eq $displayMatches -or $displayMatches.Count -ne $result.token_scope_count) {
+        $displayMethod = 'ExplorerToolbarGeometry'
+        if (-not [TsTray]::IsWindowVisible($visibleToolbar) -or -not [TsTray]::IsWindowVisible($overflowToolbar)) {
+            throw 'tray display geometry is unavailable for a hidden toolbar'
+        }
+        $displayMatches = @(foreach ($area in @($visible, $overflow)) {
+            foreach ($button in @($area.buttons)) {
+                if ($button.text -match 'TokenScope' -and $button.display_rect) {
+                    [pscustomobject]@{area=$area.area; text='TokenScope'; rect=$button.display_rect; offscreen=$false}
+                }
+            }
+        })
+        if ($displayMatches.Count -ne $result.token_scope_count) {
+            throw "verified display count $($displayMatches.Count) differs from toolbar count $($result.token_scope_count)"
+        }
+    }
+    $result | Add-Member -NotePropertyName display_observation -NotePropertyValue ([pscustomobject]@{
+        method = $displayMethod
+        token_scope_count = $displayMatches.Count
+        matches = $displayMatches
+    })
+    return $result
 }
-
-$overflowWindow = [TsTray]::FindWindow('NotifyIconOverflowWindow', $null)
-$overflowToolbar = [IntPtr]::Zero
-$overflowPresent = $overflowWindow -ne [IntPtr]::Zero
-$overflowError = $null
-if ($overflowPresent) {
-    $overflowToolbar = [TsTray]::Toolbar($overflowWindow, @('ToolbarWindow32'))
-    if ($overflowToolbar -eq [IntPtr]::Zero) { $overflowError = 'overflow ToolbarWindow32 not found' }
+if (-not $guarded.ok) {
+    [pscustomobject]@{
+        ok=$false; error=$guarded.error; visible_count=$null; overflow_count=$null; total_count=$null;
+        token_scope_count=$null; matches=@(); panel_initially_visible=$guarded.panel_initially_visible;
+        panel_opened_by_observer=$guarded.panel_opened_by_observer; panel_restored=$guarded.panel_restored
+    } | ConvertTo-Json -Depth 8 -Compress
 } else {
-    $overflowError = 'NotifyIconOverflowWindow not found; overflow area is unobservable'
+    $result = $guarded.value
+    $result | Add-Member -NotePropertyName panel_initially_visible -NotePropertyValue $guarded.panel_initially_visible
+    $result | Add-Member -NotePropertyName panel_opened_by_observer -NotePropertyValue $guarded.panel_opened_by_observer
+    $result | Add-Member -NotePropertyName panel_restored -NotePropertyValue $guarded.panel_restored
+    $result | ConvertTo-Json -Depth 8 -Compress
 }
-
-$visible = Read-Area 'visible' $visibleToolbar ($visibleToolbar -ne [IntPtr]::Zero) $visibleError
-$overflow = Read-Area 'overflow' $overflowToolbar $overflowPresent $overflowError
-New-TrayResult $visible $overflow | ConvertTo-Json -Depth 6 -Compress

@@ -387,24 +387,44 @@ sys.exit(37 if "--fail" in sys.argv else 0)
             [pscustomobject]@{ RepoRoot=$repoRoot; DataDir=$gateRoot; JumpOrigin=$Origin
                 AppVersion="0.6.1"; JumpTargetSettingsFormat=3; Entries=$entries }
         }
+        $mixed = "privacy_policy_accepted = true`nprivacy_policy_revision = 2`n" +
+            "user_agreement_accepted = true`nuser_agreement_revision = $currentRevision`n"
+        [IO.File]::WriteAllText($settings, $mixed, $encoding)
+        Check (Test-ConsentGateApplies -Case (New-GateCase "0.6.1")) `
+            "缺少本版隐私同意：本版协议同意不能代替它"
+        $mixed = "privacy_policy_accepted = true`nprivacy_policy_revision = $currentRevision`n" +
+            "user_agreement_accepted = true`nuser_agreement_revision = 3`n"
+        [IO.File]::WriteAllText($settings, $mixed, $encoding)
+        Check (Test-ConsentGateApplies -Case (New-GateCase "0.6.1")) `
+            "缺少本版协议同意：本版隐私同意不能代替它"
+        foreach ($oldRevision in @(1, 2, 3, 4)) {
+            $previous = "privacy_policy_accepted = true`nprivacy_policy_revision = $oldRevision`n"
+            if ($oldRevision -ge 3) {
+                $previous += "user_agreement_accepted = true`nuser_agreement_revision = $oldRevision`n"
+            }
+            [IO.File]::WriteAllText($settings, $previous, $encoding)
+            Check (Test-ConsentGateApplies -Case (New-GateCase "0.6.1")) `
+                "旧同意修订 $oldRevision 进入本版时仍须观察零业务门禁"
+        }
         [IO.File]::WriteAllText($settings,
             "privacy_policy_accepted = true`nprivacy_policy_revision = 3`n", $encoding)
         Check (Test-ConsentGateApplies -Case (New-GateCase "0.6.1")) `
-            "当前版本 rev3 但无协议记录：门禁观察必须适用"
+            "无协议记录：门禁观察必须适用"
         [IO.File]::WriteAllText($settings,
-            "privacy_policy_accepted = true`nprivacy_policy_revision = 3`nuser_agreement_accepted = true`nuser_agreement_revision = 3`n",
+            "privacy_policy_accepted = true`nprivacy_policy_revision = $currentRevision`nuser_agreement_accepted = true`nuser_agreement_revision = $currentRevision`n",
             $encoding)
         Check (-not (Test-ConsentGateApplies -Case (New-GateCase "0.6.1"))) `
             "当前版本四项精确匹配：门禁不适用"
+        $futureRevision = $currentRevision + 1
         [IO.File]::WriteAllText($settings,
-            "privacy_policy_accepted = true`nprivacy_policy_revision = 4`nuser_agreement_accepted = true`nuser_agreement_revision = 4`n",
+            "privacy_policy_accepted = true`nprivacy_policy_revision = $futureRevision`nuser_agreement_accepted = true`nuser_agreement_revision = $futureRevision`n",
             $encoding)
         Check (Test-ConsentGateApplies -Case (New-GateCase "0.6.1")) `
             "当前版本未来修订（程序降级）：门禁观察必须适用"
         [IO.File]::WriteAllText($settings,
             "privacy_policy_accepted = true`nprivacy_policy_revision = 2`n", $encoding)
         Check (-not (Test-ConsentGateApplies -Case (New-GateCase "0.6.0"))) `
-            "0.6.0 中间跳按它自己的修订 2 判断：已同意，不按当前源码 rev3 误开观察"
+            "0.6.0 中间跳按它自己的修订 2 判断：已同意，不按当前源码修订误开观察"
         [IO.File]::WriteAllText($settings,
             "privacy_policy_accepted = true`n", $encoding)
         Check (Test-ConsentGateApplies -Case (New-GateCase "0.6.0")) `
@@ -443,13 +463,13 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         Check ($after061.privacy_policy_revision -eq 3 -and $after061.user_agreement_accepted -eq $true -and
             $after061.user_agreement_revision -eq 3) `
             "0.6.1 历史目标授权写入四项修订 3"
-        Check (-not (Test-ConsentGateApplies -Case (New-CapCase "0.6.2" "0.6.2"))) `
-            "已同意 0.6.1 到协议未变的后续版本：无需重复询问"
         & {
-            function Get-ConsentRevision { param([string]$RepoRoot) return 4 }
-            Check (Test-ConsentGateApplies -Case (New-CapCase "0.6.2" "0.6.2")) `
-                "后续协议修订变化（当前修订 4）：必须重新询问"
+            function Get-ConsentRevision { param([string]$RepoRoot) return 3 }
+            Check (-not (Test-ConsentGateApplies -Case (New-CapCase "0.6.2" "0.6.2"))) `
+                "已同意 0.6.1 到共同同意修订未变的后续版本：无需重复询问"
         }
+        Check (Test-ConsentGateApplies -Case (New-CapCase "0.6.2" "0.6.2")) `
+            "后续共同同意修订变化（当前修订 $currentRevision）：必须重新询问"
     }
     # 授权装配：历史跳用目标版本登记的修订号且不写协议；当前版本用受测
     # 源码修订号并同一次写协议两项。受控替换 Python 调用，捕获真实参数。
@@ -479,7 +499,7 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         Check ($currentArgs -contains "--agreement") "当前版本同一次写入协议同意"
     }
     # 真实 0.6.0 中间跳夹具：0.6.0 只写隐私修订 2、没有协议记录；当前版本
-    # 重新同意写四项修订 3；重启前再次读取状态，门禁不再适用。
+    # 重新同意写四项当前修订；重启前再次读取状态，门禁不再适用。
     & {
         $data = Join-Path $contractRoot "middle-0.6.0/.tokenscope"
         $sources = Join-Path $contractRoot "middle-0.6.0/sources"

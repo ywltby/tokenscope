@@ -40,6 +40,8 @@ impl Fixture {
             workbuddy_dir: Some(root.join("workbuddy")),
             codex_enabled: Some(false),
             workbuddy_ai_enabled: Some(false),
+            antigravity_cli_dir: Some(root.join("data").join("no-antigravity-cli")),
+            antigravity_cli_enabled: Some(false),
             cache_dir: Some(root.join("data")),
             pricing_index: Some(root.join("index.json")),
             pricing_path: Some(root.join("prices.toml")),

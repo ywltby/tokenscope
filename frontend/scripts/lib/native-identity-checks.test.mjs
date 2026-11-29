@@ -23,9 +23,43 @@ const snapshot = (overrides = {}) =>
       totals,
       ...overrides.summary,
     },
-    events: { query_id: "q", rows: [], total: 16, ...overrides.events },
+    events: { query_id: "q", rows: [], total: 21, ...overrides.events },
   });
+
+const agyRow = (session_id, record_id, model, project, [input, output, cache_write, cache_read], cost_usd) => ({
+  session_id, record_id, model, project, agent: "antigravity-cli",
+  input, output, cache_write, cache_read, cost_usd,
+  cost_breakdown: cost_usd === null ? null : { cost_usd },
+  session_initial_cwd: project === "(未知)" ? null : C,
+  event_cwd: project === "(未知)" ? null : C,
+});
+const agy = [
+  agyRow("agy-fixture-main", "1", "synthetic-agy-model-high", C, [40,20,0,10], 0.0001),
+  agyRow("agy-fixture-main", "3", "synthetic-agy-model-high", C, [9,2,0,3], 0.0001),
+  agyRow("agy-fixture-main", "4", "agy-fixture-explicit", C, [31,5,0,2], null),
+  agyRow("agy-fixture-child", "0", "unknown", C, [13,7,0,11], null),
+  agyRow("agy-fixture-unmapped", "0", "agy-fixture-explicit", "(未知)", [17,4,5,0], null),
+];
+const goodAntigravity = {
+  model: snapshot({
+    beginCall: { args: { agent: "antigravity-cli" } },
+    summary: {
+      by: "model",
+      totals: { requests: 5, tokens: { input: 110, output: 38, cache_write: 5, cache_read: 26 } },
+      groups: [{ key: "unknown", label: "unknown", requests: 1, unknown_pricing: true, total_cost_usd: null }],
+    },
+    events: { total: 5, rows: agy },
+  }),
+  visibleLabels: ["unknown"],
+  project: snapshot({ summary: { groups: [{ key: "(未知)", requests: 1 }] } }),
+  detail: snapshot({
+    eventArgs: { queryId: "q", project: "(未知)" },
+    events: { total: 1, rows: [agy[4]] },
+  }),
+};
+
 const good = {
+  antigravity_step_usage_and_unknown_are_preserved: goodAntigravity,
   project_same_path_merges_across_agents: {
     project: snapshot({
       summary: {
@@ -33,8 +67,8 @@ const good = {
           {
             key: C,
             label: "tokenscope",
-            requests: 10,
-            agents: ["claude-code", "codex", "workbuddy", "workbuddy-ai"],
+            requests: 14,
+            agents: ["claude-code", "codex", "workbuddy", "workbuddy-ai", "antigravity-cli"],
           },
         ],
         totals,
@@ -47,11 +81,12 @@ const good = {
           { agent: "codex" },
           { agent: "workbuddy" },
           { agent: "workbuddy-ai" },
+          { agent: "antigravity-cli" },
         ],
-        total: 10,
+        total: 14,
       },
     }),
-    detailText: "Claude Code Codex WorkBuddy WorkBuddy AI",
+    detailText: "Claude Code Codex WorkBuddy WorkBuddy AI Antigravity CLI",
   },
   project_subdir_stays_in_root: {
     all: snapshot({
@@ -114,8 +149,8 @@ const good = {
         events: { total: 2, rows: [{ [type]: "selected", ts: "2026-10-06T01:00:00Z" }] },
       }),
       filtered: true,
-      // WB07：cleared totals 与统一 fixture 基线 16 对齐（helper 默认 total）。
-      cleared: snapshot({ summary: { totals: { ...totals, requests: 16 } } }),
+      // WB07：cleared totals 与统一 fixture 基线 21 对齐（helper 默认 total）。
+      cleared: snapshot({ summary: { totals: { ...totals, requests: 21 } } }),
       clearedFilter: true,
     })),
   },
@@ -166,8 +201,8 @@ const good = {
       events: { rows: [{ agent: "workbuddy-ai" }], total: 3 },
     }),
     all: snapshot({
-      summary: { totals: { requests: 16, tokens } },
-      events: { total: 16 },
+      summary: { totals: { requests: 21, tokens } },
+      events: { total: 21 },
     }),
   },
   workbuddy_subagent_usage_counted: {
@@ -221,6 +256,22 @@ describe("AC03 原生身份具名判定", () => {
       expect(judgeIdentity(name, {}).ok).toBe(false);
     });
   }
+
+  it("rejects false model switches, priced unknowns and fabricated workspaces", () => {
+    for (const corrupt of [
+      (e) => { e.model.events.rows[1].model = "fixture-fake-model"; },
+      (e) => { e.model.events.rows[3].cost_usd = 0; },
+      (e) => { e.model.events.rows[3].cost_breakdown = { cost_usd: 0 }; },
+      (e) => { e.model.summary.groups[0].label = "Invented model"; },
+      (e) => { e.detail.events.rows[0].project = C; },
+      (e) => { e.detail.events.rows[0].event_cwd = C; },
+      (e) => { e.model.events.rows[0].input = 30; },
+    ]) {
+      const evidence = structuredClone(goodAntigravity);
+      corrupt(evidence);
+      expect(judgeIdentity("antigravity_step_usage_and_unknown_are_preserved", evidence).ok).toBe(false);
+    }
+  });
   it("失败调用行混入事件时，精确 id 集合断言拒绝通过", () => {
     const extra = structuredClone(good.workbuddy_failed_call_not_counted);
     extra.wb.events.rows.push({ record_id: "wb-row-3", agent: "workbuddy" });

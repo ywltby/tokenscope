@@ -14,7 +14,8 @@
 
     安全约束（与根库 acceptance::bootstrap 的校验一致）：
       - -Root 必须是绝对路径；
-      - 不得等于或包含真实的 ~/.tokenscope、~/.claude、~/.codex；
+      - 隔离根与全部真实用户数据目录互不包含（含联接别名）；
+      - 已有根内不得存在重解析点或硬链接普通文件；
       - 目录已存在且非空时拒绝执行（除非它带着本脚本生成的 manifest.json，
         此时只做校验与补齐，绝不覆盖已有验收产物）；
       - 不修改 HOME/USERPROFILE/APPDATA，不写注册表，不安装自启；
@@ -50,8 +51,10 @@ param(
     [switch]$SkipPricing,
 
     [Alias('Profile')]
-    [ValidateSet('default', 'unified')]
+    [ValidateSet('default', 'unified', 'antigravity')]
     [string]$AcceptanceProfile = 'default',
+
+    [switch]$NativeModelFixture,
 
     # 合成 Claude 事件总条数。默认 4 条（小样本，够看空/满两种状态）；
     # 需要验证明细分页 / 会话过期（RC02）时传 >200（前端单页 limit=200）。
@@ -59,6 +62,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($NativeModelFixture -and $AcceptanceProfile -ne 'antigravity') {
+    throw '-NativeModelFixture requires -Profile antigravity'
+}
 
 # 2026-10-23 取证装配：各阶段用单调时钟（Stopwatch）输出累计毫秒。正常路径进
 # job 日志；prepare 挂起时这些输出留在子进程 stdout，由 spawnSyncBounded 超时
@@ -72,7 +78,8 @@ Write-Stage 'start'
 function Write-Utf8NewLineLF {
     param([string]$Path, [string]$Content)
     $dir = Split-Path -Parent $Path
-    if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    Assert-AcceptanceWriteTarget -Path $Path
+    if ($dir) { New-AcceptanceDirectory -Path $dir }
     $text = ($Content -replace "`r`n", "`n")
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($Path, $text, $utf8NoBom)
@@ -83,32 +90,179 @@ function Get-Sha256 {
     (Get-FileHash -Algorithm SHA256 -Path $Path).Hash.ToLowerInvariant()
 }
 
-# ── 1. 校验 -Root ─────────────────────────────────────────────────
-$rootFull = [System.IO.Path]::GetFullPath($Root)
-if (-not [System.IO.Path]::IsPathRooted($rootFull)) {
+# ── 1. 校验 -Root（在首笔文件写入前完成）────────────────────────────
+if ($Root -notmatch '^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])') {
     throw "-Root 必须是绝对路径，收到 $Root"
 }
+if ([string]::IsNullOrWhiteSpace($env:USERPROFILE) -or
+    $env:USERPROFILE -notmatch '^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])') {
+    throw '无法定位绝对用户主目录，拒绝准备原生验收'
+}
 
-$homeDir = [System.IO.Path]::GetFullPath($env:USERPROFILE)
-$protected = @(
-    $homeDir,
-    (Join-Path $homeDir '.tokenscope'),
-    (Join-Path $homeDir '.claude'),
-    (Join-Path $homeDir '.codex')
-)
-foreach ($p in $protected) {
-    if ($rootFull -eq $p -or $p.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "-Root 不得等于或包含真实用户数据目录（与 $p 冲突）——验收必须与真实数据隔离"
+# 跟随现有祖先解析 8.3 短名/联接；检查已有叶子时则用不跟随重解析点的
+# 句柄读属性和真实 nlink。API 读取属性用零访问权限，不创建或写入文件。
+if (-not ('TokenScopeAcceptancePath' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public static class TokenScopeAcceptancePath {
+    private const uint BackupSemantics = 0x02000000;
+    private const uint OpenReparsePoint = 0x00200000;
+    private const uint ShareAll = 7;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Entry {
+        public uint Attributes;
+        public uint CreationLow, CreationHigh, AccessLow, AccessHigh, WriteLow, WriteHigh;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        public bool Directory { get { return (Attributes & 0x10) != 0; } }
+        public bool Reparse { get { return (Attributes & 0x400) != 0; } }
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode,
+               SetLastError = true, ExactSpelling = true)]
+    private static extern SafeFileHandle Open(string name, uint access, uint share,
+        IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle file, out Entry info);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder result,
+        uint length, uint flags);
+
+    private static SafeFileHandle Existing(string path, bool follow) {
+        var handle = Open(path, 0, ShareAll, IntPtr.Zero, 3,
+                          BackupSemantics | (follow ? 0 : OpenReparsePoint), IntPtr.Zero);
+        if (!handle.IsInvalid) return handle;
+        var error = Marshal.GetLastWin32Error();
+        handle.Dispose();
+        if (error == 2 || error == 3) return null;
+        throw new Win32Exception(error);
+    }
+
+    public static Entry? Inspect(string path) {
+        using (var file = Existing(path, false)) {
+            if (file == null) return null;
+            Entry info;
+            if (!GetFileInformationByHandle(file, out info))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            return info;
+        }
+    }
+
+    public static string Resolve(string path) {
+        var current = Path.GetFullPath(path);
+        var missing = new Stack<string>();
+        for (;;) {
+            using (var file = Existing(current, true)) {
+                if (file != null) {
+                    var result = new StringBuilder(260);
+                    var count = GetFinalPathNameByHandleW(file, result, (uint)result.Capacity, 0);
+                    if (count >= result.Capacity) {
+                        result = new StringBuilder(checked((int)count + 1));
+                        count = GetFinalPathNameByHandleW(file, result, (uint)result.Capacity, 0);
+                    }
+                    if (count == 0 || count >= result.Capacity)
+                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                    var real = result.ToString();
+                    if (real.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                        real = @"\\" + real.Substring(8);
+                    else if (real.StartsWith(@"\\?\", StringComparison.Ordinal))
+                        real = real.Substring(4);
+                    foreach (var part in missing) real = Path.Combine(real, part);
+                    return real;
+                }
+            }
+            // 断链不能被当成将新建的普通路径。
+            if (Inspect(current).HasValue) throw new IOException("Dangling acceptance path");
+            var parent = Path.GetDirectoryName(current);
+            if (String.IsNullOrEmpty(parent)) throw new DirectoryNotFoundException();
+            missing.Push(Path.GetFileName(current));
+            current = parent;
+        }
+    }
+}
+'@
+}
+
+function Test-AcceptancePathWithin([string]$Child, [string]$Parent) {
+    $stem = $Parent.TrimEnd([char[]]'\/')
+    return [string]::Equals($stem, $Child.TrimEnd([char[]]'\/'), [StringComparison]::OrdinalIgnoreCase) -or
+        $Child.StartsWith($stem + '\', [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Assert-UnprotectedAcceptancePath([string]$Path) {
+    if (Test-AcceptancePathWithin $homeDir $Path) {
+        throw "验收路径不得等于或包含真实用户主目录：$Path"
+    }
+    foreach ($p in $protected) {
+        if ((Test-AcceptancePathWithin $Path $p) -or (Test-AcceptancePathWithin $p $Path)) {
+            throw "验收路径与受保护用户目录冲突：$Path"
+        }
     }
 }
 
-# 已存在的目录：只允许是"本脚本之前准备过的根"（带 manifest），否则拒绝，
-# 避免把别的目录里的文件误当成验收产物覆盖掉。
+function Assert-AcceptanceEntry([string]$Path, $Info) {
+    if ($null -eq $Info) { return }
+    if ($Info.Reparse) { throw "验收根内发现联接或重解析点：$Path" }
+    if (-not $Info.Directory -and $Info.Links -ne 1) {
+        throw "验收根内发现非独立文件或硬链接（nlink=$($Info.Links)）：$Path"
+    }
+}
+
+function Assert-AcceptanceWriteTarget([string]$Path, [switch]$Directory) {
+    $canonical = [TokenScopeAcceptancePath]::Resolve($Path)
+    if (-not (Test-AcceptancePathWithin $canonical $rootFull)) {
+        throw "拟写路径不在验收根内：$Path"
+    }
+    Assert-UnprotectedAcceptancePath $canonical
+    $info = [TokenScopeAcceptancePath]::Inspect($Path)
+    Assert-AcceptanceEntry $Path $info
+    if ($null -ne $info -and $info.Directory -ne $Directory.IsPresent) {
+        throw "拟写路径类型与声明不符：$Path"
+    }
+}
+
+function New-AcceptanceDirectory([string]$Path) {
+    Assert-AcceptanceWriteTarget -Path $Path -Directory
+    [System.IO.Directory]::CreateDirectory($Path) | Out-Null
+}
+
+$homeDir = [TokenScopeAcceptancePath]::Resolve($env:USERPROFILE)
+$protected = @('.tokenscope', '.claude', '.codex', '.cc-switch', '.workbuddy',
+    '.workbuddy-ai', '.gemini\antigravity-cli') | ForEach-Object {
+    [TokenScopeAcceptancePath]::Resolve((Join-Path $homeDir $_))
+}
+$rootFull = [TokenScopeAcceptancePath]::Resolve($Root)
+Assert-UnprotectedAcceptancePath $rootFull
 $manifestPath = Join-Path $rootFull 'manifest.json'
-if (Test-Path -LiteralPath $rootFull) {
+$rootInfo = [TokenScopeAcceptancePath]::Inspect($rootFull)
+if ($null -ne $rootInfo) {
+    Assert-AcceptanceEntry $rootFull $rootInfo
+    if (-not $rootInfo.Directory) { throw "-Root 不是目录：$rootFull" }
     $existing = @(Get-ChildItem -LiteralPath $rootFull -Force)
-    if ($existing.Count -gt 0 -and -not (Test-Path -LiteralPath $manifestPath)) {
+    if ($existing.Count -gt 0 -and $null -eq [TokenScopeAcceptancePath]::Inspect($manifestPath)) {
         throw "$rootFull 已存在且非空，但没有 manifest.json——拒绝写入非本次新建的目录"
+    }
+    # 遍历已有完整树，先读取叶子不跟随的属性，再决定能否进入子目录。
+    $pending = [System.Collections.Generic.Stack[string]]::new()
+    $pending.Push($rootFull)
+    while ($pending.Count -gt 0) {
+        $dir = $pending.Pop()
+        foreach ($entry in Get-ChildItem -LiteralPath $dir -Force) {
+            $info = [TokenScopeAcceptancePath]::Inspect($entry.FullName)
+            if ($null -eq $info) { throw "验收根内条目走查期间消失：$($entry.FullName)" }
+            Assert-AcceptanceEntry $entry.FullName $info
+            if ($info.Directory) { $pending.Push($entry.FullName) }
+        }
     }
 }
 
@@ -116,9 +270,57 @@ if (Test-Path -LiteralPath $rootFull) {
 $dataDir = Join-Path $rootFull 'tokenscope'
 $claudeDir = Join-Path $rootFull 'sources\claude'
 $codexDir = Join-Path $rootFull 'sources\codex'
+$agyDir = Join-Path $rootFull 'sources\antigravity-cli'
 $webviewDir = Join-Path $rootFull 'webview'
+$projectSlug = '-acceptance-workspace-tokenscope'
+$session = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+$projectDir = Join-Path (Join-Path $claudeDir 'projects') $projectSlug
+$codexDay = Join-Path (Join-Path $codexDir 'sessions') '2026\10\07'
+$plannedDirs = @($dataDir, $claudeDir, $codexDir, $webviewDir, $projectDir, $codexDay)
+$plannedFiles = @($manifestPath, (Join-Path $projectDir "${session}.jsonl"),
+    (Join-Path $projectDir "broken-${session}.jsonl"),
+    (Join-Path $codexDay 'rollout-acceptance.jsonl'), (Join-Path $dataDir 'settings.toml'))
+if (-not $SkipPricing) { $plannedFiles += (Join-Path $dataDir 'pricing.toml') }
+if ($AcceptanceProfile -ne 'default') {
+    $ccsDir = Join-Path $rootFull 'sources\cc-switch'
+    $plannedDirs += $ccsDir
+    $plannedFiles += (Join-Path $ccsDir 'cc-switch.db')
+    foreach ($app in @(
+        @{ dir = Join-Path $rootFull 'sources\workbuddy'; session = 'wb111111-2222-4333-8444-555555555555' },
+        @{ dir = Join-Path $rootFull 'sources\workbuddy-ai'; session = 'wa111111-2222-4333-8444-555555555555' }
+    )) {
+        $wbProject = Join-Path (Join-Path $app.dir 'projects') $projectSlug
+        $subDir = Join-Path (Join-Path $wbProject $app.session) 'subagents'
+        $plannedDirs += @($wbProject, $subDir)
+        $plannedFiles += @((Join-Path $wbProject ($app.session + '.jsonl')),
+            (Join-Path $subDir 'agent-abc12345.jsonl'))
+    }
+}
+if ($AcceptanceProfile -eq 'antigravity') {
+    $plannedDirs += @($agyDir, (Join-Path $agyDir 'brain'))
+    foreach ($agySession in @('agy-fixture-main', 'agy-fixture-child', 'agy-fixture-unmapped')) {
+        $agyLogs = Join-Path $agyDir ("brain\" + $agySession + '\.system_generated\logs')
+        $plannedDirs += $agyLogs
+        $plannedFiles += (Join-Path $agyLogs 'transcript.jsonl')
+    }
+    foreach ($leaf in @('conversation_summaries.db', 'conversation_summaries.db-journal',
+            'conversation_summaries.db-wal', 'conversation_summaries.db-shm')) {
+        $plannedFiles += (Join-Path $agyDir $leaf)
+    }
+}
+if ($NativeModelFixture) {
+    $agyNativeDbDir = Join-Path $agyDir 'conversations'
+    $agyNativeDb = Join-Path $agyNativeDbDir 'agy-fixture-child.db'
+    if ($null -ne [TokenScopeAcceptancePath]::Inspect($agyNativeDb)) {
+        throw 'Native model fixture already exists; use a fresh acceptance root'
+    }
+    $plannedDirs += $agyNativeDbDir
+    $plannedFiles += @($agyNativeDb, "$agyNativeDb-journal", "$agyNativeDb-wal", "$agyNativeDb-shm")
+}
+foreach ($d in $plannedDirs) { Assert-AcceptanceWriteTarget -Path $d -Directory }
+foreach ($f in $plannedFiles) { Assert-AcceptanceWriteTarget -Path $f }
 foreach ($d in @($dataDir, $claudeDir, $codexDir, $webviewDir)) {
-    New-Item -ItemType Directory -Force -Path $d | Out-Null
+    New-AcceptanceDirectory -Path $d
 }
 
 $written = [ordered]@{}
@@ -136,10 +338,7 @@ function Record-File {
 
 # ── 3. 合成 agent 日志（真实 agent 日志永不参与） ──────────────────
 if ($Events -lt 4) { throw "-Events 至少 4（基线合成事件数），收到 $Events" }
-$projectSlug = '-acceptance-workspace-tokenscope'
 # 布局必须与适配器默认根一致：<claude 根>\projects\<slug>\*.jsonl
-$projectDir = Join-Path (Join-Path $claudeDir 'projects') $projectSlug
-$session = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
 $entries = @(
     # cwd 覆盖阶段 A/B 的归属验收：前两条与 Codex 起始目录相同（其中一条是
     # 子目录，应归并到同一项目）；后两条越出该根，应成为新项目及其子目录。
@@ -148,7 +347,7 @@ $entries = @(
     @{ ts = '2026-10-07T03:15:00.000Z'; model = 'gpt-5-codex';       in = 500;  out = 200; cr = 0;    cw = 0;   cwd = 'C:\acceptance\workspace\bee' },
     @{ ts = '2026-10-07T04:45:00.000Z'; model = 'mystery-model';     in = 700;  out = 300; cr = 0;    cw = 0;   cwd = 'C:\acceptance\workspace\bee\123' }
 )
-if ($AcceptanceProfile -eq 'unified') {
+if ($AcceptanceProfile -ne 'default') {
     $entries[0].model = 'claude-opus-5-5'
     $entries[1].model = 'claude-opus-5-5'
     $entries += @(
@@ -207,15 +406,14 @@ Write-Utf8NewLineLF -Path $badLine -Content $badBody
 Record-File -Path $badLine
 Write-Stage 'claude-jsonl'
 
-$codexDay = Join-Path (Join-Path $codexDir 'sessions') '2026\10\07'
-New-Item -ItemType Directory -Force -Path $codexDay | Out-Null
+New-AcceptanceDirectory -Path $codexDay
 $codexLines = @(
     (@{ timestamp = '2026-10-07T05:00:00.000Z'; type = 'session_meta'; payload = @{ id = 's-acc-1'; session_id = 's-acc-1'; cwd = 'C:\acceptance\workspace\tokenscope' } } | ConvertTo-Json -Compress -Depth 8),
     (@{ timestamp = '2026-10-07T05:00:00.000Z'; type = 'turn_context'; payload = @{ turn_id = 't-1'; model = 'gpt-5-codex'; cwd = 'C:\acceptance\workspace\tokenscope' } } | ConvertTo-Json -Compress -Depth 8),
     (@{ timestamp = '2026-10-07T05:00:10.000Z'; type = 'event_msg'; payload = @{ type = 'token_count'; info = @{ last_token_usage = @{ input_tokens = 2000; output_tokens = 800; cached_input_tokens = 1000; cache_write_input_tokens = 100; reasoning_output_tokens = 0; total_tokens = 2800 } } } } | ConvertTo-Json -Compress -Depth 10),
     (@{ timestamp = '2026-10-07T05:00:20.000Z'; type = 'event_msg'; payload = @{ type = 'token_count'; info = @{ last_token_usage = @{ input_tokens = 100; output_tokens = 20; cached_input_tokens = 0; cache_write_input_tokens = 0; reasoning_output_tokens = 0; total_tokens = 120 } } } } | ConvertTo-Json -Compress -Depth 10)
 )
-if ($AcceptanceProfile -eq 'unified') {
+if ($AcceptanceProfile -ne 'default') {
     $codexLines = @($codexLines | ForEach-Object { $_ -replace 'gpt-5-codex', 'Claude_Opus_5.5' })
 }
 $codexLog = Join-Path $codexDay 'rollout-acceptance.jsonl'
@@ -228,7 +426,7 @@ Write-Stage 'codex-rollout'
 # 缓存真值在 prompt_tokens_details.cached_tokens；失败调用不带用量不产生
 # 事件；子 agent 独立文件独立 sessionId。cwd 与 Claude 共享路径，用于
 # 验证同一路径跨四个应用合并为同一项目。每应用 3 条事件 + 1 条失败调用。
-if ($AcceptanceProfile -eq 'unified') {
+if ($AcceptanceProfile -ne 'default') {
     $wbApps = @(
         @{ dir = Join-Path $rootFull 'sources\workbuddy'; session = 'wb111111-2222-4333-8444-555555555555' },
         @{ dir = Join-Path $rootFull 'sources\workbuddy-ai'; session = 'wa111111-2222-4333-8444-555555555555' }
@@ -293,11 +491,68 @@ if ($AcceptanceProfile -eq 'unified') {
             } | ConvertTo-Json -Compress -Depth 10)
         )
         $wbSubLog = Join-Path (Join-Path $wbProject $app.session) 'subagents\agent-abc12345.jsonl'
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $wbSubLog) | Out-Null
+        New-AcceptanceDirectory -Path (Split-Path -Parent $wbSubLog)
         Write-Utf8NewLineLF -Path $wbSubLog -Content (($wbSub -join "`n") + "`n")
         Record-File -Path $wbSubLog
     }
     Write-Stage 'workbuddy-jsonl'
+}
+
+
+# AG06: dedicated profile; default and unified counts stay unchanged.
+if ($AcceptanceProfile -eq 'antigravity') {
+    $agyTranscript = '.system_generated\logs\transcript.jsonl'
+    $agyMain = @(
+        @{ step_index = 0; type = 'USER_INPUT'; source = 'USER_EXPLICIT'; status = 'DONE';
+           content = '<USER_REQUEST>Fixture request</USER_REQUEST><USER_SETTINGS_CHANGE>The user changed setting `Model Selection` from None to Synthetic Agy Model (High). </USER_SETTINGS_CHANGE>' },
+        @{ step_index = 1; type = 'PLANNER_RESPONSE'; source = 'MODEL'; status = 'DONE';
+           created_at = '2026-10-07T06:00:01Z'; input_tokens = 40; output_tokens = 20; cache_read_tokens = 10 },
+        @{ step_index = 2; type = 'USER_INPUT'; source = 'USER_EXPLICIT'; status = 'DONE';
+           content = '<USER_REQUEST>Quoted: <USER_SETTINGS_CHANGE>The user changed setting `Model Selection` from None to Fixture Fake Model. </USER_SETTINGS_CHANGE></USER_REQUEST>' },
+        @{ step_index = 3; type = 'CHECKPOINT'; source = 'SYSTEM'; status = 'DONE';
+           created_at = '2026-10-07T06:00:03Z'; input_tokens = 9; output_tokens = 2; cache_read_tokens = 3 },
+        @{ step_index = 4; type = 'PLANNER_RESPONSE'; source = 'MODEL'; status = 'DONE';
+           created_at = '2026-10-07T06:00:04Z'; model = 'agy-fixture-explicit'; input_tokens = 31; output_tokens = 5; cache_read_tokens = 2 },
+        @{ step_index = 5; type = 'PLANNER_RESPONSE'; source = 'MODEL'; status = 'RUNNING';
+           created_at = '2026-10-07T06:00:05Z'; model = 'must-not-be-counted'; input_tokens = 999; output_tokens = 999 }
+    )
+    $agyChild = @(
+        @{ step_index = 0; type = 'PLANNER_RESPONSE'; source = 'MODEL'; status = 'DONE';
+           created_at = '2026-10-07T06:01:00Z'; input_tokens = 13; output_tokens = 7; cache_read_tokens = 11 }
+    )
+    $agyUnmapped = @(
+        @{ step_index = 0; type = 'PLANNER_RESPONSE'; source = 'MODEL'; status = 'DONE';
+           created_at = '2026-10-07T06:02:00Z'; model = 'agy-fixture-explicit'; input_tokens = 17; output_tokens = 4; cache_write_tokens = 5 }
+    )
+    foreach ($fixture in @(
+        @{ session = 'agy-fixture-main'; rows = $agyMain },
+        @{ session = 'agy-fixture-child'; rows = $agyChild },
+        @{ session = 'agy-fixture-unmapped'; rows = $agyUnmapped }
+    )) {
+        $log = Join-Path $agyDir ("brain\" + $fixture.session + "\" + $agyTranscript)
+        $lines = @($fixture.rows | ForEach-Object { $_ | ConvertTo-Json -Compress })
+        if ($fixture.session -eq 'agy-fixture-main') { $lines += '{bad-json' }
+        Write-Utf8NewLineLF -Path $log -Content ($lines -join "`n")
+        Record-File -Path $log
+    }
+    $agyDb = Join-Path $agyDir 'conversation_summaries.db'
+    $maker = Join-Path $PSScriptRoot 'make_antigravity_workspace_fixture.py'
+    foreach ($target in @($agyDb, "$agyDb-journal", "$agyDb-wal", "$agyDb-shm")) {
+        Assert-AcceptanceWriteTarget -Path $target
+    }
+    & python -B $maker $agyDb
+    if ($LASTEXITCODE -ne 0) { throw "Antigravity workspace fixture failed: $LASTEXITCODE" }
+    Record-File -Path $agyDb
+    if ($NativeModelFixture) {
+        New-AcceptanceDirectory -Path $agyNativeDbDir
+        foreach ($target in @($agyNativeDb, "$agyNativeDb-journal", "$agyNativeDb-wal", "$agyNativeDb-shm")) {
+            Assert-AcceptanceWriteTarget -Path $target
+        }
+        & python -B $maker --native-model $agyNativeDb
+        if ($LASTEXITCODE -ne 0) { throw "Antigravity native model fixture failed: $LASTEXITCODE" }
+        Record-File -Path $agyNativeDb
+    }
+    Write-Stage 'antigravity-fixture'
 }
 
 # ── 4. 有效价格（外置 pricing.toml） ───────────────────────────────
@@ -324,7 +579,7 @@ output = 10.0
     Write-Stage 'pricing-toml'
 }
 
-if ($AcceptanceProfile -eq 'unified') {
+if ($AcceptanceProfile -ne 'default') {
     if (-not $SkipPricing) {
         $pricing = @'
 # 合成渠道价格，所有币值仅用于验收断言。
@@ -382,11 +637,29 @@ channel = "external"
 source = "external"
 cache_read = "same_as_input"
 '@
+        if ($AcceptanceProfile -eq 'antigravity') {
+            $pricing += @"
+
+
+[[model]]
+prefix = "synthetic-agy-model-high"
+input = 2.0
+output = 3.0
+cache_read = 1.0
+
+[[model]]
+prefix = "provider/unknown"
+input = 100.0
+output = 100.0
+cache_read = 100.0
+"@
+        }
         Write-Utf8NewLineLF -Path $pricingPath -Content $pricing
         Record-File -Path $pricingPath
     }
     Write-Stage 'ccs-fixture-start'
     $ccsPath = Join-Path $rootFull 'sources\cc-switch\cc-switch.db'
+    Assert-AcceptanceWriteTarget -Path $ccsPath
     $maker = Join-Path $PSScriptRoot 'make_ccs_fixture.py'
     & python -B $maker $ccsPath
     if ($LASTEXITCODE -ne 0) { throw "CCS 合成 fixture 生成失败，退出 $LASTEXITCODE" }
@@ -403,9 +676,9 @@ cache_read = "same_as_input"
 $settings = @"
 # 验收专用设置（由 scripts/prepare-native-acceptance.ps1 生成）
 privacy_policy_accepted = true
-privacy_policy_revision = 3
+privacy_policy_revision = 5
 user_agreement_accepted = true
-user_agreement_revision = 3
+user_agreement_revision = 5
 price_auto_sync = false
 
 [sources.claude]
@@ -436,6 +709,7 @@ $manifest = [ordered]@{
     claude_projects_dir = (Join-Path $claudeDir 'projects')
     codex_sessions_dir  = (Join-Path $codexDir 'sessions')
     codex_source_dir    = $codexDir
+    antigravity_cli_source_dir = if ($AcceptanceProfile -eq 'antigravity') { $agyDir } else { $null }
     webview_data_dir    = $webviewDir
     env_var             = @{ name = 'TOKENSCOPE_ACCEPTANCE_ROOT'; value = $rootFull }
     price_auto_sync     = $false

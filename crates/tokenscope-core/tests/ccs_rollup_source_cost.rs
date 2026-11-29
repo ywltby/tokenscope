@@ -120,6 +120,8 @@ fn opts(dir: &Path, by: GroupBy) -> SummaryOptions {
         by,
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("data").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
         // 与 detail 测试的日志目录一致（该目录不存在时只是来源缺失警告，
         // 不影响被测口径；需要明细的用例先创建并写入合成日志）。
         claude_dir: Some(dir.join("claude")),

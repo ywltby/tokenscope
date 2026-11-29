@@ -168,6 +168,8 @@ fn base_opts(dir: &Path, plans: Vec<SourcePlan>) -> SummaryOptions {
     SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by: tokenscope::aggregate::GroupBy::Project,
         source_plans: Some(plans),
@@ -175,8 +177,8 @@ fn base_opts(dir: &Path, plans: Vec<SourcePlan>) -> SummaryOptions {
         history_path: Some(dir.join("history.db")),
         pricing_index: Some(dir.join("idx.json")),
         pricing_path: Some(dir.join("no-pricing.toml")),
-        openrouter_path: Some(PathBuf::from("Z:/no-such/or.json")),
-        modelsdev_path: Some(PathBuf::from("Z:/no-such/md.json")),
+        openrouter_path: Some(dir.join("cache").join("pricing-openrouter.json")),
+        modelsdev_path: Some(dir.join("cache").join("pricing-modelsdev.json")),
         tz: Some("Asia/Shanghai".to_string()),
         ..Default::default()
     }
@@ -530,6 +532,10 @@ fn cross_app_conflict_case(
         &manual(codex_paths),
         &SourceConfig::default(),
         &SourceConfig::default(),
+        &SourceConfig {
+            enabled: false,
+            ..SourceConfig::default()
+        },
     );
     // 发现层断言：冲突标记恰好覆盖重叠集合，且冲突行诊断写明对方与处置。
     let expected: Vec<String> = expect_conflicted.iter().map(|p| normalized(p)).collect();

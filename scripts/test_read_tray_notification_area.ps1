@@ -11,6 +11,9 @@
 #>
 $ErrorActionPreference = 'Stop'
 
+# Keep the panel-lifecycle contract in the existing scripts-contracts/CI gate.
+& "$PSScriptRoot/test_tray_ui_observation.ps1"
+
 function Invoke-SelfTest([string]$scenario) {
     $raw = & "$PSScriptRoot/read-tray-notification-area.ps1" -SelfTest -SelfTestScenario $scenario
     if ($LASTEXITCODE -ne 0) { throw "${scenario}: self-test exited $LASTEXITCODE" }

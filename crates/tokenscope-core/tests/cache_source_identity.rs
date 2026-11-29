@@ -45,10 +45,12 @@ fn opts(
     SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by: GroupBy::Project,
         claude_dir: Some(claude_root),
-        codex_dir: codex_root,
+        codex_dir: Some(codex_root.unwrap_or_else(|| dir.join("no-codex"))),
         cache_dir: Some(dir.join("cache")),
         pricing_path: Some(dir.join("pricing.toml")),
         pricing_index: Some(dir.join("idx.json")),

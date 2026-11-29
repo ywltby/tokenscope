@@ -59,6 +59,8 @@ fn opts(dir: &Path, codex_root: &Path) -> SummaryOptions {
     SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by: GroupBy::Day,
         claude_dir: Some(dir.join("no-claude")),
@@ -66,8 +68,8 @@ fn opts(dir: &Path, codex_root: &Path) -> SummaryOptions {
         cache_dir: Some(dir.join("cache")),
         pricing_index: Some(dir.join("pricing-index.json")),
         pricing_path: Some(dir.join("pricing.toml")),
-        openrouter_path: Some(PathBuf::from("Z:/no-such/or.json")),
-        modelsdev_path: Some(PathBuf::from("Z:/no-such/md.json")),
+        openrouter_path: Some(dir.join("cache").join("pricing-openrouter.json")),
+        modelsdev_path: Some(dir.join("cache").join("pricing-modelsdev.json")),
         tz: Some("Asia/Shanghai".to_string()),
         ..Default::default()
     }

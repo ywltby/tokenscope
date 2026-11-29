@@ -63,6 +63,8 @@ fn opts(dir: &Path, claude: Option<PathBuf>, codex: Option<PathBuf>) -> SummaryO
     SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("data").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by: GroupBy::Day,
         claude_dir: claude.clone(),
@@ -1342,14 +1344,22 @@ fn schema_upgrade_creates_restorable_backup() {
     let path = dir.join("history.db");
     {
         let history = HistoryDb::open(&path).unwrap();
-        assert_eq!(history.schema_version().unwrap(), 5, "新库直接是当前版本");
+        assert_eq!(
+            history.schema_version().unwrap(),
+            tokenscope::history::HISTORY_SCHEMA_VERSION,
+            "新库直接是当前版本"
+        );
     }
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.pragma_update(None, "user_version", 1).unwrap();
     }
     let history = HistoryDb::open(&path).unwrap();
-    assert_eq!(history.schema_version().unwrap(), 5, "升级到当前版本");
+    assert_eq!(
+        history.schema_version().unwrap(),
+        tokenscope::history::HISTORY_SCHEMA_VERSION,
+        "升级到当前版本"
+    );
     let backup = dir.join("history.db.backup-v1");
     assert!(backup.is_file(), "必须生成升级前备份：{}", backup.display());
     let conn = rusqlite::Connection::open(&backup).unwrap();
@@ -1798,7 +1808,11 @@ fn upgraded_v2_history_backfills_identity_time_and_rollup_key() {
         }
     }
     let history = HistoryDb::open(&path).unwrap();
-    assert_eq!(history.schema_version().unwrap(), 5, "升级到当前版本");
+    assert_eq!(
+        history.schema_version().unwrap(),
+        tokenscope::history::HISTORY_SCHEMA_VERSION,
+        "升级到当前版本"
+    );
     assert_eq!(
         history.rollup_count().unwrap(),
         1,

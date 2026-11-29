@@ -322,6 +322,8 @@ fn summary_opts(dir: &std::path::Path, claude: Option<PathBuf>) -> SummaryOption
     SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("data").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by: GroupBy::Day,
         claude_dir: claude.clone(),
@@ -483,8 +485,8 @@ fn polluted_v2_history_is_repaired_by_upgrade_and_rescan() {
     let history = HistoryDb::open(&db).unwrap();
     assert_eq!(
         history.schema_version().unwrap(),
-        5,
-        "升级到当前版本（N18 起为 v5）"
+        tokenscope::history::HISTORY_SCHEMA_VERSION,
+        "升级到当前版本"
     );
     let backup = db.with_extension("db.backup-v2");
     assert!(backup.is_file(), "升级前必须留可恢复备份");
@@ -534,7 +536,10 @@ fn polluted_v2_history_is_repaired_by_upgrade_and_rescan() {
     // 重复升级：事实稳定，不产生新备份。
     drop(history);
     let again = HistoryDb::open(&db).unwrap();
-    assert_eq!(again.schema_version().unwrap(), 5);
+    assert_eq!(
+        again.schema_version().unwrap(),
+        tokenscope::history::HISTORY_SCHEMA_VERSION
+    );
     assert_eq!(again.totals().unwrap(), tokens(110, 41, 0, 0));
     assert!(
         !db.with_extension("db.backup-v4").exists(),

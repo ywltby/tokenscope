@@ -92,9 +92,11 @@ describe("端口计算（§4.8 第 1 条）", () => {
     // AC06：五个隐私场景各 1 次启动，起始端口 9530/9533/9536/9539/9542。
     // 2026-10-29：修订 2 旧用户界面重新同意场景起始端口 9545（2 次启动）。
     // AC10：ui-single-instance 起始端口 9550（2 次启动用 9551–9552）。
+    // 修订 3 旧用户重新同意使用独立起始端口 9570（2 次启动用 9571–9572）。
+    // 修订 4 重新同意含拒绝与两次重启（9573 + 1 至 9573 + 3）。
     expect(unique).toEqual([
       9451, 9455, 9460, 9470, 9480, 9490, 9500, 9510, 9520, 9530, 9533, 9536, 9539, 9542, 9545,
-      9550,
+      9550, 9570, 9573,
     ]);
     // 单步最多 3 次启动：ui-refresh 首次 + 2 次重启，ui-system 首次 + 1 次重启，
     // ui-collection-status 首次 + 2 次重启。
@@ -135,7 +137,7 @@ describe("一次 PowerShell 探测（§4.8 第 6 条）", () => {
 
   it("告警混进 stdout 时取最后一行 JSON；完全不是 JSON 时判探测失败", () => {
     const mixed = parseProbeOutput(
-      `WARNING: 需要管理员权限\n${JSON.stringify({ processes: [], listeners: [] })}`,
+      `WARNING: 需要管理员权限\n${JSON.stringify({ processes: [{ ProcessId: 10, ParentProcessId: 4, Name: "tokenscope.exe" }], listeners: [] })}`,
     );
     expect(mixed.ok).toBe(true);
     expect(parseProbeOutput("WARNING: 需要管理员权限").ok).toBe(false);

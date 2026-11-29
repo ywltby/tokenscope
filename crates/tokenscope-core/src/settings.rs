@@ -26,12 +26,13 @@ use serde::{Deserialize, Serialize};
 /// v3（WB04，2026-10-24）：`sources` 新增 `workbuddy` / `workbuddy_ai` 两键
 /// （缺失 = 启用 + 自动发现）；连同隐私同意修订（WB05），升级用户在重新同意后
 /// 读取范围扩大到两个 WorkBuddy 默认根。
-pub const SETTINGS_FORMAT_REVISION: u8 = 3;
+/// v4：新增 `sources.antigravity_cli`，缺失等价于启用和自动发现。
+pub const SETTINGS_FORMAT_REVISION: u8 = 4;
 
 /// 隐私政策与用户许可协议的共同同意修订号。旧修订同意不能授权新版协议；
 /// 协议正文变更时必须递增此值，让已有用户重新作出明确选择。
 /// 没有修订号字段的旧同意视为 1。
-pub const PRIVACY_POLICY_REVISION: u8 = 3;
+pub const PRIVACY_POLICY_REVISION: u8 = 5;
 
 /// 关闭窗口按钮的默认动作（None = 每次询问；托盘「退出」不受此影响）。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -163,9 +164,8 @@ impl serde::Serialize for SourceConfig {
 
 /// 各来源的覆盖配置；None = 全默认（启用 + 默认目录）。
 ///
-/// 结构字段仍是 `claude` / `codex` 两个键（序列化格式不变）；按应用取值走
-/// [`AgentSources::config`] / [`AgentSources::config_mut`]，穷举应用时不散落
-/// 布尔分支。
+/// 按应用取值走 [`AgentSources::config`] / [`AgentSources::config_mut`]；
+/// 序列化省略未配置的来源，不覆盖用户先前显式保存的开关。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct AgentSources {
     #[serde(default)]
@@ -178,6 +178,9 @@ pub struct AgentSources {
     /// WB04：WorkBuddy AI（国际版）来源配置；缺失 = 启用 + 自动发现。
     #[serde(default)]
     pub workbuddy_ai: Option<SourceConfig>,
+    /// Antigravity CLI 只使用其独立日志根，不检查桌面版或 IDE。
+    #[serde(default)]
+    pub antigravity_cli: Option<SourceConfig>,
 }
 
 impl AgentSources {
@@ -188,6 +191,7 @@ impl AgentSources {
             crate::model::AgentKind::Codex => self.codex.as_ref(),
             crate::model::AgentKind::WorkBuddy => self.workbuddy.as_ref(),
             crate::model::AgentKind::WorkBuddyAi => self.workbuddy_ai.as_ref(),
+            crate::model::AgentKind::AntigravityCli => self.antigravity_cli.as_ref(),
         }
     }
 
@@ -198,6 +202,7 @@ impl AgentSources {
             crate::model::AgentKind::Codex => self.codex.as_mut(),
             crate::model::AgentKind::WorkBuddy => self.workbuddy.as_mut(),
             crate::model::AgentKind::WorkBuddyAi => self.workbuddy_ai.as_mut(),
+            crate::model::AgentKind::AntigravityCli => self.antigravity_cli.as_mut(),
         }
     }
 }
@@ -606,6 +611,12 @@ pub const SETTINGS_TEMPLATE: &str = "\
 #     注意：同一应用的目录互不相同且不嵌套（保存时校验）；旧版 v1 的 dir 字段
 #     已在升级时迁移为一个追加项并开启 auto_discover——已启用来源的默认目录
 #     用量也会一并纳入，统计总量可能增加（不是重复计量）；原已停用来源保持停用。
+#
+# [sources.antigravity_cli]
+#     enabled = true | false    Antigravity CLI 的总开关（缺失 = 启用）。
+#     auto_discover = true | false
+#         自动候选只有 ~/.gemini/antigravity-cli，不读取桌面版、IDE 或 ACP。
+#         可通过设置页手动追加 CLI 根或其 brain 目录。
 ";
 
 /// SF09：目录冲突校验——规范化后检查**相同或嵌套**（组件前缀关系），
@@ -1107,6 +1118,7 @@ mod tests {
                 codex: None,
                 workbuddy: None,
                 workbuddy_ai: None,
+                antigravity_cli: None,
             },
         };
         save_unlocked(&path, &s, "test").unwrap();
@@ -1295,7 +1307,7 @@ mod tests {
         let (d, p) = consent_file("privacy_policy_accepted = true", "stale-missing");
         dirs.push(d);
         assert_eq!(read_consent(&p), ConsentRead::StaleRevision);
-        // 显式修订 1（低于当前 3）：重新询问
+        // 显式修订 1（低于当前修订）：重新询问
         let (d, p) = consent_file(
             "privacy_policy_accepted = true\nprivacy_policy_revision = 1\n",
             "stale-1",
@@ -1310,17 +1322,25 @@ mod tests {
         dirs.push(d);
         assert_eq!(read_consent(&p), ConsentRead::StaleRevision);
         // 修订等于当前且协议同意同在：同意。
+        let current = PRIVACY_POLICY_REVISION;
         let (d, p) = consent_file(
-            "privacy_policy_accepted = true\nprivacy_policy_revision = 3\nuser_agreement_accepted = true\nuser_agreement_revision = 3\n",
-            "current-3",
+            &format!(
+                "privacy_policy_accepted = true\nprivacy_policy_revision = {current}\n\
+                 user_agreement_accepted = true\nuser_agreement_revision = {current}\n"
+            ),
+            "current-revision",
         );
         dirs.push(d);
         assert_eq!(read_consent(&p), ConsentRead::Granted);
         // 修订高于当前（未来版本写入，程序降级）：同样不是本版同意，
         // 不得放行——否则记录无法证明用户同意了当前程序展示的协议。
+        let future = current + 1;
         let (d, p) = consent_file(
-            "privacy_policy_accepted = true\nprivacy_policy_revision = 4\nuser_agreement_accepted = true\nuser_agreement_revision = 4\n",
-            "future-4",
+            &format!(
+                "privacy_policy_accepted = true\nprivacy_policy_revision = {future}\n\
+                 user_agreement_accepted = true\nuser_agreement_revision = {future}\n"
+            ),
+            "future-revision",
         );
         dirs.push(d);
         assert_eq!(read_consent(&p), ConsentRead::StaleRevision);
@@ -1762,6 +1782,45 @@ mod agreement_consent_tests {
             "较高隐私修订号但没有协议同意记录，不得视为已同意新版协议"
         );
         cleanup(&[dir]);
+    }
+
+    #[test]
+    fn all_historical_consents_require_explicit_revision_five_acceptance() {
+        for (privacy, agreement) in [
+            (1, None),
+            (2, None),
+            (3, Some(3)),
+            (4, Some(4)),
+            (4, Some(5)),
+            (5, Some(4)),
+        ] {
+            let mut previous = format!(
+                "privacy_policy_accepted = true\nprivacy_policy_revision = {privacy}\n\
+                 price_auto_sync = false\n"
+            );
+            if let Some(agreement) = agreement {
+                previous.push_str(&format!(
+                    "user_agreement_accepted = true\nuser_agreement_revision = {agreement}\n"
+                ));
+            }
+            let (dir, path) = consent_file(&previous, "reconsent-revision-five");
+            assert_eq!(
+                read_consent(&path),
+                ConsentRead::StaleRevision,
+                "privacy {privacy}, agreement {agreement:?}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), previous.as_bytes());
+            accept_privacy_policy(&path).unwrap();
+            let stored: toml::Value =
+                toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(stored["privacy_policy_accepted"].as_bool(), Some(true));
+            assert_eq!(stored["user_agreement_accepted"].as_bool(), Some(true));
+            assert_eq!(stored["privacy_policy_revision"].as_integer(), Some(5));
+            assert_eq!(stored["user_agreement_revision"].as_integer(), Some(5));
+            assert_eq!(stored["price_auto_sync"].as_bool(), Some(false));
+            assert_eq!(read_consent(&path), ConsentRead::Granted);
+            cleanup(&[dir]);
+        }
     }
 
     #[test]

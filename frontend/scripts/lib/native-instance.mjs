@@ -34,10 +34,13 @@ export const PROBE_SHELL = "powershell.exe";
  * 计划 §4.8 第 6 条要求沿用现有方式，不另建适配器脚本。
  */
 export const PROCESS_PROBE_COMMAND = [
-  "$ErrorActionPreference = 'SilentlyContinue'",
-  "$procs = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name)",
-  "$listen = @(Get-NetTCPConnection -State Listen | Select-Object LocalPort, OwningProcess, State)",
-  "[pscustomobject]@{ processes = $procs; listeners = $listen } | ConvertTo-Json -Depth 3 -Compress",
+  "$ErrorActionPreference = 'Stop'",
+  "try {",
+  "$procs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId, Name, @{Name='CreationTimeUtc';Expression={ if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ') } }})",
+  "if ($procs.Count -eq 0) { throw '进程表为空' }",
+  "$listen = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Select-Object LocalPort, OwningProcess, State)",
+  "[pscustomobject]@{ ok = $true; processes = $procs; listeners = $listen } | ConvertTo-Json -Depth 3 -Compress",
+  "} catch { [pscustomobject]@{ ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress; exit 1 }",
 ].join("\n");
 
 /** 探测进程的启动参数（测试固定住 shell 与单次调用形态）。 */
@@ -193,14 +196,25 @@ function asArray(value) {
   return Array.isArray(value) ? value : [value];
 }
 
-/** `Get-CimInstance Win32_Process` 的一行 → `{ pid, ppid, name }`。 */
+function validProcessCreationTime(value) {
+  return typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(value) &&
+    Number.isFinite(Date.parse(value));
+}
+
+/** `Get-CimInstance Win32_Process` 的一行；无创建时间时保留未知，不能据此终止。 */
 export function normalizeProcessTable(raw) {
   return asArray(raw)
-    .map((item) => ({
-      pid: Number(item?.ProcessId ?? item?.pid ?? item?.PID),
-      ppid: Number(item?.ParentProcessId ?? item?.ppid ?? item?.ParentPid),
-      name: String(item?.Name ?? item?.name ?? ""),
-    }))
+    .map((item) => {
+      const row = {
+        pid: Number(item?.ProcessId ?? item?.pid ?? item?.PID),
+        ppid: Number(item?.ParentProcessId ?? item?.ppid ?? item?.ParentPid),
+        name: String(item?.Name ?? item?.name ?? ""),
+      };
+      const creationTime = item?.CreationTimeUtc ?? item?.creationTime;
+      if (validProcessCreationTime(creationTime)) row.creationTime = creationTime;
+      return row;
+    })
     .filter((item) => Number.isInteger(item.pid) && item.pid > 0);
 }
 
@@ -228,11 +242,24 @@ export function parseProbeOutput(text) {
     if (!line.startsWith("{")) continue;
     try {
       const data = JSON.parse(line);
+      if (data?.ok === false) {
+        return { ok: false, error: `进程探测失败：${String(data.error ?? "未知错误")}`, processes: [], listeners: [] };
+      }
+      const validList = (value) => Array.isArray(value) || (!!value && typeof value === "object");
+      if (!validList(data?.processes) || !validList(data?.listeners)) continue;
+      const rawProcesses = asArray(data.processes);
+      const rawListeners = asArray(data.listeners);
+      const processes = normalizeProcessTable(rawProcesses);
+      const listeners = normalizeListeners(rawListeners);
+      const idleRows = rawProcesses.filter((row) => (row?.ProcessId ?? row?.pid ?? row?.PID) === 0 &&
+        Number(row?.ParentProcessId ?? row?.ppid ?? row?.ParentPid) === 0 && !!String(row?.Name ?? row?.name ?? ""));
+      if (!processes.length || processes.length + idleRows.length !== rawProcesses.length || listeners.length !== rawListeners.length ||
+          processes.some((row) => !Number.isInteger(row.ppid) || !row.name)) continue;
       return {
         ok: true,
         error: null,
-        processes: normalizeProcessTable(data?.processes),
-        listeners: normalizeListeners(data?.listeners),
+        processes,
+        listeners,
       };
     } catch {
       /* 换下一个候选 */
@@ -518,8 +545,12 @@ export function createProbeFn({
           listeners: [],
         }),
       );
-      child.on("close", () => {
+      child.on("close", (code, signal) => {
         const parsed = parseProbeOutput(out);
+        if ((code !== undefined && code !== 0) || signal) {
+          finish({ ok: false, processes: [], listeners: [], error: `进程探测异常退出：code=${code ?? "null"} signal=${signal ?? "null"}${err.trim() ? `；stderr: ${err.trim().slice(0, 200)}` : ""}` });
+          return;
+        }
         finish({
           ...parsed,
           error: parsed.error ? `${parsed.error}${err.trim() ? `；stderr: ${err.trim().slice(0, 200)}` : ""}` : null,
@@ -608,6 +639,7 @@ export function collectDescendants(processes, rootPid) {
   const hostPid = Number(rootPid);
   if (!Number.isInteger(hostPid) || hostPid <= 0) return [];
   const rows = (processes ?? []).filter((p) => Number.isInteger(p?.pid) && p.pid > 0);
+  const byPid = new Map(rows.map((row) => [row.pid, row]));
   const found = new Set();
   let frontier = [hostPid];
   while (frontier.length) {
@@ -615,6 +647,10 @@ export function collectDescendants(processes, rootPid) {
     for (const parent of frontier) {
       for (const row of rows) {
         if (row.ppid !== parent || row.pid === hostPid || found.has(row.pid)) continue;
+        // Windows 的 ParentProcessId 是历史数字，不会因父进程退出而更新。父 PID 被
+        // 新宿主复用时，创建时间早于新父进程的旧孩子不能被认领。
+        const parentTime = byPid.get(parent)?.creationTime;
+        if (validProcessCreationTime(parentTime) && validProcessCreationTime(row.creationTime) && row.creationTime < parentTime) continue;
         found.add(row.pid);
         next.push(row.pid);
       }
@@ -622,6 +658,131 @@ export function collectDescendants(processes, rootPid) {
     frontier = next;
   }
   return uniqueSortedPids([...found]);
+}
+
+/**
+ * 记录宿主存活时见到的进程身份。只有从有可信创建时间的宿主沿完整父子链
+ * 观察到的进程，才有资格在失败收尾时被终止；身份缺失仍保守计入退出等待。
+ */
+export function rememberProcessIdentities(record, processes) {
+  const rows = (processes ?? []).filter((row) => Number.isInteger(row?.pid) && row.pid > 0);
+  const byPid = new Map(rows.map((row) => [row.pid, row]));
+  const root = byPid.get(record.hostPid);
+  if (!root || String(root.name).toLowerCase() !== "tokenscope.exe") return [];
+  record.processIdentities ??= [];
+  const known = new Map(record.processIdentities.map((identity) => [identity.pid, identity]));
+  let rootIdentity = known.get(root.pid);
+  if (!rootIdentity) {
+    const born = validProcessCreationTime(root.creationTime) ? Date.parse(root.creationTime) : NaN;
+    rootIdentity = {
+      pid: root.pid,
+      name: root.name,
+      creationTime: root.creationTime ?? null,
+      trusted: Number.isFinite(born) && Number.isFinite(record.spawnedAtMs) && born >= record.spawnedAtMs,
+    };
+    record.processIdentities.push(rootIdentity);
+    known.set(root.pid, rootIdentity);
+  }
+  if (validProcessCreationTime(rootIdentity.creationTime) && validProcessCreationTime(root.creationTime) && rootIdentity.creationTime !== root.creationTime) return [];
+  const found = new Set();
+  let frontier = [root.pid];
+  while (frontier.length) {
+    const next = [];
+    for (const parent of frontier) {
+      const parentRow = byPid.get(parent);
+      const parentIdentity = known.get(parent);
+      for (const row of rows) {
+        if (row.ppid !== parent || row.pid === root.pid || found.has(row.pid)) continue;
+        const parentTime = parentRow?.creationTime;
+        const childTime = row.creationTime;
+        if (validProcessCreationTime(parentTime) && validProcessCreationTime(childTime) && childTime < parentTime) continue;
+        let identity = known.get(row.pid);
+        if (identity && validProcessCreationTime(identity.creationTime) && validProcessCreationTime(childTime) && identity.creationTime !== childTime) continue;
+        if (!identity) {
+          identity = {
+            pid: row.pid,
+            name: row.name,
+            creationTime: childTime ?? null,
+            trusted: parentIdentity?.trusted === true && validProcessCreationTime(parentTime) && validProcessCreationTime(childTime),
+          };
+          record.processIdentities.push(identity);
+          known.set(row.pid, identity);
+        }
+        found.add(row.pid);
+        next.push(row.pid);
+      }
+    }
+    frontier = next;
+  }
+  return uniqueSortedPids([...found]);
+}
+
+/** 未知身份保守等；仅当前创建时间明确不同，才认定旧 PID 对应的进程已退出。 */
+export function descendantsAliveByIdentity(record, processes, isAlive = () => true) {
+  const rows = new Map((processes ?? []).map((row) => [row.pid, row]));
+  const identities = new Map((record.processIdentities ?? []).map((row) => [row.pid, row]));
+  return uniqueSortedPids((record.descendantPids ?? []).filter((pid) => {
+    if (!isAlive(pid)) return false;
+    const before = identities.get(pid)?.creationTime;
+    const current = rows.get(pid)?.creationTime;
+    return !(validProcessCreationTime(before) && validProcessCreationTime(current) && before !== current);
+  }));
+}
+
+/** 当前快照和首次记录均可核实且创建时间相同，才可尝试终止。 */
+export function terminableProcessIdentities(record, snapshot) {
+  if (!snapshot?.ok) return [];
+  const rows = new Map((snapshot.processes ?? []).map((row) => [row.pid, row]));
+  const wanted = new Set(mergePids(record.descendantPids, hostProcessExited(record) ? [] : [record.hostPid]));
+  return (record.processIdentities ?? []).filter((identity) => {
+    const row = rows.get(identity.pid);
+    return wanted.has(identity.pid) && identity.trusted === true &&
+      validProcessCreationTime(identity.creationTime) && row?.creationTime === identity.creationTime &&
+      String(row.name).toLowerCase() === String(identity.name).toLowerCase();
+  });
+}
+
+/** Node 的信号退出可能没有数字退出码，但退出事实不能因此丢失。 */
+export function hostProcessExited(record) {
+  return record?.hostExited === true || record?.hostExitCode != null || record?.hostSignal != null;
+}
+
+/** 隔离违例先通过本次 spawn 返回的进程句柄停止宿主，不按裸 PID 查杀。 */
+export function terminateOwnedHostImmediately(instance) {
+  const child = instance?.proc;
+  const record = instance?.current;
+  if (!record || instance?.attached || !child || child.pid !== record.hostPid || typeof child.kill !== "function") {
+    return { requested: false, reason: "没有可确认的自有宿主句柄" };
+  }
+  if (child.exitCode != null || child.signalCode != null) return { requested: false, reason: "宿主已退出" };
+  try {
+    const requested = child.kill();
+    return { requested: requested === true, reason: requested === true ? null : "句柄终止请求失败" };
+  } catch (error) {
+    return { requested: false, reason: String(error?.message ?? error).slice(0, 300) };
+  }
+}
+
+/**
+ * 持有目标进程句柄后再次比对创建时间，再用同一 Process 实例终止，避免
+ * 快照到终止之间 PID 被复用。脚本只接受数字 PID 和规范 UTC 时间，不含路径。
+ */
+export function safeTerminateCommand(identities) {
+  const targets = (identities ?? [])
+    .filter((row) => Number.isInteger(row.pid) && row.pid > 4 && validProcessCreationTime(row.creationTime))
+    .map((row) => `@{pid=${row.pid}; born='${row.creationTime}'}`);
+  if (!targets.length) return "";
+  return `$targets=@(${targets.join(",")}); foreach($t in $targets) { try { $p=Get-Process -Id $t.pid -ErrorAction Stop; $handle=$p.Handle; if ($p.StartTime.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.ffffffZ') -eq $t.born) { $p.Kill() } } catch {} }`;
+}
+
+/** 只公开 PID、名称与创建时间，不记录进程命令行和路径。 */
+export function residualProcessEvidence(pids, processes) {
+  const rows = new Map((processes ?? []).map((row) => [row.pid, row]));
+  return uniqueSortedPids(pids).map((pid) => ({
+    pid,
+    name: rows.get(pid)?.name ?? null,
+    creation_time: rows.get(pid)?.creationTime ?? null,
+  }));
 }
 
 /**
@@ -956,13 +1117,22 @@ export function stopDecision({
   hostExited = false,
   aliveDescendantPids = [],
   portListening = false,
+  probeOk = true,
   elapsedMs = 0,
   timeoutMs = STOP_TIMEOUT_MS,
 } = {}) {
   const host = Number(hostPid);
   const alive = uniqueSortedPids(aliveDescendantPids);
   const residualPids = uniqueSortedPids([...(hostExited ? [] : [host]), ...alive]);
-  if (hostExited && !residualPids.length && !portListening) {
+  if (!probeOk && elapsedMs >= timeoutMs) {
+    return {
+      action: "timeout",
+      kind: "process-probe-failed",
+      residualPids,
+      detail: `超过 ${timeoutMs} ms 仍无法核实进程身份，退出未确认`,
+    };
+  }
+  if (probeOk && elapsedMs <= timeoutMs && hostExited && !residualPids.length && !portListening) {
     return {
       action: "done",
       kind: "exited-and-port-released",
@@ -973,7 +1143,7 @@ export function stopDecision({
   if (elapsedMs >= timeoutMs) {
     return {
       action: "timeout",
-      kind: portListening ? "port-still-listening" : "processes-still-alive",
+      kind: portListening ? "port-still-listening" : residualPids.length ? "processes-still-alive" : "exit-observation-timed-out",
       residualPids,
       detail: `超过 ${timeoutMs} ms 仍未确认退出：残留 PID [${residualPids.join(",") || "无"}]${portListening ? "；端口仍在监听" : ""}`,
     };
@@ -1012,6 +1182,7 @@ export function createLaunchRecord({
     attached: false,
     hostPid: null,
     hostExitCode: null,
+    hostExited: false,
     hostSignal: null,
     spawnError: null,
     // AC10：进程归属（两个进程都记录）与第二次启动的退出观察（exit* 字段 primary 为 null）
@@ -1126,6 +1297,12 @@ export function buildLaunchesEvidence(records) {
         ? Math.round(Number(record.launchDeadlineMs) - Number(record.startedAtMs))
         : null,
     descendant_pids: [...record.descendantPids],
+    process_identities: (record.processIdentities ?? []).map((identity) => ({
+      pid: identity.pid,
+      name: identity.name,
+      creation_time: identity.creationTime ?? null,
+      trusted: identity.trusted === true,
+    })),
     port_owner_pids: [...record.portOwnerPids],
     browser_args: record.browserArgs,
     page_target_url: record.pageTargetUrl,

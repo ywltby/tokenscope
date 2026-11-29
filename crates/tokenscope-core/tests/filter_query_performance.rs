@@ -68,6 +68,7 @@ fn alias_for(app: AgentKind, i: usize) -> EventAlias {
         AgentKind::Codex => "codex-response",
         AgentKind::WorkBuddy => "workbuddy-message",
         AgentKind::WorkBuddyAi => "workbuddy-ai-message",
+        AgentKind::AntigravityCli => "antigravity-cli-step",
     };
     EventAlias {
         app,
@@ -207,6 +208,8 @@ fn base_opts(dir: &Path) -> SummaryOptions {
     SummaryOptions {
         workbuddy_enabled: Some(true),
         workbuddy_ai_enabled: Some(true),
+        antigravity_cli_dir: Some(data.join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
         by: GroupBy::Day,
         agent: None,
         claude_dir: Some(dir.join("sources").join("claude")),

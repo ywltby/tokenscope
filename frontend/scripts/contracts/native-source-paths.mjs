@@ -79,6 +79,13 @@ export async function nativeSourcePaths({ inst, ck, ev, markStage, markStageDone
   const manualDir = path.join(inst.root, "sources-extra", "claude-manual");
   const claudeDefault = path.join(inst.root, "sources", "claude", "projects");
   const codexDefault = path.join(inst.root, "sources", "codex", "sessions");
+  const antigravityDefault = path.join(inst.root, "sources", "antigravity-cli");
+  const antigravitySwitch = () =>
+    page().getByRole("switch", { name: "Antigravity CLI 启用", exact: true });
+  const hasAntigravity = async () =>
+    (await hasRow(antigravityDefault)) &&
+    (await antigravitySwitch().count()) === 1 &&
+    (await antigravitySwitch().getAttribute("aria-checked")) === "true";
   const closeForRestart = async () => {
     const action = fileURLToPath(
       new URL("../../../scripts/native-window-action.ps1", import.meta.url),
@@ -122,6 +129,8 @@ export async function nativeSourcePaths({ inst, ck, ev, markStage, markStageDone
   // 迁移基线：v1 dir 随启动迁移为追加项，默认根行必须仍在列表里。
   await waitUntil(async () => (await hasRow(claudeDefault)) && (await hasRow(codexDefault)), 30000);
   ck.add("default_rows_still_listed", true, `claude=${claudeDefault}; codex=${codexDefault}`);
+  await waitUntil(hasAntigravity, 30000);
+  ck.add("antigravity_default_source_is_listed", true, "第五个默认来源归在验收根内且已启用");
 
   // 1) 从 UI 追加手动目录：目录先真实创建（与用户先建目录一致），输入 + 添加
   //    是明确动作；列表重读后新行可见。
@@ -196,6 +205,9 @@ export async function nativeSourcePaths({ inst, ck, ev, markStage, markStageDone
     (await hasRow(claudeDefault)) && (await hasRow(codexDefault)),
     "重启后默认来源仍在列表",
   );
+
+  await waitUntil(hasAntigravity, 30000);
+  ck.add("antigravity_default_source_survives_restart", true, "重启后保留 Antigravity CLI 默认来源");
 
   // 6) 同一请求不再次计数：等过至少两轮采集窗口（5 秒间隔）再断言计数不变。
   await navigate("汇总");

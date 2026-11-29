@@ -6,12 +6,13 @@ import fs from "node:fs";
 import { test } from "vitest";
 import { parse as parseToml } from "smol-toml";
 import { parseTOML } from "toml-eslint-parser";
+import { privacySnapshot } from "../fixtures/ui-contracts.mjs";
 
 const source = fs.readFileSync(new URL("../native-acceptance.mjs", import.meta.url), "utf8");
 
-function loadStrictConsentState() {
-  const start = source.indexOf("function strictConsentState");
-  assert.ok(start >= 0, "strictConsentState 未找到");
+function loadConsentFunction(name) {
+  const start = source.indexOf("function " + name + "(");
+  if (start < 0) return null;
   let depth = 0;
   let end = -1;
   for (let i = source.indexOf("{", start); i < source.length; i += 1) {
@@ -33,8 +34,61 @@ function loadStrictConsentState() {
   )(parseToml, parseTOML);
 }
 
-const strictConsentState = loadStrictConsentState();
-const REV = 3;
+const strictConsentState = loadConsentFunction("strictConsentState");
+assert.ok(strictConsentState, "strictConsentState 未找到");
+const settingsSource = fs.readFileSync(
+  new URL("../../../crates/tokenscope-core/src/settings.rs", import.meta.url),
+  "utf8",
+);
+const revision = /^\s*pub const PRIVACY_POLICY_REVISION: u8 = (\d+);$/m.exec(settingsSource);
+assert.ok(revision, "settings.rs 未声明隐私修订");
+const REV = Number(revision[1]);
+
+test("旧修订 1/2/3/4 同意不能通过当前共同同意门禁", () => {
+  for (const oldRevision of [1, 2, 3, 4]) {
+    const previous =
+      "privacy_policy_accepted = true\n" +
+      ("privacy_policy_revision = " + oldRevision + "\n") +
+      (oldRevision >= 3
+        ? "user_agreement_accepted = true\nuser_agreement_revision = " + oldRevision + "\n"
+        : "");
+    assert.equal(state(previous).ok, false, "旧修订 " + oldRevision + " 不得放行");
+  }
+  assert.equal(REV, 5);
+});
+
+test("修订 3/4 旧原生夹具保留两份同意记录，但不预先升修订号", () => {
+  const older = loadConsentFunction("staleConsentFixtureText");
+  assert.equal(typeof older, "function", "缺少旧修订夹具装配入口");
+  const current =
+    "privacy_policy_accepted = true\n" +
+    ("privacy_policy_revision = " + REV + "\n") +
+    "user_agreement_accepted = true\n" +
+    ("user_agreement_revision = " + REV + "\n") +
+    "price_auto_sync = false\n";
+  for (const oldRevision of [2, 3, 4]) {
+    const text = older(current, oldRevision);
+    const parsed = parseToml(text);
+    assert.equal(parsed.privacy_policy_revision, oldRevision);
+    assert.equal(parsed.privacy_policy_accepted, true);
+    assert.equal(parsed.price_auto_sync, false);
+    assert.equal(parsed.user_agreement_accepted, oldRevision >= 3 ? true : undefined);
+    assert.equal(parsed.user_agreement_revision, oldRevision >= 3 ? oldRevision : undefined);
+    assert.equal(state(text).ok, false);
+  }
+});
+
+test("浏览器未同意夹具呈现修订 5 的新增读取边界", () => {
+  const snapshot = privacySnapshot("needs_consent");
+  assert.equal(snapshot.phase, "needs_consent");
+  assert.match(snapshot.policy.markdown, /共同同意修订号：5/);
+  assert.match(snapshot.policy.markdown, /Antigravity CLI/);
+  assert.match(snapshot.policy.markdown, /USER_SETTINGS_CHANGE/);
+  assert.match(snapshot.policy.markdown, /conversation_id.*workspace_uris/);
+  assert.match(snapshot.policy.markdown, /conversations\/<id>\.db/);
+  assert.match(snapshot.policy.markdown, /steps\.metadata.*gen_metadata\.data/);
+  assert.match(snapshot.policy.markdown, /BLOB/);
+});
 
 function state(text) {
   return strictConsentState(text, REV);

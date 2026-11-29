@@ -19,6 +19,7 @@
 //! 版本与身份修订（`history_meta` + `PRAGMA user_version`）：未知的更高版本
 //! 直接报错并**保留文件**，绝不删表重建；迁移在写事务内完成，失败整体回滚。
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -27,8 +28,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::Serialize;
 
 use crate::bigint::BigUint;
-use crate::model::{AgentKind, BigTokenCounts, TokenCounts};
+use crate::model::{AgentKind, BigTokenCounts, TokenCounts, UNKNOWN_MODEL};
 use crate::retry::HISTORY_BUSY_TIMEOUT;
+use crate::source::antigravity_cli::{ModelEvidence, classify_model};
 
 /// 当前库结构版本（`PRAGMA user_version`）。
 ///
@@ -36,8 +38,9 @@ use crate::retry::HISTORY_BUSY_TIMEOUT;
 /// - v2 = 别名 / 来源记录 / CCS 日汇总 / 导入批次四表（H01 起）；
 /// - v5 = N18 缓存写分档：`usage_events` 增加 `cache_write_5m` /
 ///   `cache_write_1h` 两个可空列（NULL = 分项未知），迁移纯加列、
-///   不改任何既有 token 事实。
-pub const HISTORY_SCHEMA_VERSION: i64 = 5;
+///   不改任何既有 token 事实；
+/// - v6 = Antigravity CLI 的逐文件观察，以及明细行标识的持久高水位。
+pub const HISTORY_SCHEMA_VERSION: i64 = 6;
 
 /// 适配器输出语义版本：标记新写入的事件/来源并进入发行指纹，不触发结构迁移。
 /// 旧文件重解析由 report::PARSE_RULES_REVISION 驱动，未纠正的事实保留原版本标记。
@@ -62,10 +65,13 @@ pub const ORIGIN_KIND_LEGACY_CACHE: &str = "legacy_cache";
 /// 同一别名，因此只贡献一次用量；内容不同则摘要不同，不构成同一身份。
 pub const ALIAS_CLAUDE_COPY: &str = "claude-copy";
 
+const ALIAS_ANTIGRAVITY_STEP: &str = "antigravity-cli-step";
+
 const META_GENERATION: &str = "generation";
 const META_PARSER_REVISION: &str = "parser_revision";
 const META_IDENTITY_REVISION: &str = "identity_revision";
 const META_CREATED_UTC: &str = "created_utc";
+const META_MAX_EVENT_ID: &str = "max_event_id";
 /// H03：遗留 `cache.db` 一次性迁移标记（"done" = 已完成，不重复迁移）。
 const META_LEGACY_MIGRATION: &str = "legacy_cache_migration";
 
@@ -381,18 +387,42 @@ DROP TABLE v4_loser;
 DROP TABLE v4_keeper;
 ";
 
-/// v5 结构：N18 缓存写分档 —— `usage_events` 增加两个可空列
-/// `cache_write_5m` / `cache_write_1h`。迁移只加列：既有事件的分项为
-/// NULL（未知），token 四桶事实一字不动；已删除来源日志的旧事件保持
-/// NULL，不猜造分项。加列由 [`migrate_v5_columns`] 幂等执行（并发首次
-/// 初始化时第二个连接可能重复进入 v5，SQLite 的 ALTER TABLE 没有
-/// IF NOT EXISTS，先查列再加）。
+/// v6 只补逐文件观察和已签发事件 ID 高水位，不重写已有用量事实。
+const SCHEMA_V6: &str = r"
+CREATE TABLE IF NOT EXISTS event_file_observations (
+    event_id INTEGER NOT NULL REFERENCES usage_events(id),
+    app TEXT NOT NULL,
+    source_file TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    ts_seconds INTEGER NOT NULL,
+    ts_nanos INTEGER NOT NULL CHECK (ts_nanos BETWEEN 0 AND 999999999),
+    model_raw TEXT NOT NULL,
+    model_identity TEXT NOT NULL,
+    project_key TEXT,
+    session_initial_cwd TEXT,
+    event_cwd TEXT,
+    input_tokens TEXT NOT NULL,
+    output_tokens TEXT NOT NULL,
+    cache_write_tokens TEXT NOT NULL,
+    cache_read_tokens TEXT NOT NULL,
+    cache_write_5m TEXT,
+    cache_write_1h TEXT,
+    parser_revision INTEGER NOT NULL,
+    PRIMARY KEY (event_id, source_file)
+);
+INSERT INTO history_meta(key, value)
+SELECT 'max_event_id', CAST(COALESCE(MAX(id), 0) AS TEXT) FROM usage_events WHERE true
+ON CONFLICT(key) DO NOTHING;
+";
+
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, SCHEMA_V1),
     (2, SCHEMA_V2),
     (3, SCHEMA_V3),
     (4, SCHEMA_V4),
+    // N18 分项加列由 migrate_v5_columns 幂等执行。
     (5, ""),
+    (6, SCHEMA_V6),
 ];
 
 /// v5 幂等迁移：`usage_events` 缺哪个分项列就补哪个。
@@ -494,6 +524,8 @@ pub struct WriteSummary {
     pub inserted: u64,
     /// 同一事件的终值更新数。
     pub updated: u64,
+    /// 没有当前观察而被显式退选删除的事件数。
+    pub deleted: u64,
     /// 内容完全相同、跳过的记录数。
     pub unchanged: u64,
     /// 低优先级来源（CCS）与高优先级来源（原生）冲突、保留原生值的记录数。
@@ -516,9 +548,9 @@ pub struct WriteSummary {
 }
 
 impl WriteSummary {
-    /// 本批次是否改变了用量行（插入或更新）。
+    /// 本批次插入、改写或删除的用量行数。
     pub fn changed_events(&self) -> u64 {
-        self.inserted + self.updated
+        self.inserted + self.updated + self.deleted
     }
 }
 
@@ -685,6 +717,15 @@ pub struct SourceFileRecord {
     /// H04：本次文件解析的逐文件统计。指纹命中（本轮未重解析）时由采集层
     /// 沿用上一次写入的值，来源统计因此始终完整可见（与旧缓存的语义一致）。
     pub stats: crate::source::CollectStats,
+}
+
+/// Antigravity CLI 一条合法全零终值对当前文件观察的显式退选。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventRetraction {
+    /// `antigravity-cli-step` 值。
+    pub strong_id: String,
+    /// 与正用量观察相同的规范化来源文件键。
+    pub source_file: String,
 }
 
 /// H07：流式读取的一行轻量索引（不含事件本体，避免整表物化）。
@@ -1395,16 +1436,17 @@ impl HistoryDb {
         // 最新结构且必要元信息完整时只读返回，不争抢业务写锁。
         if current == HISTORY_SCHEMA_VERSION {
             let present: i64 = self.conn.query_row(
-                "SELECT COUNT(*) FROM history_meta WHERE key IN (?1, ?2, ?3, ?4)",
+                "SELECT COUNT(*) FROM history_meta WHERE key IN (?1, ?2, ?3, ?4, ?5)",
                 params![
                     META_GENERATION,
                     META_PARSER_REVISION,
                     META_IDENTITY_REVISION,
-                    META_CREATED_UTC
+                    META_CREATED_UTC,
+                    META_MAX_EVENT_ID,
                 ],
                 |row| row.get(0),
             )?;
-            if present == 4 {
+            if present == 5 {
                 return Ok(());
             }
         }
@@ -1425,6 +1467,9 @@ impl HistoryDb {
                 if *version == 5 {
                     migrate_v5_columns(&tx).with_context(|| format!("执行 v{version} 迁移失败"))?;
                 } else {
+                    if *version == 4 {
+                        preserve_event_id_high_water(&tx)?;
+                    }
                     tx.execute_batch(sql)
                         .with_context(|| format!("执行 v{version} 迁移失败"))?;
                 }
@@ -1446,6 +1491,7 @@ impl HistoryDb {
                 params![key, value],
             )?;
         }
+        preserve_event_id_high_water(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -1635,10 +1681,21 @@ impl HistoryDb {
     /// 需要时先生成一份可恢复备份（`VACUUM INTO`），再在同一事务内合并；
     /// 没有备份就不合并（事务内明确报错、整批回滚）。
     pub fn write_collected_batch(&self, batch: &[EventWrite]) -> Result<CollectedWriteSummary> {
+        self.write_collected_batch_with_retractions(batch, &[], &[])
+    }
+
+    /// 采集成功文件的事实、显式退选与指纹是一个不可分割的提交。
+    pub fn write_collected_batch_with_retractions(
+        &self,
+        batch: &[EventWrite],
+        retractions: &[EventRetraction],
+        registrations: &[SourceFileRecord],
+    ) -> Result<CollectedWriteSummary> {
         let mut result = CollectedWriteSummary::default();
-        if batch.is_empty() {
+        if batch.is_empty() && retractions.is_empty() && registrations.is_empty() {
             return Ok(result);
         }
+        let antigravity = pending_antigravity_changes(batch, retractions)?;
         let corrections = self.pending_corrections(batch)?;
         let correction_backup = if corrections.groups() > 0 {
             let backup = self.backup_before_correction()?;
@@ -1655,6 +1712,9 @@ impl HistoryDb {
         let generation = self.generation_in_tx(&tx)?;
         let mut changed = false;
         for (index, write) in batch.iter().enumerate() {
+            if write.app == AgentKind::AntigravityCli {
+                continue;
+            }
             let allow_correction = corrections.allows(index);
             validate_write(write)?;
             let mut protected_replay = None;
@@ -1793,9 +1853,11 @@ impl HistoryDb {
             result.events.origins_added += summary.origins_added;
             changed |= wrote;
         }
+        changed |= apply_antigravity_changes(&tx, antigravity, generation, &mut result.events)?;
         if changed {
             bump_generation(&tx)?;
         }
+        Self::touch_collected_files_in_tx(&tx, registrations)?;
         tx.commit()?;
         if let Some(backup) = correction_backup {
             log::info!(
@@ -1817,7 +1879,13 @@ impl HistoryDb {
         let mut plan = CorrectionPlan::default();
         let hits: Vec<LookupHits> = batch
             .iter()
-            .map(|write| lookup_hits(&self.conn, write))
+            .map(|write| {
+                if write.app == AgentKind::AntigravityCli {
+                    Ok(LookupHits::default())
+                } else {
+                    lookup_hits(&self.conn, write)
+                }
+            })
             .collect::<Result<_>>()?;
         // 批内依赖：前面的强响应升级会把弱行改成强事实，后面的弱 count-only
         // 即使预扫时仍看见弱归属，事务内也会遇到"已升级"的所有者。先收集本批
@@ -2284,8 +2352,64 @@ impl HistoryDb {
 
     /// 登记来源文件指纹（幂等；重新出现时把状态改回 present）。
     pub fn touch_source_file(&self, rec: &SourceFileRecord) -> Result<()> {
+        Self::touch_source_file_on(&self.conn, rec)
+    }
+
+    fn touch_source_file_in_tx(tx: &Transaction<'_>, rec: &SourceFileRecord) -> Result<()> {
+        Self::touch_source_file_on(tx, rec)
+    }
+
+    fn touch_collected_files_in_tx(
+        tx: &Transaction<'_>,
+        registrations: &[SourceFileRecord],
+    ) -> Result<()> {
+        let app = AgentKind::AntigravityCli;
+        let mut roots: BTreeSet<String> = registrations
+            .iter()
+            .filter(|rec| rec.key.app == app)
+            .map(|rec| rec.key.root.clone())
+            .collect();
+        if !roots.is_empty() {
+            // 缓存仍按根保存解析上下文，但观察按物理文件保存。根候选只读一次，
+            // 后续按 (app, root, path) 主键定位，避免每份转写扫描整张登记表。
+            let mut stmt = tx.prepare("SELECT DISTINCT root FROM source_files WHERE app = ?1")?;
+            for root in stmt.query_map([app.as_str()], |row| row.get::<_, String>(0))? {
+                roots.insert(root?);
+            }
+        }
+        let mut invalidate = if roots.len() > 1 {
+            Some(tx.prepare_cached(
+                "UPDATE source_files SET fingerprint = ''
+                 WHERE app = ?1 AND root = ?2 AND path = ?3 AND fingerprint <> ''
+                   AND (fingerprint <> ?4 OR context_revision <> ?5)",
+            )?)
+        } else {
+            None
+        };
+        for rec in registrations {
+            Self::touch_source_file_in_tx(tx, rec)?;
+            if rec.key.app == app
+                && let Some(stmt) = invalidate.as_mut()
+            {
+                // 当前稳定观察（包括全零退选）取代同文件先前观察。其他根仅在
+                // 字节指纹和冻结上下文均一致时仍能命中；不删除路径登记或历史。
+                for root in roots.iter().filter(|root| **root != rec.key.root) {
+                    stmt.execute(params![
+                        app.as_str(),
+                        root,
+                        rec.key.path,
+                        rec.fingerprint,
+                        rec.context_revision,
+                    ])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn touch_source_file_on(conn: &Connection, rec: &SourceFileRecord) -> Result<()> {
         let now = Timestamp::now().to_string();
-        self.conn.execute(
+        conn.execute(
             "INSERT INTO source_files(app, root, path, fingerprint, size_bytes, mtime_ms,
                                       context_revision, state, last_seen_utc, last_success_utc,
                                       observations, lines_seen, bad_lines, skipped_sidechain,
@@ -4166,6 +4290,368 @@ fn keeper_order(a: &StoredEvent, b: &StoredEvent) -> std::cmp::Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
+#[derive(Default)]
+struct AntigravityChanges<'a> {
+    writes: BTreeMap<&'a str, &'a EventWrite>,
+    retractions: BTreeSet<&'a str>,
+}
+
+/// 原生来源键在 report.rs 统一构造；从末尾剥掉行序和摘要，不把来源键当请求身份。
+fn antigravity_source_file(key: &str) -> Result<&str> {
+    let mut fields = key
+        .strip_prefix("native|antigravity-cli|")
+        .ok_or_else(|| anyhow!("Antigravity CLI 观察缺少原生来源键"))?
+        .rsplitn(3, '|');
+    let digest = fields.next().unwrap_or_default();
+    let line = fields.next().unwrap_or_default();
+    if digest.len() != 16
+        || !digest.bytes().all(|c| c.is_ascii_hexdigit())
+        || line.parse::<usize>().is_err()
+    {
+        bail!("Antigravity CLI 观察的来源行序或摘要无效");
+    }
+    fields
+        .next()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| anyhow!("Antigravity CLI 观察缺少规范化来源文件"))
+}
+
+fn pending_antigravity_changes<'a>(
+    writes: &'a [EventWrite],
+    retractions: &'a [EventRetraction],
+) -> Result<BTreeMap<&'a str, AntigravityChanges<'a>>> {
+    let mut changes = BTreeMap::<_, AntigravityChanges<'a>>::new();
+    for w in writes.iter().filter(|w| w.app == AgentKind::AntigravityCli) {
+        validate_write(w)?;
+        let session = w
+            .session_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("Antigravity CLI 观察缺少会话"))?;
+        let step = w.record_id.as_deref().unwrap_or_default();
+        if w.precedence != WritePrecedence::NativeLog
+            || step.parse::<u64>().is_err()
+            || w.tokens.total_u128() == 0
+        {
+            bail!("Antigravity CLI 观察必须是带合法步骤的非零原生日志");
+        }
+        let [alias] = w.aliases.as_slice() else {
+            bail!("Antigravity CLI 观察必须且只可携带一个强身份");
+        };
+        if alias.app != w.app
+            || alias.scheme != ALIAS_ANTIGRAVITY_STEP
+            || alias.value != format!("{session}|{step}")
+        {
+            bail!("Antigravity CLI 观察的强身份与步骤不一致");
+        }
+        let file = antigravity_source_file(&w.event_key)?;
+        let pending = changes.entry(alias.value.as_str()).or_default();
+        if let Some(previous) = pending.writes.insert(file, w)
+            && previous != w
+        {
+            bail!("Antigravity CLI 观察同一文件含互相冲突的步骤终值");
+        }
+    }
+    for row in retractions {
+        if row.source_file.is_empty()
+            || !row
+                .strong_id
+                .rsplit_once('|')
+                .is_some_and(|(session, step)| !session.is_empty() && step.parse::<u64>().is_ok())
+        {
+            bail!("Antigravity CLI 退选缺少合法的强身份或来源文件");
+        }
+        let pending = changes.entry(row.strong_id.as_str()).or_default();
+        if pending.writes.contains_key(row.source_file.as_str()) {
+            bail!("Antigravity CLI 同一文件的步骤不能同时写入与退选");
+        }
+        pending.retractions.insert(row.source_file.as_str());
+    }
+    Ok(changes)
+}
+
+#[derive(Debug)]
+struct AntigravityFileObservation {
+    event_key: String,
+    ts: Timestamp,
+    model_raw: String,
+    model_identity: String,
+    project_key: Option<String>,
+    session_initial_cwd: Option<String>,
+    event_cwd: Option<String>,
+    tokens: TokenCounts,
+    parser_revision: i64,
+}
+
+fn antigravity_observation_order(
+    a: (Timestamp, TokenCounts, &str),
+    b: (Timestamp, TokenCounts, &str),
+) -> std::cmp::Ordering {
+    a.0.cmp(&b.0)
+        .then_with(|| a.1.total_u128().cmp(&b.1.total_u128()))
+        .then_with(|| a.2.cmp(b.2))
+}
+
+impl AntigravityFileObservation {
+    fn rank(&self) -> (Timestamp, TokenCounts, &str) {
+        (self.ts, self.tokens, &self.event_key)
+    }
+}
+
+fn antigravity_confirmed_model(raw: &str, identity: &str) -> bool {
+    !identity.trim().is_empty() && matches!(classify_model(raw), Some(ModelEvidence::Concrete(_)))
+}
+
+fn upsert_antigravity_observation(
+    tx: &Transaction<'_>,
+    id: i64,
+    file: &str,
+    w: &EventWrite,
+) -> Result<()> {
+    let split = split_params(w.tokens);
+    // 缺少本轮证据不撤销同文件上次确认的模型，但旧版误收的模式、角色和
+    // 无效 ID 不是证据。只在缺少当前具体值时查找该文件以前的配对值。
+    let previous;
+    let (model_raw, model_identity) =
+        if antigravity_confirmed_model(&w.model_raw, &w.model_identity) {
+            (w.model_raw.as_str(), w.model_identity.as_str())
+        } else {
+            previous = tx
+                .prepare_cached(
+                    "SELECT model_raw, model_identity FROM event_file_observations
+                 WHERE event_id=?1 AND source_file=?2",
+                )?
+                .query_row(params![id, file], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .optional()?;
+            previous
+                .as_ref()
+                .filter(|(raw, identity)| antigravity_confirmed_model(raw, identity))
+                .map_or((UNKNOWN_MODEL, UNKNOWN_MODEL), |(raw, identity)| {
+                    (raw.as_str(), identity.as_str())
+                })
+        };
+    tx.execute(
+        "INSERT INTO event_file_observations(
+             event_id, app, source_file, event_key, ts_seconds, ts_nanos, model_raw, model_identity,
+             project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens,
+             cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h, parser_revision)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+         ON CONFLICT(event_id, source_file) DO UPDATE SET
+             event_key=excluded.event_key, ts_seconds=excluded.ts_seconds, ts_nanos=excluded.ts_nanos,
+             model_raw=excluded.model_raw, model_identity=excluded.model_identity,
+             project_key=excluded.project_key, session_initial_cwd=excluded.session_initial_cwd,
+             event_cwd=excluded.event_cwd, input_tokens=excluded.input_tokens,
+             output_tokens=excluded.output_tokens, cache_write_tokens=excluded.cache_write_tokens,
+             cache_read_tokens=excluded.cache_read_tokens, cache_write_5m=excluded.cache_write_5m,
+             cache_write_1h=excluded.cache_write_1h, parser_revision=excluded.parser_revision",
+        params![
+            id, w.app.as_str(), file, w.event_key, w.ts.as_second(),
+            i64::from(w.ts.subsec_nanosecond()), model_raw, model_identity, w.project_key,
+            w.session_initial_cwd, w.event_cwd, w.tokens.input.to_string(),
+            w.tokens.output.to_string(), w.tokens.cache_write.to_string(),
+            w.tokens.cache_read.to_string(), split.0, split.1, w.parser_revision(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn load_antigravity_observations(
+    tx: &Transaction<'_>,
+    id: i64,
+) -> Result<Vec<AntigravityFileObservation>> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT event_key, ts_seconds, ts_nanos, model_raw, model_identity, project_key,
+                session_initial_cwd, event_cwd, input_tokens, output_tokens,
+                cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h,
+                parser_revision
+         FROM event_file_observations WHERE event_id=?1 AND app=?2",
+    )?;
+    let rows = stmt.query_map(params![id, AgentKind::AntigravityCli.as_str()], |r| {
+        Ok(AntigravityFileObservation {
+            event_key: r.get(0)?,
+            ts: timestamp_from_parts(r.get(1)?, r.get(2)?),
+            model_raw: r.get(3)?,
+            model_identity: r.get(4)?,
+            project_key: r.get(5)?,
+            session_initial_cwd: r.get(6)?,
+            event_cwd: r.get(7)?,
+            tokens: token_counts_from_row(r, 8, 9, 10, 11, 12, 13)?,
+            parser_revision: r.get(14)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn apply_antigravity_changes(
+    tx: &Transaction<'_>,
+    changes: BTreeMap<&str, AntigravityChanges<'_>>,
+    generation: u64,
+    summary: &mut WriteSummary,
+) -> Result<bool> {
+    let app = AgentKind::AntigravityCli;
+    let mut changed = false;
+    for (strong_id, changes) in changes {
+        let alias = EventAlias {
+            app,
+            scheme: ALIAS_ANTIGRAVITY_STEP.into(),
+            value: strong_id.into(),
+        };
+        let seed = changes.writes.values().copied().max_by(|a, b| {
+            antigravity_observation_order(
+                (a.ts, a.tokens, &a.event_key),
+                (b.ts, b.tokens, &b.event_key),
+            )
+        });
+        let (id, inserted) = if let Some(id) = alias_owner(tx, &alias)? {
+            (id, false)
+        } else if let Some(seed) = seed {
+            let id = insert_event(tx, seed)?;
+            tx.execute(
+                "INSERT INTO event_aliases(event_id,app,identity_scheme,identity_value,created_generation)
+                 VALUES(?1,?2,?3,?4,?5)",
+                params![id, app.as_str(), alias.scheme, strong_id, generation as i64],
+            )?;
+            summary.aliases_added += 1;
+            (id, true)
+        } else {
+            // 当前库没有这个强身份，重复退选是空操作。
+            continue;
+        };
+        let existing = load_event(tx, id)?
+            .filter(|e| e.app == app)
+            .ok_or_else(|| anyhow!("Antigravity CLI 强身份没有对应应用的历史事实"))?;
+        for (file, write) in &changes.writes {
+            upsert_antigravity_observation(tx, id, file, write)?;
+            for origin in &write.origins {
+                if origin.origin_kind != ORIGIN_KIND_NATIVE_FILE
+                    || origin.app != app
+                    || origin.origin_key != write.event_key
+                {
+                    bail!("Antigravity CLI 来源证据不属于该次观察");
+                }
+                match origin_owner(tx, origin)? {
+                    Some(owner) if owner != id => bail!("Antigravity CLI 来源证据指向另一历史事实"),
+                    Some(_) => {}
+                    None => {
+                        summary.origins_added += tx.execute(
+                            "INSERT INTO event_origins(event_id,origin_kind,origin_key,app,parser_revision)
+                             VALUES(?1,?2,?3,?4,?5)",
+                            params![id, origin.origin_kind, origin.origin_key, app.as_str(),
+                                    origin.parser_revision],
+                        )? as u64;
+                    }
+                }
+            }
+        }
+        let mut retracted = 0;
+        for file in &changes.retractions {
+            retracted += tx.execute(
+                "DELETE FROM event_file_observations WHERE event_id=?1 AND source_file=?2 AND app=?3",
+                params![id, file, app.as_str()],
+            )?;
+        }
+        if retracted == 0 && seed.is_none() {
+            continue;
+        }
+        let observations = load_antigravity_observations(tx, id)?;
+        let winner = observations
+            .iter()
+            .max_by(|a, b| antigravity_observation_order(a.rank(), b.rank()));
+        let Some(winner) = winner else {
+            preserve_event_id_high_water(tx)?;
+            tx.execute("DELETE FROM event_aliases WHERE event_id=?1", [id])?;
+            tx.execute("DELETE FROM event_origins WHERE event_id=?1", [id])?;
+            tx.execute("DELETE FROM usage_events WHERE id=?1", [id])?;
+            summary.deleted += 1;
+            changed = true;
+            continue;
+        };
+        let known_project = if winner.project_key.is_some() {
+            Some(winner)
+        } else {
+            observations
+                .iter()
+                .filter(|o| o.project_key.is_some())
+                .max_by(|a, b| antigravity_observation_order(a.rank(), b.rank()))
+        };
+        let (project_key, session_initial_cwd, event_cwd) = if let Some(project) = known_project {
+            (
+                &project.project_key,
+                &project.session_initial_cwd,
+                &project.event_cwd,
+            )
+        } else {
+            (
+                &existing.project_key,
+                &existing.session_initial_cwd,
+                &existing.event_cwd,
+            )
+        };
+        // 用量与来源始终按原始转写定代表。模型只在同一强身份内独立取证，
+        // 不用较弱副本的四桶或来源覆盖代表，也不把事实层回退值写回观察。
+        let known_model = if antigravity_confirmed_model(&winner.model_raw, &winner.model_identity)
+        {
+            Some(winner)
+        } else {
+            observations
+                .iter()
+                .filter(|o| antigravity_confirmed_model(&o.model_raw, &o.model_identity))
+                .max_by(|a, b| antigravity_observation_order(a.rank(), b.rank()))
+        };
+        let (model_raw, model_identity) = if let Some(model) = known_model {
+            (model.model_raw.as_str(), model.model_identity.as_str())
+        } else if antigravity_confirmed_model(&existing.model_raw, &existing.model_identity) {
+            (
+                existing.model_raw.as_str(),
+                existing.model_identity.as_str(),
+            )
+        } else {
+            (UNKNOWN_MODEL, UNKNOWN_MODEL)
+        };
+        let materialized = EventWrite {
+            event_key: winner.event_key.clone(),
+            app,
+            ts: winner.ts,
+            model_raw: model_raw.to_owned(),
+            model_identity: model_identity.to_owned(),
+            session_id: existing.session_id.clone(),
+            record_id: existing.record_id.clone(),
+            project_key: project_key.clone(),
+            session_initial_cwd: session_initial_cwd.clone(),
+            event_cwd: event_cwd.clone(),
+            tokens: winner.tokens,
+            precedence: WritePrecedence::NativeLog,
+            observed_at: winner.ts,
+            aliases: Vec::new(),
+            origins: Vec::new(),
+        };
+        let materialized_changed = existing.event_key != materialized.event_key
+            || existing.parser_revision != winner.parser_revision
+            || !content_equal(&existing, &materialized);
+        if materialized_changed {
+            if existing.event_key != materialized.event_key {
+                tx.execute(
+                    "UPDATE usage_events SET event_key=?1 WHERE id=?2",
+                    params![materialized.event_key, id],
+                )?;
+            }
+            update_event_contents(tx, id, &materialized, winner.parser_revision)?;
+        }
+        if inserted {
+            summary.inserted += 1;
+            summary.inserted_tokens.add_counts(&materialized.tokens);
+        } else if materialized_changed {
+            summary.updated += 1;
+        } else if seed.is_some() {
+            summary.unchanged += 1;
+        }
+        changed |= inserted || materialized_changed;
+    }
+    Ok(changed)
+}
+
 /// 会话排序键：非空会话按字典序，空会话排最后。
 fn session_sort_key(e: &StoredEvent) -> (&str, u8) {
     match e.session_id.as_deref() {
@@ -4181,6 +4667,9 @@ fn session_sort_key(e: &StoredEvent) -> (&str, u8) {
 /// 单条事实的 token 值不做任何相加/取最大值：合并的是"同一请求的多条记录"，
 /// 不是把两次用量拼成一次。
 fn merge_facts_in_tx(tx: &Transaction<'_>, keeper: i64, losers: &[i64]) -> Result<()> {
+    if !losers.is_empty() {
+        preserve_event_id_high_water(tx)?;
+    }
     for loser in losers {
         if *loser == keeper {
             continue;
@@ -4250,6 +4739,19 @@ fn merge_event(
             params![w.event_key, existing.id],
         )?;
     }
+    update_event_contents(tx, existing.id, w, w.parser_revision())?;
+    summary.updated += 1;
+    *changed = true;
+    Ok(existing.id)
+}
+
+fn update_event_contents(
+    tx: &Transaction<'_>,
+    event_id: i64,
+    w: &EventWrite,
+    parser_revision: i64,
+) -> Result<()> {
+    let split = split_params(w.tokens);
     tx.execute(
         "UPDATE usage_events SET
             app = ?2, ts_seconds = ?3, ts_nanos = ?4, model_raw = ?5, model_identity = ?6,
@@ -4260,7 +4762,7 @@ fn merge_event(
             parser_revision = ?21, cache_write_5m = ?22, cache_write_1h = ?23
          WHERE id = ?1",
         params![
-            existing.id,
+            event_id,
             w.app.as_str(),
             w.ts.as_second(),
             w.ts.subsec_nanosecond() as i64,
@@ -4280,14 +4782,12 @@ fn merge_event(
             w.observed_at.to_string(),
             w.observed_at.as_second(),
             w.observed_at.subsec_nanosecond() as i64,
-            w.parser_revision(),
-            split_params(w.tokens).0,
-            split_params(w.tokens).1,
+            parser_revision,
+            split.0,
+            split.1,
         ],
     )?;
-    summary.updated += 1;
-    *changed = true;
-    Ok(existing.id)
+    Ok(())
 }
 
 /// 影响统计与展示的字段是否完全相同（`observed_at` 是元数据，不参与）。
@@ -4304,15 +4804,44 @@ fn content_equal(existing: &StoredEvent, w: &EventWrite) -> bool {
         && existing.tokens == w.tokens
 }
 
+/// 行键用于跨刷新定位：最大 ID 被删除后也不能签发给另一条请求。
+fn event_id_high_water(tx: &Transaction<'_>) -> Result<(i64, Option<i64>)> {
+    let (current, meta): (i64, Option<String>) = tx.query_row(
+        "SELECT COALESCE((SELECT MAX(id) FROM usage_events), 0),
+                (SELECT value FROM history_meta WHERE key = ?1)",
+        [META_MAX_EVENT_ID],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let meta = meta
+        .map(|raw| raw.parse::<i64>().context("历史库事件 ID 高水位无效"))
+        .transpose()?;
+    if meta.is_some_and(|value| value < 0) {
+        bail!("历史库事件 ID 高水位不能为负数");
+    }
+    Ok((current.max(meta.unwrap_or(0)), meta))
+}
+
+fn preserve_event_id_high_water(tx: &Transaction<'_>) -> Result<()> {
+    let (high_water, meta) = event_id_high_water(tx)?;
+    if meta != Some(high_water) {
+        set_meta_in_tx(tx, META_MAX_EVENT_ID, &high_water.to_string())?;
+    }
+    Ok(())
+}
+
 fn insert_event(tx: &Transaction<'_>, w: &EventWrite) -> Result<i64> {
+    let id = event_id_high_water(tx)?
+        .0
+        .checked_add(1)
+        .ok_or_else(|| anyhow!("历史库事件 ID 已耗尽"))?;
     tx.execute(
         "INSERT INTO usage_events(event_key, app, ts_seconds, ts_nanos, model_raw,
             model_identity, identity_revision, session_id, record_id, project_key,
             session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens,
             cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds,
-            observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h)
+             observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, id)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                 ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                 ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
         params![
             w.event_key,
             w.app.as_str(),
@@ -4337,9 +4866,11 @@ fn insert_event(tx: &Transaction<'_>, w: &EventWrite) -> Result<i64> {
             w.parser_revision(),
             split_params(w.tokens).0,
             split_params(w.tokens).1,
+            id,
         ],
     )?;
-    Ok(tx.last_insert_rowid())
+    set_meta_in_tx(tx, META_MAX_EVENT_ID, &id.to_string())?;
+    Ok(id)
 }
 
 impl EventWrite {
@@ -4670,6 +5201,656 @@ mod tests {
             }
         }
         conn.pragma_update(None, "user_version", 3).unwrap();
+    }
+
+    #[test]
+    fn antigravity_v5_upgrade_keeps_facts_and_backs_up_once() {
+        let dir = unique_temp_dir("agy-v5");
+        let path = dir.join("history.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            let tx = conn.transaction().unwrap();
+            for (version, sql) in MIGRATIONS.iter().filter(|(version, _)| *version <= 5) {
+                if *version == 5 {
+                    migrate_v5_columns(&tx).unwrap();
+                } else {
+                    tx.execute_batch(sql).unwrap();
+                }
+            }
+            tx.execute_batch(
+                "INSERT INTO usage_events(id, event_key, app, ts_seconds, ts_nanos,
+                      model_raw, model_identity, identity_revision, session_id, record_id,
+                      project_key, session_initial_cwd, event_cwd,
+                      input_tokens, output_tokens, cache_write_tokens, cache_read_tokens,
+                      origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos,
+                      parser_revision, cache_write_5m, cache_write_1h)
+                 VALUES(42, 'native-fixture', 'claude-code', 1760000000, 0, 'synthetic', 'synthetic',
+                        1, 'session', 'request', '/project', '/project', '/project/sub',
+                        '80', '3', '9', '2', 1, '2025-10-09T08:53:20Z', 1760000000, 0,
+                        3, '4', '5');
+                 INSERT INTO event_aliases(event_id, app, identity_scheme, identity_value)
+                 VALUES(42, 'claude-code', 'claude-message', 'session|request');
+                 INSERT INTO event_origins(event_id, origin_kind, origin_key, app, parser_revision)
+                 VALUES(42, 'native_file', 'native-fixture', 'claude-code', 3);
+                 INSERT INTO history_meta(key, value) VALUES('generation', '11');
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+
+        let check_facts = |db: &HistoryDb| {
+            assert_eq!(db.schema_version().unwrap(), 6);
+            assert_eq!(db.generation().unwrap(), 11);
+            assert_eq!(db.meta("max_event_id").unwrap().as_deref(), Some("42"));
+            let events = db.stored_events().unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].id, 42);
+            assert_eq!(events[0].tokens.input, 80);
+            assert_eq!(events[0].tokens.cache_write_5m, 4);
+            assert_eq!(events[0].tokens.cache_write_1h, 5);
+            for (table, column, value) in [
+                ("event_aliases", "identity_value", "session|request"),
+                ("event_origins", "origin_key", "native-fixture"),
+            ] {
+                let count: i64 = db
+                    .conn
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM {table} WHERE event_id=42 AND {column}=?1"),
+                        [value],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(count, 1);
+            }
+            let observations: i64 = db
+                .conn
+                .query_row("SELECT COUNT(*) FROM event_file_observations", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(observations, 0);
+        };
+        check_facts(&HistoryDb::open(&path).unwrap());
+        let backup = path.with_extension("db.backup-v5");
+        let before = std::fs::read(&backup).unwrap();
+        let pre_upgrade =
+            Connection::open_with_flags(&backup, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        let version: i64 = pre_upgrade
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 5);
+        drop(pre_upgrade);
+        check_facts(&HistoryDb::open(&path).unwrap());
+        assert_eq!(std::fs::read(backup).unwrap(), before);
+        assert_eq!(
+            std::fs::read_dir(dir)
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("history.db.backup-")
+                })
+                .count(),
+            1
+        );
+    }
+
+    fn antigravity_write(file: &str, step: u64, input: u64, project: Option<&str>) -> EventWrite {
+        let key = format!("native|antigravity-cli|{file}|{step}|{input:016x}");
+        let mut event = collected_model_write(&key, "synthetic");
+        event.app = AgentKind::parse("antigravity-cli").unwrap();
+        event.session_id = Some("synthetic-conversation".into());
+        event.record_id = Some(step.to_string());
+        event.tokens = TokenCounts {
+            input,
+            ..Default::default()
+        };
+        event.project_key = project.map(str::to_owned);
+        event.session_initial_cwd = project.map(|path| format!("{path}/initial"));
+        event.event_cwd = project.map(|path| format!("{path}/event"));
+        event.origins[0].app = event.app;
+        event.aliases = vec![EventAlias {
+            app: event.app,
+            scheme: "antigravity-cli-step".into(),
+            value: format!("synthetic-conversation|{step}"),
+        }];
+        event
+    }
+
+    #[test]
+    fn antigravity_per_file_corrections_recompute_current_winner_and_project() {
+        let db = HistoryDb::open(Path::new(":memory:")).unwrap();
+        let p = "C:/synthetic-p/brain/conversation/transcript.jsonl";
+        let q = "C:/synthetic-q/brain/conversation/transcript.jsonl";
+        for (writes, input, project) in [
+            (vec![antigravity_write(p, 1, 100, None)], 100, None),
+            (
+                vec![antigravity_write(q, 1, 70, Some("/A"))],
+                100,
+                Some("/A"),
+            ),
+            (vec![antigravity_write(p, 1, 80, None)], 80, Some("/A")),
+            (
+                vec![antigravity_write(q, 1, 70, Some("/B"))],
+                80,
+                Some("/B"),
+            ),
+            (vec![antigravity_write(p, 1, 60, None)], 70, Some("/B")),
+            (vec![antigravity_write(q, 1, 50, None)], 60, Some("/B")),
+        ] {
+            db.write_collected_batch(&writes).unwrap();
+            let events = db.stored_events().unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].id, 1);
+            assert_eq!(events[0].tokens.input, input);
+            assert_eq!(events[0].project_key.as_deref(), project);
+            assert_eq!(
+                events[0].session_initial_cwd,
+                project.map(|v| format!("{v}/initial"))
+            );
+            assert_eq!(events[0].event_cwd, project.map(|v| format!("{v}/event")));
+        }
+    }
+
+    fn antigravity_registration(path: &str, fingerprint: &str) -> SourceFileRecord {
+        SourceFileRecord {
+            key: SourceFileKey {
+                app: AgentKind::parse("antigravity-cli").unwrap(),
+                root: "C:/synthetic".into(),
+                path: path.into(),
+            },
+            fingerprint: fingerprint.into(),
+            size_bytes: 80,
+            mtime_ms: 100,
+            context_revision: "context".into(),
+            last_success_utc: None,
+            stats: Default::default(),
+        }
+    }
+
+    fn nm04_write(file: &str, input: u64, model: &str) -> EventWrite {
+        let mut event = antigravity_write(file, 5, input, Some("/synthetic-project"));
+        event.model_raw = model.into();
+        event.model_identity = crate::model_identity::ModelIdentity::parse(model).identity_key();
+        event.tokens.output = 9;
+        event.tokens.cache_write = 21;
+        event.tokens.cache_read = 13;
+        event
+    }
+
+    #[test]
+    fn nm04_model_selection_is_independent_from_four_bucket_and_identity_winner() {
+        let db = HistoryDb::open(Path::new(":memory:")).unwrap();
+        let p = "C:/synthetic-p/brain/transcript.jsonl";
+        let q = "C:/synthetic-q/brain/transcript.jsonl";
+        let r = "C:/synthetic-r/brain/transcript.jsonl";
+        let p_unknown = nm04_write(p, 80, "unknown");
+        let p_known = nm04_write(p, 80, "provider/Model-X");
+        let q_known = nm04_write(q, 70, "provider/Model-Y");
+        let r_known = nm04_write(r, 65, "provider/Model-Loser");
+        db.write_collected_batch(&[p_unknown.clone(), q_known.clone(), r_known])
+            .unwrap();
+        let original = db.stored_events().unwrap().pop().unwrap();
+        assert_eq!(original.model_raw, q_known.model_raw);
+        assert_eq!(original.model_identity, q_known.model_identity);
+        assert_eq!(original.tokens, p_unknown.tokens);
+        assert_eq!(original.event_key, p_unknown.event_key);
+        let old_gen = db.generation().unwrap();
+
+        let report = db
+            .write_collected_batch(std::slice::from_ref(&p_known))
+            .unwrap();
+        assert_eq!(report.events.updated, 1);
+        assert_eq!(report.events.aliases_added, 0);
+        assert_eq!(report.events.origins_added, 0);
+        assert_eq!(db.generation().unwrap(), old_gen + 1);
+        let confirmed = db.stored_events().unwrap().pop().unwrap();
+        assert_eq!(
+            confirmed,
+            StoredEvent {
+                model_raw: p_known.model_raw.clone(),
+                model_identity: p_known.model_identity.clone(),
+                ..original
+            }
+        );
+        assert_eq!(db.count("event_aliases").unwrap(), 1);
+        assert_eq!(db.count("event_origins").unwrap(), 3);
+
+        // Explicitly retract the winner. Token selection and model selection
+        // independently move to the surviving confirmed observations.
+        db.write_collected_batch_with_retractions(
+            &[],
+            &[EventRetraction {
+                strong_id: "synthetic-conversation|5".into(),
+                source_file: p.into(),
+            }],
+            &[],
+        )
+        .unwrap();
+        let survivor = db.stored_events().unwrap().pop().unwrap();
+        assert_eq!(survivor.id, confirmed.id);
+        assert_eq!(survivor.event_key, q_known.event_key);
+        assert_eq!(survivor.tokens, q_known.tokens);
+        assert_eq!(survivor.model_raw, q_known.model_raw);
+        assert_eq!(survivor.model_identity, q_known.model_identity);
+    }
+
+    #[test]
+    fn nm04_retains_per_file_confirmation_and_rolls_back_new_evidence_and_roots() {
+        let dir = unique_temp_dir("agy-native-model-fault");
+        let path = dir.join("history.db");
+        let p = "C:/synthetic/p.jsonl";
+        let q = "C:/synthetic-other/q.jsonl";
+        let p_known = nm04_write(p, 80, "provider/Model-X");
+        let p_correction = nm04_write(p, 80, "provider/Model-Z");
+        let p_unknown = nm04_write(p, 80, "UnKnOwN");
+        let q_known = nm04_write(q, 70, "provider/Model-Y");
+        let mut previous = antigravity_registration(p, "same-transcript");
+        previous.context_revision = "native-confirmed".into();
+        let old_gen;
+        let confirmed;
+        let mut unavailable = previous.clone();
+        unavailable.key.root = "C:/synthetic/alternate-root".into();
+        unavailable.context_revision = "native-unavailable".into();
+        let mut corrected = unavailable.clone();
+        corrected.context_revision = "native-corrected".into();
+        {
+            let db = HistoryDb::open(&path).unwrap();
+            db.write_collected_batch_with_retractions(
+                &[p_known.clone(), q_known],
+                &[],
+                std::slice::from_ref(&previous),
+            )
+            .unwrap();
+            old_gen = db.generation().unwrap();
+            confirmed = db.stored_events().unwrap().pop().unwrap();
+            assert_eq!(confirmed.model_raw, p_known.model_raw);
+
+            let report = db
+                .write_collected_batch_with_retractions(
+                    std::slice::from_ref(&p_unknown),
+                    &[],
+                    std::slice::from_ref(&unavailable),
+                )
+                .unwrap();
+            assert_eq!(report.events.changed_events(), 0);
+            assert_eq!(db.generation().unwrap(), old_gen);
+            assert_eq!(
+                db.stored_events().unwrap().as_slice(),
+                std::slice::from_ref(&confirmed)
+            );
+            let model_pair: (String, String) = db.conn.query_row(
+                "SELECT model_raw,model_identity FROM event_file_observations WHERE event_id=?1 AND source_file=?2",
+                params![confirmed.id, p],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert_eq!(
+                model_pair,
+                (p_known.model_raw.clone(), p_known.model_identity.clone())
+            );
+            let files = db.source_files().unwrap();
+            assert_eq!(files.len(), 2);
+            assert!(
+                files
+                    .iter()
+                    .any(|f| f.key == previous.key && f.fingerprint.is_empty())
+            );
+            assert!(files.iter().any(|f| f.key == unavailable.key
+                && f.context_revision == unavailable.context_revision
+                && f.fingerprint == unavailable.fingerprint));
+            db.conn
+                .execute_batch(
+                    "CREATE TRIGGER reject_fixture_native_model BEFORE UPDATE ON source_files
+                   WHEN NEW.context_revision = 'native-corrected'
+                   BEGIN SELECT RAISE(ABORT, 'fixture native model fault'); END;",
+                )
+                .unwrap();
+            let failure = db.write_collected_batch_with_retractions(
+                std::slice::from_ref(&p_correction),
+                &[],
+                std::slice::from_ref(&corrected),
+            );
+            assert!(
+                failure
+                    .unwrap_err()
+                    .to_string()
+                    .contains("fixture native model fault")
+            );
+        }
+        let db = HistoryDb::open(&path).unwrap();
+        assert_eq!(db.generation().unwrap(), old_gen);
+        assert_eq!(
+            db.stored_events().unwrap().as_slice(),
+            std::slice::from_ref(&confirmed)
+        );
+        let model_pair: (String, String) = db.conn.query_row(
+            "SELECT model_raw,model_identity FROM event_file_observations WHERE event_id=?1 AND source_file=?2",
+            params![confirmed.id, p],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(model_pair, (p_known.model_raw, p_known.model_identity));
+        assert!(db.source_files().unwrap().iter().any(
+            |f| f.key == unavailable.key && f.context_revision == unavailable.context_revision
+        ));
+        db.conn
+            .execute_batch("DROP TRIGGER reject_fixture_native_model")
+            .unwrap();
+        let correction = || {
+            db.write_collected_batch_with_retractions(
+                std::slice::from_ref(&p_correction),
+                &[],
+                std::slice::from_ref(&corrected),
+            )
+            .unwrap()
+        };
+        let report = correction();
+        assert_eq!(report.events.updated, 1);
+        assert_eq!(report.events.aliases_added, 0);
+        assert_eq!(report.events.origins_added, 0);
+        assert_eq!(db.generation().unwrap(), old_gen + 1);
+        let newest = db.stored_events().unwrap().pop().unwrap();
+        assert_eq!(
+            newest,
+            StoredEvent {
+                model_raw: p_correction.model_raw.clone(),
+                model_identity: p_correction.model_identity.clone(),
+                ..confirmed
+            }
+        );
+        assert_eq!(correction().events.changed_events(), 0);
+        assert_eq!(db.generation().unwrap(), old_gen + 1);
+    }
+
+    #[test]
+    fn nm04_moved_winner_without_evidence_keeps_historic_pair_until_new_confirmation() {
+        let db = HistoryDb::open(Path::new(":memory:")).unwrap();
+        let prior = "C:/synthetic-before/transcript.jsonl";
+        let moved = "C:/synthetic-after/transcript.jsonl";
+        let old_write = nm04_write(prior, 80, "provider/Model-X");
+        let new_write = nm04_write(moved, 80, "unknown");
+        db.write_collected_batch(std::slice::from_ref(&old_write))
+            .unwrap();
+        let original = db.stored_events().unwrap().pop().unwrap();
+        db.write_collected_batch_with_retractions(
+            std::slice::from_ref(&new_write),
+            &[EventRetraction {
+                strong_id: "synthetic-conversation|5".into(),
+                source_file: prior.into(),
+            }],
+            &[],
+        )
+        .unwrap();
+        let restored = db.stored_events().unwrap().pop().unwrap();
+        assert_eq!(restored.id, original.id);
+        assert_eq!(restored.event_key, new_write.event_key);
+        assert_eq!(restored.tokens, original.tokens);
+        assert_eq!(restored.model_raw, original.model_raw);
+        assert_eq!(restored.model_identity, original.model_identity);
+        let unknown_observation: String = db.conn.query_row(
+            "SELECT model_raw FROM event_file_observations WHERE event_id=?1 AND source_file=?2",
+            params![restored.id, moved],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(
+            unknown_observation, "unknown",
+            "history must not turn another file's old model into current evidence"
+        );
+        let new_proof = nm04_write(moved, 80, "provider/Model-Z");
+        db.write_collected_batch(std::slice::from_ref(&new_proof))
+            .unwrap();
+        let corrected = db.stored_events().unwrap().pop().unwrap();
+        assert_eq!(corrected.id, original.id);
+        assert_eq!(corrected.event_key, new_write.event_key);
+        assert_eq!(corrected.tokens, original.tokens);
+        assert_eq!(corrected.model_raw, new_proof.model_raw);
+        assert_eq!(corrected.model_identity, new_proof.model_identity);
+    }
+
+    #[test]
+    fn nm05_hot_replay_does_not_keep_unconfirmed_historical_models() {
+        let p = "C:/synthetic/main/brain/transcript.jsonl";
+        let q = "C:/synthetic/replica/brain/transcript.jsonl";
+        for (legacy_raw, legacy_identity, replica_raw, expected) in [
+            ("", "", "provider/---", "unknown"),
+            (
+                "ORCHESTRATOR-CARBON",
+                "orchestratorcarbon",
+                "gemini-flash-worker-agy",
+                "unknown",
+            ),
+            (
+                "Gemini Pro Orchestrator Argon",
+                "geminiproorchestratorargon",
+                "provider/Real-Model",
+                "provider/Real-Model",
+            ),
+            ("None", "none", "unknown", "unknown"),
+            ("provider/model", "", "orchestrator-neon", "unknown"),
+        ] {
+            let db = HistoryDb::open(Path::new(":memory:")).unwrap();
+            let p_before = nm04_write(p, 80, "provider/old-model");
+            let q_before = nm04_write(q, 70, replica_raw);
+            db.write_collected_batch(&[p_before.clone(), nm04_write(q, 70, "provider/seed")])
+                .unwrap();
+            let before = db.stored_events().unwrap().pop().unwrap();
+            // Emulate v6 rows from the old parser, then reparse only P under
+            // the repaired context. Q may still have a current legacy observation.
+            db.conn
+                .execute(
+                    "UPDATE usage_events SET model_raw=?1, model_identity=?2 WHERE id=?3",
+                    params![legacy_raw, legacy_identity, before.id],
+                )
+                .unwrap();
+            for (file, raw, identity) in [
+                (p, legacy_raw, legacy_identity),
+                (q, replica_raw, q_before.model_identity.as_str()),
+            ] {
+                db.conn.execute(
+                    "UPDATE event_file_observations SET model_raw=?1, model_identity=?2 WHERE event_id=?3 AND source_file=?4",
+                    params![raw, identity, before.id, file],
+                ).unwrap();
+            }
+            let old_gen = db.generation().unwrap();
+            let write = nm04_write(p, 80, "UnKnOwN");
+            let mut registration = antigravity_registration(p, "same-transcript");
+            registration.context_revision = "nm-corrected".into();
+            let collect = || {
+                db.write_collected_batch_with_retractions(
+                    std::slice::from_ref(&write),
+                    &[],
+                    std::slice::from_ref(&registration),
+                )
+                .unwrap()
+            };
+            let change = collect();
+            assert_eq!(change.events.updated, 1, "legacy model: {legacy_raw:?}");
+            assert_eq!(change.events.aliases_added, 0);
+            assert_eq!(change.events.origins_added, 0);
+            assert_eq!(db.generation().unwrap(), old_gen + 1);
+            let current = db.stored_events().unwrap().pop().unwrap();
+            let expected_identity =
+                crate::model_identity::ModelIdentity::parse(expected).identity_key();
+            assert_eq!(
+                current,
+                StoredEvent {
+                    model_raw: expected.into(),
+                    model_identity: expected_identity,
+                    ..before.clone()
+                },
+                "legacy model: {legacy_raw:?}"
+            );
+            let reloaded: (String, String) = db.conn.query_row(
+                "SELECT model_raw,model_identity FROM event_file_observations WHERE event_id=?1 AND source_file=?2",
+                params![before.id, p],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            ).unwrap();
+            assert_eq!(reloaded, ("unknown".into(), "unknown".into()));
+            assert_eq!(collect().events.changed_events(), 0);
+            assert_eq!(db.generation().unwrap(), old_gen + 1);
+        }
+    }
+
+    #[test]
+    fn fingerprint_only_batch_registers_without_advancing_generation() {
+        let db = HistoryDb::open(Path::new(":memory:")).unwrap();
+        let record = SourceFileRecord {
+            key: SourceFileKey {
+                app: AgentKind::ClaudeCode,
+                root: "C:/synthetic".into(),
+                path: "C:/synthetic/p.jsonl".into(),
+            },
+            fingerprint: "fixture".into(),
+            size_bytes: 80,
+            mtime_ms: 100,
+            context_revision: "context".into(),
+            last_success_utc: None,
+            stats: Default::default(),
+        };
+        let baseline = db.generation().unwrap();
+        let report = db
+            .write_collected_batch_with_retractions(&[], &[], std::slice::from_ref(&record))
+            .unwrap();
+        assert_eq!(report.events.changed_events(), 0);
+        assert_eq!(db.generation().unwrap(), baseline);
+        let files = db.source_files().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].fingerprint, record.fingerprint);
+    }
+
+    #[test]
+    fn antigravity_retraction_recomputes_or_deletes_once_and_never_reuses_id() {
+        let db = HistoryDb::open(Path::new(":memory:")).unwrap();
+        let p = "C:/synthetic/p.jsonl";
+        let q = "C:/synthetic/q.jsonl";
+        let write = |file, step, value| antigravity_write(file, step, value, None);
+        db.write_collected_batch(&[write(p, 1, 9), write(p, 2, 80), write(q, 2, 70)])
+            .unwrap();
+        assert_eq!(
+            db.stored_events()
+                .unwrap()
+                .iter()
+                .map(|e| e.id)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        let old_gen = db.generation().unwrap();
+        let retract = |file: &str| EventRetraction {
+            strong_id: "synthetic-conversation|2".into(),
+            source_file: file.into(),
+        };
+        let report = db
+            .write_collected_batch_with_retractions(
+                &[],
+                &[retract(p)],
+                &[antigravity_registration(p, "P=0")],
+            )
+            .unwrap();
+        assert_eq!(report.events.updated, 1);
+        assert_eq!(report.events.deleted, 0);
+        assert_eq!(report.events.changed_events(), 1);
+        assert_eq!(db.generation().unwrap(), old_gen + 1);
+        assert_eq!(db.stored_events().unwrap()[1].tokens.input, 70);
+        let report = db
+            .write_collected_batch_with_retractions(
+                &[],
+                &[retract(q)],
+                &[antigravity_registration(q, "Q=0")],
+            )
+            .unwrap();
+        assert_eq!(report.events.deleted, 1);
+        assert_eq!(report.events.changed_events(), 1);
+        assert_eq!(db.generation().unwrap(), old_gen + 2);
+        assert_eq!(db.count("usage_events").unwrap(), 1);
+        for table in ["event_aliases", "event_origins", "event_file_observations"] {
+            let count: i64 = db
+                .conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE event_id=2"),
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0);
+        }
+        let report = db
+            .write_collected_batch_with_retractions(
+                &[],
+                &[retract(q)],
+                &[antigravity_registration(q, "Q revised")],
+            )
+            .unwrap();
+        assert_eq!(report.events.changed_events(), 0);
+        assert_eq!(db.generation().unwrap(), old_gen + 2);
+        assert_eq!(
+            db.source_files()
+                .unwrap()
+                .into_iter()
+                .find(|f| f.key.path == q)
+                .unwrap()
+                .fingerprint,
+            "Q revised"
+        );
+        db.write_collected_batch(&[collected_model_write("unrelated", "another-model")])
+            .unwrap();
+        db.write_collected_batch(&[write(p, 3, 99)]).unwrap();
+        let mut ids = db
+            .stored_events()
+            .unwrap()
+            .iter()
+            .map(|e| e.id)
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        assert_eq!(ids, [1, 3, 4]);
+    }
+
+    #[test]
+    fn antigravity_fingerprint_write_fault_rolls_back_retraction_and_generation() {
+        let dir = unique_temp_dir("agy-fingerprint-fault");
+        let path = dir.join("history.db");
+        let file = "C:/synthetic/p.jsonl";
+        let previous = antigravity_registration(file, "P=80");
+        let baseline;
+        {
+            let db = HistoryDb::open(&path).unwrap();
+            db.write_collected_batch_with_retractions(
+                &[antigravity_write(file, 1, 80, None)],
+                &[],
+                std::slice::from_ref(&previous),
+            )
+            .unwrap();
+            baseline = db.generation().unwrap();
+            db.conn
+                .execute_batch(
+                    "CREATE TRIGGER reject_fixture_fingerprint BEFORE UPDATE ON source_files
+                   WHEN NEW.fingerprint = 'P=0'
+                   BEGIN SELECT RAISE(ABORT, 'fixture fingerprint fault'); END;",
+                )
+                .unwrap();
+            let failure = db
+                .write_collected_batch_with_retractions(
+                    &[],
+                    &[EventRetraction {
+                        strong_id: "synthetic-conversation|1".into(),
+                        source_file: file.into(),
+                    }],
+                    &[antigravity_registration(file, "P=0")],
+                )
+                .unwrap_err();
+            assert!(format!("{failure:#}").contains("fixture fingerprint fault"));
+        }
+        let reopened = HistoryDb::open(&path).unwrap();
+        assert_eq!(reopened.stored_events().unwrap()[0].tokens.input, 80);
+        assert_eq!(reopened.generation().unwrap(), baseline);
+        assert_eq!(
+            reopened.source_files().unwrap()[0].fingerprint,
+            previous.fingerprint
+        );
+        assert_eq!(reopened.meta("max_event_id").unwrap().as_deref(), Some("1"));
     }
 
     fn unique_temp_dir(tag: &str) -> PathBuf {

@@ -92,6 +92,8 @@ fn opts(dir: &Path, claude: &Path, modelsdev: Option<&Path>, by: GroupBy) -> Sum
     SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by,
         claude_dir: Some(claude.to_path_buf()),
@@ -1207,6 +1209,8 @@ fn model_identity_groups_equivalent_spellings_across_apps() {
     let o = SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by: GroupBy::Model,
         claude_dir: Some(claude),

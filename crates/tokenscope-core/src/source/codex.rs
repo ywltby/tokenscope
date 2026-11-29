@@ -318,7 +318,11 @@ impl Source for CodexSource {
             Err(_) => stats.io_errors += 1,
         }
         stats.events = events.len() as u64;
-        FileParse { stats, events }
+        FileParse {
+            stats,
+            events,
+            ..FileParse::default()
+        }
     }
 }
 

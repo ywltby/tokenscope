@@ -64,6 +64,8 @@ fn opts(
     SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by: GroupBy::Project,
         claude_dir: Some(claude.to_path_buf()),
@@ -71,8 +73,8 @@ fn opts(
         cache_dir: Some(dir.join("cache")),
         pricing_index: Some(dir.join("idx.json")),
         pricing_path: Some(dir.join("no-pricing.toml")),
-        openrouter_path: Some(PathBuf::from("Z:/no-such/openrouter-snapshot.json")),
-        modelsdev_path: Some(PathBuf::from("Z:/no-such/modelsdev-snapshot.json")),
+        openrouter_path: Some(dir.join("cache").join("pricing-openrouter.json")),
+        modelsdev_path: Some(dir.join("cache").join("pricing-modelsdev.json")),
         tz: Some("Asia/Shanghai".to_string()),
         ..Default::default()
     }

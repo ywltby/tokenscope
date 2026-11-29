@@ -315,3 +315,15 @@ describe("installProbe 的注入顺序（raw-target-list 附加可先于提交�
     );
   });
 });
+
+it("matches Antigravity CLI using the presentation label and full fresh buckets", () => {
+  const row = {
+    agent: "antigravity-cli", ts: "2026-10-07 14:01:00", model: "unknown",
+    project: "(未知)", input: 13, output: 7, cache_write: 0, cache_read: 11,
+  };
+  const cells = [row.ts, "Antigravity CLI", "unknown", "(未知)", "24", "7", "0", "11"];
+  const events = { total: 1, rows: [row] };
+  expect(matchEventDom(events, { total: 1, loaded: 1, rows: [cells] })).toBe(true);
+  cells[1] = "antigravity-cli";
+  expect(matchEventDom(events, { total: 1, loaded: 1, rows: [cells] })).toBe(false);
+});

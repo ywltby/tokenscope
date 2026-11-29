@@ -535,11 +535,24 @@ fn upgrade_old_dir_plus_default_root_fixture_config_expectations() {
     );
 }
 
-/// 格式修订号钉住 v3（WB04：sources 新增 workbuddy / workbuddy_ai 两键；
-/// 迁移规则见 scripts/fixtures/settings_migrations.json 的 1->3 / 2->3 / 3->3）。
+/// v4 将 Antigravity CLI 加入来源配置；相关迁移保留显式停用。
 #[test]
-fn settings_format_revision_is_3() {
-    assert_eq!(SETTINGS_FORMAT_REVISION, 3);
+fn settings_format_revision_is_4() {
+    assert_eq!(SETTINGS_FORMAT_REVISION, 4);
+    let parsed: tokenscope::settings::Settings =
+        toml::from_str("[sources.antigravity_cli]\nenabled = false\n").unwrap();
+    assert!(
+        !parsed
+            .source_config(tokenscope::model::AgentKind::AntigravityCli)
+            .enabled
+    );
+    let encoded = toml::to_string_pretty(&parsed).unwrap();
+    let reloaded: tokenscope::settings::Settings = toml::from_str(&encoded).unwrap();
+    assert!(
+        !reloaded
+            .source_config(tokenscope::model::AgentKind::AntigravityCli)
+            .enabled
+    );
 }
 
 /// WB04：两个 WorkBuddy 来源键的 TOML 往返（键名 workbuddy / workbuddy_ai；

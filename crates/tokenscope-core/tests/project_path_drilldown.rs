@@ -120,6 +120,8 @@ fn opts(dir: &Path, claude: &Path, codex: &Path, agent: Option<AgentKind>) -> Su
     SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by: GroupBy::Project,
         agent,
@@ -128,8 +130,8 @@ fn opts(dir: &Path, claude: &Path, codex: &Path, agent: Option<AgentKind>) -> Su
         cache_dir: Some(dir.join("cache")),
         pricing_index: Some(dir.join("idx.json")),
         pricing_path: Some(dir.join("pricing.toml")),
-        openrouter_path: Some(PathBuf::from("Z:/no-such/openrouter-snapshot.json")),
-        modelsdev_path: Some(PathBuf::from("Z:/no-such/modelsdev-snapshot.json")),
+        openrouter_path: Some(dir.join("cache").join("pricing-openrouter.json")),
+        modelsdev_path: Some(dir.join("cache").join("pricing-modelsdev.json")),
         tz: Some("Asia/Shanghai".to_string()),
         ..Default::default()
     }
@@ -324,6 +326,8 @@ fn switch_groups_drilldown_pages_cache_and_cost_are_consistent() {
     let opts = SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by: GroupBy::Project,
         claude_dir: Some(claude_root),
@@ -444,6 +448,8 @@ fn codex_switch_groups_and_no_cache_path_are_consistent() {
     let opts = SummaryOptions {
         workbuddy_enabled: Some(false),
         workbuddy_ai_enabled: Some(false),
+        antigravity_cli_dir: Some(dir.join("cache").join("no-antigravity-cli")),
+        antigravity_cli_enabled: Some(false),
 
         by: GroupBy::Project,
         agent: Some(AgentKind::Codex),
