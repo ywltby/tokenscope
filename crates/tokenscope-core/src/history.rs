@@ -4404,6 +4404,8 @@ fn upsert_antigravity_observation(
     w: &EventWrite,
 ) -> Result<()> {
     let split = split_params(w.tokens);
+    // 缺少本轮原生证据不能撤销同一强身份、同一来源文件已确认的模型。
+    let preserve_model = w.app.is_unknown_model(&w.model_raw);
     tx.execute(
         "INSERT INTO event_file_observations(
              event_id, app, source_file, event_key, ts_seconds, ts_nanos, model_raw, model_identity,
@@ -4412,7 +4414,8 @@ fn upsert_antigravity_observation(
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
          ON CONFLICT(event_id, source_file) DO UPDATE SET
              event_key=excluded.event_key, ts_seconds=excluded.ts_seconds, ts_nanos=excluded.ts_nanos,
-             model_raw=excluded.model_raw, model_identity=excluded.model_identity,
+             model_raw=CASE WHEN ?19 THEN event_file_observations.model_raw ELSE excluded.model_raw END,
+             model_identity=CASE WHEN ?19 THEN event_file_observations.model_identity ELSE excluded.model_identity END,
              project_key=excluded.project_key, session_initial_cwd=excluded.session_initial_cwd,
              event_cwd=excluded.event_cwd, input_tokens=excluded.input_tokens,
              output_tokens=excluded.output_tokens, cache_write_tokens=excluded.cache_write_tokens,
@@ -4423,7 +4426,7 @@ fn upsert_antigravity_observation(
             i64::from(w.ts.subsec_nanosecond()), w.model_raw, w.model_identity, w.project_key,
             w.session_initial_cwd, w.event_cwd, w.tokens.input.to_string(),
             w.tokens.output.to_string(), w.tokens.cache_write.to_string(),
-            w.tokens.cache_read.to_string(), split.0, split.1, w.parser_revision(),
+            w.tokens.cache_read.to_string(), split.0, split.1, w.parser_revision(), preserve_model,
         ],
     )?;
     Ok(())
@@ -4561,12 +4564,29 @@ fn apply_antigravity_changes(
                 &existing.event_cwd,
             )
         };
+        // 用量与来源始终按原始转写定代表。模型只在同一强身份内独立取证，
+        // 不用较弱副本的四桶或来源覆盖代表，也不把事实层回退值写回观察。
+        let known_model = if !app.is_unknown_model(&winner.model_raw) {
+            Some(winner)
+        } else {
+            observations
+                .iter()
+                .filter(|o| !app.is_unknown_model(&o.model_raw))
+                .max_by(|a, b| antigravity_observation_order(a.rank(), b.rank()))
+        };
+        let (model_raw, model_identity) = if let Some(model) = known_model {
+            (&model.model_raw, &model.model_identity)
+        } else if !app.is_unknown_model(&existing.model_raw) {
+            (&existing.model_raw, &existing.model_identity)
+        } else {
+            (&winner.model_raw, &winner.model_identity)
+        };
         let materialized = EventWrite {
             event_key: winner.event_key.clone(),
             app,
             ts: winner.ts,
-            model_raw: winner.model_raw.clone(),
-            model_identity: winner.model_identity.clone(),
+            model_raw: model_raw.clone(),
+            model_identity: model_identity.clone(),
             session_id: existing.session_id.clone(),
             record_id: existing.record_id.clone(),
             project_key: project_key.clone(),
@@ -4582,10 +4602,12 @@ fn apply_antigravity_changes(
             || existing.parser_revision != winner.parser_revision
             || !content_equal(&existing, &materialized);
         if materialized_changed {
-            tx.execute(
-                "UPDATE usage_events SET event_key=?1 WHERE id=?2",
-                params![materialized.event_key, id],
-            )?;
+            if existing.event_key != materialized.event_key {
+                tx.execute(
+                    "UPDATE usage_events SET event_key=?1 WHERE id=?2",
+                    params![materialized.event_key, id],
+                )?;
+            }
             update_event_contents(tx, id, &materialized, winner.parser_revision)?;
         }
         if inserted {
@@ -5320,6 +5342,244 @@ mod tests {
             last_success_utc: None,
             stats: Default::default(),
         }
+    }
+
+    fn nm04_write(file: &str, input: u64, model: &str) -> EventWrite {
+        let mut event = antigravity_write(file, 5, input, Some("/synthetic-project"));
+        event.model_raw = model.into();
+        event.model_identity = crate::model_identity::ModelIdentity::parse(model).identity_key();
+        event.tokens.output = 9;
+        event.tokens.cache_write = 21;
+        event.tokens.cache_read = 13;
+        event
+    }
+
+    #[test]
+    fn nm04_model_selection_is_independent_from_four_bucket_and_identity_winner() {
+        let db = HistoryDb::open(Path::new(":memory:")).unwrap();
+        let p = "C:/synthetic-p/brain/transcript.jsonl";
+        let q = "C:/synthetic-q/brain/transcript.jsonl";
+        let r = "C:/synthetic-r/brain/transcript.jsonl";
+        let p_unknown = nm04_write(p, 80, "unknown");
+        let p_known = nm04_write(p, 80, "provider/Model-X");
+        let q_known = nm04_write(q, 70, "provider/Model-Y");
+        let r_known = nm04_write(r, 65, "provider/Model-Loser");
+        db.write_collected_batch(&[p_unknown.clone(), q_known.clone(), r_known])
+            .unwrap();
+        let original = db.stored_events().unwrap().pop().unwrap();
+        assert_eq!(original.model_raw, q_known.model_raw);
+        assert_eq!(original.model_identity, q_known.model_identity);
+        assert_eq!(original.tokens, p_unknown.tokens);
+        assert_eq!(original.event_key, p_unknown.event_key);
+        let old_gen = db.generation().unwrap();
+
+        let report = db
+            .write_collected_batch(std::slice::from_ref(&p_known))
+            .unwrap();
+        assert_eq!(report.events.updated, 1);
+        assert_eq!(report.events.aliases_added, 0);
+        assert_eq!(report.events.origins_added, 0);
+        assert_eq!(db.generation().unwrap(), old_gen + 1);
+        let confirmed = db.stored_events().unwrap().pop().unwrap();
+        assert_eq!(
+            confirmed,
+            StoredEvent {
+                model_raw: p_known.model_raw.clone(),
+                model_identity: p_known.model_identity.clone(),
+                ..original
+            }
+        );
+        assert_eq!(db.count("event_aliases").unwrap(), 1);
+        assert_eq!(db.count("event_origins").unwrap(), 3);
+
+        // Explicitly retract the winner. Token selection and model selection
+        // independently move to the surviving confirmed observations.
+        db.write_collected_batch_with_retractions(
+            &[],
+            &[EventRetraction {
+                strong_id: "synthetic-conversation|5".into(),
+                source_file: p.into(),
+            }],
+            &[],
+        )
+        .unwrap();
+        let survivor = db.stored_events().unwrap().pop().unwrap();
+        assert_eq!(survivor.id, confirmed.id);
+        assert_eq!(survivor.event_key, q_known.event_key);
+        assert_eq!(survivor.tokens, q_known.tokens);
+        assert_eq!(survivor.model_raw, q_known.model_raw);
+        assert_eq!(survivor.model_identity, q_known.model_identity);
+    }
+
+    #[test]
+    fn nm04_retains_per_file_confirmation_and_rolls_back_new_evidence_and_roots() {
+        let dir = unique_temp_dir("agy-native-model-fault");
+        let path = dir.join("history.db");
+        let p = "C:/synthetic/p.jsonl";
+        let q = "C:/synthetic-other/q.jsonl";
+        let p_known = nm04_write(p, 80, "provider/Model-X");
+        let p_correction = nm04_write(p, 80, "provider/Model-Z");
+        let p_unknown = nm04_write(p, 80, "UnKnOwN");
+        let q_known = nm04_write(q, 70, "provider/Model-Y");
+        let mut previous = antigravity_registration(p, "same-transcript");
+        previous.context_revision = "native-confirmed".into();
+        let old_gen;
+        let confirmed;
+        let mut unavailable = previous.clone();
+        unavailable.key.root = "C:/synthetic/alternate-root".into();
+        unavailable.context_revision = "native-unavailable".into();
+        let mut corrected = unavailable.clone();
+        corrected.context_revision = "native-corrected".into();
+        {
+            let db = HistoryDb::open(&path).unwrap();
+            db.write_collected_batch_with_retractions(
+                &[p_known.clone(), q_known],
+                &[],
+                std::slice::from_ref(&previous),
+            )
+            .unwrap();
+            old_gen = db.generation().unwrap();
+            confirmed = db.stored_events().unwrap().pop().unwrap();
+            assert_eq!(confirmed.model_raw, p_known.model_raw);
+
+            let report = db
+                .write_collected_batch_with_retractions(
+                    std::slice::from_ref(&p_unknown),
+                    &[],
+                    std::slice::from_ref(&unavailable),
+                )
+                .unwrap();
+            assert_eq!(report.events.changed_events(), 0);
+            assert_eq!(db.generation().unwrap(), old_gen);
+            assert_eq!(
+                db.stored_events().unwrap().as_slice(),
+                std::slice::from_ref(&confirmed)
+            );
+            let model_pair: (String, String) = db.conn.query_row(
+                "SELECT model_raw,model_identity FROM event_file_observations WHERE event_id=?1 AND source_file=?2",
+                params![confirmed.id, p],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).unwrap();
+            assert_eq!(
+                model_pair,
+                (p_known.model_raw.clone(), p_known.model_identity.clone())
+            );
+            let files = db.source_files().unwrap();
+            assert_eq!(files.len(), 2);
+            assert!(
+                files
+                    .iter()
+                    .any(|f| f.key == previous.key && f.fingerprint.is_empty())
+            );
+            assert!(files.iter().any(|f| f.key == unavailable.key
+                && f.context_revision == unavailable.context_revision
+                && f.fingerprint == unavailable.fingerprint));
+            db.conn
+                .execute_batch(
+                    "CREATE TRIGGER reject_fixture_native_model BEFORE UPDATE ON source_files
+                   WHEN NEW.context_revision = 'native-corrected'
+                   BEGIN SELECT RAISE(ABORT, 'fixture native model fault'); END;",
+                )
+                .unwrap();
+            let failure = db.write_collected_batch_with_retractions(
+                std::slice::from_ref(&p_correction),
+                &[],
+                std::slice::from_ref(&corrected),
+            );
+            assert!(
+                failure
+                    .unwrap_err()
+                    .to_string()
+                    .contains("fixture native model fault")
+            );
+        }
+        let db = HistoryDb::open(&path).unwrap();
+        assert_eq!(db.generation().unwrap(), old_gen);
+        assert_eq!(
+            db.stored_events().unwrap().as_slice(),
+            std::slice::from_ref(&confirmed)
+        );
+        let model_pair: (String, String) = db.conn.query_row(
+            "SELECT model_raw,model_identity FROM event_file_observations WHERE event_id=?1 AND source_file=?2",
+            params![confirmed.id, p],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(model_pair, (p_known.model_raw, p_known.model_identity));
+        assert!(db.source_files().unwrap().iter().any(
+            |f| f.key == unavailable.key && f.context_revision == unavailable.context_revision
+        ));
+        db.conn
+            .execute_batch("DROP TRIGGER reject_fixture_native_model")
+            .unwrap();
+        let correction = || {
+            db.write_collected_batch_with_retractions(
+                std::slice::from_ref(&p_correction),
+                &[],
+                std::slice::from_ref(&corrected),
+            )
+            .unwrap()
+        };
+        let report = correction();
+        assert_eq!(report.events.updated, 1);
+        assert_eq!(report.events.aliases_added, 0);
+        assert_eq!(report.events.origins_added, 0);
+        assert_eq!(db.generation().unwrap(), old_gen + 1);
+        let newest = db.stored_events().unwrap().pop().unwrap();
+        assert_eq!(
+            newest,
+            StoredEvent {
+                model_raw: p_correction.model_raw.clone(),
+                model_identity: p_correction.model_identity.clone(),
+                ..confirmed
+            }
+        );
+        assert_eq!(correction().events.changed_events(), 0);
+        assert_eq!(db.generation().unwrap(), old_gen + 1);
+    }
+
+    #[test]
+    fn nm04_moved_winner_without_evidence_keeps_historic_pair_until_new_confirmation() {
+        let db = HistoryDb::open(Path::new(":memory:")).unwrap();
+        let prior = "C:/synthetic-before/transcript.jsonl";
+        let moved = "C:/synthetic-after/transcript.jsonl";
+        let old_write = nm04_write(prior, 80, "provider/Model-X");
+        let new_write = nm04_write(moved, 80, "unknown");
+        db.write_collected_batch(std::slice::from_ref(&old_write))
+            .unwrap();
+        let original = db.stored_events().unwrap().pop().unwrap();
+        db.write_collected_batch_with_retractions(
+            std::slice::from_ref(&new_write),
+            &[EventRetraction {
+                strong_id: "synthetic-conversation|5".into(),
+                source_file: prior.into(),
+            }],
+            &[],
+        )
+        .unwrap();
+        let restored = db.stored_events().unwrap().pop().unwrap();
+        assert_eq!(restored.id, original.id);
+        assert_eq!(restored.event_key, new_write.event_key);
+        assert_eq!(restored.tokens, original.tokens);
+        assert_eq!(restored.model_raw, original.model_raw);
+        assert_eq!(restored.model_identity, original.model_identity);
+        let unknown_observation: String = db.conn.query_row(
+            "SELECT model_raw FROM event_file_observations WHERE event_id=?1 AND source_file=?2",
+            params![restored.id, moved],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(
+            unknown_observation, "unknown",
+            "history must not turn another file's old model into current evidence"
+        );
+        let new_proof = nm04_write(moved, 80, "provider/Model-Z");
+        db.write_collected_batch(std::slice::from_ref(&new_proof))
+            .unwrap();
+        let corrected = db.stored_events().unwrap().pop().unwrap();
+        assert_eq!(corrected.id, original.id);
+        assert_eq!(corrected.event_key, new_write.event_key);
+        assert_eq!(corrected.tokens, original.tokens);
+        assert_eq!(corrected.model_raw, new_proof.model_raw);
+        assert_eq!(corrected.model_identity, new_proof.model_identity);
     }
 
     #[test]

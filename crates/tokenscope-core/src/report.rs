@@ -4298,7 +4298,8 @@ cache_read = 4.0
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let step = serde_json::json!({
             "step_index": 1, "type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE",
-            "created_at": "2026-11-28T12:00:00Z", "input_tokens": input, "output_tokens": 3,
+            "created_at": "2026-11-28T12:00:00Z", "input_tokens": input,
+            "output_tokens": if input == 0 { 0 } else { 3 },
             "model": model,
         });
         std::fs::write(&path, format!("{step}\n")).unwrap();
@@ -4353,6 +4354,7 @@ cache_read = 4.0
         let opts = ag02_opts(&dir, &[&root], false);
         let (before_fp, before) = nm_query(&opts);
         assert_eq!(before.model, crate::model::UNKNOWN_MODEL);
+        assert_eq!(before.cost_usd, None);
         let history = open_history(&opts).unwrap();
         let generation = history.generation().unwrap();
 
@@ -4647,6 +4649,138 @@ cache_read = 4.0
             "gemini-model-a"
         );
         assert_eq!(read.generation().unwrap(), written.generation);
+    }
+
+    #[test]
+    fn nm04_cross_root_backfill_cost_stability_and_atomic_correction() {
+        let dir = tmp_dir("nm04-native-model-history");
+        let p = dir.join("p");
+        let q = dir.join("q");
+        nm_transcript(&p, 80, None);
+        nm_transcript(&q, 70, None);
+        let (path_p, db_p) = nm_db(&p, "gemini-model-x");
+        drop(db_p);
+        let (_, db_q) = nm_db(&q, "gemini-model-y");
+        drop(db_q);
+        let price = dir.join("known.toml");
+        std::fs::write(
+            &price,
+            r#"
+[[model]]
+prefix = "gemini-model"
+input = 1.0
+output = 2.0
+cache_write = 3.0
+cache_read = 4.0
+"#,
+        )
+        .unwrap();
+        let opts = SummaryOptions {
+            pricing_path: Some(price.clone()),
+            ..ag02_opts(&dir, &[&p, &q], false)
+        };
+        let (_, original) = nm_query(&opts);
+        assert_eq!(original.model, "gemini-model-x");
+        assert_eq!(original.input, 80u64);
+        assert!(original.cost_usd.is_some_and(|usd| usd > 0.0));
+        let history = open_history(&opts).unwrap();
+        let generation = history.generation().unwrap();
+        let event = || {
+            history
+                .stored_events_filtered(opts.agent)
+                .unwrap()
+                .pop()
+                .unwrap()
+        };
+        let event_key = event().event_key;
+        let busy = rusqlite::Connection::open(&path_p).unwrap();
+        busy.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (_, during) = nm_query(&opts);
+        assert_eq!(during.model, original.model);
+        assert_eq!(during.row_id, original.row_id);
+        assert_eq!(history.generation().unwrap(), generation);
+        drop(busy);
+
+        let held_back = path_p.with_extension("saved");
+        std::fs::rename(&path_p, &held_back).unwrap();
+        let (_, absent) = nm_query(&opts);
+        assert_eq!(absent.model, original.model);
+        assert_eq!(history.generation().unwrap(), generation);
+        std::fs::rename(held_back, &path_p).unwrap();
+        let db = rusqlite::Connection::open(&path_p).unwrap();
+        db.execute(
+            "UPDATE gen_metadata SET data=?1",
+            [nm_model_blob("gemini-model-z")],
+        )
+        .unwrap();
+        drop(db);
+
+        let db_path = history_file_path(&opts).unwrap();
+        let source_context_before: Vec<_> = history
+            .source_files()
+            .unwrap()
+            .into_iter()
+            .map(|file| file.context_revision)
+            .collect();
+        let raw = rusqlite::Connection::open(&db_path).unwrap();
+        raw.execute_batch(
+            "CREATE TRIGGER nm04_no_context BEFORE UPDATE OF context_revision ON source_files
+             BEGIN SELECT RAISE(ABORT, 'nm04 context update blocked'); END;",
+        )
+        .unwrap();
+        let err = crate::query::begin_query_with(&opts, false).err().unwrap();
+        assert!(format!("{err:#}").contains("nm04 context update blocked"));
+        let reopened = crate::history::HistoryDb::open(&db_path).unwrap();
+        assert_eq!(reopened.generation().unwrap(), generation);
+        assert_eq!(event().model_raw, original.model);
+        assert_eq!(event().event_key, event_key);
+        assert_eq!(
+            reopened
+                .source_files()
+                .unwrap()
+                .into_iter()
+                .map(|file| file.context_revision)
+                .collect::<Vec<_>>(),
+            source_context_before
+        );
+        raw.execute_batch("DROP TRIGGER nm04_no_context").unwrap();
+        drop(raw);
+
+        let (_, corrected) = nm_query(&opts);
+        assert_eq!(corrected.model, "gemini-model-z");
+        assert_eq!(corrected.row_id, original.row_id);
+        assert_eq!(corrected.cost_usd, original.cost_usd);
+        assert_eq!(event().event_key, event_key);
+        assert_eq!(history.generation().unwrap(), generation + 1);
+        assert_eq!(nm_query(&opts).1.model, corrected.model);
+        assert_eq!(history.generation().unwrap(), generation + 1);
+
+        let cold = SummaryOptions {
+            pricing_path: Some(price),
+            ..ag02_opts(&dir.join("cold"), &[&q, &p], false)
+        };
+        let (_, rebuilt) = nm_query(&cold);
+        assert_eq!(
+            (
+                rebuilt.model,
+                rebuilt.input,
+                rebuilt.output,
+                rebuilt.cost_usd
+            ),
+            (
+                corrected.model,
+                corrected.input,
+                corrected.output,
+                corrected.cost_usd
+            )
+        );
+
+        nm_transcript(&p, 0, None);
+        let (_, retracted) = nm_query(&opts);
+        assert_eq!(retracted.row_id, original.row_id);
+        assert_eq!(retracted.input, 70u64);
+        assert_eq!(retracted.model, "gemini-model-y");
+        assert_eq!(history.generation().unwrap(), generation + 2);
     }
 
     fn ag02_replace_preserving_mtime(root: &Path, input: u64) {
