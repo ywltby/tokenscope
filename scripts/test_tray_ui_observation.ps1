@@ -54,18 +54,26 @@ Assert-True $out.ok 'originally open panel must remain open'
 # than one match; counting a nested array as one would fabricate a mismatch.
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+function New-FakeRect([int]$left, [int]$top, [int]$width, [int]$height) {
+    # The observer reads geometry properties, so synthetic rectangles do not
+    # require the desktop runtime to resolve the WPF WindowsBase type.
+    [pscustomobject]@{
+        IsEmpty=$false; Left=$left; Top=$top; Width=$width; Height=$height
+        Right=$left + $width; Bottom=$top + $height
+    }
+}
 function New-FakeArea([int]$count) {
     $elements = @(
         for ($i = 0; $i -lt $count; $i++) {
             [pscustomobject]@{ Current=[pscustomobject]@{
                 ControlType=[System.Windows.Automation.ControlType]::Button
                 IsOffscreen=$false
-                BoundingRectangle=[System.Windows.Rect]::new(($i * 20),0,10,10)
+                BoundingRectangle=(New-FakeRect ($i * 20) 0 10 10)
             } }
         }
     )
     $area = [pscustomobject]@{
-        Current=[pscustomobject]@{ IsOffscreen=$false; BoundingRectangle=[System.Windows.Rect]::new(0,0,500,500) }
+        Current=[pscustomobject]@{ IsOffscreen=$false; BoundingRectangle=(New-FakeRect 0 0 500 500) }
         Elements=$elements
     }
     $area | Add-Member -MemberType ScriptMethod -Name FindAll -Value { param($scope, $condition) return $this.Elements }
