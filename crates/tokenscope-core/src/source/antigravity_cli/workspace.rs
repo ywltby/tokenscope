@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
+#[cfg(windows)]
+use std::time::Duration;
 
 use rusqlite::{Connection, PrepFlags};
 use sha2::{Digest, Sha256};
@@ -118,19 +120,49 @@ pub(super) fn missing() -> Arc<WorkspaceMapping> {
     ))
 }
 
+#[cfg(windows)]
 pub(super) fn load(root: &Path) -> Arc<WorkspaceMapping> {
-    match load_mapping(root) {
-        Ok(mapping) => mapping,
-        Err(SnapshotError::Missing) => missing(),
-        Err(SnapshotError::Unusable(reason)) => Arc::new(WorkspaceMapping::new(
-            MappingState::Unusable,
-            BTreeMap::new(),
-            Some(reason),
-        )),
-    }
+    load_mapping_with(|| load_mapping_once(root), std::thread::sleep)
 }
 
-fn load_mapping(root: &Path) -> Result<Arc<WorkspaceMapping>, SnapshotError> {
+#[cfg(not(windows))]
+pub(super) fn load(root: &Path) -> Arc<WorkspaceMapping> {
+    finish_load(load_mapping_once(root))
+}
+
+#[cfg(windows)]
+fn load_mapping_with(
+    mut attempt: impl FnMut() -> Result<Arc<WorkspaceMapping>, SnapshotError>,
+    mut sleep: impl FnMut(Duration),
+) -> Arc<WorkspaceMapping> {
+    for delay_ms in [50, 150] {
+        match attempt() {
+            // capture has returned and dropped its OS handles before sleep.
+            Err(SnapshotError::SharingViolation) => sleep(Duration::from_millis(delay_ms)),
+            result => return finish_load(result),
+        }
+    }
+    finish_load(attempt())
+}
+
+fn finish_load(result: Result<Arc<WorkspaceMapping>, SnapshotError>) -> Arc<WorkspaceMapping> {
+    let reason = match result {
+        Ok(mapping) => return mapping,
+        Err(SnapshotError::Missing) => return missing(),
+        #[cfg(windows)]
+        Err(SnapshotError::SharingViolation) => {
+            "Antigravity CLI 工作区索引正被写入占用，本次未能更新项目归属，用量已统计"
+        }
+        Err(SnapshotError::Unusable(reason)) => reason,
+    };
+    Arc::new(WorkspaceMapping::new(
+        MappingState::Unusable,
+        BTreeMap::new(),
+        Some(reason),
+    ))
+}
+
+fn load_mapping_once(root: &Path) -> Result<Arc<WorkspaceMapping>, SnapshotError> {
     let mut stats = SnapshotStats::default();
     let snapshot = capture(root, DB_NAME, None, &mut stats)?;
     let key = snapshot.key.clone();

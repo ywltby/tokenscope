@@ -1637,6 +1637,11 @@ export function buildFixture(name) {
         return 1;
       case "plugin:event|unlisten":
         return null;
+      case "plugin:window|set_theme":
+        return null;
+      case "plugin:window|theme":
+        // 合成浏览器由调用方模拟系统明暗，不覆盖页面的媒体查询。
+        return null;
       // 设置 → 关于：Tauri 只读 app API。只在真正进入关于时被调用；失败场景
       // 首次拒绝、重试成功，用于验证错误原因与重试路径。
       case "plugin:app|version": {

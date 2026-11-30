@@ -15,7 +15,7 @@
 param(
     [int]$ProcessId = 0,
     [string]$Name = 'tokenscope',
-    [ValidateSet('rect', 'close', 'mainrect', 'dpi', 'minimize', 'restore', 'geometry', 'resize', 'state', 'foreground')]
+    [ValidateSet('rect', 'close', 'mainrect', 'dpi', 'minimize', 'restore', 'geometry', 'resize', 'state', 'foreground', 'theme')]
     [string]$Action = 'rect',
     [int]$Width = 0,
     [int]$Height = 0
@@ -58,6 +58,15 @@ public static class TsActWin {
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attribute, out int value, int size);
+    public static bool UsesDarkFrame(int pid, int attribute) {
+        IntPtr h = Find(pid);
+        if (h == IntPtr.Zero) throw new Exception("Missing owned window");
+        int dark;
+        int result = DwmGetWindowAttribute(h, attribute, out dark, sizeof(int));
+        if (result != 0) Marshal.ThrowExceptionForHR(result);
+        return dark != 0;
+    }
     public static bool ChangeState(int pid, bool minimized) {
         IntPtr h = Find(pid);
         if (h == IntPtr.Zero) return false;
@@ -148,7 +157,7 @@ public static class TsActWin {
 [void][TsActWin]::SetProcessDPIAware()
 
 $target = $ProcessId
-if ($Action -in @('minimize', 'restore', 'resize', 'geometry', 'state', 'foreground') -and $target -le 0) {
+if ($Action -in @('minimize', 'restore', 'resize', 'geometry', 'state', 'foreground', 'theme') -and $target -le 0) {
     throw 'This action requires an explicit owned ProcessId'
 }
 if ($target -le 0) {
@@ -182,6 +191,12 @@ elseif ($Action -eq 'state') {
 }
 elseif ($Action -eq 'foreground') {
     Write-Output ([TsActWin]::Foreground($target))
+}
+elseif ($Action -eq 'theme') {
+    # Match the DWM attribute used by Tao for the current Windows build.
+    $attribute = if ([Environment]::OSVersion.Version.Build -gt 18985) { 20 } else { 19 }
+    $frameTheme = if ([TsActWin]::UsesDarkFrame($target, $attribute)) { 'dark' } else { 'light' }
+    Write-Output "FRAME_THEME $frameTheme"
 }
 else {
     Write-Output ("PID {0} CLOSED {1}" -f $target, [TsActWin]::Close($target))

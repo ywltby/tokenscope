@@ -514,7 +514,11 @@ fn prepare_antigravity_collection(
             }
             let key = collection_key_with(opts, &ag);
             if let Some(recent) = recent_collection(&key) {
-                return Ok((key, recent));
+                let current = ag_only
+                    .0
+                    .iter()
+                    .filter_map(|source| source.antigravity_cli()?.workspace_diagnostic());
+                return Ok((key, recent.with_workspace_diagnostics(current)));
             }
         }
     }
@@ -767,6 +771,7 @@ struct Collected {
 pub(crate) struct CollectionWarning {
     pub(crate) agent: Option<AgentKind>,
     pub(crate) message: String,
+    is_workspace_diagnostic: bool,
 }
 
 impl CollectionWarning {
@@ -774,6 +779,7 @@ impl CollectionWarning {
         Self {
             agent: None,
             message,
+            is_workspace_diagnostic: false,
         }
     }
 
@@ -781,6 +787,15 @@ impl CollectionWarning {
         Self {
             agent: Some(agent),
             message,
+            is_workspace_diagnostic: false,
+        }
+    }
+
+    fn workspace(message: &'static str) -> Self {
+        Self {
+            agent: Some(AgentKind::AntigravityCli),
+            message: message.to_owned(),
+            is_workspace_diagnostic: true,
         }
     }
 }
@@ -802,6 +817,41 @@ pub(crate) struct CollectionSnapshot {
     pub(crate) warnings: Vec<CollectionWarning>,
     pub(crate) pricing: std::sync::Arc<crate::pricing::Pricing>,
     pub(crate) pricing_revision: String,
+}
+
+impl CollectionSnapshot {
+    fn with_workspace_diagnostics(
+        self: &Arc<Self>,
+        current: impl Iterator<Item = &'static str> + Clone,
+    ) -> Arc<Self> {
+        // Failed projections all have the same mapping revision. Refresh only
+        // their diagnostics, without republishing the committed collection or
+        // changing query identity, frozen prices, or the retained usage.
+        let previous = self
+            .warnings
+            .iter()
+            .filter(|warning| warning.is_workspace_diagnostic)
+            .map(|warning| warning.message.as_str());
+        if previous.eq(current.clone()) {
+            return self.clone();
+        }
+        let warnings = self
+            .warnings
+            .iter()
+            .filter(|warning| !warning.is_workspace_diagnostic)
+            .cloned()
+            .chain(current.map(CollectionWarning::workspace))
+            .collect();
+        Arc::new(Self {
+            warnings,
+            generation: self.generation,
+            retry_required: self.retry_required,
+            changed: self.changed,
+            sources: self.sources.clone(),
+            pricing: self.pricing.clone(),
+            pricing_revision: self.pricing_revision.clone(),
+        })
+    }
 }
 
 /// RC05：保留字节记账——保守估算查询快照被保留时的堆占用。
@@ -2080,6 +2130,12 @@ fn collect_discovered_with_sources(
         let t_agent = std::time::Instant::now();
         let mut stats = CollectStats::default();
         let (files, discovery_errors) = src.discover_with_errors();
+        let workspace_diagnostic = src
+            .antigravity_cli()
+            .and_then(AntigravitySource::workspace_diagnostic);
+        if let Some(warning) = workspace_diagnostic {
+            warnings.push(CollectionWarning::workspace(warning));
+        }
         // B4：发现期异常必须可见；发现失败的来源不参与缓存清理。
         for e in &discovery_errors {
             warnings.push(CollectionWarning::source(kind, e.clone()));
@@ -2276,7 +2332,10 @@ fn collect_discovered_with_sources(
         // B5/F06 + H04：已消失的来源文件只标记状态，**绝不**删除已保存的
         // 用量（不变量 3）；发现失败时不做任何标记（无法区分"已删除"与
         // "暂时读不到"）。
-        if discovery_errors.is_empty() && src.roots().iter().any(|r| r.is_dir()) {
+        if workspace_diagnostic.is_none()
+            && discovery_errors.is_empty()
+            && src.roots().iter().any(|r| r.is_dir())
+        {
             let stale: Vec<crate::history::SourceFileKey> = known
                 .values()
                 .filter(|f| {
@@ -5997,6 +6056,136 @@ cache_read = 4.0
         assert_eq!(unchanged.main_fingerprint, updated.main_fingerprint);
         let still = history.source_files().unwrap();
         assert_eq!(still[0].last_success_utc, files[0].last_success_utc);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn busy_workspace_index_keeps_usage_and_previously_confirmed_project() {
+        let dir = tmp_dir("ag-workspace-sharing");
+        let root = dir.join("source");
+        let transcript = ag02_transcript(&root, 80);
+        let db = root.join("conversation_summaries.db");
+        {
+            let c = rusqlite::Connection::open(&db).unwrap();
+            c.execute_batch(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY, workspace_uris TEXT
+                );
+                INSERT INTO conversation_summaries VALUES
+                    ('synthetic', '[\"file:///C:/fixture/known\"]');",
+            )
+            .unwrap();
+        }
+        let options = SummaryOptions {
+            by: GroupBy::Project,
+            ..ag02_opts(&dir, &[&root], false)
+        };
+        let before = summary(&options).unwrap();
+        assert_eq!(before.totals.requests, 1);
+        assert_eq!(before.groups[0].key, "C:/fixture/known");
+
+        let new_step = serde_json::json!({
+            "step_index": 2, "type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE",
+            "created_at": "2026-11-28T12:00:01Z", "model": "test-ag02",
+            "input_tokens": 34, "output_tokens": 7,
+        });
+        let old_transcript = std::fs::read_to_string(&transcript).unwrap();
+        std::fs::write(&transcript, format!("{old_transcript}{new_step}\n")).unwrap();
+
+        let db_bytes = std::fs::read(&db).unwrap();
+        let writer = std::fs::OpenOptions::new().write(true).open(&db).unwrap();
+        let busy = summary(&options).unwrap();
+        assert!(busy.warnings.iter().any(|warning| {
+            warning.contains("本次未能更新项目归属，用量已统计")
+        }));
+        assert_eq!(busy.totals.requests, 2);
+        assert_eq!(busy.totals.tokens.input, 114u64);
+        assert_eq!(busy.totals.tokens.output, 7u64);
+        let known = busy
+            .groups
+            .iter()
+            .find(|g| g.key == "C:/fixture/known")
+            .unwrap();
+        assert_eq!(known.requests, 1);
+        assert_eq!(known.tokens.input, 80u64);
+        let unknown = busy
+            .groups
+            .iter()
+            .find(|g| g.key == crate::model::UNKNOWN_PROJECT)
+            .unwrap();
+        assert_eq!(unknown.requests, 1);
+        assert_eq!(unknown.tokens.input, 34u64);
+        assert_eq!(unknown.tokens.output, 7u64);
+
+        drop(writer);
+        assert_eq!(std::fs::read(&db).unwrap(), db_bytes);
+        assert!(!root.join("conversation_summaries.db-shm").exists());
+        let recovered = summary(&options).unwrap();
+        assert_eq!(recovered.totals.requests, 2);
+        assert_eq!(recovered.totals.tokens, busy.totals.tokens);
+        assert_eq!(recovered.groups[0].key, "C:/fixture/known");
+        assert_eq!(recovered.groups[0].requests, 2);
+        assert!(!recovered.warnings.iter().any(|warning| {
+            warning.contains("本次未能更新项目归属，用量已统计")
+        }));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recent_antigravity_query_uses_current_workspace_diagnostic_without_collecting() {
+        if run_p2_test_in_child(
+            "recent_antigravity_query_uses_current_workspace_diagnostic_without_collecting",
+        ) {
+            return;
+        }
+        let dir = tmp_dir("ag-recent-workspace-warning");
+        let root = dir.join("source");
+        ag02_transcript(&root, 80);
+        let db = root.join("conversation_summaries.db");
+        // An invalid image with a live writer must first report sharing, then
+        // the bad format upon release, even though both mappings are unusable.
+        std::fs::write(&db, b"not a SQLite workspace").unwrap();
+        let open_writer = || std::fs::OpenOptions::new().write(true).open(&db).unwrap();
+        let opts = ag02_opts(&dir, &[&root], false);
+        let busy_reason = "本次未能更新项目归属，用量已统计";
+        let format_reason = "工作区索引主库页格式无效";
+        let check = |warning: &str, excluded: &str, collect: bool| {
+            let view = crate::query::begin_query_with(&opts, collect).unwrap();
+            let report = query_summary_from(&view).unwrap();
+            assert_eq!(report.totals.requests, 1);
+            assert_eq!(report.totals.tokens.input, 80u64);
+            assert_eq!(
+                report
+                    .warnings
+                    .iter()
+                    .filter(|text| text.contains(warning))
+                    .count(),
+                1,
+                "{:?}",
+                report.warnings
+            );
+            assert!(
+                !report.warnings.iter().any(|text| text.contains(excluded)),
+                "{:?}",
+                report.warnings
+            );
+            (view.main_fingerprint.clone(), view.generation)
+        };
+        let writer = open_writer();
+        let prior = check(busy_reason, format_reason, true);
+        let round = collect_rounds_for_tests(&opts);
+        drop(writer);
+        assert_eq!(check(format_reason, busy_reason, false), prior);
+        assert_eq!(collect_rounds_for_tests(&opts), round);
+
+        // Refresh the committed cache with the inverse starting reason.
+        assert_eq!(check(format_reason, busy_reason, true), prior);
+        let round = collect_rounds_for_tests(&opts);
+        let writer = open_writer();
+        assert_eq!(check(busy_reason, format_reason, false), prior);
+        assert_eq!(collect_rounds_for_tests(&opts), round);
+        drop(writer);
+        assert!(!root.join("conversation_summaries.db-shm").exists());
     }
 
     /// 剥离时间戳与会话身份后序列化，用于三路径一致性比较。

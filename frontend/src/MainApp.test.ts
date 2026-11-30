@@ -1,7 +1,7 @@
 // 业务主应用集成测试（原 App.test.ts；P04 起主内容迁至 MainApp.vue）：
 // 真实组件接线 + 结构化 needsSync 可见性（Tauri invoke 全 mock，重子组件
 // 打桩，不复制 Naive UI 内部实现）。隐私引导壳自身的测试见 App.test.ts。
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { defineComponent, h } from "vue";
 
@@ -102,6 +102,8 @@ beforeEach(() => {
   closeEvent.fns.length = 0;
   closeEvent.byName.clear();
 });
+
+afterEach(() => vi.unstubAllGlobals());
 
 /// AP07：App 现在注册两个监听（close-requested / close-action-failed），
 /// 按事件名取回调，避免"最后一个注册的"歧义。
@@ -204,6 +206,160 @@ describe("App 应用壳（设计系统 Task 2，苹果风格分段控件）", ()
     await flushPromises();
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(localStorage.getItem("tokenscope-theme")).toBe("dark");
+  });
+
+  it("恢复并同步原生窗口主题，切回跟随系统时撤销覆盖", async () => {
+    mockApp(statusOk);
+    let nativeSystemTheme = "dark";
+    const nativeInvoke = vi.fn(async (command: string, _args?: unknown) =>
+      command === "plugin:window|theme" ? nativeSystemTheme : undefined,
+    );
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      invoke: nativeInvoke,
+      metadata: { currentWindow: { label: "main" } },
+    });
+    const { setPreference } = useTheme();
+    setPreference("dark");
+    const w = mount(MainApp);
+    try {
+      await flushPromises();
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      await w.get('[role="radio"][aria-label="浅色模式"]').trigger("click");
+      expect(document.documentElement.dataset.theme).toBe("light");
+
+      // WebView 报浅色，但原生系统主题实际为深色。桌面跟随系统以原生为准。
+      await w.get('[role="radio"][aria-label="跟随系统"]').trigger("click");
+      await flushPromises();
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      expect(nativeInvoke.mock.calls.slice(0, 4).map(([command, args]) => [command, args])).toEqual(
+        [
+          ["plugin:window|set_theme", { label: "main", value: "dark" }],
+          ["plugin:window|set_theme", { label: "main", value: "light" }],
+          ["plugin:window|set_theme", { label: "main", value: null }],
+          ["plugin:window|theme", { label: "main" }],
+        ],
+      );
+
+      nativeSystemTheme = "light";
+      listenerOf("tauri://theme-changed")({ payload: "light" });
+      await flushPromises();
+      expect(document.documentElement.dataset.theme).toBe("light");
+    } finally {
+      w.unmount();
+      setPreference("system");
+    }
+  });
+
+  it("原生系统主题当前读取失败时回退到 WebView，而不是沿用旧颜色", async () => {
+    mockApp(statusOk);
+    const readTheme = vi.fn<() => Promise<string>>().mockResolvedValue("dark");
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      invoke: async (command: string) =>
+        command === "plugin:window|theme" ? readTheme() : undefined,
+      metadata: { currentWindow: { label: "main" } },
+    });
+    useTheme().setPreference("system");
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const w = mount(MainApp);
+    try {
+      await flushPromises();
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      expect(window.matchMedia("(prefers-color-scheme: dark)").matches).toBe(false);
+
+      readTheme.mockRejectedValueOnce(new Error("native theme is temporarily unavailable"));
+      listenerOf("tauri://theme-changed")({ payload: "light" });
+      await flushPromises();
+      expect(document.documentElement.dataset.theme).toBe("light");
+      expect(useTheme().preference.value).toBe("system");
+
+      listenerOf("tauri://theme-changed")({ payload: "dark" });
+      await flushPromises();
+      expect(document.documentElement.dataset.theme).toBe("dark");
+    } finally {
+      w.unmount();
+      warning.mockRestore();
+    }
+  });
+
+  it("过期的原生主题读取失败不会清除后来成功的结果", async () => {
+    mockApp(statusOk);
+    let rejectOlder!: (reason: Error) => void;
+    const older = new Promise<string>((_, reject) => {
+      rejectOlder = reject;
+    });
+    const readTheme = vi.fn<() => Promise<string>>().mockResolvedValue("dark");
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      invoke: async (command: string) =>
+        command === "plugin:window|theme" ? readTheme() : undefined,
+      metadata: { currentWindow: { label: "main" } },
+    });
+    useTheme().setPreference("system");
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const w = mount(MainApp);
+    try {
+      await flushPromises();
+      readTheme.mockReturnValueOnce(older);
+      const notifyThemeChanged = listenerOf("tauri://theme-changed");
+      notifyThemeChanged({ payload: "light" });
+      notifyThemeChanged({ payload: "dark" });
+      await flushPromises();
+      expect(readTheme).toHaveBeenCalledTimes(3);
+      expect(document.documentElement.dataset.theme).toBe("dark");
+
+      rejectOlder(new Error("outdated theme read"));
+      await flushPromises();
+      expect(document.documentElement.dataset.theme).toBe("dark");
+    } finally {
+      w.unmount();
+      warning.mockRestore();
+    }
+  });
+
+  it("切回系统时不沿用旧原生主题，撤销窗口覆盖失败后仍跟随 WebView", async () => {
+    mockApp(statusOk);
+    let rejectReset!: (reason: Error) => void;
+    const pendingReset = new Promise<void>((_, reject) => {
+      rejectReset = reject;
+    });
+    const readTheme = vi.fn<() => Promise<string>>().mockResolvedValue("dark");
+    const resetOverride = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      invoke: async (command: string, args?: { value?: unknown }) => {
+        if (command === "plugin:window|theme") return readTheme();
+        if (command === "plugin:window|set_theme" && args?.value === null) return resetOverride();
+      },
+      metadata: { currentWindow: { label: "main" } },
+    });
+    useTheme().setPreference("system");
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const w = mount(MainApp);
+    try {
+      await flushPromises();
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      expect(window.matchMedia("(prefers-color-scheme: dark)").matches).toBe(false);
+      await w.get('[role="radio"][aria-label="浅色模式"]').trigger("click");
+      expect(document.documentElement.dataset.theme).toBe("light");
+
+      resetOverride.mockReturnValueOnce(pendingReset);
+      await w.get('[role="radio"][aria-label="跟随系统"]').trigger("click");
+      expect(resetOverride).toHaveBeenCalledTimes(2);
+      expect(document.documentElement.dataset.theme).toBe("light");
+
+      // 解除覆盖期间和失败之后，其他主题事件不能把旧窗口色当成系统色。
+      const notifyThemeChanged = listenerOf("tauri://theme-changed");
+      notifyThemeChanged({ payload: "dark" });
+      rejectReset(new Error("unable to remove the native override"));
+      await flushPromises();
+      notifyThemeChanged({ payload: "dark" });
+      await flushPromises();
+      expect(readTheme).toHaveBeenCalledTimes(1);
+      expect(document.documentElement.dataset.theme).toBe("light");
+      expect(useTheme().preference.value).toBe("system");
+      expect(warning).toHaveBeenCalledWith("原生窗口主题同步失败", expect.any(Error));
+    } finally {
+      w.unmount();
+      warning.mockRestore();
+    }
   });
 
   // i18n（2026-11-04）：主应用壳的页面与主题名称跟随语言；选项身份不变。

@@ -111,6 +111,10 @@ impl AntigravityCliSource {
         }
     }
 
+    pub(crate) fn workspace_diagnostic(&self) -> Option<&'static str> {
+        self.mapping.diagnostic()
+    }
+
     /// Reads the exact transcript once and keeps only its digest and finalized
     /// nonzero planner indices with no trustworthy transcript model.
     pub(crate) fn scan_native_candidates(&self, path: &Path) -> Option<NativeCandidates> {
@@ -285,12 +289,17 @@ impl Source for AntigravityCliSource {
         self.mapping.revision()
     }
 
+    fn discover_with_errors(&self) -> (Vec<PathBuf>, Vec<String>) {
+        let (paths, mut errors) = self.discover_with_ledger(&mut DirVisitLedger::default());
+        if let Some(warning) = self.workspace_diagnostic() {
+            errors.insert(0, warning.to_owned());
+        }
+        (paths, errors)
+    }
+
     fn discover_with_ledger(&self, ledger: &mut DirVisitLedger) -> (Vec<PathBuf>, Vec<String>) {
         let mut paths = Vec::new();
         let mut warnings = Vec::new();
-        if let Some(warning) = self.mapping.diagnostic() {
-            warnings.push(warning.to_owned());
-        }
         if !self.source_reads_allowed() || !self.root.is_dir() {
             return (paths, warnings);
         }

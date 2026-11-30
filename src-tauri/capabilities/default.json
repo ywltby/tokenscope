@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "TokenScope 主窗口默认能力（数据均由 Rust commands 提供，无需额外权限）",
+  "description": "TokenScope 主窗口默认能力与原生窗口主题切换",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-set-theme"]
 }

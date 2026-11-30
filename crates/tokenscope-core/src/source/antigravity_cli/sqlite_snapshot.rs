@@ -11,9 +11,14 @@ const WAL_HEADER: usize = 32;
 const FRAME_HEADER: usize = 24;
 const SQLITE_FORMAT: &[u8; 16] = b"SQLite format 3\0";
 
+#[cfg(all(test, windows))]
+pub(super) use platform::before_next_sharing_probe;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum SnapshotError {
     Missing,
+    #[cfg(windows)]
+    SharingViolation,
     Unusable(&'static str),
 }
 
@@ -97,35 +102,146 @@ mod platform {
     use std::path::{Path, PathBuf};
 
     const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+    const FILE_SHARE_DELETE: u32 = 4;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
     const OPEN_ERROR: SnapshotError =
-        SnapshotError::Unusable("Antigravity CLI 工作区索引被占用或无法取得只读保护");
+        SnapshotError::Unusable("Antigravity CLI 工作区索引无法取得只读保护");
+    const NOT_INDEPENDENT: SnapshotError = SnapshotError::Unusable(
+        "Antigravity CLI 工作区索引或边车不是独立常规文件，已跳过项目归属更新",
+    );
     const READ_ERROR: SnapshotError = SnapshotError::Unusable("Antigravity CLI 工作区索引读取失败");
     const LIMIT_ERROR: SnapshotError =
         SnapshotError::Unusable("Antigravity CLI 工作区索引与 WAL 超过 64 MiB 读取上限");
 
-    fn open_readonly(path: &Path) -> io::Result<File> {
-        OpenOptions::new()
+    #[cfg(test)]
+    type SharingProbeHook = Box<dyn FnOnce(&Path)>;
+
+    #[cfg(test)]
+    thread_local! {
+        static BEFORE_SHARING_PROBE: std::cell::RefCell<Option<SharingProbeHook>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(test)]
+    pub(in crate::source::antigravity_cli) fn before_next_sharing_probe(
+        hook: impl FnOnce(&Path) + 'static,
+    ) {
+        assert!(BEFORE_SHARING_PROBE.with(|slot| slot.replace(Some(Box::new(hook))).is_none()));
+    }
+
+    fn open_readonly(path: &Path, retry_sharing: bool) -> Result<File, SnapshotError> {
+        let result = OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
+            .map_err(file_open_error);
+        match result {
+            Err(SnapshotError::SharingViolation) if retry_sharing => {
+                #[cfg(test)]
+                if let Some(hook) = BEFORE_SHARING_PROBE.with(|slot| slot.take()) {
+                    hook(path);
+                }
+                // Access mode 0 allows querying attributes even with a live
+                // writer. This handle never reads bytes and does not follow
+                // reparses. The next protected open revalidates its own file.
+                let attributes = OpenOptions::new()
+                    .access_mode(0)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+                    .open(path)
+                    .and_then(|file| regular_member_links(&file));
+                Err(sharing_probe_result(attributes))
+            }
+            other => other,
+        }
     }
 
-    fn require_regular(file: &File, profile_bound: bool) -> io::Result<()> {
-        let metadata = file.metadata()?;
-        if !metadata.is_file()
-            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            || (profile_bound && link_count(file)? != 1)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "SQLite snapshot member is not an independent regular file",
+    fn file_open_error(err: io::Error) -> SnapshotError {
+        if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION) {
+            SnapshotError::SharingViolation
+        } else {
+            missing_or_unusable(err)
+        }
+    }
+
+    #[test]
+    fn only_win32_sharing_violation_is_a_retryable_open_error() {
+        assert!(matches!(
+            file_open_error(io::Error::from_raw_os_error(32)),
+            SnapshotError::SharingViolation
+        ));
+        for code in [5, 33] {
+            assert!(matches!(
+                file_open_error(io::Error::from_raw_os_error(code)),
+                SnapshotError::Unusable(_)
             ));
         }
-        Ok(())
+        assert!(matches!(
+            file_open_error(io::ErrorKind::PermissionDenied.into()),
+            SnapshotError::Unusable(_)
+        ));
+        assert!(matches!(
+            file_open_error(io::Error::from_raw_os_error(2)),
+            SnapshotError::Missing
+        ));
+    }
+
+    fn sharing_probe_result(probe: io::Result<Option<u32>>) -> SnapshotError {
+        match probe {
+            // An unlinked member or disappeared path can follow a real
+            // sharing violation. Only retry the protected open, never read
+            // bytes from this probe or proceed with a partial snapshot.
+            Ok(Some(0 | 1)) => SnapshotError::SharingViolation,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => SnapshotError::SharingViolation,
+            Ok(_) => NOT_INDEPENDENT,
+            Err(_) => OPEN_ERROR,
+        }
+    }
+
+    fn regular_member_links(file: &File) -> io::Result<Option<u32>> {
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Ok(None);
+        }
+        link_count(file).map(Some)
+    }
+
+    fn require_regular(file: &File) -> Result<(), SnapshotError> {
+        match regular_member_links(file).map_err(|_| OPEN_ERROR)? {
+            Some(1) => Ok(()),
+            _ => Err(NOT_INDEPENDENT),
+        }
+    }
+
+    #[test]
+    fn sharing_probe_distinguishes_unlinked_members_from_hard_links_and_other_errors() {
+        for probe in [
+            Ok(Some(0)),
+            Ok(Some(1)),
+            Err(io::ErrorKind::NotFound.into()),
+        ] {
+            assert!(matches!(
+                sharing_probe_result(probe),
+                SnapshotError::SharingViolation
+            ));
+        }
+        for probe in [Ok(Some(2)), Ok(None)] {
+            assert!(matches!(
+                sharing_probe_result(probe),
+                SnapshotError::Unusable(reason) if reason.contains("不是独立常规文件")
+            ));
+        }
+        for code in [5, 32, 33] {
+            assert!(matches!(
+                sharing_probe_result(Err(io::Error::from_raw_os_error(code))),
+                SnapshotError::Unusable("Antigravity CLI 工作区索引无法取得只读保护")
+            ));
+        }
     }
 
     fn link_count(file: &File) -> io::Result<u32> {
@@ -160,19 +276,19 @@ mod platform {
         Ok(unsafe { info.assume_init() }.links)
     }
 
-    fn optional_file(path: &Path, profile_bound: bool) -> Result<Option<File>, SnapshotError> {
-        match open_readonly(path) {
+    fn optional_file(path: &Path, retry_sharing: bool) -> Result<Option<File>, SnapshotError> {
+        match open_readonly(path, retry_sharing) {
             Ok(file) => {
-                require_regular(&file, profile_bound).map_err(|_| OPEN_ERROR)?;
+                require_regular(&file)?;
                 Ok(Some(file))
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(_) => Err(OPEN_ERROR),
+            Err(SnapshotError::Missing) => Ok(None),
+            Err(err) => Err(err),
         }
     }
 
-    fn empty_journal(path: &Path, profile_bound: bool) -> Result<Option<File>, SnapshotError> {
-        let journal = optional_file(path, profile_bound)?;
+    fn empty_journal(path: &Path, retry_sharing: bool) -> Result<Option<File>, SnapshotError> {
+        let journal = optional_file(path, retry_sharing)?;
         if let Some(file) = &journal
             && file.metadata().map_err(|_| READ_ERROR)?.len() != 0
         {
@@ -250,14 +366,16 @@ mod platform {
         let wal_path = dir.join(format!("{filename}-wal"));
 
         stats.attempted += 1;
-        let db_file = open_readonly(&db_path).map_err(missing_or_unusable)?;
+        // Early errors drop every guard already opened, including the main
+        // file when a sidecar is busy. Callers only back off after we return.
+        let retry_sharing = parent.is_none();
+        let db_file = open_readonly(&db_path, retry_sharing)?;
         stats.opened += 1;
-        let profile_bound = parent.is_some();
-        require_regular(&db_file, profile_bound).map_err(|_| OPEN_ERROR)?;
-        let journal = empty_journal(&journal_path, profile_bound)?;
-        let wal_file = optional_file(&wal_path, profile_bound)?;
+        require_regular(&db_file)?;
+        let journal = empty_journal(&journal_path, retry_sharing)?;
+        let wal_file = optional_file(&wal_path, retry_sharing)?;
         let journal = if wal_file.is_none() && journal.is_none() {
-            empty_journal(&journal_path, profile_bound)?
+            empty_journal(&journal_path, retry_sharing)?
         } else {
             journal
         };

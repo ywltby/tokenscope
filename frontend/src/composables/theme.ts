@@ -16,13 +16,19 @@ export type { ThemeMode, ThemePreference };
 
 const mql = window.matchMedia("(prefers-color-scheme: dark)");
 const systemDark = ref(mql.matches);
+const nativeSystemTheme = ref<ThemeMode | null>(null);
 mql.addEventListener?.("change", (e) => {
   systemDark.value = e.matches;
 });
 
 const preference = ref<ThemePreference>(readStoredPreference());
 
-const mode = computed<ThemeMode>(() => resolveMode(preference.value, systemDark.value));
+const mode = computed<ThemeMode>(() =>
+  resolveMode(
+    preference.value,
+    nativeSystemTheme.value === null ? systemDark.value : nativeSystemTheme.value === "dark",
+  ),
+);
 
 watchEffect(() => {
   // RC09：localStorage 不可用（隐私模式、策略禁用、配额耗尽）时写入会直接
@@ -38,5 +44,8 @@ export function useTheme() {
   function toggle(): void {
     preference.value = mode.value === "dark" ? "light" : "dark";
   }
-  return { preference, mode, setPreference, toggle };
+  function setNativeSystemTheme(theme: ThemeMode | null): void {
+    nativeSystemTheme.value = theme;
+  }
+  return { preference, mode, setPreference, toggle, setNativeSystemTheme };
 }
