@@ -1,4 +1,4 @@
-use super::super::sqlite_snapshot::replay_wal;
+use super::super::sqlite_snapshot::{before_next_sharing_probe, replay_wal};
 use super::*;
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, MAIN_DB, params};
@@ -490,6 +490,72 @@ fn sidecar_sharing_retry_releases_main_handle_before_waiting() {
         assert_eq!(mapping.state, MappingState::Loaded);
         assert_eq!(mapping.project("session"), Some("C:/test/latest"));
         assert_eq!(mapping.diagnostic(), None);
+        assert!(!root.join(SHM).exists());
+        assert_eq!(source_state(&root), before);
+    }
+}
+
+#[test]
+fn workspace_retries_when_member_disappears_after_sharing_violation() {
+    for member in [JOURNAL, WAL, DB] {
+        let root = case("sharing-then-missing");
+        drop(db_at(&root, "file:///C:/test/latest"));
+        let before = source_state(&root);
+        let path = root.join(member);
+        if member != DB {
+            fs::write(&path, b"").unwrap();
+        }
+        let writer = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let retired = case("retired-sqlite-member").join(member);
+        before_next_sharing_probe(move |probe_path| {
+            assert_eq!(probe_path.file_name().unwrap(), member);
+            drop(writer);
+            // Simulate SQLite removing the name between the two opens.
+            fs::rename(probe_path, retired).unwrap();
+        });
+        let (mapping, attempts, delays) = measured_load(|| load_mapping_once(&root));
+        assert_eq!(attempts, 2, "{member}");
+        assert_eq!(delays, [Duration::from_millis(50)], "{member}");
+        assert_eq!(mapping.diagnostic(), None, "{member}");
+        if member == DB {
+            assert_eq!(mapping.state, MappingState::Missing);
+            assert_eq!(mapping.project("session"), None);
+            assert!(source_state(&root).is_empty());
+        } else {
+            assert_eq!(mapping.state, MappingState::Loaded);
+            assert_eq!(mapping.project("session"), Some("C:/test/latest"));
+            assert_eq!(source_state(&root), before);
+        }
+    }
+}
+
+#[test]
+fn workspace_rejects_hard_linked_members_without_waiting_even_when_busy() {
+    for member in [DB, JOURNAL, WAL] {
+        let root = case("hard-linked-workspace");
+        let external = case("hard-link-target").join(member);
+        drop(db_at(&root, "file:///C:/test/latest"));
+        if member == DB {
+            fs::rename(root.join(DB), &external).unwrap();
+        } else {
+            fs::write(&external, []).unwrap();
+        }
+        fs::hard_link(&external, root.join(member)).unwrap();
+        let before = source_state(&root);
+        let writer = fs::OpenOptions::new().write(true).open(&external).unwrap();
+        let busy = measured_load(|| load_mapping_once(&root));
+        drop(writer);
+        let idle = measured_load(|| load_mapping_once(&root));
+        for (mapping, attempts, delays) in [busy, idle] {
+            assert_eq!(attempts, 1, "{member}");
+            assert!(delays.is_empty(), "{member}: {delays:?}");
+            assert_eq!(mapping.state, MappingState::Unusable, "{member}");
+            assert_eq!(mapping.project("session"), None, "{member}");
+            assert!(
+                !mapping.diagnostic().unwrap().contains("正被写入占用"),
+                "{member}"
+            );
+        }
         assert!(!root.join(SHM).exists());
         assert_eq!(source_state(&root), before);
     }

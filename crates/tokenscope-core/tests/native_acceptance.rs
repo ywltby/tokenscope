@@ -7,7 +7,7 @@
 //!
 //! 三个具名验证（计划 RC10 第 5 项）：
 //! - `native_acceptance_paths_are_hermetic`：所有读写目标都落在隔离根内，
-//!   且真实 `~/.tokenscope` 一个字节都没变；
+//!   断言默认路径并核对验收追踪，不枚举真实 `~/.tokenscope`；
 //! - `acceptance_mode_never_falls_back_to_real_sources`：来源目录未显式指定时
 //!   用隔离根下的路径，**绝不**读真实 `~/.claude`、`~/.codex`；
 //! - `acceptance_without_root_fails_before_collection`：缺失/非法验收根时在
@@ -77,47 +77,6 @@ fn envs_of_interest(cmd: &mut Command) {
     ] {
         cmd.env_remove(key);
     }
-}
-
-fn real_data_dir() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| h.join(".tokenscope"))
-}
-
-/// 目录树的 (相对路径, 大小, mtime 纳秒) 指纹——用于证明真实数据目录未被触碰。
-fn tree_fingerprint(root: &Path) -> Vec<(String, u64, i128)> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            let meta = match std::fs::symlink_metadata(&p) {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            if p.is_dir() {
-                stack.push(p.clone());
-            }
-            let rel = p
-                .strip_prefix(root)
-                .unwrap_or(&p)
-                .to_string_lossy()
-                .replace('\\', "/");
-            out.push((
-                rel,
-                meta.len(),
-                meta.modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_nanos() as i128)
-                    .unwrap_or(-1),
-            ));
-        }
-    }
-    out.sort();
-    out
 }
 
 #[test]
@@ -199,14 +158,10 @@ fn acceptance_child_hermetic_paths() {
         }
     }
 
-    // 2) 真实数据目录指纹：写入前后必须完全一致。
-    let real = real_data_dir();
-    let before: Vec<(String, u64, i128)> = real
-        .as_ref()
-        .map(|d| tree_fingerprint(d))
-        .unwrap_or_default();
+    // 路径有偏差立即失败，绝不先跑业务读写，再倒查是否越界。
+    assert!(failures.is_empty(), "{failures:?}");
 
-    // 3) 实际写入：设置模板 + 采集（缓存/索引/视图）+ 日志。
+    // 2) 实际写入：设置模板 + 采集（缓存/索引/视图）+ 日志。
     std::fs::create_dir_all(&data).unwrap();
     tokenscope::settings::ensure_toml(&tokenscope::settings::settings_path().unwrap())
         .expect("写设置模板");
@@ -222,7 +177,7 @@ fn acceptance_child_hermetic_paths() {
     let report = tokenscope::report::summary(&opts).expect("验收根内采集应成功");
     checked.push(format!("summary groups={}", report.groups.len()));
 
-    // 4) 落盘产物必须出现在根内，真实目录不得出现任何新文件。
+    // 3) 落盘产物和实际 I/O 追踪都必须留在隔离根内，不读取真实目录作对照。
     if !tokenscope::settings::settings_path().unwrap().exists() {
         failures.push("settings.toml 未写进隔离根".to_string());
     }
@@ -230,17 +185,28 @@ fn acceptance_child_hermetic_paths() {
     if !log_dir.exists() {
         failures.push(format!("日志目录不在隔离根内：{}", log_dir.display()));
     }
-    let after: Vec<(String, u64, i128)> = real
-        .as_ref()
-        .map(|d| tree_fingerprint(d))
-        .unwrap_or_default();
-    if before != after {
-        let diff_a: Vec<_> = after.iter().filter(|x| !before.contains(x)).collect();
-        let diff_b: Vec<_> = before.iter().filter(|x| !after.contains(x)).collect();
-        failures.push(format!(
-            "真实 {} 被改动（新增 {diff_a:?} 移除 {diff_b:?}）",
-            real.unwrap().display()
-        ));
+    let trace = std::fs::read_to_string(root.join("acceptance-trace.jsonl"))
+        .expect("实际采集必须写出隔离追踪");
+    let path_events: Vec<_> = trace
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("追踪必须为合法 JSONL"))
+        .filter_map(|event| {
+            let path = PathBuf::from(event["path"].as_str()?);
+            assert!(path.starts_with(&root), "验收追踪发现隔离根外访问");
+            Some((event["event"].as_str().unwrap().to_owned(), path))
+        })
+        .collect();
+    for (event, target) in [
+        ("settings_write", data.join("settings.toml")),
+        ("history_open", data.join("history.db")),
+        ("source_root_read", root.join("sources/antigravity-cli")),
+    ] {
+        assert!(
+            path_events
+                .iter()
+                .any(|(kind, path)| kind == event && path == &target),
+            "缺少预期的 {event} 路径追踪"
+        );
     }
 
     for c in &checked {
