@@ -78,6 +78,7 @@ watchEffect(() => {
 if ("__TAURI_INTERNALS__" in window) {
   let themeRead = 0;
   let active = true;
+  let nativeSystemReady = false;
   const reportThemeFailure = (error: unknown) => console.warn("原生窗口主题同步失败", error);
   async function readNativeSystemTheme(): Promise<void> {
     const read = ++themeRead;
@@ -88,7 +89,7 @@ if ("__TAURI_INTERNALS__" in window) {
       reportThemeFailure(error);
     }
     // 成功与失败都受同一读取代次保护。当前读取失败时清空旧值，回退到媒体查询。
-    if (active && read === themeRead && preference.value === "system") {
+    if (active && nativeSystemReady && read === themeRead && preference.value === "system") {
       setNativeSystemTheme(current === "dark" || current === "light" ? current : null);
     }
   }
@@ -97,7 +98,7 @@ if ("__TAURI_INTERNALS__" in window) {
   const unlistenTheme = listen(
     "tauri://theme-changed",
     () => {
-      if (active && preference.value === "system") {
+      if (active && nativeSystemReady && preference.value === "system") {
         void readNativeSystemTheme().catch(reportThemeFailure);
       }
     },
@@ -112,13 +113,20 @@ if ("__TAURI_INTERNALS__" in window) {
     preference,
     async (value, _, onCleanup) => {
       themeRead += 1;
+      // 主题覆盖变更后，旧的原生色不再有效。等原生窗口解除覆盖前，
+      // 事件也可能反映旧覆盖，此时只信任 WebView 的媒体查询。
+      nativeSystemReady = false;
+      setNativeSystemTheme(null);
       let current = true;
       onCleanup(() => {
         current = false;
       });
       try {
         await getCurrentWindow().setTheme(value === "system" ? null : value);
-        if (current && value === "system") await readNativeSystemTheme();
+        if (active && current && value === "system" && preference.value === value) {
+          nativeSystemReady = true;
+          await readNativeSystemTheme();
+        }
       } catch (error) {
         reportThemeFailure(error);
       }
