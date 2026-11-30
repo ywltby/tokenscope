@@ -1085,36 +1085,43 @@ describe("useUsageQuery 通知合并（U04）", () => {
     w.unmount();
   });
 
-  it("rollup_only_history_is_info_not_collection_problem：日粒度历史不是采集问题", async () => {
-    // 2026-11-05：CCS 汇总 1000 覆盖部分明细时，统计已按规则处理完；
-    // 费用未知的说明放在汇总区（UsageTable 脚注），不再笼统显示
-    // "本轮采集存在部分问题"。
-    // 第三轮补充：覆盖本身仍是**统计口径**，但"汇总是否真的包含这些明细"
-    // 无法逐请求证实，因此保留一条 info 级披露（不是采集问题）。
+  it("normal_ccs_rollup_supplementation_preserves_totals_and_details_without_notice", async () => {
+    // B 类：CCS 汇总 10 请求 / 1,000 输入，替代快照内 1 请求 / 100 输入；
+    // 快照后新增 1 请求 / 200 输入，仍独立计入。
+    const day = "2026-10-01";
+    const covered = { input: 100, output: 10, cache_write: 20, cache_read: 30 };
+    const added = { input: 200, output: 20, cache_write: 40, cache_read: 60 };
+    const tokens = { input: 1200, output: 120, cache_write: 240, cache_read: 360 };
+    const details = listOf(["covered", "added"]);
+    details.rows = [
+      { ...details.rows[0], ...covered, agent: "claude-code", covered_by_rollup: day },
+      { ...details.rows[1], ...added, agent: "claude-code" },
+    ];
     okMock({
       query_summary: () =>
         Promise.resolve({
           ...reportA,
-          totals: { ...reportA.totals, unknown_reason: "rollup_only" },
+          groups: [{ ...group(day, 1200), requests: 11, tokens }],
+          totals: { ...reportA.totals, requests: 11, tokens, unknown_reason: "rollup_only" },
           rollup_coverage: {
             detail_buckets: 0,
             rollup_buckets: 0,
-            covered_buckets: 2,
-            covered_detail_tokens: { input: 100, output: 0, cache_write: 0, cache_read: 0 },
+            covered_buckets: 1,
+            covered_detail_tokens: covered,
             unresolved_buckets: 0,
             unresolved_covered_tokens: { input: 0, output: 0, cache_write: 0, cache_read: 0 },
           },
         }),
+      query_events: () => Promise.resolve(details),
     });
     const w = mountHost();
     await flushPromises();
-    const texts = api.notices.value.map((n) => n.text).join("\n");
-    expect(texts, "已按规则处理的覆盖不再显示为采集问题").not.toContain("本轮采集存在部分问题");
-    expect(api.collectionDiagnostics.value.clean, "统计口径不是采集脏").toBe(true);
-    const coveredNote = api.notices.value.find((n) => n.id === "rollup-covered");
-    expect(coveredNote, "覆盖规模必须如实披露").toBeDefined();
-    expect(coveredNote!.severity, "披露是信息项，不是告警").toBe("info");
-    expect(coveredNote!.text, "要给出桶数与未重复计入的 token").toContain("100");
+    expect(api.report.value?.totals).toMatchObject({ requests: 11, tokens });
+    expect(api.events.value).toMatchObject({ total: 2, rows: details.rows });
+    expect(api.rollupsMode.value).toBe("auto");
+    expect(api.collectionDiagnostics.value.clean).toBe(true);
+    expect(api.notices.value, "正常补足不进入常驻通知").toEqual([]);
+    expect(api.noticeHeadline.value).toBeNull();
     w.unmount();
   });
 
