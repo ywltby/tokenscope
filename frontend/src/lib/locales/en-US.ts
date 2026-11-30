@@ -290,9 +290,9 @@ const enUS: AppMessages = {
     remove: "Remove",
     add: "Add",
     appendLabel: "Additional directory for {agent}",
-    appendPlaceholder: "Absolute path (e.g. D:\\history\\claude\\projects)",
+    appendPlaceholder: "Absolute path (e.g. D:\\history\\logs)",
     sourcesHelp:
-      "Auto-discovery covers the current user's default directories and directories from startup environment variables (env vars are read at startup only; restart TokenScope after changing them). Additional directories are read in list order. Removing or disabling only affects future reads; saved usage is never deleted.",
+      "Auto-discovery checks the current user's default directories. Only Claude Code (CLAUDE_CONFIG_DIR) and Codex (CODEX_HOME) also discover directories from environment variables. These variables are read at startup. Restart TokenScope after changing them. Additional directories are read in list order. Removing or disabling a directory affects future reads without deleting saved usage.",
     originDefault: "Default",
     originManual: "Manual",
     originEnv: "Env",

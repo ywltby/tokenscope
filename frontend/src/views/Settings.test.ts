@@ -48,6 +48,7 @@ vi.mock("naive-ui", async (importOriginal) => {
 });
 
 import Settings from "./Settings.vue";
+import { applyLocale, localeRef, t, type AppLocale } from "../lib/translate";
 import { createSettingsPreload, SETTINGS_PRELOAD } from "../lib/settingsPreload";
 import {
   COLLECT_INTERVAL_OPTIONS,
@@ -363,6 +364,130 @@ describe("Settings 同步状态传播（Task 4）", () => {
     await flushPromises();
     expect(listener).toHaveBeenCalled();
     window.removeEventListener("pricing-status-changed", listener);
+  });
+});
+
+describe("Settings 来源管理展示与说明", () => {
+  const agents = [
+    { id: "claude", label: "Claude Code", path: "D:/fixtures/claude" },
+    { id: "codex", label: "Codex", path: "D:/fixtures/codex" },
+    { id: "workbuddy", label: "WorkBuddy", path: "D:/fixtures/workbuddy" },
+    { id: "workbuddy-ai", label: "WorkBuddy AI", path: "D:/fixtures/workbuddy-ai" },
+    { id: "antigravity-cli", label: "Antigravity CLI", path: "D:/fixtures/antigravity-cli" },
+  ] as const;
+
+  const locales: { locale: AppLocale; placeholder: string }[] = [
+    { locale: "zh-CN", placeholder: String.raw`绝对路径（如 D:\history\logs）` },
+    { locale: "en-US", placeholder: String.raw`Absolute path (e.g. D:\history\logs)` },
+  ];
+
+  it.each(locales)(
+    "$locale 五个来源各自在正确区块显示目录，并使用通用路径示例",
+    async ({ locale, placeholder }) => {
+      const previousLocale = localeRef.value;
+      applyLocale(locale);
+      invokeMock.mockImplementation((cmd: string) => {
+        if (cmd === "source_paths_list") {
+          return Promise.resolve(
+            agents.map(({ id, path }) => ({
+              ...sourceRowsFixture[0],
+              id: path.toLowerCase(),
+              agent: id,
+              path,
+              canonical_identity: path.toLowerCase(),
+              origins: ["手动"],
+            })),
+          );
+        }
+        return settingsImpl(cmd);
+      });
+      const w = mount(Settings);
+      try {
+        await flushPromises();
+        await openSection(w, "sources");
+        const blocks = w.findAll("[data-section='sources'] .source-block");
+        expect(blocks).toHaveLength(agents.length);
+        agents.forEach(({ id, label, path }, index) => {
+          const block = blocks[index]!;
+          expect(block.get(".source-head strong").text()).toBe(label);
+          expect(block.findAll(".source-row .effective-path").map((row) => row.text())).toEqual([
+            path,
+          ]);
+          expect(block.get(`input#source-add-${id}`).attributes("placeholder")).toBe(placeholder);
+          expect(placeholder).not.toMatch(/claude|codex|workbuddy|antigravity/i);
+        });
+      } finally {
+        w.unmount();
+        applyLocale(previousLocale);
+      }
+    },
+  );
+
+  it.each(locales)(
+    "$locale 数据源说明只显示一次，位于五块之后和读取间隔之前",
+    async ({ locale }) => {
+      const previousLocale = localeRef.value;
+      applyLocale(locale);
+      const w = mount(Settings);
+      try {
+        await flushPromises();
+        await openSection(w, "sources");
+        const panel = w.get("[data-section='sources']");
+        const blocks = panel.findAll(".source-block");
+        expect(blocks).toHaveLength(agents.length);
+        const help = panel
+          .findAll(".setting-help")
+          .filter((node) => node.text() === t("settings.sourcesHelp"));
+        expect(help).toHaveLength(1);
+        const helpElement = help[0]!.element;
+        expect(helpElement.closest(".source-block")).toBeNull();
+        for (const block of blocks) {
+          expect(
+            block.element.compareDocumentPosition(helpElement) & Node.DOCUMENT_POSITION_FOLLOWING,
+          ).toBeTruthy();
+        }
+        const interval = panel.get(".interval-row").element;
+        expect(
+          helpElement.compareDocumentPosition(interval) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+      } finally {
+        w.unmount();
+        applyLocale(previousLocale);
+      }
+    },
+  );
+
+  it("来源行与诊断使用可换行布局和语义主题色", () => {
+    const styles = /<style scoped>([\s\S]*?)<\/style>/.exec(settingsSource)?.[1] ?? "";
+    const rule = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const body = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(styles)?.[1];
+      expect(body, `${selector} 必须有样式规则`).toBeDefined();
+      return body ?? "";
+    };
+    const row = rule(".source-row");
+    expect(row).toMatch(/padding\s*:/);
+    expect(row).toMatch(/background(?:-color)?\s*:[^;]*var\(--ts-/);
+    expect(row).toMatch(/border(?:-color)?\s*:[^;]*var\(--ts-/);
+    rule(".source-row.is-disabled");
+    const head = rule(".source-row-head");
+    expect(head).toMatch(/display\s*:\s*flex/);
+    expect(head).toMatch(/align-items\s*:\s*center/);
+    expect(head).toMatch(/flex-wrap\s*:\s*wrap/);
+    expect(head).toMatch(/gap\s*:\s*var\(--ts-space-2\)/);
+    const tag = rule(".origin-tag");
+    expect(tag).toMatch(/background(?:-color)?\s*:[^;]*var\(--ts-fill\)/);
+    expect(tag).toMatch(/border(?:-color)?\s*:[^;]*var\(--ts-separator\)/);
+    expect(tag).toMatch(/border-radius\s*:\s*var\(--ts-radius-pill\)/);
+    const add = rule(".add-row");
+    expect(add).toMatch(/display\s*:\s*flex/);
+    expect(add).toMatch(/align-items\s*:\s*center/);
+    expect(add).toMatch(/gap\s*:\s*var\(--ts-/);
+    rule(".row-diagnostics");
+    expect(rule(".diag-line")).toMatch(
+      /color\s*:\s*var\(--ts-(?:text-secondary|text-muted|warning)\)/,
+    );
+    expect(rule(".row-error")).toMatch(/color\s*:\s*var\(--ts-error\)/);
   });
 });
 

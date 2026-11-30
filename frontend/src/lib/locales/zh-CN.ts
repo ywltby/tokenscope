@@ -273,9 +273,9 @@ const zhCN = {
     remove: "移除",
     add: "添加",
     appendLabel: "{agent} 追加日志目录",
-    appendPlaceholder: "绝对路径（如 D:\\history\\claude\\projects）",
+    appendPlaceholder: "绝对路径（如 D:\\history\\logs）",
     sourcesHelp:
-      "自动发现覆盖当前用户的默认目录与环境变量指定的目录（环境变量只在启动时读取，修改后需重启 TokenScope）；追加目录按列表逐个读取；移除或停用只影响后续读取，已保存的用量不会删除。",
+      "自动发现覆盖当前用户的默认目录。只有 Claude Code（CLAUDE_CONFIG_DIR）和 Codex（CODEX_HOME）也会发现环境变量指定的目录。环境变量仅在启动时读取，修改后需重启 TokenScope。追加目录按列表逐个读取。移除或停用只影响后续读取，不会删除已保存的用量。",
     originDefault: "默认自动",
     originManual: "手动",
     originEnv: "环境",
