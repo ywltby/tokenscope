@@ -58,22 +58,32 @@ export async function nativeSourcePaths({ inst, ck, ev, markStage, markStageDone
     new RegExp(`^collect_interval_secs\\s*=\\s*${secs}\\s*$`, "m").test(
       fs.readFileSync(settingsPath, "utf8"),
     );
-  const rowPaths = () =>
+  const rowPaths = (agent) =>
     page()
+      .locator(".source-block")
+      .filter({ has: page().locator(`#source-add-${agent}`) })
       .locator(".source-row .effective-path")
       .allInnerTexts()
       .then((list) => list.map((t) => t.trim()));
   // 行路径按真实身份比较：后端展示的是 canonicalize 后的长名，而 inst.root
   // 继承自 TEMP（CI runner 上是 8.3 短名 RUNNER~1）——字面比较必然失配
   // （PR #14 第三轮 CI 实测）。realpath 双向归一；路径不存在时退回字面比较。
+  const inRoot = (candidate, base) => {
+    const relative = path.relative(base, candidate);
+    return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+  };
   const sameDir = (a, b) => {
+    // UI 若回归到真实默认路径，不探测验收根之外的条目。
+    const canonicalRoot = fs.realpathSync.native(inst.root);
+    if (!path.isAbsolute(a) || ![inst.root, canonicalRoot].some((base) => inRoot(a, base)))
+      return false;
     try {
       return fs.realpathSync.native(a) === fs.realpathSync.native(b);
     } catch {
       return a.trim().toLowerCase() === String(b).trim().toLowerCase();
     }
   };
-  const hasRow = async (p) => (await rowPaths()).some((t) => sameDir(t, p));
+  const hasRow = async (agent, p) => (await rowPaths(agent)).some((t) => sameDir(t, p));
   // 手动目录：隔离根下与 sources/ 平级的独立子树——不在任何默认根、迁移追加项
   // 或环境派生根之内（自动候选之外）。
   const manualDir = path.join(inst.root, "sources-extra", "claude-manual");
@@ -83,7 +93,7 @@ export async function nativeSourcePaths({ inst, ck, ev, markStage, markStageDone
   const antigravitySwitch = () =>
     page().getByRole("switch", { name: "Antigravity CLI 启用", exact: true });
   const hasAntigravity = async () =>
-    (await hasRow(antigravityDefault)) &&
+    (await hasRow("antigravity-cli", antigravityDefault)) &&
     (await antigravitySwitch().count()) === 1 &&
     (await antigravitySwitch().getAttribute("aria-checked")) === "true";
   const closeForRestart = async () => {
@@ -127,7 +137,9 @@ export async function nativeSourcePaths({ inst, ck, ev, markStage, markStageDone
   );
 
   // 迁移基线：v1 dir 随启动迁移为追加项，默认根行必须仍在列表里。
-  await waitUntil(async () => (await hasRow(claudeDefault)) && (await hasRow(codexDefault)), 30000);
+  const hasClaudeAndCodexDefaults = async () =>
+    (await hasRow("claude", claudeDefault)) && (await hasRow("codex", codexDefault));
+  await waitUntil(hasClaudeAndCodexDefaults, 30000);
   ck.add("default_rows_still_listed", true, `claude=${claudeDefault}; codex=${codexDefault}`);
   await waitUntil(hasAntigravity, 30000);
   ck.add("antigravity_default_source_is_listed", true, "第五个默认来源归在验收根内且已启用");
@@ -137,12 +149,12 @@ export async function nativeSourcePaths({ inst, ck, ev, markStage, markStageDone
   fs.mkdirSync(manualDir, { recursive: true });
   await page().locator("#source-add-claude").fill(manualDir);
   await click(page().locator('[aria-label="Claude Code 添加目录"]'));
-  await waitUntil(async () => hasRow(manualDir), 30000);
+  await waitUntil(async () => hasRow("claude", manualDir), 30000);
   ev.manual_source_path = manualDir;
   ck.add("manual_row_added_via_ui", true, manualDir);
   ck.add(
     "default_rows_unchanged_after_add",
-    (await hasRow(claudeDefault)) && (await hasRow(codexDefault)),
+    await hasClaudeAndCodexDefaults(),
     "追加后默认来源仍在列表",
   );
 
@@ -198,11 +210,14 @@ export async function nativeSourcePaths({ inst, ck, ev, markStage, markStageDone
   // 5) 追加项仍在：重启后列表里手动行与默认行都在。
   await navigate("设置");
   await section("数据源");
-  await waitUntil(async () => (await hasRow(manualDir)) && (await hasRow(claudeDefault)), 30000);
+  await waitUntil(
+    async () => (await hasRow("claude", manualDir)) && (await hasRow("claude", claudeDefault)),
+    30000,
+  );
   ck.add("manual_row_survives_restart", true, manualDir);
   ck.add(
     "default_rows_unchanged_after_restart",
-    (await hasRow(claudeDefault)) && (await hasRow(codexDefault)),
+    await hasClaudeAndCodexDefaults(),
     "重启后默认来源仍在列表",
   );
 
