@@ -117,9 +117,9 @@ const enUS: AppMessages = {
       "Counting requests only (day-granularity history excluded); the day view is unaffected by source time zones.",
     noticeCountSuffix: " ({count} notices total)",
     listJoin: ", ",
-    sourceDisabled: "{agent} is disabled in Settings and excluded from statistics.",
     sourceMissing: "{agent} data directory does not exist ({dir}).",
-    sourceNoLogs: "{agent} directory exists but no session logs were found ({dir}).",
+    sourceInaccessible:
+      "{agent} data directory cannot be read or is not a valid directory ({dir}).",
     sourceDirectoryConflict:
       "{agent} source directory ({dir}) — {status}. Skipped this round because it overlaps another app's source.",
     collectWarnCount: "{count} collection warning(s)",

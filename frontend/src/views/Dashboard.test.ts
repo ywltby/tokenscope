@@ -1375,7 +1375,7 @@ describe("Dashboard 页头与通知（设计系统 Task 3）", () => {
     expect(w.emitted("go-settings")).toBeTruthy();
   });
 
-  it("多个来源异常合并为一条可展开通知（任务 7：多条合并）", async () => {
+  it("单条来源通知只展开异常明细，不重复标题或去设置动作", async () => {
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "query_begin") return Promise.resolve(queryInfo);
       if (cmd === "view_cache_load") return Promise.resolve(null);
@@ -1397,7 +1397,7 @@ describe("Dashboard 页头与通知（设计系统 Task 3）", () => {
             enabled: true,
             exists: true,
             files: 0,
-            state: "empty",
+            state: "inaccessible",
           },
         ]);
       return Promise.resolve(null);
@@ -1411,9 +1411,13 @@ describe("Dashboard 页头与通知（设计系统 Task 3）", () => {
     const toggle = notice.findAll("button").find((b) => b.text().includes("详情"));
     expect(toggle).toBeDefined();
     await toggle!.trigger("click");
-    // 展开后逐条明细可见
-    expect(w.text()).toContain("数据目录不存在");
-    expect(w.text()).toContain("没有发现会话日志");
+    // 只有标题行显示总括和动作，展开区只列出这条通知的两项细节。
+    const details = w.get(".source-details");
+    expect(details.findAll(".source-detail-line")).toHaveLength(2);
+    expect(details.text()).not.toContain("2 个来源异常");
+    expect(details.text()).toContain("数据目录不存在");
+    expect(details.text()).toContain("数据目录无法读取或不是有效目录");
+    expect(w.findAll("button").filter((b) => b.text().includes("去设置"))).toHaveLength(1);
   });
 
   const conflictedAntigravity: SourceStatus = {

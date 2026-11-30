@@ -1018,6 +1018,62 @@ describe("useUsageQuery 快照首帧（U04）", () => {
 });
 
 describe("useUsageQuery 通知合并（U04）", () => {
+  it.each(["not_installed", "disabled", "empty", "ready"])(
+    "静默来源状态 %s 不产生通知",
+    async (state) => {
+      okMock({
+        source_status: () =>
+          Promise.resolve([
+            {
+              agent: "workbuddy",
+              dir: "C:/fixture/workbuddy",
+              enabled: state !== "disabled",
+              exists: state === "empty" || state === "ready",
+              files: state === "ready" ? 1 : 0,
+              state,
+            },
+          ]),
+      });
+      const w = mountHost();
+      try {
+        await flushPromises();
+        expect(api.problemSources.value).toEqual([]);
+        expect(api.notices.value).toEqual([]);
+        expect(api.noticeHeadline.value).toBeNull();
+      } finally {
+        w.unmount();
+      }
+    },
+  );
+
+  it.each([
+    ["missing", "数据目录不存在"],
+    ["inaccessible", "数据目录无法读取或不是有效目录"],
+    ["conflict", "来源目录冲突"],
+  ])("真正的来源异常 %s 保留说明和去设置动作", async (state, message) => {
+    const dir = "C:/fixture/workbuddy";
+    okMock({
+      source_status: () =>
+        Promise.resolve([
+          { agent: "workbuddy", dir, enabled: true, exists: state !== "missing", files: 0, state },
+        ]),
+    });
+    const w = mountHost();
+    try {
+      await flushPromises();
+      expect(api.notices.value).toHaveLength(1);
+      const [notice] = api.notices.value;
+      expect(notice).toMatchObject({ id: "source-problem", severity: "warning" });
+      expect(notice.text).toContain(message);
+      expect(notice.text).toContain(dir);
+      expect(notice.actions.map((a) => a.label)).toEqual(["去设置 ›"]);
+      notice.actions[0].run();
+      expect(goSettingsCalls).toBe(1);
+    } finally {
+      w.unmount();
+    }
+  });
+
   it("notices_merge_into_one_list_with_actions：三类问题合并为一条列表，动作各自保留", async () => {
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "query_begin") return Promise.resolve(handle);

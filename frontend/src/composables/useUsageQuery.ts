@@ -1042,19 +1042,29 @@ export function useUsageQuery(opts: UsageQueryOptions) {
       : null,
   );
 
-  const problemSources = computed(() => sourceStatus.value.filter((x) => x.state !== "ready"));
+  type ProblemSource = SourceStatus & { state: "missing" | "inaccessible" | "conflict" };
+  const problemSources = computed(() =>
+    sourceStatus.value.filter(
+      (s): s is ProblemSource =>
+        s.state === "missing" || s.state === "inaccessible" || s.state === "conflict",
+    ),
+  );
 
-  function sourceNoticeText(s: SourceStatus): string {
+  function sourceNoticeText(s: ProblemSource): string {
     const agent = AGENT_LABEL[s.agent] ?? s.agent;
-    if (s.state === "disabled") return t("dashboard.sourceDisabled", { agent });
-    if (s.state === "missing") return t("dashboard.sourceMissing", { agent, dir: s.dir });
-    if (s.state === "conflict")
-      return t("dashboard.sourceDirectoryConflict", {
-        agent,
-        dir: s.dir,
-        status: t("settings.stateConflicted"),
-      });
-    return t("dashboard.sourceNoLogs", { agent, dir: s.dir });
+    const dir = s.dir;
+    switch (s.state) {
+      case "missing":
+        return t("dashboard.sourceMissing", { agent, dir });
+      case "inaccessible":
+        return t("dashboard.sourceInaccessible", { agent, dir });
+      case "conflict":
+        return t("dashboard.sourceDirectoryConflict", {
+          agent,
+          dir,
+          status: t("settings.stateConflicted"),
+        });
+    }
   }
 
   /// U04 通知合并：页面上**只显示一条通知**（原来最多七条并存），展示最高
@@ -1111,10 +1121,9 @@ export function useUsageQuery(opts: UsageQueryOptions) {
         severity: "warning",
         text: conflict ? `${headline} ${sourceNoticeText(conflict)}` : headline,
         details: problems.length > 1 ? problems.map((s) => sourceNoticeText(s)) : undefined,
-        actions:
-          problems.some((s) => s.state !== "disabled") && opts.goSettings
-            ? [{ label: t("dashboard.goSettings"), run: () => opts.goSettings?.() }]
-            : [],
+        actions: opts.goSettings
+          ? [{ label: t("dashboard.goSettings"), run: () => opts.goSettings?.() }]
+          : [],
       });
     }
     if (!collectionDiagnostics.value.clean) {
