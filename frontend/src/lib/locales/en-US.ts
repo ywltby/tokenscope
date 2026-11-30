@@ -102,10 +102,6 @@ const enUS: AppMessages = {
     collectDiag: "This round had partial issues ({summary}); collected data remains valid.",
     instantRangeHint:
       "The current range is minute-precise and counts requests only, excluding day-granularity history.",
-    rollupCovered:
-      "The CCS daily rollup supplements {count} day/model bucket(s) whose session history was cleaned up ({tokens} tokens not double-counted). Request details remain available for cross-checking.",
-    selectionBasisRollup:
-      "Basis: within the source snapshot, request count and all four token buckets are below the daily rollup, so the established trusted-rollup rule fills in the cleaned-up history. Requests added after the snapshot are counted independently. Reading the source does not prove the rollup covers every earlier session; request details are always retained.",
     selectionStatsNote: "Statistics notes",
     selectionBasis:
       "{count} day/model bucket(s) are counted from request details and the rollup is not added: within the source snapshot, request count and each of the four token buckets are at least the rollup's (including exact equality), so project, time, cache tiers and request-level pricing are retained. This is a statistical source decision and does not claim the two request sets are proven identical.",

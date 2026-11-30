@@ -38,7 +38,6 @@ import {
 } from "../lib/rangePreset";
 import { SNAPSHOT_VERSION, enqueueSnapshotSave } from "../lib/viewSnapshot";
 import { errorText, isQueryExpired } from "../lib/queryError";
-import { totalTokens } from "../lib/tokenUsage";
 import {
   loadViewFilterState,
   normalizeDrill,
@@ -978,9 +977,8 @@ export function useUsageQuery(opts: UsageQueryOptions) {
   // 分开命名：warnings（重叠/缓存降级等）、坏行、IO 错误——不声称所有
   // warning 都表示丢数据；干净空区间不误报。
   //
-  // 2026-11-05：只有日粒度的历史（CCS 汇总）是**统计口径**选择，不是采集
-  // 问题——它的费用未知由明细/费用列与独立通知披露，不再计入「本轮采集存在
-  // 部分问题」。
+  // 只有日粒度的历史（CCS 汇总）是**统计口径**选择，不是采集问题。
+  // 正常汇总补足明细不生成通知，费用与请求覆盖标记仍在各自明细中展示。
   // 2026-11-07：统计来源冲突同样**不**混入采集警告计数。后端已把冲突诊断
   // 从 `SummaryReport.warnings` 移到 `rollup_coverage` 的结构化字段；这里
   // 的 `warns` 只保留真实采集警告（IO 错误、缓存降级、重叠等），冲突由
@@ -1001,13 +999,6 @@ export function useUsageQuery(opts: UsageQueryOptions) {
     const badLines = statsList.reduce((a, st) => a + (st.bad_lines ?? 0), 0);
     // H06：含只有日粒度的历史时，费用按「未知」披露（不是模型未收录）。
     const rollupOnly = report.value?.totals.unknown_reason === "rollup_only";
-    // 已按规则用汇总覆盖部分明细的桶：统计口径已处理完（不算采集问题），但
-    // "汇总是否真的包含这些明细"无法逐请求证实——按披露要求给出规模。
-    const covered = report.value?.rollup_coverage?.covered_buckets ?? 0;
-    const coveredTokens = (() => {
-      const t = report.value?.rollup_coverage?.covered_detail_tokens;
-      return t ? totalTokens(t) : 0n;
-    })();
     // 统计来源选择依据（A 类）与交叉冲突（C 类）：都是**统计口径**，
     // 不参与 `clean` 判定，也不计入采集警告计数。
     const detailSelected = report.value?.rollup_coverage?.detail_selected_buckets ?? 0;
@@ -1032,8 +1023,6 @@ export function useUsageQuery(opts: UsageQueryOptions) {
       ioErrors,
       badLines,
       rollupOnly,
-      covered,
-      coveredTokens,
       detailSelected,
       selectionBasis,
       conflictKinds,
@@ -1146,21 +1135,6 @@ export function useUsageQuery(opts: UsageQueryOptions) {
         severity: "warning",
         text: instantRangeHint.value,
         actions: [],
-      });
-    }
-    if (rollupsMode.value === "auto" && collectionDiagnostics.value.covered > 0) {
-      list.push({
-        id: "rollup-covered",
-        severity: "info",
-        text: t("dashboard.rollupCovered", {
-          count: collectionDiagnostics.value.covered,
-          tokens: collectionDiagnostics.value.coveredTokens.toString(),
-        }),
-        // 依据放在可展开的统计说明里，不在通知条上堆大段文字。
-        details: [t("dashboard.selectionBasisRollup")],
-        actions: [
-          { label: t("dashboard.detailOnlyToggle"), run: () => setRollupsMode("detail_only") },
-        ],
       });
     }
     if (
