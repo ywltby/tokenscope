@@ -1,7 +1,7 @@
 // 业务主应用集成测试（原 App.test.ts；P04 起主内容迁至 MainApp.vue）：
 // 真实组件接线 + 结构化 needsSync 可见性（Tauri invoke 全 mock，重子组件
 // 打桩，不复制 Naive UI 内部实现）。隐私引导壳自身的测试见 App.test.ts。
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 import { defineComponent, h } from "vue";
 
@@ -102,6 +102,8 @@ beforeEach(() => {
   closeEvent.fns.length = 0;
   closeEvent.byName.clear();
 });
+
+afterEach(() => vi.unstubAllGlobals());
 
 /// AP07：App 现在注册两个监听（close-requested / close-action-failed），
 /// 按事件名取回调，避免"最后一个注册的"歧义。
@@ -204,6 +206,48 @@ describe("App 应用壳（设计系统 Task 2，苹果风格分段控件）", ()
     await flushPromises();
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(localStorage.getItem("tokenscope-theme")).toBe("dark");
+  });
+
+  it("恢复并同步原生窗口主题，切回跟随系统时撤销覆盖", async () => {
+    mockApp(statusOk);
+    let nativeSystemTheme = "dark";
+    const nativeInvoke = vi.fn(async (command: string, _args?: unknown) =>
+      command === "plugin:window|theme" ? nativeSystemTheme : undefined,
+    );
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      invoke: nativeInvoke,
+      metadata: { currentWindow: { label: "main" } },
+    });
+    const { setPreference } = useTheme();
+    setPreference("dark");
+    const w = mount(MainApp);
+    try {
+      await flushPromises();
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      await w.get('[role="radio"][aria-label="浅色模式"]').trigger("click");
+      expect(document.documentElement.dataset.theme).toBe("light");
+
+      // WebView 报浅色，但原生系统主题实际为深色。桌面跟随系统以原生为准。
+      await w.get('[role="radio"][aria-label="跟随系统"]').trigger("click");
+      await flushPromises();
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      expect(nativeInvoke.mock.calls.slice(0, 4).map(([command, args]) => [command, args])).toEqual(
+        [
+          ["plugin:window|set_theme", { label: "main", value: "dark" }],
+          ["plugin:window|set_theme", { label: "main", value: "light" }],
+          ["plugin:window|set_theme", { label: "main", value: null }],
+          ["plugin:window|theme", { label: "main" }],
+        ],
+      );
+
+      nativeSystemTheme = "light";
+      listenerOf("tauri://theme-changed")({ payload: "light" });
+      await flushPromises();
+      expect(document.documentElement.dataset.theme).toBe("light");
+    } finally {
+      w.unmount();
+      setPreference("system");
+    }
   });
 
   // i18n（2026-11-04）：主应用壳的页面与主题名称跟随语言；选项身份不变。

@@ -7,6 +7,31 @@ import { ensureNotCanceled, spawnSyncBounded } from "../lib/native-scenario.mjs"
 
 export async function nativeUiSystem({ inst, ck, ev, markStage, markStageDone, isCanceled }) {
   const page = () => inst.page;
+  const action = fileURLToPath(
+    new URL("../../../scripts/native-window-action.ps1", import.meta.url),
+  );
+  const themeChoices = { light: "浅色模式", dark: "深色模式", system: "跟随系统" };
+  const setTheme = (preference) =>
+    page().getByRole("radio", { name: themeChoices[preference], exact: true }).click();
+  const readFrameTheme = () => {
+    const result = spawnSyncBounded(
+      "pwsh",
+      ["-NoProfile", "-File", action, "-ProcessId", String(inst.proc.pid), "-Action", "theme"],
+      { action: "read-native-frame-theme" },
+    );
+    const theme = /^FRAME_THEME (dark|light)$/.exec(result.stdout.trim())?.[1];
+    if (result.status !== 0 || !theme) throw new Error(`Native frame probe failed: ${result.stderr}`);
+    return theme;
+  };
+  const checkFrameTheme = async (id, expected) => {
+    await page().waitForFunction(
+      (theme) => document.documentElement.dataset.theme === theme,
+      expected,
+      { timeout: 5000 },
+    );
+    const observed = readFrameTheme();
+    ck.add(id, observed === expected, `WebView ${expected}; native ${observed}`);
+  };
   const root = () => page().locator("[data-summary-query]");
   const query = () => root().getAttribute("data-summary-query");
   // Tauri 的 invoke 属性不可改写；观察真实 IPC 请求，不替换函数或响应。
@@ -66,9 +91,6 @@ export async function nativeUiSystem({ inst, ck, ev, markStage, markStageDone, i
     );
   };
   const restore = async (checkHidden = false) => {
-    const action = fileURLToPath(
-      new URL("../../../scripts/native-window-action.ps1", import.meta.url),
-    );
     const change = (state) => {
       const result = spawnSyncBounded(
         "pwsh",
@@ -103,6 +125,19 @@ export async function nativeUiSystem({ inst, ck, ev, markStage, markStageDone, i
   await inst.setWindowSize(980, 620);
   ev.hostGeometry = await inst.assertHostFilled();
   ck.add("webview_fills_native_client", true, JSON.stringify(ev.hostGeometry));
+  // The WebView media query can disagree with the native system theme on Win10.
+  const systemTheme = readFrameTheme();
+  const overrideTheme = systemTheme === "dark" ? "light" : "dark";
+  await checkFrameTheme("window_frame_initial_system_theme", systemTheme);
+  await setTheme(overrideTheme);
+  await checkFrameTheme("window_frame_follows_explicit_opposite_theme", overrideTheme);
+  await setTheme(systemTheme);
+  await checkFrameTheme("window_frame_follows_second_explicit_theme", systemTheme);
+  await setTheme(overrideTheme);
+  await checkFrameTheme("window_frame_explicit_theme_before_system", overrideTheme);
+  await setTheme("system");
+  await checkFrameTheme("window_frame_follows_system_again", systemTheme);
+  await setTheme(overrideTheme);
   // PR2：状态胶囊为静态「已更新」（取消常驻"更新于 HH:MM:SS"）——真实
   // Rust 查询落到界面的证明改为胶囊文案 + 汇总数据容器。
   ck.add(
@@ -222,9 +257,6 @@ export async function nativeUiSystem({ inst, ck, ev, markStage, markStageDone, i
   );
   await page().screenshot({ path: path.join(inst.opts.shots, "system-restored.png") });
 
-  const action = fileURLToPath(
-    new URL("../../../scripts/native-window-action.ps1", import.meta.url),
-  );
   // S00：关闭 → 点击退出 → 等待退出各记一段；取消标志已置位时不得继续产生副作用
   ensureNotCanceled(isCanceled, "close-command");
   await inst.captureDescendantsBeforeExit();
@@ -257,6 +289,8 @@ export async function nativeUiSystem({ inst, ck, ev, markStage, markStageDone, i
   ev.restartStop = restartStop;
   ev.restartLaunch = { index: restarted.launchIndex, port: restarted.port, pid: restarted.pid };
   await inst.waitForData();
+  await checkFrameTheme("window_frame_restores_explicit_theme_on_restart", overrideTheme);
+  await setTheme("system");
   await navigate("设置");
   ck.add(
     "timezone_click_survives_restart",

@@ -35,6 +35,8 @@ TokenScope 是长期查看 AI 用量、请求明细和估算费用的桌面工�
 
 引导期（首次启动、无有效同意记录）**不读取用户持久化偏好**：首帧由 `frontend/public/theme-boot.js` 只按系统明暗写 `html[data-theme]`，引导壳 `App.vue` 同样只消费系统明暗。用户保存的主题/颜色偏好在后端 Ready 之后、业务主应用挂载之前由 `lib/themePreference.ts` 的 `applyResolvedThemeAttribute()` 显式恢复；因此进入主界面的一瞬间可能出现一次"系统 → 偏好"的主题切换，这是有意行为，不作为首帧闪烁缺陷处理。
 
+Windows 保留原生标题栏与窗口按钮。业务主应用挂载和偏好变更时，将显式浅色或深色同步到 Tauri 主窗口。「跟随系统」清除原生窗口主题覆盖，内容区与原生窗口使用相同的系统明暗值；WebView 的媒体查询仅作浏览器或原生读取不可用时的回退。隐私引导期不应用保存的主题偏好。
+
 引导期界面只使用本文的语义 token 与浮层玻璃配方（`--ts-surface-elevated` + `--ts-glass-blur-popover` + `--ts-radius-popover`）：政策弹窗（`.privacy-dialog`，宽度上限 640px、正文区域独立滚动）与未同意的退出确认（`.exit-dialog`，420px，与关闭确认同规格）。`NGlobalStyle` 在同一文档内只注入一份（由引导壳持有，业务主应用 `MainApp.vue` 不再渲染，避免 naive 的重复实例警告）；政策全文用文本插值渲染，不使用 `v-html`、不加载远程资源，第三方链接只作纯文本展示。
 
 引导期两种卡死都有可见、可操作的出路（2026-10-19）：
