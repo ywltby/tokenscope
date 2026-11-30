@@ -11,6 +11,7 @@ public static class WindowFixture {
         int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
     [DllImport("user32.dll")] public static extern bool DestroyWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, uint flags);
+    [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attribute, ref int value, int size);
 }
 '@
 [void][WindowFixture]::SetProcessDPIAware()
@@ -26,6 +27,15 @@ try {
     $resized = & "$PSScriptRoot/native-window-action.ps1" -ProcessId $PID -Action resize -Width 320 -Height 200 | ConvertFrom-Json
     if ($resized.width -ne 320 -or $resized.height -ne 200) { throw "Unexpected main geometry: $($resized | ConvertTo-Json -Compress)" }
     Write-Output 'PASS owned main window selected despite zero-size auxiliary window'
+    $attribute = if ([Environment]::OSVersion.Version.Build -gt 18985) { 20 } else { 19 }
+    foreach ($dark in @(1, 0)) {
+        $expected = if ($dark -eq 1) { 'FRAME_THEME dark' } else { 'FRAME_THEME light' }
+        $result = [WindowFixture]::DwmSetWindowAttribute($mainWindow, $attribute, [ref]$dark, 4)
+        if ($result -ne 0) { [System.Runtime.InteropServices.Marshal]::ThrowExceptionForHR($result) }
+        $observed = & "$PSScriptRoot/native-window-action.ps1" -ProcessId $PID -Action theme
+        if ($observed -ne $expected) { throw "Expected $expected, observed $observed" }
+    }
+    Write-Output 'PASS DWM frame theme reads both explicit values on the owned main window'
 } finally {
     if ($auxWindow -ne 0) { [void][WindowFixture]::DestroyWindow($auxWindow) }
     if ($mainWindow -ne 0) { [void][WindowFixture]::DestroyWindow($mainWindow) }

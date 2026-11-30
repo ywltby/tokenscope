@@ -18,6 +18,7 @@ import {
 import { darkTheme, NConfigProvider, NMessageProvider, type GlobalTheme } from "naive-ui";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTheme, type ThemePreference } from "./composables/theme";
 import { naiveThemeOverrides } from "./styles/naiveTheme";
 import SegmentedControl from "./components/SegmentedControl.vue";
@@ -64,7 +65,7 @@ void initTimezone().then(releaseTimezoneGate, releaseTimezoneGate);
 // 读取失败在 initTimezone 内部已降级为默认时区，这里只负责置位，绝不
 // 让首屏停在空白。预读（上面）与门控共用同一次就绪回调。
 
-const { preference, mode, setPreference } = useTheme();
+const { preference, mode, setPreference, setNativeSystemTheme } = useTheme();
 const theme = computed<GlobalTheme | null>(() => (mode.value === "dark" ? darkTheme : null));
 // Naive UI 覆盖与 CSS token 双轨消费同一语义色；html[data-theme] 驱动
 // tokens.css 的深色分支（首渲染前绑定，切换不产生首帧闪烁）。
@@ -72,6 +73,53 @@ const themeOverrides = computed(() => naiveThemeOverrides(mode.value));
 watchEffect(() => {
   document.documentElement.dataset.theme = mode.value;
 });
+// Windows 原生标题栏不受 WebView 的 CSS 控制。跟随偏好而不是解析后的
+// 明暗值，切回系统时即使当前颜色不变，也要解除原生窗口的覆盖。
+if ("__TAURI_INTERNALS__" in window) {
+  let themeRead = 0;
+  let active = true;
+  const reportThemeFailure = (error: unknown) => console.warn("原生窗口主题同步失败", error);
+  async function readNativeSystemTheme(): Promise<void> {
+    const read = ++themeRead;
+    const current = await getCurrentWindow().theme();
+    if (active && read === themeRead && preference.value === "system") {
+      setNativeSystemTheme(current === "dark" || current === "light" ? current : null);
+    }
+  }
+  // WebView 的 prefers-color-scheme 可能与原生系统主题不同（Win10 实测）。
+  // 清除覆盖后，以原生实际返回值为准；原生主题变化时再取最新值。
+  const unlistenTheme = listen(
+    "tauri://theme-changed",
+    () => {
+      if (active && preference.value === "system") {
+        void readNativeSystemTheme().catch(reportThemeFailure);
+      }
+    },
+    { target: { kind: "Window", label: "main" } },
+  ).catch(reportThemeFailure);
+  onBeforeUnmount(() => {
+    active = false;
+    setNativeSystemTheme(null);
+    void unlistenTheme.then((unlisten) => unlisten?.()).catch(reportThemeFailure);
+  });
+  watch(
+    preference,
+    async (value, _, onCleanup) => {
+      themeRead += 1;
+      let current = true;
+      onCleanup(() => {
+        current = false;
+      });
+      try {
+        await getCurrentWindow().setTheme(value === "system" ? null : value);
+        if (current && value === "system") await readNativeSystemTheme();
+      } catch (error) {
+        reportThemeFailure(error);
+      }
+    },
+    { immediate: true },
+  );
+}
 
 const page = ref<"summary" | "settings">("summary");
 // U04：切页不再强制刷新。汇总页改为 KeepAlive 保留（筛选、下钻与滚动位置
