@@ -2,7 +2,22 @@
 // workbuddy-title SVG 的 560×560 图标组，不含右侧文字。用 ?raw 源文本
 // 钉住不变量，防止回退成遮挡式方案或引入文字/画布裁剪残留。
 import { describe, expect, it } from "vitest";
+import { mount } from "@vue/test-utils";
+import AgentIcon from "./AgentIcon.vue";
 import workbuddySvg from "../assets/icons/workbuddy.svg?raw";
+
+describe("Antigravity CLI 图标", () => {
+  it("使用独立的全彩品牌 SVG，不把蒙版和滤镜 ID 插入页面", () => {
+    const icon = mount(AgentIcon, { props: { name: "antigravity-cli", size: 16 } });
+    try {
+      expect(icon.get("svg").attributes("viewBox")).toBe("0 0 180 180");
+      expect(icon.get("image").attributes("href")).toContain("antigravity-icon__full-color");
+      expect(icon.find("[id]").exists()).toBe(false);
+    } finally {
+      icon.unmount();
+    }
+  });
+});
 
 describe("WorkBuddy 图标源码契约", () => {
   it("画布为 560×560 方形，不是 1620 标题横幅", () => {

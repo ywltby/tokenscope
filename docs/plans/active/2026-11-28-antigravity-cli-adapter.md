@@ -10,6 +10,8 @@
 > 5. **升级矩阵上限**：本轮维持 `MAX_ORIGINS = 6`（`0.10.0` 选点实测 6 个，满足上限；下一版登记新持久格式后另行评审）。
 >
 > 本计划按用户明确排期解除 `CLAUDE.md`「候选 agent 暂缓排期」中对 Antigravity CLI 的暂缓。
+>
+> **图标后续调整（2026-11-30）**：按用户指定，已用 Google Antigravity Press Kit 的 `antigravity-icon__full-color.svg` 替换初版 Gemini 图标。仅改变展示资源，名称与来源标识不变。下文保留初次实施记录。
 
 **Goal：** TokenScope 只读采集本机 Antigravity CLI（`~/.gemini/antigravity-cli`）的本地会话与子代理转写用量，作为第五个独立应用纳入统一历史库、汇总、筛选、下钻、计价与来源管理；现有 Claude Code / Codex / WorkBuddy / WorkBuddy AI 的统计结果零变化。
 
