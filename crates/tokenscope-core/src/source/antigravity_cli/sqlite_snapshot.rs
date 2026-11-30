@@ -14,6 +14,8 @@ const SQLITE_FORMAT: &[u8; 16] = b"SQLite format 3\0";
 #[derive(Clone, Copy, Debug)]
 pub(super) enum SnapshotError {
     Missing,
+    #[cfg(windows)]
+    SharingViolation,
     Unusable(&'static str),
 }
 
@@ -100,18 +102,50 @@ mod platform {
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
     const OPEN_ERROR: SnapshotError =
         SnapshotError::Unusable("Antigravity CLI 工作区索引被占用或无法取得只读保护");
     const READ_ERROR: SnapshotError = SnapshotError::Unusable("Antigravity CLI 工作区索引读取失败");
     const LIMIT_ERROR: SnapshotError =
         SnapshotError::Unusable("Antigravity CLI 工作区索引与 WAL 超过 64 MiB 读取上限");
 
-    fn open_readonly(path: &Path) -> io::Result<File> {
+    fn open_readonly(path: &Path) -> Result<File, SnapshotError> {
         OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
+            .map_err(file_open_error)
+    }
+
+    fn file_open_error(err: io::Error) -> SnapshotError {
+        if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION) {
+            SnapshotError::SharingViolation
+        } else {
+            missing_or_unusable(err)
+        }
+    }
+
+    #[test]
+    fn only_win32_sharing_violation_is_a_retryable_open_error() {
+        assert!(matches!(
+            file_open_error(io::Error::from_raw_os_error(32)),
+            SnapshotError::SharingViolation
+        ));
+        for code in [5, 33] {
+            assert!(matches!(
+                file_open_error(io::Error::from_raw_os_error(code)),
+                SnapshotError::Unusable(_)
+            ));
+        }
+        assert!(matches!(
+            file_open_error(io::ErrorKind::PermissionDenied.into()),
+            SnapshotError::Unusable(_)
+        ));
+        assert!(matches!(
+            file_open_error(io::Error::from_raw_os_error(2)),
+            SnapshotError::Missing
+        ));
     }
 
     fn require_regular(file: &File, profile_bound: bool) -> io::Result<()> {
@@ -166,8 +200,8 @@ mod platform {
                 require_regular(&file, profile_bound).map_err(|_| OPEN_ERROR)?;
                 Ok(Some(file))
             }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(_) => Err(OPEN_ERROR),
+            Err(SnapshotError::Missing) => Ok(None),
+            Err(err) => Err(err),
         }
     }
 
@@ -250,7 +284,9 @@ mod platform {
         let wal_path = dir.join(format!("{filename}-wal"));
 
         stats.attempted += 1;
-        let db_file = open_readonly(&db_path).map_err(missing_or_unusable)?;
+        // Early errors drop every guard already opened, including the main
+        // file when a sidecar is busy. Callers only back off after we return.
+        let db_file = open_readonly(&db_path)?;
         stats.opened += 1;
         let profile_bound = parent.is_some();
         require_regular(&db_file, profile_bound).map_err(|_| OPEN_ERROR)?;

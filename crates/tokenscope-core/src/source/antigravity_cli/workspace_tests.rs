@@ -4,9 +4,11 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, MAIN_DB, params};
 use std::collections::BTreeMap;
 use std::fs::{self, FileTimes};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
 const DB: &str = "conversation_summaries.db";
@@ -72,6 +74,30 @@ fn source_state(root: &Path) -> BTreeMap<String, (u64, SystemTime, Vec<u8>)> {
             (name, (metadata.len(), metadata.modified().unwrap(), bytes))
         })
         .collect()
+}
+
+fn measured_load(
+    mut attempt: impl FnMut() -> Result<Arc<WorkspaceMapping>, SnapshotError>,
+) -> (Arc<WorkspaceMapping>, usize, Vec<Duration>) {
+    let mut attempts = 0;
+    let mut delays = Vec::new();
+    let result = load_mapping_with(
+        || {
+            attempts += 1;
+            attempt()
+        },
+        |delay| delays.push(delay),
+    );
+    (result, attempts, delays)
+}
+
+fn no_retry(
+    attempt: impl FnMut() -> Result<Arc<WorkspaceMapping>, SnapshotError>,
+) -> Arc<WorkspaceMapping> {
+    let (mapping, attempts, delays) = measured_load(attempt);
+    assert_eq!(attempts, 1);
+    assert!(delays.is_empty());
+    mapping
 }
 
 #[cfg(feature = "acceptance")]
@@ -303,6 +329,11 @@ fn live_wal_writer_is_unusable_and_not_cached_as_an_empty_mapping() {
     let unavailable = load(&root);
     assert_eq!(unavailable.state, MappingState::Unusable);
     assert_eq!(unavailable.project("session"), None);
+    assert!(
+        unavailable
+            .diagnostic()
+            .is_some_and(|reason| reason.contains("本次未能更新项目归属，用量已统计"))
+    );
     assert_eq!(source_state(&root), before);
     txn.commit().unwrap();
     drop(writer);
@@ -316,12 +347,196 @@ fn live_wal_writer_is_unusable_and_not_cached_as_an_empty_mapping() {
 }
 
 #[test]
+fn workspace_load_recovers_after_a_short_main_file_sharing_conflict() {
+    let root = case("short-sharing-conflict");
+    drop(db_at(&root, "file:///C:/test/latest"));
+    let before = source_state(&root);
+    let writer = fs::OpenOptions::new()
+        .write(true)
+        .open(root.join(DB))
+        .unwrap();
+    assert_eq!(
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(root.join(DB))
+            .unwrap_err()
+            .raw_os_error(),
+        Some(32)
+    );
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        drop(writer);
+    });
+    let recovered = load(&root);
+    release.join().unwrap();
+    assert_eq!(recovered.state, MappingState::Loaded);
+    assert_eq!(recovered.project("session"), Some("C:/test/latest"));
+    assert_eq!(recovered.diagnostic(), None);
+    assert!(!root.join(SHM).exists());
+    assert_eq!(source_state(&root), before);
+}
+
+#[test]
+fn workspace_retries_only_twice_and_stops_as_soon_as_capture_succeeds() {
+    let root = case("retry-schedule");
+    drop(db_at(&root, "file:///C:/test/latest"));
+    for (failures, expected_ms) in [(0, vec![]), (1, vec![50]), (2, vec![50, 150])] {
+        let mut remaining = failures;
+        let (mapping, attempts, delays) = measured_load(|| {
+            if remaining == 0 {
+                load_mapping_once(&root)
+            } else {
+                remaining -= 1;
+                Err(SnapshotError::SharingViolation)
+            }
+        });
+        assert_eq!(attempts, failures + 1);
+        assert_eq!(
+            delays,
+            expected_ms
+                .into_iter()
+                .map(Duration::from_millis)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(mapping.state, MappingState::Loaded);
+        assert_eq!(mapping.diagnostic(), None);
+    }
+    let mut attempts = 0;
+    let (mapping, count, delays) = measured_load(|| {
+        attempts += 1;
+        if attempts == 1 {
+            Err(SnapshotError::SharingViolation)
+        } else {
+            Err(SnapshotError::Missing)
+        }
+    });
+    assert_eq!(mapping.state, MappingState::Missing);
+    assert_eq!(count, 2);
+    assert_eq!(delays, [Duration::from_millis(50)]);
+}
+
+#[test]
+fn persistent_sharing_violation_uses_all_attempts_without_caching_failure() {
+    let root = case("persistent-conflict");
+    drop(db_at(&root, "file:///C:/test/latest"));
+    let before = source_state(&root);
+    let writer = fs::OpenOptions::new()
+        .write(true)
+        .open(root.join(DB))
+        .unwrap();
+    let (mapping, attempts, delays) = measured_load(|| load_mapping_once(&root));
+    assert_eq!(attempts, 3);
+    assert_eq!(
+        delays,
+        [Duration::from_millis(50), Duration::from_millis(150)]
+    );
+    assert_eq!(mapping.state, MappingState::Unusable);
+    assert_eq!(mapping.project("session"), None);
+    assert_eq!(
+        mapping.diagnostic(),
+        Some("Antigravity CLI 工作区索引正被写入占用，本次未能更新项目归属，用量已统计")
+    );
+    drop(writer);
+    let recovered = no_retry(|| load_mapping_once(&root));
+    assert_eq!(recovered.state, MappingState::Loaded);
+    assert_eq!(recovered.project("session"), Some("C:/test/latest"));
+    assert_eq!(recovered.diagnostic(), None);
+    assert_eq!(source_state(&root), before);
+}
+
+#[test]
+fn sidecar_sharing_retry_releases_main_handle_before_waiting() {
+    for sidecar in [WAL, JOURNAL] {
+        let root = case("sidecar-retry");
+        drop(db_at(&root, "file:///C:/test/latest"));
+        fs::write(root.join(sidecar), []).unwrap();
+        let before = source_state(&root);
+        let busy_sidecar = fs::OpenOptions::new()
+            .write(true)
+            .open(root.join(sidecar))
+            .unwrap();
+        let main = root.join(DB);
+        let (waiting, retry_started) = mpsc::channel();
+        let (released, retry_ready) = mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            retry_started.recv_timeout(Duration::from_secs(5)).unwrap();
+            // This open returns Win32 32 if the failed capture kept its main
+            // FILE_SHARE_READ guard while sleeping. Don't release the sidecar
+            // until we've tried reopening the main file for writing.
+            let main_writer = fs::OpenOptions::new().write(true).open(main);
+            drop(busy_sidecar);
+            released.send(main_writer.map(drop)).unwrap();
+        });
+        let mut attempts = 0;
+        let mut delays = Vec::new();
+        let mapping = load_mapping_with(
+            || {
+                attempts += 1;
+                load_mapping_once(&root)
+            },
+            |delay| {
+                delays.push(delay);
+                waiting.send(()).unwrap();
+                retry_ready
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap()
+                    .expect("main file must be writable during backoff");
+            },
+        );
+        writer.join().unwrap();
+        assert_eq!(attempts, 2);
+        assert_eq!(delays, [Duration::from_millis(50)]);
+        assert_eq!(mapping.state, MappingState::Loaded);
+        assert_eq!(mapping.project("session"), Some("C:/test/latest"));
+        assert_eq!(mapping.diagnostic(), None);
+        assert!(!root.join(SHM).exists());
+        assert_eq!(source_state(&root), before);
+    }
+}
+
+#[test]
+fn workspace_does_not_retry_missing_or_invalid_snapshots() {
+    let root = case("no-retry");
+    let missing = no_retry(|| load_mapping_once(&root));
+    assert_eq!(missing.state, MappingState::Missing);
+    assert_eq!(missing.diagnostic(), None);
+
+    let denied = no_retry(|| Err(SnapshotError::Unusable("permission denied")));
+    assert_eq!(denied.state, MappingState::Unusable);
+
+    fs::write(root.join(DB), b"invalid SQLite main file").unwrap();
+    let invalid = no_retry(|| load_mapping_once(&root));
+    assert_eq!(invalid.state, MappingState::Unusable);
+
+    let root = case("bad-wal-no-retry");
+    drop(db_at(&root, "file:///C:/test/old"));
+    fs::write(root.join(WAL), [0; 32]).unwrap();
+    let invalid_wal = no_retry(|| load_mapping_once(&root));
+    assert_eq!(invalid_wal.state, MappingState::Unusable);
+    assert!(!root.join(SHM).exists());
+
+    let root = case("reparse-no-retry");
+    let target = case("reparse-target");
+    let junction = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(root.join(DB))
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(junction.status.success(), "{:?}", junction.stderr);
+    let rejected = no_retry(|| load_mapping_once(&root));
+    assert_eq!(rejected.state, MappingState::Unusable);
+    assert!(fs::read_dir(target).unwrap().next().is_none());
+}
+
+#[test]
 fn nonempty_leftover_rollback_journal_is_not_recovered_or_read_through() {
     let root = case("leftover-journal");
     drop(db_at(&root, "file:///C:/test/old"));
     fs::write(root.join(JOURNAL), b"synthetic dirty journal").unwrap();
     let before = source_state(&root);
-    let unavailable = load(&root);
+    let unavailable = no_retry(|| load_mapping_once(&root));
     assert_eq!(unavailable.state, MappingState::Unusable);
     assert_eq!(unavailable.project("session"), None);
     assert_eq!(source_state(&root), before);
@@ -342,7 +557,7 @@ fn byte_budget_includes_main_and_wal_together() {
     wal.set_len(LIMIT as u64 - main_len + 1).unwrap();
     drop(wal);
     let before = fs::metadata(root.join(WAL)).unwrap();
-    let unavailable = load(&root);
+    let unavailable = no_retry(|| load_mapping_once(&root));
     assert_eq!(unavailable.state, MappingState::Unusable);
     assert_eq!(unavailable.project("session"), None);
     assert!(!root.join(SHM).exists());

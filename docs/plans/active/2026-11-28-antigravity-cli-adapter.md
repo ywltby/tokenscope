@@ -12,6 +12,8 @@
 > 本计划按用户明确排期解除 `CLAUDE.md`「候选 agent 暂缓排期」中对 Antigravity CLI 的暂缓。
 >
 > **图标后续调整（2026-11-30）**：按用户指定，已用 Google Antigravity Press Kit 的 `antigravity-icon__full-color.svg` 替换初版 Gemini 图标。仅改变展示资源，名称与来源标识不变。下文保留初次实施记录。
+>
+> **工作区索引后续修订（0.10.1）**：Windows 打开 `conversation_summaries.db` 或其 `-journal`、`-wal` 返回共享冲突（错误码 32）时，先释放当次全部句柄，再按 `[50ms, 150ms]` 短退避重试。持续占用时提示「Antigravity CLI 工作区索引正被写入占用，本次未能更新项目归属，用量已统计」，不缓存失败。其他错误与会话详细库均不重试，只读保护和项目防降级不变。
 
 **Goal：** TokenScope 只读采集本机 Antigravity CLI（`~/.gemini/antigravity-cli`）的本地会话与子代理转写用量，作为第五个独立应用纳入统一历史库、汇总、筛选、下钻、计价与来源管理；现有 Claude Code / Codex / WorkBuddy / WorkBuddy AI 的统计结果零变化。
 

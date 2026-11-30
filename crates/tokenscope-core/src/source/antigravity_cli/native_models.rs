@@ -99,6 +99,10 @@ pub(super) fn load(root: &Path, session: &str, steps: &[u64]) -> NativeProjectio
         Err(SnapshotError::Missing) => {
             NativeProjection::new(NativeState::Missing, authorized, BTreeMap::new(), stats)
         }
+        #[cfg(windows)]
+        Err(SnapshotError::SharingViolation) => {
+            NativeProjection::new(NativeState::Unusable, authorized, BTreeMap::new(), stats)
+        }
         Err(SnapshotError::Unusable(_)) => {
             NativeProjection::new(NativeState::Unusable, authorized, BTreeMap::new(), stats)
         }

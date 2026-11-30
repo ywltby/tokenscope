@@ -5999,6 +5999,78 @@ cache_read = 4.0
         assert_eq!(still[0].last_success_utc, files[0].last_success_utc);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn busy_workspace_index_keeps_usage_and_previously_confirmed_project() {
+        let dir = tmp_dir("ag-workspace-sharing");
+        let root = dir.join("source");
+        let transcript = ag02_transcript(&root, 80);
+        let db = root.join("conversation_summaries.db");
+        {
+            let c = rusqlite::Connection::open(&db).unwrap();
+            c.execute_batch(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY, workspace_uris TEXT
+                );
+                INSERT INTO conversation_summaries VALUES
+                    ('synthetic', '[\"file:///C:/fixture/known\"]');",
+            )
+            .unwrap();
+        }
+        let options = SummaryOptions {
+            by: GroupBy::Project,
+            ..ag02_opts(&dir, &[&root], false)
+        };
+        let before = summary(&options).unwrap();
+        assert_eq!(before.totals.requests, 1);
+        assert_eq!(before.groups[0].key, "C:/fixture/known");
+
+        let new_step = serde_json::json!({
+            "step_index": 2, "type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE",
+            "created_at": "2026-11-28T12:00:01Z", "model": "test-ag02",
+            "input_tokens": 34, "output_tokens": 7,
+        });
+        let old_transcript = std::fs::read_to_string(&transcript).unwrap();
+        std::fs::write(&transcript, format!("{old_transcript}{new_step}\n")).unwrap();
+
+        let db_bytes = std::fs::read(&db).unwrap();
+        let writer = std::fs::OpenOptions::new().write(true).open(&db).unwrap();
+        let busy = summary(&options).unwrap();
+        assert!(busy.warnings.iter().any(|warning| {
+            warning.contains("本次未能更新项目归属，用量已统计")
+        }));
+        assert_eq!(busy.totals.requests, 2);
+        assert_eq!(busy.totals.tokens.input, 114u64);
+        assert_eq!(busy.totals.tokens.output, 7u64);
+        let known = busy
+            .groups
+            .iter()
+            .find(|g| g.key == "C:/fixture/known")
+            .unwrap();
+        assert_eq!(known.requests, 1);
+        assert_eq!(known.tokens.input, 80u64);
+        let unknown = busy
+            .groups
+            .iter()
+            .find(|g| g.key == crate::model::UNKNOWN_PROJECT)
+            .unwrap();
+        assert_eq!(unknown.requests, 1);
+        assert_eq!(unknown.tokens.input, 34u64);
+        assert_eq!(unknown.tokens.output, 7u64);
+
+        drop(writer);
+        assert_eq!(std::fs::read(&db).unwrap(), db_bytes);
+        assert!(!root.join("conversation_summaries.db-shm").exists());
+        let recovered = summary(&options).unwrap();
+        assert_eq!(recovered.totals.requests, 2);
+        assert_eq!(recovered.totals.tokens, busy.totals.tokens);
+        assert_eq!(recovered.groups[0].key, "C:/fixture/known");
+        assert_eq!(recovered.groups[0].requests, 2);
+        assert!(!recovered.warnings.iter().any(|warning| {
+            warning.contains("本次未能更新项目归属，用量已统计")
+        }));
+    }
+
     /// 剥离时间戳与会话身份后序列化，用于三路径一致性比较。
     ///
     /// H04：`duplicates_dropped` 是**本轮解析**的产物（指纹命中时本轮没有
