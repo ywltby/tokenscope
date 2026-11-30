@@ -19,7 +19,7 @@ import { darkTheme, NConfigProvider, NMessageProvider, type GlobalTheme } from "
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { useTheme, type ThemePreference } from "./composables/theme";
+import { useTheme, type ThemeMode, type ThemePreference } from "./composables/theme";
 import { naiveThemeOverrides } from "./styles/naiveTheme";
 import SegmentedControl from "./components/SegmentedControl.vue";
 import PricingStatusBanner from "./components/PricingStatusBanner.vue";
@@ -81,7 +81,13 @@ if ("__TAURI_INTERNALS__" in window) {
   const reportThemeFailure = (error: unknown) => console.warn("原生窗口主题同步失败", error);
   async function readNativeSystemTheme(): Promise<void> {
     const read = ++themeRead;
-    const current = await getCurrentWindow().theme();
+    let current: ThemeMode | null = null;
+    try {
+      current = await getCurrentWindow().theme();
+    } catch (error) {
+      reportThemeFailure(error);
+    }
+    // 成功与失败都受同一读取代次保护。当前读取失败时清空旧值，回退到媒体查询。
     if (active && read === themeRead && preference.value === "system") {
       setNativeSystemTheme(current === "dark" || current === "light" ? current : null);
     }
