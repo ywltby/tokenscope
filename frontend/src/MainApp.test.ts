@@ -250,6 +250,71 @@ describe("App 应用壳（设计系统 Task 2，苹果风格分段控件）", ()
     }
   });
 
+  it("原生系统主题当前读取失败时回退到 WebView，而不是沿用旧颜色", async () => {
+    mockApp(statusOk);
+    const readTheme = vi.fn<() => Promise<string>>().mockResolvedValue("dark");
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      invoke: async (command: string) =>
+        command === "plugin:window|theme" ? readTheme() : undefined,
+      metadata: { currentWindow: { label: "main" } },
+    });
+    useTheme().setPreference("system");
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const w = mount(MainApp);
+    try {
+      await flushPromises();
+      expect(document.documentElement.dataset.theme).toBe("dark");
+      expect(window.matchMedia("(prefers-color-scheme: dark)").matches).toBe(false);
+
+      readTheme.mockRejectedValueOnce(new Error("native theme is temporarily unavailable"));
+      listenerOf("tauri://theme-changed")({ payload: "light" });
+      await flushPromises();
+      expect(document.documentElement.dataset.theme).toBe("light");
+      expect(useTheme().preference.value).toBe("system");
+
+      listenerOf("tauri://theme-changed")({ payload: "dark" });
+      await flushPromises();
+      expect(document.documentElement.dataset.theme).toBe("dark");
+    } finally {
+      w.unmount();
+      warning.mockRestore();
+    }
+  });
+
+  it("过期的原生主题读取失败不会清除后来成功的结果", async () => {
+    mockApp(statusOk);
+    let rejectOlder!: (reason: Error) => void;
+    const older = new Promise<string>((_, reject) => {
+      rejectOlder = reject;
+    });
+    const readTheme = vi.fn<() => Promise<string>>().mockResolvedValue("dark");
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      invoke: async (command: string) =>
+        command === "plugin:window|theme" ? readTheme() : undefined,
+      metadata: { currentWindow: { label: "main" } },
+    });
+    useTheme().setPreference("system");
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const w = mount(MainApp);
+    try {
+      await flushPromises();
+      readTheme.mockReturnValueOnce(older);
+      const notifyThemeChanged = listenerOf("tauri://theme-changed");
+      notifyThemeChanged({ payload: "light" });
+      notifyThemeChanged({ payload: "dark" });
+      await flushPromises();
+      expect(readTheme).toHaveBeenCalledTimes(3);
+      expect(document.documentElement.dataset.theme).toBe("dark");
+
+      rejectOlder(new Error("outdated theme read"));
+      await flushPromises();
+      expect(document.documentElement.dataset.theme).toBe("dark");
+    } finally {
+      w.unmount();
+      warning.mockRestore();
+    }
+  });
+
   // i18n（2026-11-04）：主应用壳的页面与主题名称跟随语言；选项身份不变。
   it("page_and_theme_labels_follow_language：切换语言后分段控件文案与无障碍名称一起变", async () => {
     mockApp(statusOk);
