@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
-  "kind": "minor",
-  "summary": "新增 Antigravity CLI 用量来源支持"
+  "kind": "patch",
+  "summary": "修复 Windows 窗口主题与 CCS 通知，更新 Antigravity CLI 图标"
 }

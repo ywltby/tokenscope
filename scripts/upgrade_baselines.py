@@ -52,7 +52,8 @@ STATUSES = ("published", "withdrawn", "unpublished")
 PROFILES = ("legacy-cache", "history")
 SOURCE_STATES = ("present", "deleted")
 LEGACY_VERSION = "0.1.0"
-MAX_ORIGINS = 6
+# 0.10.1 复核保留 0.10.0 的新历史库/设置格式及全部旧格式代表。
+MAX_ORIGINS = 7
 HASH = re.compile(r"[0-9a-f]{64}")
 # 传输层瞬断（代理 TLS EOF、连接重置、超时）的总尝试次数；HTTP 状态错误不重试。
 NETWORK_ATTEMPTS = 3

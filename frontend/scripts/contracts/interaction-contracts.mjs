@@ -2744,12 +2744,15 @@ const IMPL = {
             const box = el.getBoundingClientRect();
             const buttons = [...el.querySelectorAll('[role="radio"]')];
             const rects = buttons.map((button) => button.getBoundingClientRect());
+            const href = buttons.at(-1)?.querySelector(".seg-icon svg image")?.getAttribute("href");
+            const iconUrl = href ? new URL(href, location.href) : null;
             return {
               names: buttons.map((button) => button.getAttribute("aria-label")),
               titles: buttons.map((button) => button.getAttribute("title")),
               iconOnly: buttons.every((button) => button.querySelector(".seg-icon svg")),
-              geminiAsset:
-                buttons.at(-1)?.querySelector(".seg-icon svg title")?.textContent === "Google Gemini",
+              antigravityAsset:
+                iconUrl?.origin === location.origin &&
+                /\/antigravity-icon__full-color(?:-[\w-]+)?\.svg$/.test(iconUrl.pathname),
               oneRow: rects.every((rect) => Math.abs(rect.top - rects[0].top) <= 1),
               fits:
                 box.left >= 0 &&
@@ -2764,7 +2767,7 @@ const IMPL = {
             shape.names.join("|") === sources.join("|") &&
               shape.titles.join("|") === sources.join("|") &&
               shape.iconOnly &&
-              shape.geminiAsset &&
+              shape.antigravityAsset &&
               shape.oneRow &&
               shape.fits,
             JSON.stringify(shape),

@@ -5,6 +5,38 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureNotCanceled, spawnSyncBounded } from "../lib/native-scenario.mjs";
 
+export async function waitForFrameTheme(
+  readFrameTheme,
+  expected,
+  {
+    isCanceled,
+    now = () => performance.now(),
+    pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  } = {},
+) {
+  const deadline = now() + 5000;
+  let observed = null;
+  for (;;) {
+    ensureNotCanceled(isCanceled, "read-native-frame-theme");
+    const remaining = deadline - now();
+    if (remaining <= 0) return { observed, matched: false };
+    // 每次 PowerShell 探测受同一截止时刻约束，不在 5 秒外再等一轮。
+    try {
+      observed = readFrameTheme(Math.ceil(remaining));
+    } catch (error) {
+      const failure = new Error(
+        `Expected ${expected}, last native frame=${observed ?? "unobserved"}: ${error?.message ?? error}`,
+        { cause: error },
+      );
+      if (error?.outputTail) failure.outputTail = error.outputTail;
+      throw failure;
+    }
+    if (observed === expected && now() <= deadline) return { observed, matched: true };
+    const delay = Math.min(100, deadline - now());
+    if (delay > 0) await pause(delay);
+  }
+}
+
 export async function nativeUiSystem({ inst, ck, ev, markStage, markStageDone, isCanceled }) {
   const page = () => inst.page;
   const action = fileURLToPath(
@@ -13,11 +45,11 @@ export async function nativeUiSystem({ inst, ck, ev, markStage, markStageDone, i
   const themeChoices = { light: "浅色模式", dark: "深色模式", system: "跟随系统" };
   const setTheme = (preference) =>
     page().getByRole("radio", { name: themeChoices[preference], exact: true }).click();
-  const readFrameTheme = () => {
+  const readFrameTheme = (timeoutMs) => {
     const result = spawnSyncBounded(
       "pwsh",
       ["-NoProfile", "-File", action, "-ProcessId", String(inst.proc.pid), "-Action", "theme"],
-      { action: "read-native-frame-theme" },
+      { action: "read-native-frame-theme", timeoutMs },
     );
     const theme = /^FRAME_THEME (dark|light)$/.exec(result.stdout.trim())?.[1];
     if (result.status !== 0 || !theme) throw new Error(`Native frame probe failed: ${result.stderr}`);
@@ -29,8 +61,12 @@ export async function nativeUiSystem({ inst, ck, ev, markStage, markStageDone, i
       expected,
       { timeout: 5000 },
     );
-    const observed = readFrameTheme();
-    ck.add(id, observed === expected, `WebView ${expected}; native ${observed}`);
+    const { observed, matched } = await waitForFrameTheme(readFrameTheme, expected, { isCanceled });
+    ck.add(
+      id,
+      matched,
+      `WebView ${expected}; native ${observed ?? "unobserved"}${matched ? "" : " (5000 ms deadline)"}`,
+    );
   };
   const root = () => page().locator("[data-summary-query]");
   const query = () => root().getAttribute("data-summary-query");
