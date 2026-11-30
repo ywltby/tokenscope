@@ -2687,6 +2687,86 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    #[test]
+    fn disabled_manual_origin_at_missing_default_does_not_change_status_or_plan() {
+        use tokenscope::settings::{AdditionalSourcePath, Settings, SourceConfig};
+        use tokenscope::source::discovery::{DiscoveryContext, StartupEnv, filesystem_probe};
+
+        let dir = tmp_dir("sp-disabled-duplicate");
+        let config_path = dir.join("settings.toml");
+        let ctx =
+            DiscoveryContext::for_test(dir.join("home"), StartupEnv::default(), filesystem_probe());
+        let path = ctx.workbuddy_default_root.display().to_string();
+        let mut observed = Vec::new();
+        for manual in [None, Some(false), Some(true)] {
+            tokenscope::settings::update(&config_path, |settings| {
+                settings.sources.workbuddy = manual.map(|enabled| SourceConfig {
+                    additional_paths: vec![AdditionalSourcePath {
+                        path: path.clone(),
+                        enabled,
+                    }],
+                    ..Default::default()
+                });
+                Ok(())
+            })
+            .unwrap();
+            let settings: Settings = tokenscope::settings::load(&config_path).unwrap();
+            let resolved = tokenscope::source::discovery::resolve_source_settings(&ctx, &settings);
+            let mut roots = resolved
+                .roots
+                .iter()
+                .filter(|row| row.agent == AgentKind::WorkBuddy);
+            assert_eq!(
+                roots.next().unwrap().origins.len(),
+                if manual.is_some() { 2 } else { 1 }
+            );
+            assert!(roots.next().is_none(), "同路径候选只合并成一行");
+
+            let rows = source_paths_list_impl(&config_path, &ctx).unwrap();
+            let row = rows
+                .iter()
+                .find(|row| row.agent == "workbuddy" && row.path == path);
+            match manual {
+                None => assert!(row.is_none()),
+                Some(_) => assert!(row.unwrap().origins.iter().any(|origin| origin == "手动")),
+            }
+            let status = source_status_with(&settings, &ctx)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.agent == AgentKind::WorkBuddy)
+                .unwrap();
+            assert_eq!((status.dir.as_str(), status.files), (path.as_str(), 0));
+            let opts = collection_opts_from_in(Ok(settings), &ctx).unwrap();
+            let plans = opts.source_plans.as_ref().unwrap();
+            assert!(plans.iter().all(|plan| plan.agent == AgentKind::WorkBuddy
+                && plan.root == ctx.workbuddy_default_root));
+            let plan_count = plans.len();
+            let report = tokenscope::report::summary(&SummaryOptions {
+                agent: Some(AgentKind::WorkBuddy),
+                cache_dir: Some(dir.join("cache")),
+                history_path: Some(dir.join("history.db")),
+                pricing_path: Some(dir.join("no-pricing.toml")),
+                openrouter_path: Some(dir.join("no-openrouter.json")),
+                modelsdev_path: Some(dir.join("no-modelsdev.json")),
+                pricing_index: Some(dir.join("pricing-index.json")),
+                ..opts
+            })
+            .unwrap();
+            let warning = report.warnings.iter().any(|warning| {
+                warning.starts_with("WorkBuddy 目录不存在") && warning.contains(&path)
+            });
+            observed.push((status.state, plan_count, warning));
+        }
+        assert_eq!(
+            observed,
+            [
+                ("not_installed", 0, false),
+                ("not_installed", 0, false),
+                ("missing", 1, true),
+            ]
+        );
+    }
+
     /// 审阅 §23.2 补修：跨应用根冲突在发现层标记后，双方行都不进本轮采集
     /// 计划（手改设置才能构造——设置页 add 已拒绝跨应用冲突）。
     #[test]
@@ -2859,9 +2939,16 @@ mod tests {
                 .find(|row| row.agent == AgentKind::AntigravityCli)
                 .unwrap()
         };
-        let empty = ag_status();
-        assert_eq!((empty.state, empty.exists, empty.files), ("empty", true, 0));
-        assert_eq!(empty.dir, own.display().to_string());
+        let still_conflicted = ag_status();
+        assert_eq!(
+            (
+                still_conflicted.state,
+                still_conflicted.exists,
+                still_conflicted.files
+            ),
+            ("conflict", true, 0)
+        );
+        assert_eq!(still_conflicted.dir, shared.display().to_string());
 
         write_transcript(&own, 9);
         tokenscope::settings::update(&path, |settings| {

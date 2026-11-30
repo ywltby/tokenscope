@@ -187,7 +187,7 @@ impl ResolvedRoot {
     pub fn id(&self) -> &str {
         &self.identity_key
     }
-    /// 是否为"全部 origin 都是默认且缺失"的行（设置列表可隐藏；仍参与新增校验）。
+    /// 设置列表只隐藏纯默认的缺失行；停用的手动配置也是需要展示的记录。
     pub fn hidden_by_default_missing(&self) -> bool {
         matches!(self.state, ProbeState::Missing)
             && self.origins.iter().all(|o| o.kind == OriginKind::Default)
@@ -199,8 +199,11 @@ impl ResolvedRoot {
         if !self.effective_enabled || self.conflict_with.is_some() {
             return false;
         }
-        let has_manual = self.origins.iter().any(|o| o.kind == OriginKind::Manual);
-        has_manual
+        let has_enabled_manual = self
+            .origins
+            .iter()
+            .any(|o| o.enabled && o.kind == OriginKind::Manual);
+        has_enabled_manual
             || !matches!(
                 self.state,
                 ProbeState::Missing | ProbeState::NotADirectory(_)

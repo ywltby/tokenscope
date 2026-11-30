@@ -1375,6 +1375,45 @@ describe("Dashboard 页头与通知（设计系统 Task 3）", () => {
     expect(w.emitted("go-settings")).toBeTruthy();
   });
 
+  it.each([
+    ["missing", "数据目录不存在"],
+    ["inaccessible", "数据目录无法读取或不是有效目录"],
+    ["conflict", "来源目录冲突"],
+    ["not_installed", null],
+    ["disabled", null],
+    ["empty", null],
+    ["ready", null],
+  ] as const)("来源状态 %s 只在故障时渲染后端返回的目录", async (state, message) => {
+    const dir = "C:/fixture/claude-env/projects";
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "query_begin") return Promise.resolve(queryInfo);
+      if (cmd === "query_summary") return Promise.resolve(summaryA);
+      if (cmd === "query_events") return Promise.resolve(events);
+      if (cmd === "collection_status") return Promise.resolve(collectionStatusOk());
+      if (cmd === "source_status")
+        return Promise.resolve([
+          {
+            agent: "claude-code",
+            dir,
+            enabled: state !== "disabled",
+            exists: !["missing", "not_installed", "disabled"].includes(state),
+            files: state === "ready" ? 1 : 0,
+            state,
+          } satisfies SourceStatus,
+        ]);
+      return Promise.resolve(null);
+    });
+    const w = mountDashboard();
+    await flushPromises();
+    const notice = w.find(".notice-merged");
+    if (message) {
+      expect(notice.text()).toContain(message);
+      expect(notice.text()).toContain(dir);
+    } else {
+      expect(notice.exists()).toBe(false);
+    }
+  });
+
   it("单条来源通知只展开异常明细，不重复标题或去设置动作", async () => {
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "query_begin") return Promise.resolve(queryInfo);

@@ -4409,7 +4409,7 @@ fn file_size(path: &std::path::Path) -> Option<u64> {
 /// 各 agent 来源状态（仪表盘；只读统计可采集的日志文件）。
 /// state（C1）：disabled=已停用；not_installed=默认自动根均缺失；
 /// missing=显式配置的根缺失；inaccessible=根不可访问或不是目录；empty=无日志；
-/// ready=正常；conflict=无可采集日志且发生文件认领冲突，或无可用根且存在冲突根。
+/// ready=正常；conflict=无可采集日志且存在根冲突或文件认领冲突。
 #[derive(Debug, Serialize)]
 pub struct SourceStatus {
     pub agent: AgentKind,
@@ -4431,7 +4431,7 @@ pub fn source_status_with(
     settings: &crate::settings::Settings,
     ctx: &crate::source::discovery::DiscoveryContext,
 ) -> Result<Vec<SourceStatus>> {
-    use crate::source::discovery::{ProbeState, resolve_source_settings};
+    use crate::source::discovery::{OriginKind, ProbeState, resolve_source_settings};
 
     let resolved = resolve_source_settings(ctx, settings);
     let selected: Vec<_> = resolved
@@ -4499,36 +4499,49 @@ pub fn source_status_with(
                 ProbeState::NoPermission(_) | ProbeState::NotADirectory(_)
             )
         });
+        // CODEX_HOME 的 sessions/archived_sessions 是一组；有一个可用，
+        // 就不因另一个缺失告警。默认根或其他手动根不替该组证明可用。
+        let codex_env = OriginKind::Env("CODEX_HOME");
+        let codex_env_ready = kind == AgentKind::Codex
+            && active().any(|row| {
+                row.state == ProbeState::Ready
+                    && row.conflict_with.is_none()
+                    && row.origins.iter().any(|o| o.enabled && o.kind == codex_env)
+            });
+        let explicit_missing = active().find(|row| {
+            row.state == ProbeState::Missing
+                && (legacy_explicit
+                    || row.origins.iter().any(|o| {
+                        o.enabled
+                            && o.kind != OriginKind::Default
+                            && !(codex_env_ready && o.kind == codex_env)
+                    }))
+        });
         let exists = files > 0
             || file_conflict.is_some()
             || ready.is_some()
             || root_conflict.is_some_and(|row| row.state == ProbeState::Ready);
-        let state = if !enabled || active().next().is_none() {
-            "disabled"
-        } else if files > 0 {
-            "ready"
-        } else if file_conflict.is_some() {
-            "conflict"
-        } else if ready.is_some() {
-            "empty"
-        } else if root_conflict.is_some() {
-            "conflict"
-        } else if inaccessible.is_some() {
-            "inaccessible"
-        } else if !legacy_explicit && active().all(|row| row.hidden_by_default_missing()) {
-            "not_installed"
-        } else {
-            "missing"
-        };
-        let dir = counts
+        let with_files = counts
             .iter()
             .find(|(row, count)| row.agent == kind && *count > 0)
-            .map(|(row, _)| *row)
-            .or(file_conflict)
-            .or(ready)
-            .or(root_conflict)
-            .or(inaccessible)
-            .or_else(|| active().find(|row| legacy_explicit || !row.hidden_by_default_missing()))
+            .map(|(row, _)| *row);
+        // 状态和目录一起选择，空根不能遮住实际出故障的目录。
+        let (state, representative) = if !enabled || active().next().is_none() {
+            ("disabled", None)
+        } else if let Some(row) = with_files {
+            ("ready", Some(row))
+        } else if let Some(row) = file_conflict.or(root_conflict) {
+            ("conflict", Some(row))
+        } else if let Some(row) = inaccessible {
+            ("inaccessible", Some(row))
+        } else if let Some(row) = explicit_missing {
+            ("missing", Some(row))
+        } else if let Some(row) = ready {
+            ("empty", Some(row))
+        } else {
+            ("not_installed", None)
+        };
+        let dir = representative
             .or_else(|| active().next())
             .or_else(|| roots().next())
             .map(|row| row.display_path.clone())
@@ -7809,6 +7822,94 @@ cache_read = 0.0
     }
 
     #[test]
+    fn source_status_management_empty_default_does_not_hide_missing_claude_environment() {
+        use crate::settings::Settings;
+        use crate::source::discovery::{DiscoveryContext, StartupEnv, filesystem_probe};
+
+        let sandbox = tmp_dir("source-management-claude-env");
+        let env_dir = sandbox.join("missing-claude-config");
+        let ctx = DiscoveryContext::for_test(
+            sandbox.join("home"),
+            StartupEnv {
+                claude_config_dir: Some(env_dir.display().to_string()),
+                ..Default::default()
+            },
+            filesystem_probe(),
+        );
+        std::fs::create_dir_all(&ctx.claude_default_root).unwrap();
+        let status = || {
+            source_status_with(&Settings::default(), &ctx)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.agent == AgentKind::ClaudeCode)
+                .unwrap()
+        };
+        let row = status();
+        assert_eq!(
+            (row.state, Path::new(&row.dir), row.files),
+            ("missing", env_dir.join("projects").as_path(), 0)
+        );
+
+        std::fs::write(ctx.claude_default_root.join("event.jsonl"), b"{}\n").unwrap();
+        let row = status();
+        assert_eq!(
+            (row.state, Path::new(&row.dir), row.files),
+            ("ready", ctx.claude_default_root.as_path(), 1)
+        );
+    }
+
+    #[test]
+    fn source_status_management_codex_environment_treats_both_roots_as_one_pair() {
+        use crate::settings::{Settings, SourceConfig};
+        use crate::source::discovery::{DiscoveryContext, StartupEnv, filesystem_probe};
+
+        for (present_name, missing_name) in [
+            ("sessions", "archived_sessions"),
+            ("archived_sessions", "sessions"),
+        ] {
+            let sandbox = tmp_dir(present_name);
+            let env_dir = sandbox.join("custom-codex-home");
+            let present = env_dir.join(present_name);
+            let missing = env_dir.join(missing_name);
+            let ctx = DiscoveryContext::for_test(
+                sandbox.join("home"),
+                StartupEnv {
+                    codex_home: Some(env_dir.display().to_string()),
+                    ..Default::default()
+                },
+                filesystem_probe(),
+            );
+            std::fs::create_dir_all(&ctx.codex_default_roots[0]).unwrap();
+            let status = |settings: &Settings| {
+                source_status_with(settings, &ctx)
+                    .unwrap()
+                    .into_iter()
+                    .find(|row| row.agent == AgentKind::Codex)
+                    .unwrap()
+            };
+            let mut settings = Settings::default();
+            let row = status(&settings);
+            assert_eq!((row.state, row.files), ("missing", 0));
+            assert!(Path::new(&row.dir).parent() == Some(env_dir.as_path()));
+
+            std::fs::create_dir_all(&present).unwrap();
+            let row = status(&settings);
+            assert_eq!((row.state, row.files), ("empty", 0));
+
+            // 同一缺失子目录若另外被手动启用，仍是显式配置故障。
+            settings.sources.codex = Some(SourceConfig {
+                auto_discover: true,
+                ..source_status_management_manual_config(&[&missing])
+            });
+            let row = status(&settings);
+            assert_eq!(
+                (row.state, Path::new(&row.dir), row.files),
+                ("missing", missing.as_path(), 0)
+            );
+        }
+    }
+
+    #[test]
     fn source_status_management_existing_states_keep_their_priority() {
         use crate::settings::Settings;
         use crate::source::discovery::{DiscoveryContext, StartupEnv, filesystem_probe};
@@ -7835,7 +7936,7 @@ cache_read = 0.0
             let rows = source_status_with(settings, &ctx).unwrap();
             assert_eq!(rows.len(), AgentKind::ALL.len());
             let row = rows.into_iter().find(|row| row.agent == agent).unwrap();
-            (row.state, row.enabled, row.exists, row.files)
+            (row.state, row.dir, row.enabled, row.exists, row.files)
         };
         assert_eq!(
             lookup(&settings, AgentKind::ClaudeCode).0,
@@ -7847,22 +7948,33 @@ cache_read = 0.0
         ]));
         assert_eq!(
             lookup(&settings, AgentKind::ClaudeCode),
-            ("empty", true, true, 0),
-            "可读空根先于根冲突和不可访问"
+            ("conflict", shared.display().to_string(), true, true, 0),
+            "空根不能掩盖根冲突"
+        );
+        settings.sources.claude = Some(source_status_management_manual_config(&[&file, &empty]));
+        assert_eq!(
+            lookup(&settings, AgentKind::ClaudeCode),
+            ("inaccessible", file.display().to_string(), true, true, 0),
+            "空根不能掩盖不可访问"
+        );
+        settings.sources.claude = Some(source_status_management_manual_config(&[&empty]));
+        assert_eq!(
+            lookup(&settings, AgentKind::ClaudeCode),
+            ("empty", empty.display().to_string(), true, true, 0),
         );
         settings.sources.claude = Some(source_status_management_manual_config(&[
             &shared, &file, &empty, &healthy,
         ]));
         assert_eq!(
             lookup(&settings, AgentKind::ClaudeCode),
-            ("ready", true, true, 1),
+            ("ready", healthy.display().to_string(), true, true, 1),
             "有文件先于空根、冲突和不可访问"
         );
         settings.sources.claude.as_mut().unwrap().enabled = false;
+        let (state, _, enabled, exists, files) = lookup(&settings, AgentKind::ClaudeCode);
         assert_eq!(
-            lookup(&settings, AgentKind::ClaudeCode),
-            ("disabled", false, false, 0),
-            "总开关优先于一切根状态"
+            (state, enabled, exists, files),
+            ("disabled", false, false, 0)
         );
     }
 
