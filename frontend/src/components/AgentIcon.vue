@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import antigravityUrl from "../assets/icons/antigravity-icon__full-color.svg?no-inline";
 import claudeSvg from "../assets/icons/claude.svg?raw";
 import openaiSvg from "../assets/icons/openai.svg?raw";
 import googlegeminiSvg from "../assets/icons/googlegemini.svg?raw";
 import workbuddyUrl from "../assets/icons/workbuddy.svg?no-inline";
 
-/** WorkBuddy 双版本共用原色图标；独立图片资源避免 SVG 内部标识重复。 */
-const workbuddySvg = `<svg viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><image href="${workbuddyUrl}" width="40" height="40"/></svg>`;
+/** 原色图标作独立图片加载，避免 SVG 蒙版与滤镜的标识在页面内重复。 */
+function imageSvg(url: string, size: number): string {
+  return `<svg viewBox="0 0 ${size} ${size}" xmlns="http://www.w3.org/2000/svg"><image href="${url}" width="${size}" height="${size}"/></svg>`;
+}
+const workbuddySvg = imageSvg(workbuddyUrl, 40);
 
 /** 品牌图标；all 为通用四宫格。 */
 const ICONS: Record<string, string> = {
@@ -15,7 +19,7 @@ const ICONS: Record<string, string> = {
   googlegemini: googlegeminiSvg,
   workbuddy: workbuddySvg,
   "workbuddy-ai": workbuddySvg,
-  "antigravity-cli": googlegeminiSvg,
+  "antigravity-cli": imageSvg(antigravityUrl, 180),
   all: `<svg viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>`,
 };
 
