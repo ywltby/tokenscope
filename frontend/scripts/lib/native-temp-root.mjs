@@ -26,7 +26,7 @@ export function finishNativeTempRoot(owned, { passed, stopped }, recycle) {
   if (!stopped) return { status: "retained", reason: "exit-not-confirmed" };
   if (rootIdentity(owned.root) !== owned.identity)
     throw new Error(`验收临时根身份已变，拒绝回收：${owned.root}`);
-  recycle(owned.root);
+  recycle(owned.root, owned.identity);
   try {
     fs.lstatSync(owned.root);
   } catch (error) {

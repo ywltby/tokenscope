@@ -32,6 +32,7 @@ import { nativeCacheTiers, prepareCacheTiersScenario } from "./contracts/native-
 import { nativeUiRelaunch, nativeUiSystem } from "./contracts/native-ui-system.mjs";
 import { nativeSingleInstance, readTrayObservation } from "./contracts/native-single-instance.mjs";
 import { decodePng } from "./lib/png.mjs";
+import { freshNativeRoot } from "./lib/native-root-name.mjs";
 import { claimNativeTempRoot, finishNativeTempRoot } from "./lib/native-temp-root.mjs";
 import {
   captureStartupDiagnostics,
@@ -4579,14 +4580,6 @@ const labelToValue = (label) =>
   ({ 浅色模式: "light", 深色模式: "dark", 跟随系统: "system" })[label] ?? null;
 
 // ── 主流程 ────────────────────────────────────────────────────────
-function freshRoot(tag) {
-  // 名称刻意偏长：验收必须覆盖"当前生效目录"这类长路径的换行/不溢出（RC09/RC11）
-  return path.join(
-    process.env.TEMP || "/tmp",
-    `tokenscope-native-acceptance-workspace-monorepo-${tag}-${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`,
-  );
-}
-
 const STATE_FILE = path.join(OUT, "expire-state.json");
 
 async function main() {
@@ -4609,7 +4602,7 @@ async function main() {
       stateError = `读取 ${STATE_FILE} 失败：${String(error?.message ?? error)}`;
     }
   }
-  const root = ROOT || state?.root || freshRoot(SCENARIO);
+  const root = ROOT || state?.root || freshNativeRoot(SCENARIO, process.env.TEMP || "/tmp");
   const mayOwnRoot = !ROOT && !attachExisting && SCENARIO !== "expire-start";
   let ownedTempRoot = null;
   let instanceStopped = false;
@@ -5336,10 +5329,10 @@ async function main() {
     ev.temp_root_cleanup = finishNativeTempRoot(
       ownedTempRoot,
       { passed, stopped: instanceStopped },
-      (owned) => {
+      (owned, identity) => {
         const result = spawnSyncBounded(
           "python",
-          ["-B", path.join(REPO, "scripts", "recycle_native_temp_root.py"), owned],
+          ["-B", path.join(REPO, "scripts", "recycle_native_temp_root.py"), owned, identity],
           { action: "recycle-native-temp-root" },
         );
         if (result.status !== 0) throw new Error(result.stderr.trim() || `回收退出码 ${result.status}`);

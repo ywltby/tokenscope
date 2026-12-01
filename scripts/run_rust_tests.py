@@ -266,12 +266,14 @@ def _has_overlong_entry(root, limit=240):
     return False
 
 
-def _cleanup(root, parent, *, _file_operation=None):
+def _cleanup(root, parent, *, _file_operation=None, _before_recycle=None):
     # 删除前重新核对绝对边界与根的类型，拒绝被替换成链接/联接的根。
     if (root.parent != parent or root.is_symlink() or root.is_junction()
             or root.resolve() != root):
         raise OSError(f"拒绝清理越界或被替换的临时根：{root}")
     if not root.exists():
+        if _before_recycle is not None:
+            raise OSError(f"验收临时根在回收前消失：{root}")
         return
     if os.name != "nt":
         # 本仓清理约定只允许「送入回收站」这一种可逆路径；非 Windows 无法
@@ -281,6 +283,9 @@ def _cleanup(root, parent, *, _file_operation=None):
     if _has_overlong_entry(root):
         raise OSError(
             f"临时根内含超过回收接口能力的路径，未做任何删除，保留现场：{root}")
+    # 原生验收由另一个进程声明目录身份，放到耗时的树走查之后再复核。
+    if _before_recycle is not None:
+        _before_recycle()
     problem = _send_to_recycle_bin(str(root), _file_operation=_file_operation)
     if problem is not None:
         raise OSError(f"送入回收站失败（{problem}），保留现场：{root}")

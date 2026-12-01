@@ -16,6 +16,11 @@ it("原生驱动只在证据落盘后回收本轮自动分配的根", () => {
   expect(finish).toBeGreaterThan(evidence);
   expect(evidence).toBeGreaterThan(startup);
   expect(driver).toMatch(/!ROOT && !attachExisting && SCENARIO !== "expire-start"/);
+  expect(
+    driver.includes(
+      '["-B", path.join(REPO, "scripts", "recycle_native_temp_root.py"), owned, identity]',
+    ),
+  ).toBe(true);
 });
 
 function sandbox() {
@@ -41,7 +46,12 @@ it("仅在验收全绿且进程已结束时才放行自有根", async () => {
   const { claimNativeTempRoot, finishNativeTempRoot } = await import("./native-temp-root.mjs");
   const root = sandbox();
   const owned = claimNativeTempRoot(root, root);
-  const recycle = (dir) => fs.rmdirSync(dir);
+  const recycle = (dir, identity) => {
+    expect(dir).toBe(root);
+    expect(identity).toBe(owned.identity);
+    expect(typeof identity).toBe("string");
+    fs.rmdirSync(dir);
+  };
   for (const [owner, passed, stopped, reason] of [
     [null, true, true, "not-owned"],
     [owned, false, true, "acceptance-not-passed"],
