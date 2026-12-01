@@ -58,7 +58,7 @@ vi.mock("naive-ui", async (importOriginal) => {
 
 import Settings from "./Settings.vue";
 import { applyLocale, localeRef } from "../lib/translate";
-import type { PricingEntry } from "../types";
+import type { PricingEntry, SourceStatus } from "../types";
 import { createSettingsPreload, SETTINGS_PRELOAD } from "../lib/settingsPreload";
 import {
   fmtPriceOrUnknown,
@@ -533,6 +533,110 @@ describe("Settings 精简数据源", () => {
       expect(blocks[4]!.get(".source-diagnostics").text()).toContain("联接冲突：隔离了文件");
       expect(w.findAll(".source-diagnostics")).toHaveLength(2);
       expect(w.findAll(".source-legacy-row")).toHaveLength(0);
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("停留在数据源页切换总开关或重置，冲突双方的诊断均随全量状态重查更新", async () => {
+    const dir = "C:/synthetic/shared-log-root";
+    let legacyConfig = true;
+    let enabled = true;
+    const statuses = (): SourceStatus[] => {
+      const conflict = enabled && legacyConfig;
+      return [
+        {
+          agent: "claude-code",
+          dir: legacyConfig ? dir : "C:/synthetic/default-claude",
+          enabled,
+          exists: true,
+          files: enabled && !conflict ? 1 : 0,
+          state: !enabled ? "disabled" : conflict ? "conflict" : "ready",
+          diagnostics: conflict ? ["Claude Code：该目录与 Antigravity CLI 冲突"] : [],
+        },
+        {
+          agent: "antigravity-cli",
+          dir,
+          enabled: true,
+          exists: true,
+          files: conflict ? 0 : 1,
+          state: conflict ? "conflict" : "ready",
+          diagnostics: conflict ? ["Antigravity CLI：该目录与 Claude Code 冲突"] : [],
+        },
+      ];
+    };
+    let holdNextStatus = false;
+    const [pendingStatus, releaseStatus] = deferred<SourceStatus[]>();
+    invokeMock.mockImplementation((cmd: string, args?: { enabled?: boolean }) => {
+      if (cmd === "settings_get")
+        return Promise.resolve({ sources: { claude: { enabled, auto_discover: !legacyConfig } } });
+      if (cmd === "source_config_set") {
+        enabled = args!.enabled!;
+        return Promise.resolve(null);
+      }
+      if (cmd === "source_status") {
+        if (!holdNextStatus) return Promise.resolve(statuses());
+        holdNextStatus = false;
+        return pendingStatus;
+      }
+      if (cmd === "source_paths_reset_default") {
+        legacyConfig = false;
+        return Promise.resolve(null);
+      }
+      return settingsImpl(cmd);
+    });
+    const countStatusReads = () =>
+      invokeMock.mock.calls.filter(([cmd]) => cmd === "source_status").length;
+    const w = mountSources();
+    try {
+      await openSection(w, "sources");
+      const claude = w.get('[data-agent="claude"]');
+      const antigravity = w.get('[data-agent="antigravity-cli"]');
+      const toggle = claude.get('[role="switch"]');
+      const assertBothConflicts = () => {
+        expect(claude.get(".source-diagnostics").text()).toContain("与 Antigravity CLI 冲突");
+        expect(antigravity.get(".source-diagnostics").text()).toContain("与 Claude Code 冲突");
+      };
+      assertBothConflicts();
+      const afterInitial = countStatusReads();
+
+      // 不改 refreshKey，成功停用后应主动请求整组状态。模拟异步状态读取。
+      holdNextStatus = true;
+      await toggle.trigger("click");
+      await flushPromises();
+      expect(countStatusReads()).toBe(afterInitial + 1);
+      expect(toggle.attributes("aria-checked")).toBe("false");
+      releaseStatus(statuses());
+      await flushPromises();
+      expect(claude.find(".source-diagnostics").exists()).toBe(false);
+      expect(antigravity.find(".source-diagnostics").exists()).toBe(false);
+
+      // 不换页、不手动刷新。重新开启重现老配置留下的冲突，另一应用仍未改开关。
+      await toggle.trigger("click");
+      await flushPromises();
+      expect(countStatusReads()).toBe(afterInitial + 2);
+      expect(toggle.attributes("aria-checked")).toBe("true");
+      expect(antigravity.get('[role="switch"]').attributes("aria-checked")).toBe("true");
+      assertBothConflicts();
+      expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "source_config_set")).toEqual([
+        ["source_config_set", { agent: "claude", enabled: false, dir: null }],
+        ["source_config_set", { agent: "claude", enabled: true, dir: null }],
+      ]);
+
+      // 重置只清除 Claude 的旧配置，保留两个开关；双方同样使用后端的最新诊断。
+      await claude.get(".source-legacy-row button").trigger("click");
+      await w
+        .get('[role="dialog"]')
+        .findAll("button")
+        .find((button) => button.text() === "确认重置")!
+        .trigger("click");
+      await flushPromises();
+      expect(countStatusReads()).toBe(afterInitial + 3);
+      expect(invokeMock).toHaveBeenCalledWith("source_paths_reset_default", { agent: "claude" });
+      expect(claude.find(".source-diagnostics").exists()).toBe(false);
+      expect(antigravity.find(".source-diagnostics").exists()).toBe(false);
+      expect(toggle.attributes("aria-checked")).toBe("true");
+      expect(antigravity.get('[role="switch"]').attributes("aria-checked")).toBe("true");
     } finally {
       w.unmount();
     }

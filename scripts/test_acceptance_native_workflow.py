@@ -1,11 +1,13 @@
 """原生工作流接线契约；只执行替身命令，不启动应用。"""
 
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 
@@ -139,6 +141,44 @@ class AcceptanceNativeWorkflowCase(unittest.TestCase):
         self.assertRegex(uploads[0], r"(?m)^        if: always\(\)$")
         self.assertRegex(uploads[0], rf"(?m)^          path: {re.escape(ARTIFACT_ROOT)}$")
         self.assertRegex(uploads[0], r"(?m)^          if-no-files-found: warn$")
+
+    @unittest.skipUnless(os.name == "nt", "夹具使用 Windows 路径安全检查")
+    def test_default_fixture_reads_current_consent_revision_before_writing(self):
+        powershell = shutil.which("pwsh")
+        self.assertIsNotNone(powershell)
+        with tempfile.TemporaryDirectory(prefix="tokenscope-consent-fixture-") as temporary:
+            folder = Path(temporary)
+            profile = folder / "profile"
+            profile.mkdir()
+            scripts = folder / "scripts"
+            scripts.mkdir()
+            for name in (
+                "prepare-native-acceptance.ps1", "upgrade_baselines.py", "bump_version.py",
+                "build_inputs.py", "release_assets.py", "release_metadata.py",
+            ):
+                shutil.copyfile(ROOT / "scripts" / name, scripts / name)
+            settings_rs = folder / "crates/tokenscope-core/src/settings.rs"
+            settings_rs.parent.mkdir(parents=True)
+            target = folder / "fixture"
+            command = [
+                powershell, "-NoProfile", "-File", str(scripts / "prepare-native-acceptance.ps1"),
+                "-Root", str(target), "-SkipPricing",
+            ]
+            env = dict(os.environ, USERPROFILE=str(profile))
+            settings_rs.write_text("// 没有共同同意修订常量\n", encoding="utf-8")
+            rejected = subprocess.run(command, capture_output=True, env=env, timeout=30)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertFalse(target.exists(), "无法读取同意修订时不能创建夹具")
+            settings_rs.write_text("pub const PRIVACY_POLICY_REVISION: u8 = 7;\n", encoding="utf-8")
+            accepted = subprocess.run(command, capture_output=True, env=env, timeout=30)
+            self.assertEqual(accepted.returncode, 0, accepted.stderr.decode("utf-8", errors="replace"))
+            settings = tomllib.loads((target / "tokenscope/settings.toml").read_text(encoding="utf-8"))
+            for key in ("privacy_policy", "user_agreement"):
+                self.assertIs(settings[f"{key}_accepted"], True)
+                self.assertEqual(settings[f"{key}_revision"], 7)
+            for protected in (".tokenscope", ".claude", ".codex", ".workbuddy", ".workbuddy-ai",
+                              ".cc-switch", ".gemini"):
+                self.assertFalse((profile / protected).exists())
 
     def test_required_contracts_group_runs_this_workflow_contract(self):
         action = (ROOT / ".github/actions/checks/action.yml").read_text(encoding="utf-8")
