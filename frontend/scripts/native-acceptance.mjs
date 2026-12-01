@@ -32,6 +32,7 @@ import { nativeCacheTiers, prepareCacheTiersScenario } from "./contracts/native-
 import { nativeUiRelaunch, nativeUiSystem } from "./contracts/native-ui-system.mjs";
 import { nativeSingleInstance, readTrayObservation } from "./contracts/native-single-instance.mjs";
 import { decodePng } from "./lib/png.mjs";
+import { claimNativeTempRoot, finishNativeTempRoot } from "./lib/native-temp-root.mjs";
 import {
   captureStartupDiagnostics,
   parseStartupMarkers,
@@ -4609,6 +4610,9 @@ async function main() {
     }
   }
   const root = ROOT || state?.root || freshRoot(SCENARIO);
+  const mayOwnRoot = !ROOT && !attachExisting && SCENARIO !== "expire-start";
+  let ownedTempRoot = null;
+  let instanceStopped = false;
 
   // AC10（收敛后）：全路径隔离（固定布局 + 清单声明 + 现有条目别名）与
   // EXE/记录一致性必须在创建输出目录、准备隔离根、启动任何进程之前完成。
@@ -4964,6 +4968,9 @@ async function main() {
       const launchGate = await startIfPreflightAllows({
         preflight: () => launchPreflight,
         prepare: async () => {
+          if (mayOwnRoot && inst.opts.events > 0) {
+            ownedTempRoot = claimNativeTempRoot(root, launchPreflight.paths.root);
+          }
           const manifest = await inst.prepareRoot();
           ev.manifest_files = Object.keys(manifest.files ?? {}).length;
           ev.manifest_sha_first = manifest.files
@@ -5210,6 +5217,7 @@ async function main() {
   } else {
     try {
       const stop = isolationCleanup ? await isolationCleanup : await inst.stop();
+      instanceStopped = stop.kind === "exited-and-port-released";
       ck.add("instance_stop_confirmed", true, JSON.stringify(stop));
     } catch (e) {
       ck.add("instance_stop_confirmed", false, String(e?.message ?? e));
@@ -5292,8 +5300,6 @@ async function main() {
   ev.launch_count = inst.launches.length;
   for (const launch of inst.launches) inst.readStartupEvents(launch);
   ev.launches = buildLaunchesEvidence(inst.launches);
-  ev.checks = [...ck.rows, ...ck.pendingRows];
-  ev.failed = ck.failures.map((f) => f.name);
   ev.pending = ck.pendingRows.map((p) => p.name);
   ev.verification_complete = ck.pendingRows.length === 0;
   ev.base_identifier = BASE_IDENTIFIER;
@@ -5318,7 +5324,33 @@ async function main() {
   }
 
   const out = path.join(stampDir, "evidence.json");
-  fs.writeFileSync(out, JSON.stringify(ev, null, 2), "utf8");
+  const persistEvidence = () => {
+    ev.checks = [...ck.rows, ...ck.pendingRows];
+    ev.failed = ck.failures.map((f) => f.name);
+    fs.writeFileSync(out, JSON.stringify(ev, null, 2), "utf8");
+  };
+  persistEvidence();
+  try {
+    const passed =
+      !setupError && !scenarioError && !ev.isolation_violation && !ck.failures.length && !ck.pendingRows.length;
+    ev.temp_root_cleanup = finishNativeTempRoot(
+      ownedTempRoot,
+      { passed, stopped: instanceStopped },
+      (owned) => {
+        const result = spawnSyncBounded(
+          "python",
+          ["-B", path.join(REPO, "scripts", "recycle_native_temp_root.py"), owned],
+          { action: "recycle-native-temp-root" },
+        );
+        if (result.status !== 0) throw new Error(result.stderr.trim() || `回收退出码 ${result.status}`);
+      },
+    );
+  } catch (error) {
+    const detail = String(error?.message ?? error);
+    ev.temp_root_cleanup = { status: "failed", detail };
+    ck.add("automatic_temp_root_recycled", false, detail);
+  }
+  persistEvidence();
   const summary = {
     scenario: SCENARIO,
     passed: ck.rows.length - ck.failures.length,
@@ -5339,6 +5371,7 @@ async function main() {
       exit_within_budget: l.exit_within_budget,
     })),
     evidence: out,
+    temp_root_cleanup: ev.temp_root_cleanup,
     real_untouched: ev.real_untouched,
     pid: ev.pid,
     root,

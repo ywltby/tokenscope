@@ -21,7 +21,7 @@
 `qa-artifacts/test-temp-cleanup/contract-evidence/` 再上抛（CI 按失败产物
 上传），成功时正常清理。核对原用例确实执行且只有该用例执行，全跳过、
 报告缺失或配置加载失败一律判失败。每次外层同步调用不超过其预算，超时
-判失败，不增加等待补偿；找不到 pnpm 也明确失败。
+判失败，不增加等待补偿；找不到 Node / 已安装的 Vitest 也明确失败。
 """
 
 import ctypes
@@ -377,16 +377,12 @@ class NativeScenarioTempCleanupCase(unittest.TestCase):
         except FileNotFoundError:
             pass
 
-    # —— 外层调用（pnpm 可执行文件解析方式沿用 scripts/pre_commit_checks.py：Windows 上
-    #    .cmd/.bat 显式经由 cmd /c，解析不到即明确失败）——
+    # —— 外层调用：使用已安装的 Vitest 入口，避开 Windows cmd 对含空格的 pnpm shim 的额外引号解析。——
 
     def _argv(self, command):
         executable = shutil.which(command[0])
         if executable is None:
             self.fail(f"找不到可执行文件：{command[0]}（拒绝在无验证的情况下判通过）")
-        if os.name == "nt" and executable.lower().endswith((".cmd", ".bat")):
-            shell = os.environ.get("COMSPEC", "cmd.exe")
-            return [shell, "/c", executable, *command[1:]]
         return [executable, *command[1:]]
 
     def _kill_process_tree(self, proc, job):
@@ -487,7 +483,7 @@ class NativeScenarioTempCleanupCase(unittest.TestCase):
 
     def _run_vitest(self, case_name, *, setup_template=None, mark=None,
                     budget_s=None, argv_override=None, env_extra=None,
-                    disable_job=False):
+                    disable_job=False, test_file=TEST_FILE, test_filter=TEST_FILTER):
         setup_files = []
         if setup_template is not None:
             setup_path = self.root / f"setup-{case_name}.mjs"
@@ -508,13 +504,13 @@ class NativeScenarioTempCleanupCase(unittest.TestCase):
             config_path.write_text(CONFIG_TEMPLATE.format(
                 setup_files=json.dumps([str(p) for p in setup_files]),
                 frontend_root=json.dumps(str(ROOT / FRONTEND_DIR)),
-                test_file=json.dumps(TEST_FILE)), encoding="utf-8")
+                test_file=json.dumps(test_file)), encoding="utf-8")
             command = self._argv([
-                "pnpm", "--dir", FRONTEND_DIR, "exec", "vitest", "--run",
+                "node", str(ROOT / FRONTEND_DIR / "node_modules/vitest/vitest.mjs"), "--run",
                 "--config", str(config_path),
                 "--reporter=default", "--reporter=json",
                 f"--outputFile.json={self.evidence / f'report-{case_name}.json'}",
-                "-t", TEST_FILTER])
+                "-t", test_filter])
         outcome = self._execute_case(case_name, command, env,
                                      budget_s if budget_s is not None else CALL_TIMEOUT_S,
                                      disable_job=disable_job)
@@ -579,6 +575,21 @@ class NativeScenarioTempCleanupCase(unittest.TestCase):
             f"{outcome.stdout_text}\n{outcome.stderr_text}")
         self._require_single_executed(outcome, "passed")
         self._assert_no_residue()
+
+    @_keep_evidence_on_failure
+    def test_privacy_contracts_leave_no_temp_dirs_after_vitest_exit(self):
+        cases = "denied-ipc：settings_write|denied-ipc：零追踪|settings 字节改写"
+        outcome = self._run_vitest(
+            "privacy", test_file="scripts/lib/native-ac06-contracts.test.mjs",
+            test_filter=cases)
+        self._require_completed(outcome)
+        self.assertEqual(outcome.returncode, 0, outcome.stdout_text + outcome.stderr_text)
+        self.assertIsNotNone(outcome.report)
+        self.assertEqual(outcome.report["numPassedTests"], 3)
+        residue = sorted(p.name for p in self.root.iterdir()
+                         if p.name.startswith(("tokenscope-denied-ipc-", "tokenscope-byte-snap-")))
+        self._assert_sentinel_intact()
+        self.assertEqual(residue, [], f"Vitest 成功退出后仍留有隐私夹具：{residue}")
 
     @_keep_evidence_on_failure
     def test_midtest_failure_still_cleans_own_temp_dir(self):

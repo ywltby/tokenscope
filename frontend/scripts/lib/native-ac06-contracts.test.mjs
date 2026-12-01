@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { test } from "vitest";
+import { onTestFinished, test } from "vitest";
 import { changedBusinessFiles, settingsFingerprint, snapshotBusinessFiles } from "./acceptance-io.mjs";
 import { fileURLToPath } from "node:url";
 import { parse as parseToml } from "smol-toml";
@@ -1617,12 +1617,30 @@ for (const bad of TERMINAL_BAD_CASES) {
 // （mtime 变化）+ 合法 settings_write 追踪在场时场景仍报告无追踪、文件
 // 未变化（复核方复现 review-merge-independent/denied-ipc-trace-probe.json）。
 
+function makePrivacySettingsFixture(prefix) {
+  const root = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), prefix));
+  const dataDir = path.join(root, "tokenscope");
+  onTestFinished(() => {
+    // 本夹具只写一个设置文件，不递归删除，也不忽略收尾失败。
+    if (fs.realpathSync.native(root) !== root) throw new Error("隐私夹具根在运行中被替换");
+    if (fs.existsSync(dataDir)) {
+      if (fs.realpathSync.native(dataDir) !== dataDir)
+        throw new Error("隐私夹具数据目录在运行中被替换");
+      const settings = path.join(dataDir, "settings.toml");
+      if (fs.existsSync(settings)) fs.unlinkSync(settings);
+      fs.rmdirSync(dataDir);
+    }
+    fs.rmdirSync(root);
+  });
+  fs.mkdirSync(dataDir);
+  return dataDir;
+}
+
 function runDeniedIpc({ records, settingsMutator }) {
   const checks = [];
   let mutatorDone = false;
   // dataDir 对准场景体真实路径 <root>/tokenscope（场景体固定拼接）。
-  const dataDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "tokenscope-denied-ipc-")), "tokenscope");
-  fs.mkdirSync(dataDir, { recursive: true });
+  const dataDir = makePrivacySettingsFixture("tokenscope-denied-ipc-");
   fs.writeFileSync(path.join(dataDir, "settings.toml"), 'price_auto_sync = false\n');
   const before = realSnapshotDataDir(dataDir);
   if (settingsMutator) settingsMutator(dataDir);
@@ -1784,11 +1802,7 @@ test("十九轮：settings 字节改写（同长度/同 mtime/同解码文本）
     snapshotBusinessFiles,
   });
   const dataDirChanges = extractHelper("dataDirChanges", { changedBusinessFiles });
-  const dataDir = path.join(
-    fs.mkdtempSync(path.join(os.tmpdir(), "tokenscope-byte-snap-")),
-    "tokenscope",
-  );
-  fs.mkdirSync(dataDir, { recursive: true });
+  const dataDir = makePrivacySettingsFixture("tokenscope-byte-snap-");
   const target = path.join(dataDir, "settings.toml");
   // 两种非法编码，长度均为 4；宽松解码都得到 4 个 U+FFFD 或同形替换串。
   fs.writeFileSync(target, Buffer.from([0xff, 0xfe, 0xfd, 0xfc]));
