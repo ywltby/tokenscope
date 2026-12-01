@@ -484,6 +484,33 @@ const sourceStatusReady = [
   },
 ];
 
+const quietSourceStatuses = [
+  {
+    agent: "workbuddy",
+    dir: "C:/Users/dev/.workbuddy/projects",
+    enabled: true,
+    exists: false,
+    files: 0,
+    state: "not_installed",
+  },
+  {
+    agent: "workbuddy-ai",
+    dir: "C:/Users/dev/.workbuddy-ai/projects",
+    enabled: false,
+    exists: false,
+    files: 0,
+    state: "disabled",
+  },
+  {
+    agent: "antigravity-cli",
+    dir: "C:/Users/dev/.gemini/antigravity-cli",
+    enabled: true,
+    exists: true,
+    files: 0,
+    state: "empty",
+  },
+];
+
 /** AP06：目录尚未修好时的来源状态（触发"数据目录不存在"通知）。 */
 const sourceStatusMissing = [
   {
@@ -1686,10 +1713,11 @@ export function buildFixture(name) {
         // AP06：首次检测失败 / 目录尚未修好 → 用户重试或手动刷新后必须重查。
         if (cfg.sourceStatus === "fail-then-ready") {
           if (state.sourceReads === 1) return reject("来源状态读取失败（合成）");
-          return sourceStatusReady;
+          return [...sourceStatusReady, ...quietSourceStatuses];
         }
         if (cfg.sourceStatus === "missing-then-ready") {
-          return state.sourceReads === 1 ? sourceStatusMissing : sourceStatusReady;
+          const statuses = state.sourceReads === 1 ? sourceStatusMissing : sourceStatusReady;
+          return [...statuses, ...quietSourceStatuses];
         }
         return cfg.kind === "long" ? sourceStatusLong : sourceStatusReady;
       }

@@ -117,9 +117,9 @@ const enUS: AppMessages = {
       "Counting requests only (day-granularity history excluded); the day view is unaffected by source time zones.",
     noticeCountSuffix: " ({count} notices total)",
     listJoin: ", ",
-    sourceDisabled: "{agent} is disabled in Settings and excluded from statistics.",
     sourceMissing: "{agent} data directory does not exist ({dir}).",
-    sourceNoLogs: "{agent} directory exists but no session logs were found ({dir}).",
+    sourceInaccessible:
+      "{agent} data directory cannot be read or is not a valid directory ({dir}).",
     sourceDirectoryConflict:
       "{agent} source directory ({dir}) — {status}. Skipped this round because it overlaps another app's source.",
     collectWarnCount: "{count} collection warning(s)",
@@ -290,9 +290,9 @@ const enUS: AppMessages = {
     remove: "Remove",
     add: "Add",
     appendLabel: "Additional directory for {agent}",
-    appendPlaceholder: "Absolute path (e.g. D:\\history\\claude\\projects)",
+    appendPlaceholder: "Absolute path (e.g. D:\\history\\logs)",
     sourcesHelp:
-      "Auto-discovery covers the current user's default directories and directories from startup environment variables (env vars are read at startup only; restart TokenScope after changing them). Additional directories are read in list order. Removing or disabling only affects future reads; saved usage is never deleted.",
+      "Auto-discovery checks the current user's default directories. Only Claude Code (CLAUDE_CONFIG_DIR) and Codex (CODEX_HOME) also discover directories from environment variables. These variables are read at startup. Restart TokenScope after changing them. Additional directories are read in list order. Removing or disabling a directory affects future reads without deleting saved usage.",
     originDefault: "Default",
     originManual: "Manual",
     originEnv: "Env",

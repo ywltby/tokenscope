@@ -187,7 +187,7 @@ impl ResolvedRoot {
     pub fn id(&self) -> &str {
         &self.identity_key
     }
-    /// 是否为"全部 origin 都是默认且缺失"的行（设置列表可隐藏；仍参与新增校验）。
+    /// 设置列表只隐藏纯默认的缺失行；停用的手动配置也是需要展示的记录。
     pub fn hidden_by_default_missing(&self) -> bool {
         matches!(self.state, ProbeState::Missing)
             && self.origins.iter().all(|o| o.kind == OriginKind::Default)
@@ -199,8 +199,11 @@ impl ResolvedRoot {
         if !self.effective_enabled || self.conflict_with.is_some() {
             return false;
         }
-        let has_manual = self.origins.iter().any(|o| o.kind == OriginKind::Manual);
-        has_manual
+        let has_enabled_manual = self
+            .origins
+            .iter()
+            .any(|o| o.enabled && o.kind == OriginKind::Manual);
+        has_enabled_manual
             || !matches!(
                 self.state,
                 ProbeState::Missing | ProbeState::NotADirectory(_)
@@ -562,9 +565,10 @@ pub fn resolve_sources(
             .as_ref()
             .map(|p| !acceptance_constraint(p))
             .unwrap_or(false);
-        let roots: Vec<PathBuf> = match (&explicit, explicit_dropped) {
-            (Some(d), false) => vec![d.clone()],
-            _ => env_replacement.unwrap_or_else(|| ctx.codex_default_roots.clone()),
+        let (roots, origin) = match (&explicit, explicit_dropped, env_replacement) {
+            (Some(d), false, _) => (vec![d.clone()], OriginKind::Default),
+            (_, _, Some(roots)) => (roots, OriginKind::Env("CODEX_HOME")),
+            _ => (ctx.codex_default_roots.clone(), OriginKind::Default),
         };
         let mut legacy_diag = vec!["旧格式配置尚未迁移：仍按 v1 语义解析根".to_string()];
         if let Some(p) = &explicit {
@@ -583,7 +587,7 @@ pub fn resolve_sources(
             row_diag.extend(stop);
             candidates.push(Candidate {
                 agent: AgentKind::Codex,
-                kind: OriginKind::Default,
+                kind: origin.clone(),
                 config_path: root.display().to_string(),
                 enabled: allowed,
                 probe: if allowed {

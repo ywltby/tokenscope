@@ -843,7 +843,7 @@ pub(crate) fn source_auto_set_impl(
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SourcePathRow {
     pub id: String,
-    /// "claude" | "codex"（前端既有命名）。
+    /// 设置页应用标识，与来源写接口的 `parse_agent_str` 一致。
     pub agent: String,
     /// 显示路径（origin 稳定序里第一个的配置路径；完整可复制）。
     pub path: String,
@@ -856,16 +856,18 @@ pub struct SourcePathRow {
     pub row_enabled: bool,
     /// 有效启停 = 应用总开关且行启用。
     pub enabled: bool,
-    /// ready | missing | no_permission | not_directory。
+    /// ready | missing | no_permission | not_directory | conflicted。
     pub state: String,
     pub diagnostics: Vec<String>,
 }
 
-fn agent_name(kind: tokenscope::model::AgentKind) -> &'static str {
-    if kind == tokenscope::model::AgentKind::ClaudeCode {
-        "claude"
-    } else {
-        "codex"
+fn agent_name(kind: AgentKind) -> &'static str {
+    match kind {
+        AgentKind::ClaudeCode => "claude",
+        AgentKind::Codex => "codex",
+        AgentKind::WorkBuddy => "workbuddy",
+        AgentKind::WorkBuddyAi => "workbuddy-ai",
+        AgentKind::AntigravityCli => "antigravity-cli",
     }
 }
 
@@ -1018,12 +1020,7 @@ pub(crate) fn source_path_add_impl(
                 path: entry_path,
                 enabled: true,
             });
-        if kind == tokenscope::model::AgentKind::ClaudeCode {
-            s.sources.claude = Some(next);
-        } else {
-            s.sources.codex = Some(next);
-        }
-        Ok(())
+        set_source_config(s, kind, next)
     })?;
     log::info!("来源追加目录已保存：{agent} {}", trimmed.display());
     Ok(SourcePathAddOutcome::Added { id })
@@ -2259,8 +2256,24 @@ mod tests {
             "claude",
             &codex_default.display().to_string(),
         );
-        assert!(r.is_err(), "撞缺省 Codex 默认根必须拒绝: {r:?}");
+        let err = r.expect_err("撞缺省 Codex 默认根必须拒绝");
+        assert!(err.to_string().contains("与 codex 来源"), "{err}");
         assert_eq!(read(), before, "被拒绝的配置不得落盘");
+
+        for (agent, root) in [
+            ("workbuddy", &ctx.workbuddy_default_root),
+            ("workbuddy-ai", &ctx.workbuddy_ai_default_root),
+            ("antigravity-cli", &ctx.antigravity_cli_default_root),
+        ] {
+            let err =
+                source_path_add_impl(&path, &ctx, &home, "claude", &root.display().to_string())
+                    .expect_err("其他已启用来源的默认根不能追加");
+            assert!(
+                err.to_string().contains(&format!("与 {agent} 来源")),
+                "{err}"
+            );
+            assert_eq!(read(), before, "被拒绝的配置不得落盘");
+        }
 
         // 嵌套：Codex 默认根的父目录同样拒绝。
         let parent = codex_default.parent().unwrap().display().to_string();
@@ -2408,6 +2421,155 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    #[test]
+    fn source_path_list_rows_route_toggles_to_each_agent() {
+        use tokenscope::source::discovery::{DiscoveryContext, StartupEnv, filesystem_probe};
+
+        let dir = tmp_dir("sp-five-list-toggle");
+        let path = dir.join("settings.toml");
+        let ctx =
+            DiscoveryContext::for_test(dir.join("home"), StartupEnv::default(), filesystem_probe());
+        let cases = [
+            (AgentKind::ClaudeCode, "claude", &ctx.claude_default_root),
+            (AgentKind::Codex, "codex", &ctx.codex_default_roots[0]),
+            (
+                AgentKind::WorkBuddy,
+                "workbuddy",
+                &ctx.workbuddy_default_root,
+            ),
+            (
+                AgentKind::WorkBuddyAi,
+                "workbuddy-ai",
+                &ctx.workbuddy_ai_default_root,
+            ),
+            (
+                AgentKind::AntigravityCli,
+                "antigravity-cli",
+                &ctx.antigravity_cli_default_root,
+            ),
+        ];
+        for (_, _, root) in cases {
+            std::fs::create_dir_all(root).unwrap();
+        }
+        let rows = source_paths_list_impl(&path, &ctx).unwrap();
+        assert_eq!(rows.len(), cases.len(), "每个实际默认根显示一行: {rows:?}");
+        for (kind, expected_agent, root) in cases {
+            let row = rows
+                .iter()
+                .find(|row| row.path == root.to_string_lossy())
+                .unwrap_or_else(|| panic!("缺少 {expected_agent} 的来源行: {rows:?}"));
+            assert!(row.row_enabled && row.enabled && row.identity_confirmed);
+            let before = tokenscope::settings::load(&path).unwrap();
+
+            // 模拟设置页：直接回传列表给出的 agent 和 id，不在测试中重算行标识。
+            source_path_set_enabled_impl(&path, &ctx, &row.agent, &row.id, false).unwrap_or_else(
+                |err| panic!("{expected_agent} 行返回的 {} 无法停用: {err:#}", row.agent),
+            );
+            assert_eq!(row.agent, expected_agent);
+            let after = tokenscope::settings::load(&path).unwrap();
+            for other in AgentKind::ALL {
+                let mut expected = before.source_config(other);
+                if other == kind {
+                    expected
+                        .excluded_auto_paths
+                        .push(root.display().to_string());
+                }
+                assert_eq!(
+                    after.source_config(other),
+                    expected,
+                    "{other:?} 的配置不应误改"
+                );
+            }
+            let current = source_paths_list_impl(&path, &ctx).unwrap();
+            assert!(current.iter().any(|item| item.id == row.id
+                && item.agent == row.agent
+                && !item.row_enabled
+                && !item.enabled));
+
+            source_path_set_enabled_impl(&path, &ctx, &row.agent, &row.id, true).unwrap();
+            let restored = tokenscope::settings::load(&path).unwrap();
+            for other in AgentKind::ALL {
+                assert_eq!(restored.source_config(other), before.source_config(other));
+            }
+            let current = source_paths_list_impl(&path, &ctx).unwrap();
+            assert!(current.iter().any(|item| item.id == row.id
+                && item.agent == row.agent
+                && item.row_enabled
+                && item.enabled));
+        }
+    }
+
+    #[test]
+    fn source_path_add_and_remove_preserve_other_agent_configs() {
+        use tokenscope::settings::{AdditionalSourcePath, SourceConfig};
+        use tokenscope::source::discovery::{DiscoveryContext, StartupEnv, filesystem_probe};
+
+        let dir = tmp_dir("sp-agent-add-remove");
+        let home = dir.join("home");
+        let path = dir.join("settings.toml");
+        let ctx = DiscoveryContext::for_test(&home, StartupEnv::default(), filesystem_probe());
+        tokenscope::settings::update(&path, |s| {
+            for kind in AgentKind::ALL {
+                let existing = dir.join("existing").join(kind.as_str());
+                std::fs::create_dir_all(&existing)?;
+                set_source_config(
+                    s,
+                    kind,
+                    SourceConfig {
+                        enabled: kind != AgentKind::Codex,
+                        auto_discover: false,
+                        excluded_auto_paths: vec![home.join(kind.as_str()).display().to_string()],
+                        additional_paths: vec![AdditionalSourcePath {
+                            path: existing.display().to_string(),
+                            enabled: kind != AgentKind::Codex,
+                        }],
+                        ..Default::default()
+                    },
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let before = tokenscope::settings::load(&path).unwrap();
+
+        for (kind, agent) in [
+            (AgentKind::WorkBuddy, "workbuddy"),
+            (AgentKind::WorkBuddyAi, "workbuddy-ai"),
+            (AgentKind::AntigravityCli, "antigravity-cli"),
+        ] {
+            let manual = dir.join("new").join(agent);
+            std::fs::create_dir_all(&manual).unwrap();
+            let new_path = manual.display().to_string();
+            let r = source_path_add_impl(&path, &ctx, &home, agent, &new_path).unwrap();
+            let SourcePathAddOutcome::Added { id } = r else {
+                panic!("{agent} 独立新目录必须 Added: {r:?}");
+            };
+            let after = tokenscope::settings::load(&path).unwrap();
+            let mut expected = before.clone();
+            expected
+                .sources
+                .config_mut(kind)
+                .unwrap()
+                .additional_paths
+                .push(AdditionalSourcePath {
+                    path: new_path.clone(),
+                    enabled: true,
+                });
+            assert_eq!(
+                after.sources.codex, before.sources.codex,
+                "新增 {agent} 不得改写 Codex 的总开关、自动发现、排除项或手动项"
+            );
+            assert_eq!(after, expected, "仅 {agent} 的新手动项应被写入");
+
+            let rows = source_paths_list_impl(&path, &ctx).unwrap();
+            let row = rows.iter().find(|row| row.path == new_path).unwrap();
+            assert_eq!((row.agent.as_str(), row.id.as_str()), (agent, id.as_str()));
+            source_path_remove_impl(&path, &ctx, &row.agent, &row.id).unwrap();
+            assert_eq!(tokenscope::settings::load(&path).unwrap(), before);
+            assert!(manual.is_dir(), "移除设置不得删除来源目录");
+        }
+    }
+
     /// PR3 §9.0 第 3/5 条 + §9.5 第 4 条：每轮采集以**本轮解析的计划**为准
     /// （冻结语义），配置变化影响下一轮；损坏设置拒绝且不扩范围。
     #[test]
@@ -2523,6 +2685,86 @@ mod tests {
             "手动缺失根保留在计划中: {plans2:?}"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn disabled_manual_origin_at_missing_default_does_not_change_status_or_plan() {
+        use tokenscope::settings::{AdditionalSourcePath, Settings, SourceConfig};
+        use tokenscope::source::discovery::{DiscoveryContext, StartupEnv, filesystem_probe};
+
+        let dir = tmp_dir("sp-disabled-duplicate");
+        let config_path = dir.join("settings.toml");
+        let ctx =
+            DiscoveryContext::for_test(dir.join("home"), StartupEnv::default(), filesystem_probe());
+        let path = ctx.workbuddy_default_root.display().to_string();
+        let mut observed = Vec::new();
+        for manual in [None, Some(false), Some(true)] {
+            tokenscope::settings::update(&config_path, |settings| {
+                settings.sources.workbuddy = manual.map(|enabled| SourceConfig {
+                    additional_paths: vec![AdditionalSourcePath {
+                        path: path.clone(),
+                        enabled,
+                    }],
+                    ..Default::default()
+                });
+                Ok(())
+            })
+            .unwrap();
+            let settings: Settings = tokenscope::settings::load(&config_path).unwrap();
+            let resolved = tokenscope::source::discovery::resolve_source_settings(&ctx, &settings);
+            let mut roots = resolved
+                .roots
+                .iter()
+                .filter(|row| row.agent == AgentKind::WorkBuddy);
+            assert_eq!(
+                roots.next().unwrap().origins.len(),
+                if manual.is_some() { 2 } else { 1 }
+            );
+            assert!(roots.next().is_none(), "同路径候选只合并成一行");
+
+            let rows = source_paths_list_impl(&config_path, &ctx).unwrap();
+            let row = rows
+                .iter()
+                .find(|row| row.agent == "workbuddy" && row.path == path);
+            match manual {
+                None => assert!(row.is_none()),
+                Some(_) => assert!(row.unwrap().origins.iter().any(|origin| origin == "手动")),
+            }
+            let status = source_status_with(&settings, &ctx)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.agent == AgentKind::WorkBuddy)
+                .unwrap();
+            assert_eq!((status.dir.as_str(), status.files), (path.as_str(), 0));
+            let opts = collection_opts_from_in(Ok(settings), &ctx).unwrap();
+            let plans = opts.source_plans.as_ref().unwrap();
+            assert!(plans.iter().all(|plan| plan.agent == AgentKind::WorkBuddy
+                && plan.root == ctx.workbuddy_default_root));
+            let plan_count = plans.len();
+            let report = tokenscope::report::summary(&SummaryOptions {
+                agent: Some(AgentKind::WorkBuddy),
+                cache_dir: Some(dir.join("cache")),
+                history_path: Some(dir.join("history.db")),
+                pricing_path: Some(dir.join("no-pricing.toml")),
+                openrouter_path: Some(dir.join("no-openrouter.json")),
+                modelsdev_path: Some(dir.join("no-modelsdev.json")),
+                pricing_index: Some(dir.join("pricing-index.json")),
+                ..opts
+            })
+            .unwrap();
+            let warning = report.warnings.iter().any(|warning| {
+                warning.starts_with("WorkBuddy 目录不存在") && warning.contains(&path)
+            });
+            observed.push((status.state, plan_count, warning));
+        }
+        assert_eq!(
+            observed,
+            [
+                ("not_installed", 0, false),
+                ("not_installed", 0, false),
+                ("missing", 1, true),
+            ]
+        );
     }
 
     /// 审阅 §23.2 补修：跨应用根冲突在发现层标记后，双方行都不进本轮采集
@@ -2651,16 +2893,21 @@ mod tests {
             }
         };
         let assert_settings_conflict = || {
-            assert_eq!(
-                source_paths_list_impl(&path, &ctx)
-                    .unwrap()
+            let rows = source_paths_list_impl(&path, &ctx).unwrap();
+            let conflicted: Vec<_> = rows
+                .iter()
+                .filter(|row| row.state == "conflicted" && row.path == shared.to_string_lossy())
+                .collect();
+            assert_eq!(conflicted.len(), 2);
+            for (agent, peer) in [("codex", "antigravity-cli"), ("antigravity-cli", "codex")] {
+                let row = conflicted
                     .iter()
-                    .filter(
-                        |row| row.state == "conflicted" && row.path == shared.display().to_string()
-                    )
-                    .count(),
-                2
-            );
+                    .find(|row| row.agent == agent)
+                    .unwrap_or_else(|| panic!("缺少 {agent} 冲突行: {conflicted:?}"));
+                assert!(row.diagnostics.iter().any(|message| {
+                    message.contains(&format!("与 {peer} 的 {} 冲突", shared.display()))
+                }));
+            }
         };
         assert_settings_conflict();
         let none = collection_options();
@@ -2692,9 +2939,16 @@ mod tests {
                 .find(|row| row.agent == AgentKind::AntigravityCli)
                 .unwrap()
         };
-        let empty = ag_status();
-        assert_eq!((empty.state, empty.exists, empty.files), ("empty", true, 0));
-        assert_eq!(empty.dir, own.display().to_string());
+        let still_conflicted = ag_status();
+        assert_eq!(
+            (
+                still_conflicted.state,
+                still_conflicted.exists,
+                still_conflicted.files
+            ),
+            ("conflict", true, 0)
+        );
+        assert_eq!(still_conflicted.dir, shared.display().to_string());
 
         write_transcript(&own, 9);
         tokenscope::settings::update(&path, |settings| {

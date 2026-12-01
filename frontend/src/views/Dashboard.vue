@@ -141,9 +141,10 @@ type NoticeRow = { key: string; text: string; actions: NoticeAction[] };
 /// 展开后的逐条内容：多条通知时每条一行（带自己的动作），单条时列出它的细节。
 const noticeDetailRows = computed<NoticeRow[]>(() => {
   if (!showNoticeDetails.value) return [];
+  const list = notices.value;
   const rows: NoticeRow[] = [];
-  for (const n of notices.value) {
-    rows.push({ key: n.id, text: n.text, actions: n.actions });
+  for (const n of list) {
+    if (list.length > 1) rows.push({ key: n.id, text: n.text, actions: n.actions });
     (n.details ?? []).forEach((d, i) => rows.push({ key: `${n.id}-d${i}`, text: d, actions: [] }));
   }
   return rows;

@@ -2095,6 +2095,76 @@ const IMPL = {
   },
 
   async source_paths_management_contract(ctx) {
+    const checkLayout = async (page, label) => {
+      const layout = await page.locator('[data-section="sources"]').evaluate((section) => {
+        const head = section.querySelector(".source-row-head");
+        const tags = [...head.querySelectorAll(".origin-tag")].map((tag) =>
+          tag.getBoundingClientRect(),
+        );
+        const tagGap = tags.length >= 2 ? tags[1].left - tags[0].right : null;
+        const addRows = [...section.querySelectorAll(".add-row")].map((row) => {
+          const input = row.querySelector("input").getBoundingClientRect();
+          const button = row.querySelector("button").getBoundingClientRect();
+          const bounds = row.getBoundingClientRect();
+          return (
+            getComputedStyle(row).display === "flex" &&
+            Math.abs(input.top + input.height / 2 - button.top - button.height / 2) <= 1 &&
+            input.width > 0 &&
+            input.right <= button.left &&
+            button.right <= bounds.right + 1
+          );
+        });
+        const help = [...section.querySelectorAll(".setting-help")].filter((row) =>
+          row.textContent.includes("CLAUDE_CONFIG_DIR") && row.textContent.includes("CODEX_HOME"),
+        );
+        const lastBlock = [...section.querySelectorAll(".source-block")].at(-1);
+        const interval = section.querySelector(".interval-row");
+        const follows = (before, after) =>
+          Boolean(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING);
+        return {
+          headFlex: getComputedStyle(head).display === "flex",
+          tagGap,
+          addRows,
+          helpCount: help.length,
+          helpInPosition:
+            help.length === 1 &&
+            !help[0].closest(".source-block") &&
+            follows(lastBlock, help[0]) &&
+            follows(help[0], interval),
+        };
+      });
+      ctx.record(
+        "source_paths_management_contract",
+        `${label} 来源行头使用 flex，身份标签彼此分隔`,
+        layout.headFlex && layout.tagGap > 0,
+        `flex=${layout.headFlex} gap=${layout.tagGap}`,
+      );
+      ctx.record(
+        "source_paths_management_contract",
+        `${label} 五个追加路径输入与按钮同行且不溢出`,
+        layout.addRows.length === 5 && layout.addRows.every(Boolean),
+        JSON.stringify(layout.addRows),
+      );
+      ctx.record(
+        "source_paths_management_contract",
+        `${label} 自动发现说明在所有来源之后、间隔之前只出现一次`,
+        layout.helpInPosition,
+        `帮助条数=${layout.helpCount} 位置正确=${layout.helpInPosition}`,
+      );
+    };
+    const small = await ctx.open({
+      fixture: "source-paths-management",
+      viewport: VIEWPORTS.small,
+      theme: "dark",
+    });
+    try {
+      await openSettings(small);
+      await gotoSettingsSection(small.page, "数据源");
+      await checkLayout(small.page, "980x620 暗色");
+    } finally {
+      await small.close();
+    }
+
     const session = await ctx.open({
       fixture: "source-paths-management",
       viewport: VIEWPORTS.desktop,
@@ -2105,6 +2175,7 @@ const IMPL = {
       const page = session.page;
       await gotoSettingsSection(page, "数据源");
       const claude = sourceBlockOf(page, "Claude Code");
+      await checkLayout(page, "1280x820 亮色");
 
       // 1) 合并行多标签 + 长路径行渲染（后端解析，前端只展示）。
       const mergedTags = await claude
@@ -2459,9 +2530,10 @@ const IMPL = {
       );
       ctx.record(
         "source_status_failure_recovers_without_losing_summary",
-        "重试成功后来源状态就绪（不再显示目录异常通知）",
+        "重试成功后就绪、未安装、停用和空目录均不显示目录异常通知",
         !after.includes("数据目录不存在") &&
           !after.includes("个来源异常") &&
+          !after.includes("已在设置中停用") &&
           !after.includes("没有发现会话日志"),
         after.match(/[^\n]*(数据目录不存在|个来源异常)[^\n]*/)?.[0]?.slice(0, 80) ??
           "无来源异常通知",
@@ -2502,8 +2574,11 @@ const IMPL = {
       );
       ctx.record(
         "source_status_failure_recovers_without_losing_summary",
-        "目录变 ready 后旧通知消失（不停留在过期状态）",
-        !t2.includes("数据目录不存在") && !t2.includes("个来源异常"),
+        "目录变 ready 后旧通知消失，其他静默来源不补发通知",
+        !t2.includes("数据目录不存在") &&
+          !t2.includes("个来源异常") &&
+          !t2.includes("已在设置中停用") &&
+          !t2.includes("没有发现会话日志"),
         t2.match(/[^\n]*(数据目录不存在|个来源异常)[^\n]*/)?.[0]?.slice(0, 80) ?? "旧通知已清除",
       );
       ctx.record(
@@ -2966,7 +3041,10 @@ const IMPL = {
       ctx.record(
         "ui_adjustment_shapes",
         "通知合并为一条：来源目录异常只渲染单条通知条",
-        noticeCount === 1 && /没有发现会话日志|数据目录不存在|个来源异常/.test(text),
+        noticeCount === 1 &&
+          text.includes("数据目录不存在") &&
+          !text.includes("个来源异常") &&
+          !text.includes("没有发现会话日志"),
         `通知条数=${noticeCount}`,
       );
       await ctx.shot("ui_adjustment_shapes", noticeSession, "merged-notice");

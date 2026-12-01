@@ -1460,8 +1460,8 @@ defineExpose({ priceColumns, pricingListKey, pricingListMaxHeight });
               </svg>
               <span class="ts-notice-content">{{ sourceErrors[`add:${agent}`] }}</span>
             </div>
-            <div class="setting-help">{{ t("settings.sourcesHelp") }}</div>
           </div>
+          <div class="setting-help">{{ t("settings.sourcesHelp") }}</div>
           <div
             v-if="refreshAfterSaveError"
             class="ts-notice ts-notice-inline block-error"
@@ -2167,6 +2167,77 @@ defineExpose({ priceColumns, pricingListKey, pricingListMaxHeight });
   font-size: 12px;
   line-height: 1.5;
   color: var(--ts-text-secondary);
+}
+
+/* 每个来源独立成行；停用保留文字与控件对比度，用边框区分状态。 */
+.source-row {
+  min-width: 0;
+  margin-bottom: var(--ts-space-2);
+  padding: var(--ts-space-2) var(--ts-space-3);
+  border: 1px solid var(--ts-separator);
+  border-radius: var(--ts-radius-control);
+  background: var(--ts-fill);
+}
+
+.source-row.is-disabled {
+  border-style: dashed;
+}
+
+.source-row-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ts-space-2);
+}
+
+.origin-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--ts-space-2);
+  border: 1px solid var(--ts-separator);
+  border-radius: var(--ts-radius-pill);
+  background: var(--ts-fill);
+  color: var(--ts-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.row-diagnostics {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ts-space-1);
+  margin-top: var(--ts-space-1);
+}
+
+.diag-line {
+  color: var(--ts-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.row-error {
+  margin-top: var(--ts-space-1);
+  color: var(--ts-error);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.add-row {
+  display: flex;
+  align-items: center;
+  gap: var(--ts-space-2);
+  min-width: 0;
+}
+
+.add-row :deep(.n-input) {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.add-row :deep(.n-button) {
+  flex: 0 0 auto;
 }
 
 /* UX08：来源目录字段名——稳定可访问名称，与真实 input 的 id/aria-label 关联 */
