@@ -81,6 +81,70 @@ class RecycleNativeTempRootCase(unittest.TestCase):
         self.assertTrue(moved.is_dir())
         self.assertTrue(self.root.is_dir())
 
+    @unittest.skipUnless(os.name == "nt", "requires Windows file identity")
+    def test_shell_handoff_cannot_select_replacement_at_original_name(self):
+        claimed = self.identity_of(self.root)
+        (self.root / "owned").write_bytes(b"original object")
+        replacement = self.root / "replacement"
+        received = []
+
+        def select_in_shell(path, **_):
+            if self.root.exists():
+                self.root.rename(self.parent / "old")
+            self.root.mkdir()
+            replacement.write_bytes(b"not ours")
+            target = Path(path)
+            received.append(target)
+            self.assertNotEqual(target, self.root)
+            self.assertEqual(self.identity_of(target), claimed)
+            self.assertEqual((target / "owned").read_bytes(), b"original object")
+            # 模拟 Shell 已开始接手、但最终拒绝执行，检查两个对象均保留。
+            return "shell refused"
+
+        with patch("run_rust_tests._send_to_recycle_bin", side_effect=select_in_shell):
+            with self.assertRaisesRegex(OSError, "shell refused") as error:
+                recycle_native_root(self.root, self.parent, claimed)
+        self.assertEqual(len(received), 1)
+        self.assertIn(str(received[0]), str(error.exception))
+        self.assertEqual(replacement.read_bytes(), b"not ours")
+        self.assertTrue((received[0] / "owned").is_file())
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows directory share locks")
+    def test_target_is_pinned_while_shell_binds_and_queues_it(self):
+        claimed = self.identity_of(self.root)
+        destination = self.parent / "not-queued"
+
+        def queue(path, flags, *, _before_perform):
+            target = Path(path)
+            self.assertEqual(self.identity_of(target), claimed)
+            with self.assertRaises(OSError) as locked:
+                target.rename(destination)
+            self.assertEqual(locked.exception.winerror, 32)
+            self.assertFalse(destination.exists())
+            _before_perform()
+            return 0x80070005, False
+
+        with patch("run_rust_tests._default_file_operation", side_effect=queue) as shell:
+            with self.assertRaisesRegex(OSError, "80070005"):
+                recycle_native_root(self.root, self.parent, claimed)
+        shell.assert_called_once()
+        self.assertEqual(self.identity_of(Path(shell.call_args.args[0])), claimed)
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows handle rename")
+    def test_staging_name_collision_is_not_overwritten_or_recycled(self):
+        claimed = self.identity_of(self.root)
+        occupied = self.parent / ("ts-r-" + "0" * 20)
+        occupied.mkdir()
+        marker = occupied / "replacement"
+        marker.write_bytes(b"not ours")
+        with (patch("windows_recycle_target.secrets.token_hex", return_value="0" * 20),
+              patch("run_rust_tests._send_to_recycle_bin") as shell):
+            with self.assertRaisesRegex(OSError, "无法暂存"):
+                recycle_native_root(self.root, self.parent, claimed)
+        shell.assert_not_called()
+        self.assertEqual(self.identity_of(self.root), claimed)
+        self.assertEqual(marker.read_bytes(), b"not ours")
+
     @unittest.skipUnless(os.name == "nt", "requires the Windows Recycle Bin")
     def test_owned_fixture_is_recycled_and_sibling_remains(self):
         marker = self.parent / "outside"

@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 from run_rust_tests import _cleanup
+from windows_recycle_target import bind_recycle_target
 
 
 ROOT_NAME = re.compile(r"tokenscope-native-(?:acceptance-workspace-monorepo-combo-)?[a-f0-9]{8}")
@@ -45,7 +46,7 @@ def recycle_native_root(root, parent, expected_identity, *, cleanup=_cleanup):
             stack.extend(path.iterdir())
         elif path == root or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise OSError(f"验收临时根含非独立普通文件，保留现场：{path}")
-    cleanup(root, parent, _before_recycle=require_identity)
+    cleanup(root, parent, _bind_target=lambda: bind_recycle_target(root, parent, expected_identity))
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@
 测试失败/中断时保留现场；清理失败同样返回非零，不把测试通过当作收尾成功。
 """
 
+from contextlib import nullcontext
 import ctypes
 from ctypes import wintypes
 import os
@@ -93,7 +94,7 @@ def _release(ptr, slot=_VTBL_RELEASE):
     release(ptr)
 
 
-def _default_file_operation(path, flags):
+def _default_file_operation(path, flags, *, _before_perform=None):
     """真实 IFileOperation 回收路径。仅做显式回收，不删除、不改名、不搬运。
 
     返回 (perform_hr, aborted)。任何前置步骤失败都以 OSError 上抛，由调用方
@@ -145,6 +146,8 @@ def _default_file_operation(path, flags):
 
         perform = _vtable_method(
             op, _VTBL_PERFORM_OPERATIONS, wintypes.LONG, [ctypes.c_void_p])
+        if _before_perform is not None:
+            _before_perform()
         perform_hr = _hr(perform(op))
 
         aborted = wintypes.BOOL(False)
@@ -266,13 +269,13 @@ def _has_overlong_entry(root, limit=240):
     return False
 
 
-def _cleanup(root, parent, *, _file_operation=None, _before_recycle=None):
+def _cleanup(root, parent, *, _file_operation=None, _bind_target=None):
     # 删除前重新核对绝对边界与根的类型，拒绝被替换成链接/联接的根。
     if (root.parent != parent or root.is_symlink() or root.is_junction()
             or root.resolve() != root):
         raise OSError(f"拒绝清理越界或被替换的临时根：{root}")
     if not root.exists():
-        if _before_recycle is not None:
+        if _bind_target is not None:
             raise OSError(f"验收临时根在回收前消失：{root}")
         return
     if os.name != "nt":
@@ -283,20 +286,19 @@ def _cleanup(root, parent, *, _file_operation=None, _before_recycle=None):
     if _has_overlong_entry(root):
         raise OSError(
             f"临时根内含超过回收接口能力的路径，未做任何删除，保留现场：{root}")
-    # 原生验收由另一个进程声明目录身份，放到耗时的树走查之后再复核。
-    if _before_recycle is not None:
-        _before_recycle()
-    problem = _send_to_recycle_bin(str(root), _file_operation=_file_operation)
-    if problem is not None:
-        raise OSError(f"送入回收站失败（{problem}），保留现场：{root}")
-    if root.exists():
-        raise OSError(f"回收后临时根仍存在，保留现场：{root}")
-    # 附加证据：原路径消失不等于已回收，还要在回收站里核实 `$I` 条目。
-    held = _recycle_bin_holds(str(root))
-    if held is None:
-        raise OSError(f"无法核对回收站条目，不能确认已回收：{root}")
-    if not held:
-        raise OSError(f"回收站中没有该路径的条目，可能已被永久删除：{root}")
+    binding = _bind_target() if _bind_target else nullcontext((root, _file_operation))
+    with binding as (target, backend):
+        problem = _send_to_recycle_bin(str(target), _file_operation=backend)
+        if problem is not None:
+            raise OSError(f"送入回收站失败（{problem}），保留现场：{target}")
+        if target.exists():
+            raise OSError(f"回收后临时根仍存在，保留现场：{target}")
+        # 附加证据：目标路径消失不等于已回收，还要在回收站里核实 `$I` 条目。
+        held = _recycle_bin_holds(str(target))
+        if held is None:
+            raise OSError(f"无法核对回收站条目，不能确认已回收：{target}")
+        if not held:
+            raise OSError(f"回收站中没有该路径的条目，可能已被永久删除：{target}")
 
 
 def run(command, *, cwd, temp_parent=None):
