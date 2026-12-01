@@ -686,6 +686,101 @@ fn legacy_semantics_do_not_expand_reading() {
     );
 }
 
+#[test]
+fn legacy_codex_environment_reports_missing_after_source_migration_fails() {
+    use tokenscope::report::source_status_with;
+    use tokenscope::settings::{SourceMigrationContext, load, migrate_source_paths_with};
+    use tokenscope::source::discovery::resolve_source_settings;
+
+    let sandbox = temp_dir("legacy-codex-migration");
+    let profile = sandbox.join("profile");
+    let settings_path = sandbox.join("settings.toml");
+    let original = concat!(
+        "[sources.claude]\nenabled = false\ndir = \"missing-legacy-claude\"\n",
+        "[sources.codex]\ndir = \"\"\n"
+    );
+    std::fs::write(&settings_path, original).unwrap();
+    let err = migrate_source_paths_with(
+        &settings_path,
+        &SourceMigrationContext {
+            home: profile.clone(),
+            cwd: sandbox.clone(),
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("sources.claude.dir"));
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), original);
+
+    let settings = load(&settings_path).unwrap();
+    let codex = settings.source_config(AgentKind::Codex);
+    assert!(codex.is_legacy_dir_semantics());
+    assert_eq!(codex.dir.as_deref(), Some(""));
+    let filesystem = filesystem_probe();
+    let allowed = sandbox.clone();
+    let probe: ProbeFn = Arc::new(move |path| {
+        // 这个停用的旧 Claude 路径是相对的，不用宿主当前目录探测它。
+        if path == Path::new("missing-legacy-claude") {
+            return RootProbe {
+                state: ProbeState::Missing,
+                canonical: None,
+            };
+        }
+        assert!(
+            path.starts_with(&allowed),
+            "{path:?} is outside the fixture"
+        );
+        filesystem(path)
+    });
+
+    for member in ["sessions", "archived_sessions"] {
+        let env_dir = sandbox.join(format!("codex-home-{member}"));
+        let ctx = ctx_for(
+            &profile,
+            StartupEnv {
+                codex_home: Some(env_dir.display().to_string()),
+                ..Default::default()
+            },
+            probe.clone(),
+        );
+        std::fs::create_dir_all(&ctx.codex_default_roots[0]).unwrap();
+        let status = || {
+            source_status_with(&settings, &ctx)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.agent == AgentKind::Codex)
+                .unwrap()
+        };
+        let missing = status();
+        assert_eq!((missing.state, missing.files), ("missing", 0));
+        assert_eq!(Path::new(&missing.dir).parent(), Some(env_dir.as_path()));
+
+        let resolved = resolve_source_settings(&ctx, &settings);
+        let roots: Vec<_> = resolved
+            .roots
+            .iter()
+            .filter(|row| row.agent == AgentKind::Codex)
+            .collect();
+        assert_eq!(roots.len(), 2, "旧格式仍由环境双根替代默认根");
+        for root in roots {
+            assert_eq!(
+                Path::new(&root.display_path).parent(),
+                Some(env_dir.as_path())
+            );
+            assert!(
+                root.origins
+                    .iter()
+                    .any(|o| o.kind == OriginKind::Env("CODEX_HOME"))
+            );
+        }
+
+        let present = env_dir.join(member);
+        std::fs::create_dir_all(&present).unwrap();
+        let empty = status();
+        assert_eq!((empty.state, empty.files), ("empty", 0));
+        assert_eq!(Path::new(&empty.dir), present);
+    }
+}
+
 /// RC10/AC10 + 旧格式分支：未迁移 Codex 配置（空 `dir`）在验收隔离上下文里
 /// 也不能把 `CODEX_HOME` 指向的真实目录当默认根读取——旧语义"环境根替代默认
 /// 根"只在普通模式生效。注入探测器与假环境验证，不读真实环境变量。
