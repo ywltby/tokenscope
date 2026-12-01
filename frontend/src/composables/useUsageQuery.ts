@@ -19,7 +19,6 @@ import { computed, nextTick, onUnmounted, ref, watch, type Ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  AGENT_LABEL,
   SOURCE_AGENT_IDS,
   sourceIdOf,
   type AgentFilter,
@@ -38,6 +37,7 @@ import {
 } from "../lib/rangePreset";
 import { SNAPSHOT_VERSION, enqueueSnapshotSave } from "../lib/viewSnapshot";
 import { errorText, isQueryExpired } from "../lib/queryError";
+import { sourceFaultMessages } from "../lib/sourceFaults";
 import {
   loadViewFilterState,
   normalizeDrill,
@@ -1042,30 +1042,9 @@ export function useUsageQuery(opts: UsageQueryOptions) {
       : null,
   );
 
-  type ProblemSource = SourceStatus & { state: "missing" | "inaccessible" | "conflict" };
   const problemSources = computed(() =>
-    sourceStatus.value.filter(
-      (s): s is ProblemSource =>
-        s.state === "missing" || s.state === "inaccessible" || s.state === "conflict",
-    ),
+    sourceStatus.value.filter((source) => sourceFaultMessages(source, t).length > 0),
   );
-
-  function sourceNoticeText(s: ProblemSource): string {
-    const agent = AGENT_LABEL[s.agent] ?? s.agent;
-    const dir = s.dir;
-    switch (s.state) {
-      case "missing":
-        return t("dashboard.sourceMissing", { agent, dir });
-      case "inaccessible":
-        return t("dashboard.sourceInaccessible", { agent, dir });
-      case "conflict":
-        return t("dashboard.sourceDirectoryConflict", {
-          agent,
-          dir,
-          status: t("settings.stateConflicted"),
-        });
-    }
-  }
 
   /// U04 通知合并：页面上**只显示一条通知**（原来最多七条并存），展示最高
   /// 严重级别与条数，展开后逐条列出。动作留在各自条目上：
@@ -1110,17 +1089,19 @@ export function useUsageQuery(opts: UsageQueryOptions) {
     }
     const problems = problemSources.value;
     if (problems.length > 0) {
+      const messages = problems.flatMap((source) => sourceFaultMessages(source, t));
       const headline =
         problems.length === 1
-          ? sourceNoticeText(problems[0])
+          ? messages[0]
           : t("dashboard.sourcesProblem", { count: problems.length });
       const conflict =
         problems.length > 1 ? problems.find((s) => s.state === "conflict") : undefined;
+      const details = problems.length > 1 ? messages : messages.slice(1);
       list.push({
         id: "source-problem",
         severity: "warning",
-        text: conflict ? `${headline} ${sourceNoticeText(conflict)}` : headline,
-        details: problems.length > 1 ? problems.map((s) => sourceNoticeText(s)) : undefined,
+        text: conflict ? `${headline} ${sourceFaultMessages(conflict, t)[0]}` : headline,
+        details: details.length ? details : undefined,
         actions: opts.goSettings
           ? [{ label: t("dashboard.goSettings"), run: () => opts.goSettings?.() }]
           : [],

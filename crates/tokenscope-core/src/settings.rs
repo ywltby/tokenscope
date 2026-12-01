@@ -32,7 +32,7 @@ pub const SETTINGS_FORMAT_REVISION: u8 = 4;
 /// 隐私政策与用户许可协议的共同同意修订号。旧修订同意不能授权新版协议；
 /// 协议正文变更时必须递增此值，让已有用户重新作出明确选择。
 /// 没有修订号字段的旧同意视为 1。
-pub const PRIVACY_POLICY_REVISION: u8 = 5;
+pub const PRIVACY_POLICY_REVISION: u8 = 6;
 
 /// 关闭窗口按钮的默认动作（None = 每次询问；托盘「退出」不受此影响）。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -1785,7 +1785,7 @@ mod agreement_consent_tests {
     }
 
     #[test]
-    fn all_historical_consents_require_explicit_revision_five_acceptance() {
+    fn all_historical_consents_require_explicit_revision_six_acceptance() {
         for (privacy, agreement) in [
             (1, None),
             (2, None),
@@ -1793,6 +1793,7 @@ mod agreement_consent_tests {
             (4, Some(4)),
             (4, Some(5)),
             (5, Some(4)),
+            (5, Some(5)),
         ] {
             let mut previous = format!(
                 "privacy_policy_accepted = true\nprivacy_policy_revision = {privacy}\n\
@@ -1803,7 +1804,7 @@ mod agreement_consent_tests {
                     "user_agreement_accepted = true\nuser_agreement_revision = {agreement}\n"
                 ));
             }
-            let (dir, path) = consent_file(&previous, "reconsent-revision-five");
+            let (dir, path) = consent_file(&previous, "reconsent-revision-six");
             assert_eq!(
                 read_consent(&path),
                 ConsentRead::StaleRevision,
@@ -1815,8 +1816,8 @@ mod agreement_consent_tests {
                 toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             assert_eq!(stored["privacy_policy_accepted"].as_bool(), Some(true));
             assert_eq!(stored["user_agreement_accepted"].as_bool(), Some(true));
-            assert_eq!(stored["privacy_policy_revision"].as_integer(), Some(5));
-            assert_eq!(stored["user_agreement_revision"].as_integer(), Some(5));
+            assert_eq!(stored["privacy_policy_revision"].as_integer(), Some(6));
+            assert_eq!(stored["user_agreement_revision"].as_integer(), Some(6));
             assert_eq!(stored["price_auto_sync"].as_bool(), Some(false));
             assert_eq!(read_consent(&path), ConsentRead::Granted);
             cleanup(&[dir]);

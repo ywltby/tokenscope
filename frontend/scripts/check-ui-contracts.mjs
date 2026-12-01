@@ -371,7 +371,7 @@ const READ_DATE_PANEL = () => {
   };
 };
 
-/** 切到设置页（用于三表字号与目录输入验收）。 */
+/** 切到设置页（用于三表字号与技术详情验收）。 */
 const GOTO_SETTINGS = () => {
   const radios = [...document.querySelectorAll(".ts-segmented-item")];
   const settings = radios.find((r) => r.textContent.trim() === "设置");
@@ -414,21 +414,10 @@ const READ_FIRST_TABLE_TYPO = () => {
   };
 };
 
-/** UX08：设置页来源目录输入框的可访问名称 + 「当前生效目录」换行量测。 */
+/** 技术详情中完整来源路径的换行与可复制性。 */
 const READ_SOURCE_DIRS = () => {
-  const inputs = [...document.querySelectorAll(".source-block .n-input__input-el")];
-  const effs = [...document.querySelectorAll(".source-effective .effective-path")];
+  const effs = [...document.querySelectorAll(".tech-collapse .tech-line")];
   return {
-    inputs: inputs.map((el) => {
-      const id = el.id;
-      const label = id ? document.querySelector(`label[for="${id}"]`) : null;
-      return {
-        ariaLabel: el.getAttribute("aria-label"),
-        id,
-        placeholder: el.getAttribute("placeholder"),
-        labelText: label ? label.textContent.trim() : null,
-      };
-    }),
     effective: effs.map((el) => {
       const cs = getComputedStyle(el);
       const r = el.getBoundingClientRect();
@@ -630,37 +619,22 @@ function buildChecks(m, ctx) {
     ]);
   }
 
-  // UX08：设置页来源目录——真实 textbox 的稳定可访问名称 + 完整「当前生效目录」
+  // 用量数据 → 技术详情保留完整当前生效目录，不在精简的数据源区重显。
   if (ctx.fixture === "long-text") {
     const sd = m.sourceDirs;
-    const inputs = sd?.inputs ?? [];
-    const names = inputs.map((i) => i.ariaLabel);
-    checks.push([
-      "source_dir_inputs_have_stable_accessible_names",
-      names.length >= 2 &&
-        names.every((n) => typeof n === "string" && n.endsWith("日志目录")) &&
-        inputs.every((i) => !!i.id && i.labelText === i.ariaLabel) &&
-        // PR3 起追加输入的占位符为绝对路径示例（旧值「留空使用当前生效
-        // 目录」已随追加目录管理改版失效）。
-        inputs.every((i) => i.placeholder === "绝对路径（如 D:\\\\history\\\\claude\\\\projects）"),
-      names.join(" | "),
-    ]);
     const eff = sd?.effective ?? [];
-    // AC08 归因：四应用行加入后 eff[0] 不再是长路径行——按文本定位，
-    // 行序无关。
-    const long = eff.find((e) => e.text === ctx.expectedLongDir);
+    const long = eff.find((e) => e.text.trim().endsWith(ctx.expectedLongDir));
     checks.push([
       "effective_directory_is_shown_in_full_and_wraps",
       !!long &&
-        long.text === ctx.expectedLongDir &&
         long.whiteSpace === "normal" &&
         long.wordBreak === "break-all" &&
         long.userSelect === "text" &&
         long.scrollWidth <= long.clientWidth + 1 &&
         sd.docScrollWidth <= sd.viewportWidth + 1,
       long
-        ? `chars=${long.text.length}/${ctx.expectedLongDir.length} scroll=${long.scrollWidth}/${long.clientWidth} page=${sd.docScrollWidth}/${sd.viewportWidth}`
-        : "no-effective-path",
+        ? `chars=${long.text.length} lines=${long.height}/${long.lineHeight} scroll=${long.scrollWidth}/${long.clientWidth} page=${sd.docScrollWidth}/${sd.viewportWidth}`
+        : "no-technical-path",
     ]);
   }
 
@@ -977,6 +951,8 @@ for (const fixtureName of args.fixtures) {
 
         // 最后切到设置页量测第三张表（聚合/明细已在汇总页量测）
         if (fixtureName === "normal" || fixtureName === "long-text") {
+          // 实际外部点击关闭 Naive 嵌套日期弹层，避免 Teleport 的弹层遮挡设置控件。
+          await page.locator(".brand").click();
           const readsBefore = session.ipcCalls.filter((c) => c.cmd === "settings_get").length;
           const goto = await page.evaluate(GOTO_SETTINGS);
           if (goto.ok) {
@@ -997,9 +973,9 @@ for (const fixtureName of args.fixtures) {
             if (fixtureName === "normal") {
               m.settingsTable = await page.evaluate(READ_FIRST_TABLE_TYPO);
             } else {
-              // U05：来源目录输入在「数据源」分区（隐藏分区不计布局，需真的切过去）。
-              await page.evaluate(OPEN_SETTINGS_SECTION, "数据源");
-              await page.waitForTimeout(400);
+              await page.evaluate(OPEN_SETTINGS_SECTION, "用量数据");
+              await page.locator(".tech-collapse").getByText("技术详情", { exact: true }).click();
+              await page.locator(".tech-collapse .tech-line").first().waitFor({ state: "visible" });
               m.sourceDirs = await page.evaluate(READ_SOURCE_DIRS);
             }
             await page.evaluate(CLICK_SEGMENT, "汇总");

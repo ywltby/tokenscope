@@ -1018,6 +1018,36 @@ describe("useUsageQuery 快照首帧（U04）", () => {
 });
 
 describe("useUsageQuery 通知合并（U04）", () => {
+  it("可读来源也直接报告独立路径故障并保留后端细节", async () => {
+    const diagnostics = ["文件归属冲突：隔离了冲突日志", "指定目录不存在：C:/old"];
+    okMock({
+      source_status: () =>
+        Promise.resolve([
+          {
+            agent: "claude-code",
+            dir: "C:/ok",
+            enabled: true,
+            exists: true,
+            files: 1,
+            state: "ready",
+            diagnostics,
+          },
+        ]),
+    });
+    const w = mountHost();
+    try {
+      await flushPromises();
+      expect(api.notices.value).toHaveLength(1);
+      expect(api.notices.value[0]).toMatchObject({
+        id: "source-problem",
+        text: diagnostics[0],
+        details: [diagnostics[1]],
+      });
+    } finally {
+      w.unmount();
+    }
+  });
+
   it.each(["not_installed", "disabled", "empty", "ready"])(
     "静默来源状态 %s 不产生通知",
     async (state) => {

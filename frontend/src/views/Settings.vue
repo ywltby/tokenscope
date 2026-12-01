@@ -10,7 +10,6 @@ import {
   onUnmounted,
   ref,
   watch,
-  isRef,
   type Ref,
   type VNode,
 } from "vue";
@@ -22,6 +21,7 @@ import {
   NCollapseItem,
   NDataTable,
   NInput,
+  NModal,
   NSelect,
   NSwitch,
   NTag,
@@ -32,6 +32,7 @@ import {
   AGENT_LABEL,
   SOURCE_AGENT_IDS as AGENT_IDS,
   fmtNum,
+  sourceIdOf,
   type CacheInfo,
   type CcsImportDefaults,
   type CcsImportPreview,
@@ -40,6 +41,7 @@ import {
   type PricingView,
   type SourceAgentId as AgentId,
   type SourcePathRow,
+  type SourceStatus,
 } from "../types";
 import { TZ_OPTIONS, useTimezone } from "../composables/timezone";
 import {
@@ -63,6 +65,7 @@ import SegmentedControl from "../components/SegmentedControl.vue";
 import { SETTINGS_PRELOAD } from "../lib/settingsPreload";
 import { useTokenColors } from "../composables/tokenColors";
 import { changeLocale, useAppLocale, useT } from "../lib/i18n";
+import { sourceFaultMessages } from "../lib/sourceFaults";
 
 const t = useT();
 const { locale, persisting: languageSaving, persistError: languageError } = useAppLocale();
@@ -152,6 +155,7 @@ function selectSection(id: SectionId): void {
 }
 
 const sourceRows = ref<SourcePathRow[]>([]);
+const sourceStatus = ref<SourceStatus[]>([]);
 const cache = ref<CacheInfo | null>(null);
 const pricing = ref<PricingView | null>(null);
 const syncing = ref(false);
@@ -215,8 +219,6 @@ const CLOSE_ACTION_OPTIONS = computed<{ label: string; value: "ask" | "minimize"
 // - settingsReadSeq：丢弃晚到的旧读取响应；
 // - mutationEpoch：任一相关写入开始即推进；旧读取即使 seq 仍最新也不得
 //   提交（**保存成功 ≠ 读取的数据更新**）；
-// - sourceEditRev：来源行编辑版本；保存成功只清除"提交时版本一致"的
-//   dirty，保存期间的新编辑保留；
 // - disposed：卸载后请求不得写状态或发通知。
 let settingsReadSeq = 0;
 let mutationEpoch = 0;
@@ -284,6 +286,7 @@ async function openSettingsFile(): Promise<void> {
 // UX06：各读取区块独立错误 + 局部重试——一个区块失败不影响其他区块
 // 显示；错误显示原因与重试按钮，无未处理 rejection。
 const sourcesError = ref<string | null>(null);
+const sourceStatusError = ref<string | null>(null);
 const cacheError = ref<string | null>(null);
 const pricingError = ref<string | null>(null);
 const settingsError = ref<string | null>(null);
@@ -291,6 +294,7 @@ const autostartError = ref<string | null>(null);
 // RC03：每个区块还有自己的在途标记与读代次——重试按钮据此显示进度并
 // 防重复触发（见 runBlockRead）。
 const sourcesLoading = ref(false);
+const sourceStatusLoading = ref(false);
 const cacheLoading = ref(false);
 const pricingLoading = ref(false);
 const settingsLoading = ref(false);
@@ -347,6 +351,7 @@ async function runBlockRead(
 }
 
 const sourcesBlock = newBlock();
+const sourceStatusBlock = newBlock();
 const cacheBlock = newBlock();
 const pricingBlock = newBlock();
 const settingsBlock = newBlock();
@@ -362,6 +367,20 @@ async function loadSources(): Promise<void> {
     } catch (e) {
       if (!isCurrent()) return;
       sourcesError.value = e instanceof Error ? e.message : String(e);
+    }
+  });
+}
+
+async function loadSourceStatus(): Promise<void> {
+  await runBlockRead(sourceStatusBlock, sourceStatusLoading, async (isCurrent) => {
+    try {
+      const fresh = await readInitial<SourceStatus[]>("source_status");
+      if (!isCurrent()) return;
+      sourceStatus.value = fresh ?? [];
+      sourceStatusError.value = null;
+    } catch (e) {
+      if (!isCurrent()) return;
+      sourceStatusError.value = errorTextOf(e);
     }
   });
 }
@@ -486,27 +505,19 @@ async function loadAll(): Promise<void> {
   // 各独立读取并发发起、各自处理失败——不用一个共享 loading/error
   // 覆盖全部结果。RC03：设置配置（来源草稿 + 自动同步 + 关闭动作）
   // 由**同一次** settings_get 初始化，不再分三个消费点各读一遍。
-  const tasks: Promise<unknown>[] = [loadSources(), loadCache(), loadSettings(), loadCcsDefaults()];
+  const tasks: Promise<unknown>[] = [
+    loadSources(),
+    loadSourceStatus(),
+    loadCache(),
+    loadSettings(),
+    loadCcsDefaults(),
+  ];
   // U05：价格视图推迟到首次进入「价格」分区（进入前不发价格表请求、不挂载
   // 价格表）；已访问过后，后台刷新（切页 / refreshKey）照常重读。
   if (pricingVisited.value) tasks.push(loadPricing());
   await Promise.allSettled(tasks);
 }
 
-// ── PR3 §5/§9.5 第 5–7 条：来源目录管理（列表 + 追加 + 行级启停/移除）──
-//
-// 展示后端 source_paths_list 的行，不在 Vue 里重算路径身份/重叠；新增、
-// 移除、启停请求串行（同一来源键排队）；保存成功后重读列表，失败保留
-// 输入草稿；不以乐观删除掩盖后端拒绝。
-
-/** 只对有独立采集范围的来源展示固定说明。 */
-const AGENT_NOTES = computed<Partial<Record<AgentId, string>>>(() => ({
-  workbuddy: t("settings.workbuddyNote"),
-  "workbuddy-ai": t("settings.workbuddyNote"),
-  "antigravity-cli": t("settings.antigravityCliNote"),
-}));
-
-/** 应用总开关与自动发现开关（改完即保存，走各自命令）。 */
 const agentEnabled = ref<Record<AgentId, boolean>>({
   claude: true,
   codex: true,
@@ -514,206 +525,110 @@ const agentEnabled = ref<Record<AgentId, boolean>>({
   "workbuddy-ai": true,
   "antigravity-cli": true,
 });
-const agentAuto = ref<Record<AgentId, boolean>>({
-  claude: true,
-  codex: true,
-  workbuddy: true,
-  "workbuddy-ai": true,
-  "antigravity-cli": true,
+const hasLegacyCustom = ref<Partial<Record<AgentId, boolean>>>({});
+const switchSaving = ref<AgentId[]>([]);
+const switchErrors = ref<Partial<Record<AgentId, string>>>({});
+const resetTarget = ref<AgentId | null>(null);
+// 关闭过渡仍需保留标题和 Naive UI Modal 的唯一根节点。
+const resetDialogAgent = ref<AgentId>("claude");
+const resetSaving = ref(false);
+const resetErrors = ref<Partial<Record<AgentId, string>>>({});
+const diagnosticsByAgent = computed(() => {
+  const result = new Map<string, string[]>();
+  for (const source of sourceStatus.value) {
+    const messages = sourceFaultMessages(source, t);
+    if (messages.length) result.set(sourceIdOf(source.agent), messages);
+  }
+  return result;
 });
-const switchSaving = ref<string[]>([]);
-const switchErrors = ref<Record<string, string>>({});
 
-/** 每个来源键的追加输入草稿（失败保留、成功清空）。 */
-const addDrafts = ref<Record<AgentId, string>>({
-  claude: "",
-  codex: "",
-  workbuddy: "",
-  "workbuddy-ai": "",
-  "antigravity-cli": "",
-});
-const addSaving = ref<string[]>([]);
-const sourceErrors = ref<Record<string, string>>({});
-/** 行级启停/移除的操作中键。 */
-const rowOpSaving = ref<string[]>([]);
-const rowErrors = ref<Record<string, string>>({});
-/** 已保存但列表重读失败的提示（≠ 保存失败）。 */
-const refreshAfterSaveError = ref<string | null>(null);
+type SourceConfigPayload = {
+  enabled?: boolean;
+  auto_discover?: boolean;
+  excluded_auto_paths?: string[];
+  additional_paths?: { path: string; enabled?: boolean }[];
+  dir?: string | null;
+};
 
-function isBusy(list: string[] | Ref<string[]>, key: string): boolean {
-  const arr = isRef(list) ? list.value : list;
-  return arr.includes(key);
-}
-
-/** 串行队列：同一键的操作逐个执行（排队期间新操作继续入队）。 */
-const opChains = new Map<string, Promise<void>>();
-function enqueueSourceOp(key: string, op: () => Promise<void>): Promise<void> {
-  const prev = opChains.get(key) ?? Promise.resolve();
-  const next = prev.then(op, op);
-  opChains.set(
-    key,
-    next.catch(() => {}),
+function hasLegacyCustomSourceConfig(config: SourceConfigPayload | undefined): boolean {
+  return (
+    config?.auto_discover === false ||
+    !!config?.excluded_auto_paths?.length ||
+    !!config?.additional_paths?.length ||
+    !!config?.dir?.trim()
   );
-  return next;
-}
-
-function rowsOf(agent: AgentId): SourcePathRow[] {
-  return sourceRows.value.filter((r) => r.agent === agent);
-}
-
-/** 移除用于含手动 origin 的行（合并行移除只删手动标签，默认标签保留）；
- * 纯默认/环境行没有移除（用行停用表达）。 */
-function isRemovable(row: SourcePathRow): boolean {
-  // 后端来源标签是稳定契约（`OriginKind::label()`），这里按原文匹配。
-  return row.origins.includes("手动");
-}
-
-function stateText(row: SourcePathRow): string {
-  const base =
-    row.state === "ready"
-      ? t("settings.stateReady")
-      : row.state === "missing"
-        ? t("settings.stateMissing")
-        : row.state === "no_permission"
-          ? t("settings.stateNoPermission")
-          : row.state === "conflicted"
-            ? t("settings.stateConflicted")
-            : t("settings.stateInvalid");
-  return row.row_enabled ? base : t("settings.stateDisabled", { base });
 }
 
 function errorTextOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** 应用总开关：改完即保存（事务只写 enabled 一个字段）。 */
-function setAgentEnabled(agent: AgentId, v: boolean): void {
-  const key = `switch:${agent}`;
-  if (isBusy(switchSaving, key)) return;
+async function setAgentEnabled(agent: AgentId, enabled: boolean): Promise<void> {
+  if (switchSaving.value.includes(agent) || (resetSaving.value && resetTarget.value === agent)) {
+    return;
+  }
   mutationEpoch++;
   const before = agentEnabled.value[agent];
-  agentEnabled.value[agent] = v;
-  switchSaving.value = [...switchSaving.value, key];
-  delete switchErrors.value[key];
-  enqueueSourceOp(key, async () => {
-    try {
-      await invoke("source_config_set", { agent, enabled: v, dir: null });
-      if (disposed) return;
-      emit("data-changed"); // 通知链与旧「保存」路径同源（汇总页重建查询）
-      refreshAfterSaveError.value = null;
-    } catch (e) {
-      if (disposed) return;
-      agentEnabled.value[agent] = before; // 失败回滚到已落盘值
-      switchErrors.value[key] = errorTextOf(e);
-    } finally {
-      switchSaving.value = switchSaving.value.filter((x) => x !== key);
-    }
-  });
+  agentEnabled.value[agent] = enabled;
+  switchSaving.value = [...switchSaving.value, agent];
+  delete switchErrors.value[agent];
+  try {
+    await invoke("source_config_set", { agent, enabled, dir: null });
+    if (disposed) return;
+    mutationEpoch++; // 作废写入在途时启动、仍可能看到旧配置的读取。
+    emit("data-changed");
+    void loadSourceStatus();
+    void loadSources();
+  } catch (e) {
+    if (disposed) return;
+    agentEnabled.value[agent] = before;
+    switchErrors.value[agent] = errorTextOf(e);
+  } finally {
+    if (!disposed) switchSaving.value = switchSaving.value.filter((entry) => entry !== agent);
+  }
 }
 
-/** 自动发现开关：改完即保存。 */
-function setAgentAuto(agent: AgentId, v: boolean): void {
-  const key = `auto:${agent}`;
-  if (isBusy(switchSaving, key)) return;
+function requestSourceReset(agent: AgentId): void {
+  if (resetSaving.value || switchSaving.value.includes(agent) || !hasLegacyCustom.value[agent]) {
+    return;
+  }
+  resetDialogAgent.value = agent;
+  resetTarget.value = agent;
+  delete resetErrors.value[agent];
+}
+
+function dismissSourceReset(): void {
+  if (!resetSaving.value) resetTarget.value = null;
+}
+
+async function confirmSourceReset(): Promise<void> {
+  const agent = resetTarget.value;
+  if (!agent || resetSaving.value) return;
   mutationEpoch++;
-  const before = agentAuto.value[agent];
-  agentAuto.value[agent] = v;
-  switchSaving.value = [...switchSaving.value, key];
-  delete switchErrors.value[key];
-  enqueueSourceOp(key, async () => {
-    try {
-      await invoke("source_auto_set", { agent, enabled: v });
-      if (disposed) return;
-    } catch (e) {
-      if (disposed) return;
-      agentAuto.value[agent] = before;
-      switchErrors.value[key] = errorTextOf(e);
-    } finally {
-      switchSaving.value = switchSaving.value.filter((x) => x !== key);
-    }
-  });
-}
-
-/** 追加目录：明确动作（点击「添加」才提交）；成功清空草稿并重读列表。 */
-function addSource(agent: AgentId): void {
-  const key = `add:${agent}`;
-  if (isBusy(addSaving, key)) return; // 防重复提交
-  const raw = addDrafts.value[agent].trim();
-  if (raw === "") return;
+  resetSaving.value = true;
+  delete resetErrors.value[agent];
+  try {
+    await invoke("source_paths_reset_default", { agent });
+  } catch (e) {
+    if (disposed) return;
+    resetSaving.value = false;
+    resetErrors.value[agent] = errorTextOf(e);
+    return;
+  }
+  if (disposed) return;
   mutationEpoch++;
-  addSaving.value = [...addSaving.value, key];
-  delete sourceErrors.value[key];
-  refreshAfterSaveError.value = null;
-  enqueueSourceOp(key, async () => {
-    try {
-      await invoke("source_path_add", { agent, path: raw });
-      if (disposed) return;
-      addDrafts.value[agent] = ""; // 成功清空；失败保留草稿
-      await loadSources();
-      if (disposed) return;
-      if (sourcesError.value) {
-        refreshAfterSaveError.value = t("settings.refreshAfterSaveFailed", {
-          message: sourcesError.value ?? "",
-        });
-      }
-    } catch (e) {
-      if (disposed) return;
-      // 后端拒绝（形态/同应用嵌套/跨应用冲突）只归属该来源行；输入保留。
-      sourceErrors.value[key] = errorTextOf(e);
-    } finally {
-      addSaving.value = addSaving.value.filter((x) => x !== key);
-    }
-  });
-}
-
-/** 行启停：作用于该行全部 origin；失败回滚显示值并保留错误。 */
-function setRowEnabled(row: SourcePathRow, v: boolean): void {
-  const key = `op:${row.agent}:${row.id}`;
-  if (isBusy(rowOpSaving, key)) return;
-  const before = row.row_enabled;
-  row.row_enabled = v;
-  rowOpSaving.value = [...rowOpSaving.value, key];
-  delete rowErrors.value[key];
-  enqueueSourceOp(key, async () => {
-    try {
-      await invoke("source_path_set_enabled", { agent: row.agent, id: row.id, enabled: v });
-      if (disposed) return;
-      await loadSources();
-    } catch (e) {
-      if (disposed) return;
-      row.row_enabled = before; // 失败回滚（不以乐观更新掩盖拒绝）
-      rowErrors.value[key] = errorTextOf(e);
-    } finally {
-      rowOpSaving.value = rowOpSaving.value.filter((x) => x !== key);
-    }
-  });
-}
-
-/** 移除手动项；移除只影响后续读取，历史库不删数据。 */
-function removeRow(row: SourcePathRow): void {
-  const key = `op:${row.agent}:${row.id}`;
-  if (isBusy(rowOpSaving, key)) return;
-  rowOpSaving.value = [...rowOpSaving.value, key];
-  delete rowErrors.value[key];
-  enqueueSourceOp(key, async () => {
-    try {
-      await invoke("source_path_remove", { agent: row.agent, id: row.id });
-      if (disposed) return;
-      await loadSources();
-    } catch (e) {
-      if (disposed) return;
-      rowErrors.value[key] = errorTextOf(e);
-    } finally {
-      rowOpSaving.value = rowOpSaving.value.filter((x) => x !== key);
-    }
-  });
+  resetSaving.value = false;
+  hasLegacyCustom.value[agent] = false;
+  resetTarget.value = null;
+  await Promise.all([loadSettings(), loadSourceStatus(), loadSources()]);
+  if (!disposed) emit("data-changed");
 }
 
 /** RC03：设置配置读取结果（自动同步 + 关闭动作 + 开关初值，同一次读取）。 */
 type SettingsPayload = {
   close_action?: "minimize" | "quit" | null;
   price_auto_sync?: boolean;
-  sources?: Record<string, { enabled?: boolean; auto_discover?: boolean }>;
+  sources?: Record<string, SourceConfigPayload>;
   /** U06：后台自动读取 JSONL 的间隔（秒）；缺省 300。 */
   collect_interval_secs?: number;
 };
@@ -756,8 +671,10 @@ async function loadSettings(): Promise<void> {
     for (const agent of AGENT_IDS) {
       // 配置表使用下划线键，查询和设置命令仍用连字符来源 ID。
       const config = src[agent.replaceAll("-", "_")];
-      agentEnabled.value[agent] = config?.enabled ?? true;
-      agentAuto.value[agent] = config?.auto_discover ?? true;
+      if (!switchSaving.value.includes(agent)) agentEnabled.value[agent] = config?.enabled ?? true;
+      if (!(resetSaving.value && resetTarget.value === agent)) {
+        hasLegacyCustom.value[agent] = hasLegacyCustomSourceConfig(config);
+      }
     }
   });
 }
@@ -889,6 +806,7 @@ onActivated(() => {
 });
 onDeactivated(() => {
   active = false;
+  dismissSourceReset();
 });
 onMounted(() => {
   // U05：布局断点监听。非浏览器 / 测试环境可能没有 matchMedia——按宽窗口
@@ -1291,7 +1209,7 @@ defineExpose({ priceColumns, pricingListKey, pricingListMaxHeight });
             t("settings.retry")
           }}</NButton>
         </div>
-        <div v-if="sourcesError" class="ts-notice ts-notice-inline block-error" role="alert">
+        <div v-if="sourceStatusError" class="ts-notice ts-notice-inline block-error" role="alert">
           <svg
             class="ts-notice-icon is-error"
             viewBox="0 0 24 24"
@@ -1305,182 +1223,13 @@ defineExpose({ priceColumns, pricingListKey, pricingListMaxHeight });
             <path d="m9 9 6 6M15 9l-6 6" />
           </svg>
           <span class="ts-notice-content">{{
-            t("settings.sourcesReadFailed", { message: sourcesError })
+            t("settings.sourcesReadFailed", { message: sourceStatusError })
           }}</span>
-          <NButton size="tiny" :loading="sourcesLoading" @click="loadSources">{{
+          <NButton size="tiny" :loading="sourceStatusLoading" @click="loadSourceStatus">{{
             t("settings.retry")
           }}</NButton>
         </div>
         <section class="ts-card settings-card">
-          <div
-            v-for="agent in AGENT_IDS"
-            :key="agent"
-            class="source-block"
-            :class="{ 'has-divider': agent !== AGENT_IDS[0] }"
-          >
-            <div class="source-head">
-              <strong>{{ AGENT_LABEL[agent] ?? agent }}</strong>
-              <NSwitch
-                :value="agentEnabled[agent]"
-                size="small"
-                :aria-label="
-                  t('settings.sourceEnabledAria', { agent: AGENT_LABEL[agent] ?? agent })
-                "
-                @update:value="(v: boolean) => setAgentEnabled(agent, v)"
-              />
-              <span class="dir-label">{{ t("settings.autoDiscover") }}</span>
-              <NSwitch
-                :value="agentAuto[agent]"
-                size="small"
-                :aria-label="t('settings.sourceAutoAria', { agent: AGENT_LABEL[agent] ?? agent })"
-                @update:value="(v: boolean) => setAgentAuto(agent, v)"
-              />
-              <span
-                v-if="
-                  isBusy(switchSaving, `switch:${agent}`) || isBusy(switchSaving, `auto:${agent}`)
-                "
-                class="source-state"
-                >{{ t("settings.saving") }}</span
-              >
-              <span
-                v-else-if="switchErrors[`switch:${agent}`] || switchErrors[`auto:${agent}`]"
-                class="source-state is-error"
-                >{{ t("settings.saveFailed") }}</span
-              >
-            </div>
-            <p v-if="AGENT_NOTES[agent]" class="source-note">{{ AGENT_NOTES[agent] }}</p>
-            <div
-              v-if="switchErrors[`switch:${agent}`] || switchErrors[`auto:${agent}`]"
-              class="ts-notice ts-notice-inline source-error"
-            >
-              <svg
-                class="ts-notice-icon is-error"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                aria-hidden="true"
-              >
-                <circle cx="12" cy="12" r="9" />
-                <path d="m9 9 6 6M15 9l-6 6" />
-              </svg>
-              <span class="ts-notice-content">{{
-                switchErrors[`switch:${agent}`] || switchErrors[`auto:${agent}`]
-              }}</span>
-            </div>
-
-            <!-- 来源行列表（后端解析的身份/标签/状态；前端不重算） -->
-            <div
-              v-for="row in rowsOf(agent)"
-              :key="row.id"
-              class="source-row"
-              :class="{ 'is-disabled': !row.row_enabled }"
-            >
-              <div class="source-row-head">
-                <NSwitch
-                  :value="row.row_enabled"
-                  size="small"
-                  :aria-label="
-                    t('settings.sourceRowEnabledAria', {
-                      agent: AGENT_LABEL[agent] ?? agent,
-                      path: row.path,
-                    })
-                  "
-                  @update:value="(v: boolean) => setRowEnabled(row, v)"
-                />
-                <span v-for="tag in row.origins" :key="tag" class="origin-tag">{{ tag }}</span>
-                <span class="source-state">{{ stateText(row) }}</span>
-                <span class="flex-fill"></span>
-                <NButton
-                  v-if="isRemovable(row)"
-                  size="tiny"
-                  text
-                  :loading="isBusy(rowOpSaving, `op:${row.agent}:${row.id}`)"
-                  :aria-label="t('settings.removeAria', { path: row.path })"
-                  @click="removeRow(row)"
-                >
-                  {{ t("settings.remove") }}
-                </NButton>
-              </div>
-              <!-- 完整路径：可复制、长路径换行不省略 -->
-              <div class="source-effective">
-                <span class="effective-path ts-mono">{{ row.path }}</span>
-              </div>
-              <div v-if="row.diagnostics.length" class="row-diagnostics">
-                <span v-for="d in row.diagnostics" :key="d" class="diag-line">{{ d }}</span>
-              </div>
-              <div v-if="rowErrors[`op:${row.agent}:${row.id}`]" class="row-error">
-                {{ rowErrors[`op:${row.agent}:${row.id}`] }}
-              </div>
-            </div>
-
-            <!-- 追加目录：明确动作；错误保留草稿 -->
-            <label class="dir-label" :for="`source-add-${agent}`">{{
-              t("settings.appendLabel", { agent: AGENT_LABEL[agent] ?? agent })
-            }}</label>
-            <div class="add-row">
-              <NInput
-                :value="addDrafts[agent]"
-                size="small"
-                :placeholder="t('settings.appendPlaceholder')"
-                :input-props="{
-                  id: `source-add-${agent}`,
-                  'aria-label': t('settings.appendLabel', { agent: AGENT_LABEL[agent] ?? agent }),
-                }"
-                :disabled="isBusy(addSaving, `add:${agent}`)"
-                @update:value="(v: string) => (addDrafts[agent] = v)"
-                @keydown.enter="addSource(agent)"
-              />
-              <NButton
-                size="small"
-                :loading="isBusy(addSaving, `add:${agent}`)"
-                :aria-label="t('settings.addAria', { agent: AGENT_LABEL[agent] ?? agent })"
-                @click="addSource(agent)"
-              >
-                {{ t("settings.add") }}
-              </NButton>
-            </div>
-            <div
-              v-if="sourceErrors[`add:${agent}`]"
-              class="ts-notice ts-notice-inline source-error"
-              role="alert"
-            >
-              <svg
-                class="ts-notice-icon is-error"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                aria-hidden="true"
-              >
-                <circle cx="12" cy="12" r="9" />
-                <path d="m9 9 6 6M15 9l-6 6" />
-              </svg>
-              <span class="ts-notice-content">{{ sourceErrors[`add:${agent}`] }}</span>
-            </div>
-          </div>
-          <div class="setting-help">{{ t("settings.sourcesHelp") }}</div>
-          <div
-            v-if="refreshAfterSaveError"
-            class="ts-notice ts-notice-inline block-error"
-            role="alert"
-          >
-            <svg
-              class="ts-notice-icon is-error"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-              stroke-linecap="round"
-              aria-hidden="true"
-            >
-              <circle cx="12" cy="12" r="9" />
-              <path d="m9 9 6 6M15 9l-6 6" />
-            </svg>
-            <span class="ts-notice-content">{{ refreshAfterSaveError }}</span>
-          </div>
           <!-- U06/PR2：自动读取间隔——后台按此间隔读取 JSONL 日志；写入自动
                保存，修改立即生效；只有确有新用量才刷新统计（读取心跳不代表
                有新数据），汇总页读取状态由真实采集生命周期驱动。 -->
@@ -1505,7 +1254,98 @@ defineExpose({ priceColumns, pricingListKey, pricingListMaxHeight });
               />
             </div>
           </div>
+          <div v-for="agent in AGENT_IDS" :key="agent" class="source-block" :data-agent="agent">
+            <div class="setting-row source-head">
+              <div class="setting-main">
+                <div class="setting-label">{{ AGENT_LABEL[agent] ?? agent }}</div>
+                <span v-if="switchSaving.includes(agent)" class="source-state">
+                  {{ t("settings.saving") }}
+                </span>
+                <span v-else-if="switchErrors[agent]" class="source-state is-error">
+                  {{ t("settings.saveFailed") }}
+                </span>
+              </div>
+              <div class="setting-control">
+                <NSwitch
+                  :value="agentEnabled[agent]"
+                  size="small"
+                  :loading="switchSaving.includes(agent)"
+                  :aria-label="
+                    t('settings.sourceEnabledAria', { agent: AGENT_LABEL[agent] ?? agent })
+                  "
+                  @update:value="(enabled: boolean) => setAgentEnabled(agent, enabled)"
+                />
+              </div>
+            </div>
+            <div v-if="hasLegacyCustom[agent]" class="source-legacy-row">
+              <div>{{ t("settings.sourceLegacyHint") }}</div>
+              <NButton
+                size="tiny"
+                :disabled="resetSaving || switchSaving.includes(agent)"
+                :aria-label="t('settings.sourceResetAria', { agent: AGENT_LABEL[agent] ?? agent })"
+                @click="requestSourceReset(agent)"
+              >
+                {{ t("settings.sourceReset") }}
+              </NButton>
+            </div>
+            <div v-if="switchErrors[agent]" class="source-error" role="alert">
+              {{ switchErrors[agent] }}
+            </div>
+            <div
+              v-if="resetErrors[agent] && resetTarget !== agent"
+              class="source-error"
+              role="alert"
+            >
+              {{ t("settings.sourceResetFailed", { message: resetErrors[agent] }) }}
+            </div>
+            <ul v-if="diagnosticsByAgent.has(agent)" class="source-diagnostics">
+              <li v-for="(message, index) in diagnosticsByAgent.get(agent)" :key="index">
+                {{ message }}
+              </li>
+            </ul>
+          </div>
         </section>
+        <NModal
+          :show="resetTarget !== null"
+          :auto-focus="true"
+          :mask-closable="!resetSaving"
+          :close-on-esc="!resetSaving"
+          @update:show="
+            (value: boolean) => {
+              if (!value) dismissSourceReset();
+            }
+          "
+        >
+          <div
+            class="source-reset-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="source-reset-title"
+            aria-describedby="source-reset-description"
+          >
+            <h3 id="source-reset-title">
+              {{ t("settings.sourceResetTitle", { agent: AGENT_LABEL[resetDialogAgent] }) }}
+            </h3>
+            <p id="source-reset-description">{{ t("settings.sourceResetDescription") }}</p>
+            <div v-if="resetErrors[resetDialogAgent]" class="source-error" role="alert">
+              {{ t("settings.sourceResetFailed", { message: resetErrors[resetDialogAgent] }) }}
+            </div>
+            <div class="source-reset-actions">
+              <NButton size="small" :disabled="resetSaving" @click="dismissSourceReset">
+                {{ t("settings.sourceResetCancel") }}
+              </NButton>
+              <NButton
+                size="small"
+                type="primary"
+                :loading="resetSaving"
+                :disabled="resetSaving"
+                @click="confirmSourceReset"
+              >
+                {{ t("settings.sourceResetConfirm") }}
+              </NButton>
+            </div>
+          </div>
+        </NModal>
       </section>
 
       <section
@@ -1550,6 +1390,14 @@ defineExpose({ priceColumns, pricingListKey, pricingListMaxHeight });
           <div class="setting-help">{{ t("settings.usageHelp", { db: "history.db" }) }}</div>
           <NCollapse class="tech-collapse">
             <NCollapseItem :title="t('settings.techDetails')" name="tech">
+              <div v-if="sourcesError" class="ts-notice ts-notice-inline block-error" role="alert">
+                <span class="ts-notice-content">{{
+                  t("settings.sourcePathsReadFailed", { message: sourcesError })
+                }}</span>
+                <NButton size="tiny" :loading="sourcesLoading" @click="loadSources">
+                  {{ t("settings.retry") }}
+                </NButton>
+              </div>
               <!-- UX08：完整「当前生效目录」（含显式覆盖）——可选中复制、长路径换行 -->
               <div v-for="row in sourceRows" :key="`eff-${row.id}`" class="tech-line">
                 {{
@@ -2137,110 +1985,84 @@ defineExpose({ priceColumns, pricingListKey, pricingListMaxHeight });
   margin: var(--ts-space-2) 0 0;
 }
 
-/* 数据源行块：块间发丝线 */
 .source-block {
-  padding: var(--ts-space-2) 0;
-}
-.source-block.has-divider {
   border-top: 1px solid var(--ts-separator);
 }
 
-/* U06：自动读取间隔行与来源块之间用发丝线分隔（沿用 .setting-row 的行样式） */
-.interval-row {
-  border-top: 1px solid var(--ts-separator);
+.source-state,
+.source-legacy-row,
+.source-diagnostics,
+.source-error {
+  font-size: 12px;
+  line-height: 1.5;
 }
 
-.source-head {
+.source-state,
+.source-legacy-row {
+  color: var(--ts-text-secondary);
+}
+
+.source-legacy-row {
   display: flex;
+  justify-content: space-between;
   align-items: center;
-  gap: var(--ts-space-2);
-  margin-bottom: var(--ts-space-2);
+  gap: var(--ts-space-3);
+  padding-bottom: var(--ts-space-2);
 }
 
-.source-head strong {
-  font-size: 14px;
-  color: var(--ts-text);
+.source-legacy-row :deep(.n-button) {
+  flex-shrink: 0;
 }
 
-.source-note {
+.source-diagnostics,
+.source-error {
+  overflow-wrap: anywhere;
   margin: 0 0 var(--ts-space-2);
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--ts-text-secondary);
 }
 
-/* 每个来源独立成行；停用保留文字与控件对比度，用边框区分状态。 */
-.source-row {
-  min-width: 0;
-  margin-bottom: var(--ts-space-2);
-  padding: var(--ts-space-2) var(--ts-space-3);
-  border: 1px solid var(--ts-separator);
-  border-radius: var(--ts-radius-control);
-  background: var(--ts-fill);
+.source-diagnostics {
+  padding-inline-start: var(--ts-space-4);
+  color: var(--ts-warning);
 }
 
-.source-row.is-disabled {
-  border-style: dashed;
-}
-
-.source-row-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--ts-space-2);
-}
-
-.origin-tag {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 var(--ts-space-2);
-  border: 1px solid var(--ts-separator);
-  border-radius: var(--ts-radius-pill);
-  background: var(--ts-fill);
-  color: var(--ts-text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.row-diagnostics {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ts-space-1);
-  margin-top: var(--ts-space-1);
-}
-
-.diag-line {
-  color: var(--ts-text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-.row-error {
-  margin-top: var(--ts-space-1);
+.source-error,
+.source-state.is-error {
   color: var(--ts-error);
-  font-size: 12px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
 }
 
-.add-row {
+.source-reset-dialog {
+  width: 420px;
+  max-width: calc(100vw - 2 * var(--ts-space-5));
+  padding: var(--ts-space-5);
+  color: var(--ts-text);
+  background: var(--ts-surface-elevated);
+  -webkit-backdrop-filter: var(--ts-glass-blur-popover);
+  backdrop-filter: var(--ts-glass-blur-popover);
+  border: 1px solid var(--ts-glass-stroke);
+  border-radius: var(--ts-radius-popover);
+  box-shadow: var(--ts-shadow-elevated);
+}
+
+.source-reset-dialog h3 {
+  font-size: 17px;
+  margin: 0;
+}
+
+.source-reset-dialog p {
+  color: var(--ts-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  margin: var(--ts-space-2) 0 var(--ts-space-3);
+}
+
+.source-reset-actions {
   display: flex;
-  align-items: center;
+  justify-content: flex-end;
   gap: var(--ts-space-2);
-  min-width: 0;
+  margin-top: var(--ts-space-5);
 }
 
-.add-row :deep(.n-input) {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.add-row :deep(.n-button) {
-  flex: 0 0 auto;
-}
-
-/* UX08：来源目录字段名——稳定可访问名称，与真实 input 的 id/aria-label 关联 */
+/* 来源库路径字段名与真实 input 的 id 关联。 */
 .dir-label {
   display: block;
   font-size: 12px;
@@ -2249,28 +2071,7 @@ defineExpose({ priceColumns, pricingListKey, pricingListMaxHeight });
   margin-bottom: var(--ts-space-1);
 }
 
-/* UX08：当前生效目录——完整值可读、可选中复制、长路径换行（不省略号截断） */
-.source-effective {
-  display: flex;
-  align-items: baseline;
-  gap: var(--ts-space-1);
-  margin-top: var(--ts-space-1);
-  font-size: 12px;
-  line-height: 1.5;
-  user-select: text;
-}
-.effective-label {
-  flex-shrink: 0;
-  color: var(--ts-text-muted);
-}
-.effective-path {
-  min-width: 0;
-  color: var(--ts-text-secondary);
-  white-space: normal;
-  word-break: break-all;
-}
-
-/* UX08：重建缓存行——按钮 + 预期说明 */
+/* UX08：重建缓存行。 */
 .rebuild-row {
   display: flex;
   align-items: center;
@@ -2291,23 +2092,6 @@ defineExpose({ priceColumns, pricingListKey, pricingListMaxHeight });
 .ccs-tz {
   min-width: 180px;
   max-width: 240px;
-}
-
-.source-state {
-  font-size: 12px;
-  color: var(--ts-text-muted);
-}
-
-.flex-fill {
-  flex: 1;
-}
-
-.source-error {
-  margin: var(--ts-space-2) 0;
-}
-
-.source-error .ts-notice-icon.is-error {
-  color: var(--ts-error);
 }
 
 .price-actions {
@@ -2334,5 +2118,6 @@ defineExpose({ priceColumns, pricingListKey, pricingListMaxHeight });
   color: var(--ts-text-secondary);
   font-family: var(--ts-font-mono);
   word-break: break-all;
+  user-select: text;
 }
 </style>

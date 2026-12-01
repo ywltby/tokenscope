@@ -36,6 +36,7 @@ export const SCENARIO_TIMEOUT_OVERRIDES = {
   "privacy-revision2-consent": 600000,
   "privacy-revision3-consent": 600000,
   "privacy-revision4-consent": 600000,
+  "privacy-revision5-consent": 600000,
 };
 
 /** 场景预算：有显式独立预算的场景用原值，其余 5 分钟。 */
@@ -130,7 +131,9 @@ export function spawnSyncBounded(
     throw failure;
   }
   if (result.signal) {
-    throw new Error(`同步命令被信号终止（超时上限 ${timeoutMs} ms）：${where} signal=${result.signal} status=${result.status}`);
+    throw new Error(
+      `同步命令被信号终止（超时上限 ${timeoutMs} ms）：${where} signal=${result.signal} status=${result.status}`,
+    );
   }
   return result;
 }
@@ -154,7 +157,10 @@ export async function closeBrowserBounded(browser, { timeoutMs = BROWSER_CLOSE_T
           (error) => ({ closed: false, reason: `close error: ${String(error?.message ?? error)}` }),
         ),
       new Promise((resolve) => {
-        timer = setTimeout(() => resolve({ closed: false, reason: "close timeout" }), Math.max(1, timeoutMs));
+        timer = setTimeout(
+          () => resolve({ closed: false, reason: "close timeout" }),
+          Math.max(1, timeoutMs),
+        );
       }),
     ]);
   } finally {

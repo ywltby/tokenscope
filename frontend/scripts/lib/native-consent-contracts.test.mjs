@@ -27,11 +27,10 @@ function loadConsentFunction(name) {
     }
   }
   assert.ok(end > start, "strictConsentState 边界未找到");
-  return new Function(
-    "parseToml",
-    "parseTOML",
-    `return ${source.slice(start, end)};`,
-  )(parseToml, parseTOML);
+  return new Function("parseToml", "parseTOML", `return ${source.slice(start, end)};`)(
+    parseToml,
+    parseTOML,
+  );
 }
 
 const strictConsentState = loadConsentFunction("strictConsentState");
@@ -44,8 +43,8 @@ const revision = /^\s*pub const PRIVACY_POLICY_REVISION: u8 = (\d+);$/m.exec(set
 assert.ok(revision, "settings.rs 未声明隐私修订");
 const REV = Number(revision[1]);
 
-test("旧修订 1/2/3/4 同意不能通过当前共同同意门禁", () => {
-  for (const oldRevision of [1, 2, 3, 4]) {
+test("旧修订 1/2/3/4/5 同意不能通过当前共同同意门禁", () => {
+  for (const oldRevision of [1, 2, 3, 4, 5]) {
     const previous =
       "privacy_policy_accepted = true\n" +
       ("privacy_policy_revision = " + oldRevision + "\n") +
@@ -54,10 +53,10 @@ test("旧修订 1/2/3/4 同意不能通过当前共同同意门禁", () => {
         : "");
     assert.equal(state(previous).ok, false, "旧修订 " + oldRevision + " 不得放行");
   }
-  assert.equal(REV, 5);
+  assert.equal(REV, 6);
 });
 
-test("修订 3/4 旧原生夹具保留两份同意记录，但不预先升修订号", () => {
+test("修订 3/4/5 旧原生夹具保留两份同意记录，但不预先升修订号", () => {
   const older = loadConsentFunction("staleConsentFixtureText");
   assert.equal(typeof older, "function", "缺少旧修订夹具装配入口");
   const current =
@@ -66,7 +65,7 @@ test("修订 3/4 旧原生夹具保留两份同意记录，但不预先升修订
     "user_agreement_accepted = true\n" +
     ("user_agreement_revision = " + REV + "\n") +
     "price_auto_sync = false\n";
-  for (const oldRevision of [2, 3, 4]) {
+  for (const oldRevision of [2, 3, 4, 5]) {
     const text = older(current, oldRevision);
     const parsed = parseToml(text);
     assert.equal(parsed.privacy_policy_revision, oldRevision);
@@ -78,16 +77,27 @@ test("修订 3/4 旧原生夹具保留两份同意记录，但不预先升修订
   }
 });
 
-test("浏览器未同意夹具呈现修订 5 的新增读取边界", () => {
+test("浏览器未同意夹具呈现修订 6 的来源设置及既有读取边界", () => {
   const snapshot = privacySnapshot("needs_consent");
   assert.equal(snapshot.phase, "needs_consent");
-  assert.match(snapshot.policy.markdown, /共同同意修订号：5/);
+  assert.match(snapshot.policy.markdown, /共同同意修订号：6/);
+  assert.match(snapshot.policy.markdown, /重置为默认/);
   assert.match(snapshot.policy.markdown, /Antigravity CLI/);
   assert.match(snapshot.policy.markdown, /USER_SETTINGS_CHANGE/);
   assert.match(snapshot.policy.markdown, /conversation_id.*workspace_uris/);
   assert.match(snapshot.policy.markdown, /conversations\/<id>\.db/);
   assert.match(snapshot.policy.markdown, /steps\.metadata.*gen_metadata\.data/);
   assert.match(snapshot.policy.markdown, /BLOB/);
+});
+
+test("修订 5 旧原生场景先拒绝所有业务入口并运行当前修订重签流程", () => {
+  assert.match(source, /source_paths_reset_default:\s*\{\s*agent:\s*"claude"\s*\}/);
+  assert.match(
+    source,
+    /async "privacy-revision5-consent"\(context\)\s*\{[\s\S]*?priorRevision:\s*5/,
+  );
+  assert.match(source, /"privacy-revision5-consent":\s*5/);
+  assert.match(source, /revision5_denied_all_protected_commands/);
 });
 
 function state(text) {

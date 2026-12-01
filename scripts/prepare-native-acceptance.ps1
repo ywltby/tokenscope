@@ -676,9 +676,9 @@ cache_read = 100.0
 $settings = @"
 # 验收专用设置（由 scripts/prepare-native-acceptance.ps1 生成）
 privacy_policy_accepted = true
-privacy_policy_revision = 5
+privacy_policy_revision = 6
 user_agreement_accepted = true
-user_agreement_revision = 5
+user_agreement_revision = 6
 price_auto_sync = false
 
 [sources.claude]
