@@ -161,6 +161,7 @@ const parts = computed(() =>
           <GroupCostBreakdownTooltip
             :group="totals"
             :display-text="costDisplay"
+            :main-label="t('dashboard.groupCostScopeLabel')"
             :unknown-only="costUnknownOnly"
             :open="costTipOpen"
             :pinned="costTipPinned"

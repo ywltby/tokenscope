@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use tokenscope::aggregate::GroupBy;
+use tokenscope::decimal::Decimal;
 use tokenscope::model::AgentKind;
 use tokenscope::report::{SummaryOptions, SummaryReport, summary};
 use tokenscope::source::claude::ClaudeSource;
@@ -113,7 +114,7 @@ fn test_e2e_summary_struct() {
     assert_eq!(d1.tokens.output, 200);
     assert_eq!(d1.tokens.cache_write, 5000);
     assert_eq!(d1.tokens.cache_read, 10000);
-    assert!((d1.cost_usd - 0.02775).abs() < 1e-9);
+    assert_eq!(d1.cost_usd, Decimal::parse_input("0.02775").unwrap());
     assert!(!d1.unknown_pricing);
 
     let d2 = &groups[1];
@@ -125,7 +126,7 @@ fn test_e2e_summary_struct() {
     assert_eq!(d2.unknown_tokens.input, 100);
     assert_eq!(d2.unknown_tokens.output, 50);
     // 0.0018（免费模型 0 + sonnet 去重后 100/100）+ 子代理 999/999 @ 3/15
-    assert!((d2.cost_usd - 0.019782).abs() < 1e-9);
+    assert_eq!(d2.cost_usd, Decimal::parse_input("0.019782").unwrap());
 
     let t = &r.totals;
     assert_eq!(t.requests, 4);
@@ -134,7 +135,7 @@ fn test_e2e_summary_struct() {
     assert_eq!(t.tokens.cache_write, 5000);
     assert_eq!(t.tokens.cache_read, 10000);
     assert_eq!(t.unknown_tokens.input, 100);
-    assert!((t.cost_usd - 0.047532).abs() < 1e-9);
+    assert_eq!(t.cost_usd, Decimal::parse_input("0.047532").unwrap());
 
     assert_eq!(r.sources[0].stats.duplicates_dropped, 2);
     assert_eq!(r.sources[0].stats.bad_lines, 3);

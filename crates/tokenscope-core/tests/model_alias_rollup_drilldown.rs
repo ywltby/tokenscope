@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokenscope::aggregate::GroupBy;
+use tokenscope::decimal::Decimal;
 use tokenscope::history::{
     DailyRollupWrite, EventWrite, HistoryDb, ImportRunRecord, RollupConflictPolicy, WritePrecedence,
 };
@@ -107,7 +108,7 @@ fn write_rollup(
     requests: u64,
     tokens: TokenCounts,
     started_utc: &str,
-    source_cost_usd: Option<f64>,
+    source_cost_usd: Option<Decimal>,
 ) {
     let rollup = DailyRollupWrite {
         logical_source: "ccs".into(),
@@ -238,8 +239,8 @@ fn real_groups(report: &tokenscope::report::SummaryReport) -> Vec<&tokenscope::a
     report.groups.iter().filter(|g| g.key != "合计").collect()
 }
 
-fn close(a: f64, b: f64) -> bool {
-    (a - b).abs() < 1e-9
+fn close(a: &Decimal, b: &Decimal) -> bool {
+    a == b
 }
 
 // ── 问题 1：同一模型跨渠道合并 ─────────────────────────────────────────
@@ -323,8 +324,8 @@ fn fable_two_channel_spellings_merge_into_one_group() {
     assert_eq!(g.tokens.input, 5000);
     assert_eq!(g.tokens.output, 2500);
     // 每请求 (1000×3 + 500×15)/1e6 = 0.0105，5 请求 = 0.0525。
-    assert!(close(g.cost_usd, 0.0525), "{}", g.cost_usd);
-    assert!(close(g.total_cost_usd.unwrap(), 0.0525));
+    assert!(close(&g.cost_usd, &dec("0.0525")), "{}", g.cost_usd);
+    assert!(close(g.total_cost_usd.as_ref().unwrap(), &dec("0.0525")));
 
     // 下钻：规范键与两种原始写法都命中全部 5 行，行内仍是原始 ID。
     for spelling in [
@@ -491,7 +492,7 @@ fn alias_split_coverage_bucket_must_not_double_count() {
         10,
         counts(1000, 0, 0, 0),
         "2026-05-28T12:00:00Z",
-        Some(1.5),
+        Some(dec("1.5")),
     );
     // 快照内裸名明细（应被覆盖）与快照后新增（独立计入）。
     write_detail(
@@ -529,7 +530,10 @@ fn alias_split_coverage_bucket_must_not_double_count() {
         "汇总 1000 + 快照后 200，不双计"
     );
     assert_eq!(report.totals.requests, 11);
-    assert!(close(report.totals.total_cost_usd.unwrap(), 1.5));
+    assert!(close(
+        report.totals.total_cost_usd.as_ref().unwrap(),
+        &dec("1.5")
+    ));
 
     let list = drill(
         &o,
@@ -590,7 +594,7 @@ fn opus_rollup_only_model_drills_two_ccs_day_rows() {
         223,
         counts(100_000_000, 5_000_000, 2_000_000, 3_000_000),
         "2026-05-28T12:00:00Z",
-        Some(42.5),
+        Some(dec("42.5")),
     );
     write_rollup(
         &history,
@@ -600,7 +604,7 @@ fn opus_rollup_only_model_drills_two_ccs_day_rows() {
         11,
         counts(100_000, 50_000, 20_000, 28_123),
         "2026-05-29T12:00:00Z",
-        Some(1.25),
+        Some(dec("1.25")),
     );
 
     let o = opts(
@@ -615,7 +619,7 @@ fn opus_rollup_only_model_drills_two_ccs_day_rows() {
     assert_eq!(g.requests, 234);
     assert_eq!(g.tokens.total(), 110_198_123);
     assert_eq!(g.label.as_deref(), Some("Claude Opus 4.7"));
-    assert!(close(g.total_cost_usd.unwrap(), 43.75));
+    assert!(close(g.total_cost_usd.as_ref().unwrap(), &dec("43.75")));
     assert_eq!(g.cost_detail, Some("rollup_only"));
     assert_eq!(g.source_cost_state, Some("full"));
 
@@ -646,7 +650,7 @@ fn opus_rollup_only_model_drills_two_ccs_day_rows() {
             50_000u64,
             20_000u64,
             28_123u64,
-            1.25f64,
+            "1.25",
         ),
         (
             &second,
@@ -656,7 +660,7 @@ fn opus_rollup_only_model_drills_two_ccs_day_rows() {
             5_000_000,
             2_000_000,
             3_000_000,
-            42.5,
+            "42.5",
         ),
     ] {
         assert_eq!(v["agent"].as_str(), Some("claude-code"));
@@ -673,15 +677,12 @@ fn opus_rollup_only_model_drills_two_ccs_day_rows() {
         assert_eq!(meta["source_tz"].as_str(), Some("Asia/Shanghai"));
         assert_eq!(meta["label"].as_str(), Some("Claude Opus 4.7"));
         assert_eq!(meta["models"], serde_json::json!(["claude-opus-4-7"]));
-        assert!(close(meta["total_cost_usd"].as_f64().unwrap(), cost));
-        assert!(close(meta["source_cost_usd"].as_f64().unwrap(), cost));
+        assert_eq!(meta["total_cost_usd"].as_str(), Some(cost));
+        assert_eq!(meta["source_cost_usd"].as_str(), Some(cost));
         assert_eq!(meta["source_cost_state"].as_str(), Some("full"));
         assert_eq!(meta["cost_detail"].as_str(), Some("rollup_only"));
         assert_eq!(meta["cost_partially_unknown"].as_bool(), Some(false));
-        assert!(
-            close(v["cost_usd"].as_f64().unwrap(), cost),
-            "行费用 = 显示金额"
-        );
+        assert_eq!(v["cost_usd"].as_str(), Some(cost), "行费用 = 显示金额");
     }
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -701,7 +702,7 @@ fn same_day_multi_channel_rollups_merge_one_row() {
         10,
         counts(600, 0, 0, 0),
         "2026-05-28T12:00:00Z",
-        Some(1.0),
+        Some(dec("1.0")),
     );
     write_rollup(
         &history,
@@ -711,7 +712,7 @@ fn same_day_multi_channel_rollups_merge_one_row() {
         5,
         counts(400, 0, 0, 0),
         "2026-05-28T12:00:00Z",
-        Some(0.5),
+        Some(dec("0.5")),
     );
 
     let o = opts(
@@ -724,7 +725,10 @@ fn same_day_multi_channel_rollups_merge_one_row() {
     assert_eq!(real_groups(&report).len(), 1);
     assert_eq!(real_groups(&report)[0].requests, 15);
     assert_eq!(real_groups(&report)[0].tokens.input, 1000);
-    assert!(close(real_groups(&report)[0].total_cost_usd.unwrap(), 1.5));
+    assert!(close(
+        real_groups(&report)[0].total_cost_usd.as_ref().unwrap(),
+        &dec("1.5")
+    ));
 
     let list = drill(
         &o,
@@ -738,7 +742,7 @@ fn same_day_multi_channel_rollups_merge_one_row() {
     let meta = &v["rollup"];
     assert_eq!(meta["requests"].as_u64(), Some(15));
     assert_eq!(v["input"].as_u64(), Some(1000));
-    assert!(close(meta["total_cost_usd"].as_f64().unwrap(), 1.5));
+    assert_eq!(meta["total_cost_usd"].as_str(), Some("1.5"));
     assert_eq!(
         meta["models"],
         serde_json::json!(["anthropic/claude-opus-4-7", "claude-opus-4-7"]),
@@ -760,7 +764,7 @@ fn setup_mixed(dir: &Path) {
         10,
         counts(1000, 0, 0, 0),
         "2026-05-28T12:00:00Z",
-        Some(2.0),
+        Some(dec("2.0")),
     );
     write_detail(
         &history,
@@ -805,9 +809,9 @@ fn mixed_native_covered_and_rollup_reconciles() {
     assert_eq!(g.tokens.input, 1250);
     // 快照后 200×3/1e6 + 另一日 50×3/1e6 + 来源 2.0。
     assert!(
-        close(g.total_cost_usd.unwrap(), 2.00075),
+        close(g.total_cost_usd.as_ref().unwrap(), &dec("2.00075")),
         "{}",
-        g.total_cost_usd.unwrap()
+        g.total_cost_usd.as_ref().unwrap()
     );
 
     let list = drill(
@@ -820,20 +824,24 @@ fn mixed_native_covered_and_rollup_reconciles() {
     assert_eq!(list.total, 4, "3 条明细 + 1 条日汇总");
     let mut uncovered_input = 0u64;
     let mut uncovered_requests = 0u64;
-    let mut uncovered_cost = 0.0f64;
+    let mut uncovered_cost = Decimal::default();
     let mut rollup_input = 0u64;
     let mut rollup_requests = 0u64;
-    let mut rollup_cost = 0.0f64;
+    let mut rollup_cost = Decimal::default();
     for r in &list.rows {
         let v = row_json(r);
         if v.get("rollup").is_some() {
             rollup_input += r.input.to_u64().unwrap();
             rollup_requests += v["rollup"]["requests"].as_u64().unwrap();
-            rollup_cost += v["rollup"]["total_cost_usd"].as_f64().unwrap();
+            rollup_cost = rollup_cost
+                .checked_add(&dec(v["rollup"]["total_cost_usd"].as_str().unwrap()))
+                .unwrap();
         } else if v.get("covered_by_rollup").is_none() {
             uncovered_input += r.input.to_u64().unwrap();
             uncovered_requests += 1;
-            uncovered_cost += r.cost_usd.unwrap_or(0.0);
+            uncovered_cost = uncovered_cost
+                .checked_add(r.cost_usd.as_ref().unwrap())
+                .unwrap();
         } else {
             assert_eq!(v["covered_by_rollup"].as_str(), Some("2026-05-28"));
         }
@@ -841,8 +849,8 @@ fn mixed_native_covered_and_rollup_reconciles() {
     assert_eq!(uncovered_requests + rollup_requests, g.requests);
     assert_eq!(uncovered_input + rollup_input, g.tokens.input);
     assert!(close(
-        uncovered_cost + rollup_cost,
-        g.total_cost_usd.unwrap()
+        &uncovered_cost.checked_add(&rollup_cost).unwrap(),
+        g.total_cost_usd.as_ref().unwrap()
     ));
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -1170,7 +1178,7 @@ fn rollup_row_cost_matches_aggregation_four_states() {
         3,
         counts(1000, 0, 0, 0),
         "2026-06-01T12:00:00Z",
-        Some(0.0),
+        Some(dec("0.0")),
     );
     write_rollup(
         &history,
@@ -1230,13 +1238,13 @@ fn rollup_row_cost_matches_aggregation_four_states() {
         assert_eq!(meta["day"].as_str(), Some("2026-06-01"));
         assert_eq!(meta["cost_detail"].as_str(), Some("rollup_only"));
         assert_eq!(
-            meta["total_cost_usd"].as_f64(),
+            meta["total_cost_usd"].as_str().map(dec),
             g.total_cost_usd,
             "{} 显示金额一致",
             g.key
         );
         assert_eq!(
-            meta["source_cost_usd"].as_f64(),
+            meta["source_cost_usd"].as_str().map(dec),
             g.source_cost_usd,
             "{} 来源费用一致",
             g.key
@@ -1262,15 +1270,18 @@ fn rollup_row_cost_matches_aggregation_four_states() {
 
     let zero = group_of(&report, "mzero");
     assert!(
-        close(zero.total_cost_usd.unwrap(), 0.0),
+        close(zero.total_cost_usd.as_ref().unwrap(), &dec("0.0")),
         "显式 0 是有费用依据"
     );
     assert_eq!(zero.source_cost_state, Some("full"));
     let est = group_of(&report, "mest");
-    assert!(close(est.total_cost_usd.unwrap(), 4.0), "1M×2 + 0.5M×4");
+    assert!(
+        close(est.total_cost_usd.as_ref().unwrap(), &dec("4.0")),
+        "1M×2 + 0.5M×4"
+    );
     assert!(est.has_estimated_cost);
     let partial = group_of(&report, "mpartial");
-    assert!(close(partial.total_cost_usd.unwrap(), 2.0));
+    assert!(close(partial.total_cost_usd.as_ref().unwrap(), &dec("2.0")));
     assert!(partial.cost_partially_unknown);
     assert_eq!(partial.unknown_tokens.output, 500_000);
     let none = group_of(&report, "mnone");
@@ -1329,7 +1340,7 @@ fn event_row_id_stays_stable_across_sessions_and_prepends_while_cursor_rotates()
         15,
         counts(1000, 500, 0, 0),
         "2026-05-27T12:00:00Z",
-        Some(1.0),
+        Some(dec("1.0")),
     );
     write_rollup(
         &history,
@@ -1339,7 +1350,7 @@ fn event_row_id_stays_stable_across_sessions_and_prepends_while_cursor_rotates()
         8,
         counts(800, 400, 0, 0),
         "2026-05-26T12:00:00Z",
-        Some(0.5),
+        Some(dec("0.5")),
     );
 
     let o = opts(&dir, Some(claude.clone()), GroupBy::Model, "Asia/Shanghai");
@@ -1403,7 +1414,7 @@ fn event_row_id_stays_stable_across_sessions_and_prepends_while_cursor_rotates()
         30,
         counts(2000, 900, 0, 0),
         "2026-05-28T12:00:00Z",
-        Some(2.0),
+        Some(dec("2.0")),
     );
 
     let h2 = tokenscope::query::begin_query_handle(&o).unwrap();
@@ -1451,4 +1462,8 @@ fn event_row_id_stays_stable_across_sessions_and_prepends_while_cursor_rotates()
     );
 
     std::fs::remove_dir_all(&dir).ok();
+}
+
+fn dec(value: &str) -> Decimal {
+    Decimal::parse_input(value).unwrap()
 }

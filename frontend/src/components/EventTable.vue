@@ -7,6 +7,7 @@ import {
   projectLabel,
   type EventList,
   type Group,
+  type MoneyValue,
   type RollupRowMeta,
 } from "../types";
 import { formatMoney } from "../lib/formatMoney";
@@ -55,7 +56,7 @@ function closeRowTip(key: string): void {
 }
 
 // UX07：请求金额走单一入口（含 $、微小非零保护）；列头不再带 $。
-function fmtPrice(v: number): string {
+function fmtPrice(v: MoneyValue): string {
   return formatMoney(v, "request");
 }
 

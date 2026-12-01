@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use tokenscope::aggregate::GroupBy;
+use tokenscope::decimal::Decimal;
 use tokenscope::model::AgentKind;
 use tokenscope::report::{SummaryOptions, SummaryReport, summary};
 use tokenscope::source::codex::CodexSource;
@@ -172,13 +173,14 @@ fn test_e2e_codex_json() {
     assert_eq!(d1.tokens.output, 100);
     assert_eq!(d1.tokens.cache_write, 50);
     assert_eq!(d1.tokens.cache_read, 200);
-    assert!(
-        (d1.cost_usd - 5330.0 / 1_000_000.0).abs() < 1e-12,
+    assert_eq!(
+        d1.cost_usd,
+        Decimal::parse_input("0.00533").unwrap(),
         "07-17 分组费用异常：cost={} groups={:?} warnings={:?}",
         d1.cost_usd,
         groups
             .iter()
-            .map(|g| (g.key.clone(), g.requests, g.cost_usd, g.unknown_pricing))
+            .map(|g| (&g.key, g.requests, &g.cost_usd, g.unknown_pricing))
             .collect::<Vec<_>>(),
         r.warnings
     );
@@ -194,19 +196,11 @@ fn test_e2e_codex_json() {
     // 费用 = 旧四事件 1211 + resp-1 的 1/1 组合费用 24.0（按 gpt-5.6-sol
     // 单价：in 750→4.0/1k、out 100→20.0/1k、cw 50→5.0/1k、cr 200→0.4/1k；
     // resp-1: 1*4 + 1*20 = 24 → 1235/1M）。
-    assert!(
-        (d2.cost_usd - 1235.0 / 1_000_000.0).abs() < 1e-9,
-        "d2.cost_usd={}",
-        d2.cost_usd
-    );
+    assert_eq!(d2.cost_usd, Decimal::parse_input("0.001235").unwrap());
 
     let t = &r.totals;
     assert_eq!(t.requests, 5);
-    assert!(
-        (t.cost_usd - (5330.0 + 1235.0) / 1_000_000.0).abs() < 1e-9,
-        "t.cost_usd={}",
-        t.cost_usd
-    );
+    assert_eq!(t.cost_usd, Decimal::parse_input("0.006565").unwrap());
 
     // 模型维度：等价身份键序（末行为合计）；label 取公开规范目录的发布方名称。
     let rm = codex_report(GroupBy::Model);

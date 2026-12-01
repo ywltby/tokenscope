@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokenscope::aggregate::GroupBy;
+use tokenscope::decimal::Decimal;
 use tokenscope::history::{
     DailyRollupWrite, EventOrigin, EventWrite, HistoryDb, ImportRunRecord, ORIGIN_KIND_CCS_REQUEST,
     RollupConflictPolicy, WritePrecedence,
@@ -369,7 +370,7 @@ fn identical_bucket_keeps_request_level_pricing_and_project() {
     let o = opts(&dir, GroupBy::Project);
     let r = summary(&o).unwrap();
     assert!(
-        r.totals.cost_usd > 0.0,
+        r.totals.cost_usd > Decimal::ZERO,
         "请求级计价必须保留：{}",
         r.totals.cost_usd
     );
@@ -391,7 +392,10 @@ fn identical_bucket_keeps_request_level_pricing_and_project() {
     assert_eq!(page.total, 1);
     let row = &page.rows[0];
     assert_eq!(row.project, PROJECT);
-    assert!(row.cost_usd.is_some_and(|c| c > 0.0), "明细行费用未降级");
+    assert!(
+        row.cost_usd.as_ref().is_some_and(|c| c > &Decimal::ZERO),
+        "明细行费用未降级"
+    );
     assert!(row.cost_breakdown.is_some(), "请求级计价明细必须保留");
     std::fs::remove_dir_all(&dir).ok();
 }

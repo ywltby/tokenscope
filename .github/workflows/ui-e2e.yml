@@ -80,6 +80,11 @@ jobs:
         run: |
           node frontend/scripts/native-acceptance.mjs --scenario ui-pricing --events 8 --port 9520 --out qa-artifacts/ui-adjustment/native-e2e/pricing
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native cache-write tiers and exact cost disclosure
+        shell: pwsh
+        run: |
+          node frontend/scripts/native-acceptance.mjs --scenario ui-cache-tiers --events 8 --port 9525 --out qa-artifacts/ui-adjustment/native-e2e/cache-tiers
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # AC06：隐私原生取证五场景（确定性；本地三连跑实测合计 112 秒）。
       # 预置业务文件未同意观察（1 次启动，起始端口 9530）。
       - name: Native privacy preseeded files untouched

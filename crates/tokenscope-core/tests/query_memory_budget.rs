@@ -588,3 +588,94 @@ fn build_peak_is_measured_separately_from_retained_charge() {
     assert_eq!(used(), base, "注册表与本地 Arc 都释放后额度归还");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn exact_rollup_lazy_cost_is_charged_before_caching_and_released() {
+    use tokenscope::decimal::Decimal;
+    use tokenscope::history::{DailyRollupWrite, HistoryDb, ImportRunRecord, RollupConflictPolicy};
+    use tokenscope::model::{AgentKind, TokenCounts};
+    use tokenscope::pricing::Pricing;
+
+    let _g = serial();
+    let dir = hermetic("exact-rollup");
+    let config = dir.join("pricing.toml");
+    let amount = "0.123456789012345678901234567890123456789";
+    let fee: Decimal = amount.parse().unwrap();
+    assert!(fee.heap_bytes() > 0);
+    let prices = |v| {
+        std::fs::write(
+            &config,
+            format!("[[model]]\nprefix = \"meter\"\ninput = {v}\n"),
+        )
+        .unwrap();
+        Pricing::load(Some(&config), None, None)
+            .0
+            .retained_bytes()
+            .unwrap()
+    };
+    let small = prices("1");
+    let large = prices(amount);
+    assert!(large >= small + fee.heap_bytes());
+    std::fs::create_dir_all(dir.join("cache")).unwrap();
+    let db = HistoryDb::open(&dir.join("cache").join("history.db")).unwrap();
+    for (day, source_cost_usd) in [("2026-07-17", Some(fee.clone())), ("2026-07-18", None)] {
+        let row = DailyRollupWrite {
+            logical_source: "ccs".into(),
+            day: day.into(),
+            source_tz: "Asia/Shanghai".into(),
+            app: AgentKind::ClaudeCode,
+            provider_id: "p".into(),
+            model: "meter".into(),
+            request_model: String::new(),
+            pricing_model: String::new(),
+            request_count: 1,
+            tokens: TokenCounts {
+                input: 1_000_000,
+                ..TokenCounts::default()
+            },
+            input_semantics: 2,
+            source_cost_usd,
+            revision: 0,
+        };
+        let run = ImportRunRecord {
+            logical_source: "ccs".into(),
+            source_path: "synthetic".into(),
+            source_schema: "test".into(),
+            started_utc: format!("{day}T12:00:00Z"),
+            status: "committed".into(),
+            detail: None,
+            import_revision: 3,
+        };
+        db.apply_import_batch(&[], &[row], RollupConflictPolicy::KeepExisting, &run, None)
+            .unwrap();
+    }
+    drop(db);
+
+    assert_eq!(fresh(usize::MAX), 0);
+    let snapshot = query::begin_query(&opts(&dir, &dir.join("no-codex"))).unwrap();
+    let initial = used();
+    assert!(
+        initial >= large + 2 * fee.heap_bytes(),
+        "日汇总采用集和日行各持有一份来源费用"
+    );
+    let filter = EventFilter {
+        day: Some("2026-07-18".into()),
+        limit: Some(1),
+        ..EventFilter::default()
+    };
+    query::set_query_budget_for_tests(initial);
+    let failure = query::query_events(&snapshot.query_id, &filter).unwrap_err();
+    assert!(failure.to_string().contains("预算"), "{failure}");
+    assert_eq!(used(), initial, "失败的懒加载不占用预算");
+
+    query::set_query_budget_for_tests(initial + fee.heap_bytes() * 4);
+    let page = query::query_events(&snapshot.query_id, &filter).unwrap();
+    assert_eq!(page.rows[0].cost_usd.as_ref(), Some(&fee));
+    let charged = used();
+    assert!(charged > initial, "首次翻页必须追记新分配");
+    query::query_events(&snapshot.query_id, &filter).unwrap();
+    assert_eq!(used(), charged, "命中费用缓存不重复记账");
+    drop(snapshot);
+    query::clear_query_registry_for_tests();
+    assert_eq!(used(), 0);
+}

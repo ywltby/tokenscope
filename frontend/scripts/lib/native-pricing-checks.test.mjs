@@ -4,12 +4,12 @@ import { pricingVerdict } from "./native-pricing-checks.mjs";
 
 const at = "2026-10-22T05:00:00Z";
 const view = { modelsdev_count: 2, openrouter_count: 2, modelsdev_synced_at: at, openrouter_synced_at: at };
-const rates = values => ["input", "output", "cache_write", "cache_read"].map((kind, i) => ({ kind, unit_price: values[i], rate_kind: kind === "cache_read" ? "same_as_input" : "fixed", priced: true }));
+const rates = values => ["input", "output", "cache_write", "cache_read"].map((kind, i) => ({ kind, unit_price: String(values[i]), rate_kind: kind === "cache_read" ? "same_as_input" : "fixed", priced: true }));
 // N18 分档语义：快照候选 anthropic/claude-opus-5.5（事件缺 5m/1h 写入分项）与
 // incomplete 候选（缺价格）都被"宁缺毋假"排除，只有 external 候选完整参与。
 const peak = { basis_value: 4300, matched: { raw_key: "external/claude-opus-5-5", source: "external", candidate_count: 4, complete_candidate_count: 2, incomplete_candidate_count: 2, incomplete_candidates_excluded: 2, reason: "highest_complete_cost" }, lines: rates([12, 35, 10, 12]), excluded_candidate_warning: "有 2 个候选未参与主估算（anthropic/claude-opus-5.5、incomplete/claude-opus-5-5）：1 个因事件缺少 5 分钟/1 小时写入分项、1 个因缺少价格；实际最高费用可能更高" };
 const settingsEntries = [
-  { prefix: "external/gpt-5.6", has_tiered_pricing: true, segments: [{ label: "不超过272K", min_tokens: 0, max_tokens: 272001, prices: { input: 4, output: 20, cache_write: 5, cache_read: 0.4 } }, { label: "超过272K", min_tokens: 272001, prices: { input: 8, output: 30, cache_write: 10, cache_read: 0.8 } }], schedules: [] },
+  { prefix: "external/gpt-5.6", has_tiered_pricing: true, segments: [{ label: "不超过272K", min_tokens: 0, max_tokens: 272001, prices: { input: "4", output: "20", cache_write: "5", cache_read: "0.4" } }, { label: "超过272K", min_tokens: 272001, prices: { input: "8", output: "30", cache_write: "10", cache_read: "0.8" } }], schedules: [] },
   { prefix: "external/schedule-only-probe", has_tiered_pricing: true, segments: [], schedules: [{ label: "B2峰时", timezone: "Asia/Shanghai", periods: [{ start_time: "09:00", end_time: "18:00" }] }, { label: "B2谷时", timezone: "Asia/Shanghai", periods: [{ start_time: "00:00", end_time: "09:00" }] }] },
 ];
 const cases = [
@@ -26,22 +26,22 @@ const cases = [
 ];
 for (const [name, observed] of cases) {
   if (name === "first_run_banner_without_snapshots") Object.assign(observed,
-    { summaryCost: "未知", eventCostTexts: ["未知", "未知"], groupCostTexts: ["未知"] });
+    { totals: { cost_usd: "0", unknown_pricing: true }, summaryCost: "未知", eventCostTexts: ["未知", "未知"], groupCostTexts: ["未知"] });
   if (name === "manual_sync_both_sources") Object.assign(observed, { externalExists: false,
-    pricedSources: ["models.dev", "openrouter"], settingsText: "models.dev（2 条，主源）+ OpenRouter（2 条，补充源）", summaryCostText: "$0.10†" });
+    cost: "0.1", pricedSources: ["models.dev", "openrouter"], settingsText: "models.dev（2 条，主源）+ OpenRouter（2 条，补充源）", summaryCostText: "$0.10†" });
   if (name === "single_source_failure_is_partial") Object.assign(observed,
     { settingsText: "models.dev（2 条，主源）+ OpenRouter（0 条，补充源）", timeText: `models.dev 上次同步：${at}` });
   if (name === "offline_restart_uses_snapshots") Object.assign(observed,
-    { externalExists: false, beforeSources: ["models.dev", "openrouter"], afterSources: ["models.dev", "openrouter"],
-      beforeRequestCosts: [{ key: "gpt", cost: 0.1, source: "models.dev" }, { key: "opus", cost: 0.05, source: "openrouter" }],
-      afterRequestCosts: [{ key: "gpt", cost: 0.1, source: "models.dev" }, { key: "opus", cost: 0.05, source: "openrouter" }],
+    { beforeCost: "0.15", afterCost: "0.15", externalExists: false, beforeSources: ["models.dev", "openrouter"], afterSources: ["models.dev", "openrouter"],
+      beforeRequestCosts: [{ key: "gpt", cost: "0.1", source: "models.dev" }, { key: "opus", cost: "0.05", source: "openrouter" }],
+      afterRequestCosts: [{ key: "gpt", cost: "0.1", source: "models.dev" }, { key: "opus", cost: "0.05", source: "openrouter" }],
       beforeSummaryCostText: "$0.1500", afterSummaryCostText: "$0.1500" });
   if (name === "candidate_highest_without_cross_source_mix") observed.formulaRows = observed.breakdown.lines.map((line, i) => {
     line.tokens = [1200, 640, 100, 3000][i];
-    line.subtotal = [1200, 640, 100, 3000][i] / 1_000_000 * [12, 35, 10, 12][i];
-    observed.breakdown.cost_usd = 0.0738;
+    line.subtotal = ["0.0144", "0.0224", "0.001", "0.036"][i];
+    observed.breakdown.cost_usd = "0.0738";
     return { label: ["输入（扣除缓存）", "输出", "缓存写", "缓存命中"][i],
-      value: `${line.tokens} × ${line.rate_kind === "same_as_input" ? "输入价 " : ""}$${line.unit_price}/M = ${["$0.0144", "$0.0224", "$0.0010", "$0.0360"][i]}` };
+      value: `${line.tokens} × ${line.rate_kind === "same_as_input" ? "输入价 " : ""}$${line.unit_price}/M = $${line.subtotal}` };
   });
   if (name === "candidate_highest_without_cross_source_mix") observed.formulaRows.push({ label: "估算合计", value: "$0.0738" });
   if (name === "settings_segment_tags_expand_all_tiers_and_schedule") observed.expectedRules = structuredClone(settingsEntries);
@@ -162,17 +162,22 @@ it("整个规则条目从DTO和页面同时消失不能通过自洽数量", () =
   expect(pricingVerdict("settings_segment_tags_expand_all_tiers_and_schedule", observed).ok).toBe(false);
 });
 
-it("后端真实f64运算值与四位金额展示分别核对", () => {
+it("精确 IPC 小计不得混入 f64 运算尾数，也不得把裸 JSON 数字当精确金额", () => {
   const observed = structuredClone(cases.find(row => row[0] === "candidate_highest_without_cross_source_mix")[1]);
-  for (const [i, line] of observed.breakdown.lines.entries()) line.subtotal = [1200, 640, 100, 3000][i] / 1_000_000 * [12, 35, 10, 12][i];
   expect(pricingVerdict("candidate_highest_without_cross_source_mix", observed).ok).toBe(true);
+  observed.breakdown.lines[0].subtotal = "0.014399999999999998";
+  expect(pricingVerdict("candidate_highest_without_cross_source_mix", observed).ok).toBe(false);
+  observed.breakdown.lines[0].subtotal = 0.0144;
+  expect(pricingVerdict("candidate_highest_without_cross_source_mix", observed).ok).toBe(false);
 });
 
-it("离线逐请求费用和显示严格相同，跨维度总和仅有f64累加次序差异", () => {
+it("离线逐请求费用和跨维度总和逐位相同，显示不变", () => {
   const observed = structuredClone(cases.find(row => row[0] === "offline_restart_uses_snapshots")[1]);
-  Object.assign(observed, { beforeCost: 2.274514, afterCost: 2.2745140000000004,
+  Object.assign(observed, { beforeCost: "2.2745140000000000001", afterCost: "2.2745140000000000001",
     beforeSummaryCostText: "$2.27†", afterSummaryCostText: "$2.27†" });
   expect(pricingVerdict("offline_restart_uses_snapshots", observed).ok).toBe(true);
+  observed.afterCost = "2.2745140000000000002";
+  expect(pricingVerdict("offline_restart_uses_snapshots", observed).ok).toBe(false);
 });
 it("离线总和碰巧相同但单请求费用或页面合计改变必须失败", () => {
   const observed = structuredClone(cases.find(row => row[0] === "offline_restart_uses_snapshots")[1]);

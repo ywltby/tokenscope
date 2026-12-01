@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use tokenscope::aggregate::GroupBy;
+use tokenscope::decimal::Decimal;
 use tokenscope::model::AgentKind;
 use tokenscope::report::{EventFilter, SummaryOptions, summary};
 
@@ -88,7 +89,11 @@ fn test_partial_cost_totals() {
     // T3（2026-11-13）：快照（models.dev）缺缓存价 → 缓存分项按 0 估算，
     // token 不再进未知列（费用仍 950/1M，缓存贡献 0）。
     let d1 = r.groups.iter().find(|g| g.key == "2026-07-17").unwrap();
-    assert!((d1.cost_usd - 950.0 / 1_000_000.0).abs() < 1e-9, "{d1:?}");
+    assert_eq!(
+        d1.cost_usd,
+        Decimal::parse_input("0.00095").unwrap(),
+        "{d1:?}"
+    );
     assert!(!d1.unknown_pricing, "缓存价按 0 估算后不再是未计价 token");
     assert_eq!(d1.unknown_tokens.cache_write, 0);
     assert_eq!(d1.unknown_tokens.cache_read, 0);
@@ -99,8 +104,9 @@ fn test_partial_cost_totals() {
     // gpt-5.5/5.4 无任何价格来源 → 全部进未知（不变）。
     let d2 = r.groups.iter().find(|g| g.key == "2026-07-18").unwrap();
     assert!(d2.unknown_pricing);
-    assert!(
-        (d2.cost_usd - 23.0 / 1_000_000.0).abs() < 1e-9,
+    assert_eq!(
+        d2.cost_usd,
+        Decimal::parse_input("0.000023").unwrap(),
         "d2.cost={}",
         d2.cost_usd
     );
@@ -111,7 +117,7 @@ fn test_partial_cost_totals() {
 
     // 合计 = 分组之和；未知只剩无来源模型的 input/output/cache_read
     //（gpt-5.6-sol 的缓存分项已按 0 估算，不再进未知）。
-    assert!((r.totals.cost_usd - (950.0 + 23.0) / 1_000_000.0).abs() < 1e-9);
+    assert_eq!(r.totals.cost_usd, Decimal::parse_input("0.000973").unwrap());
     assert!(r.totals.unknown_pricing);
     assert_eq!(r.totals.unknown_tokens.cache_write, 0);
     assert_eq!(r.totals.unknown_tokens.cache_read, 22);
@@ -125,7 +131,7 @@ fn test_partial_cost_totals() {
         .iter()
         .find(|x| x.ts.starts_with("2026-07-17"))
         .unwrap();
-    assert!((row.cost_usd.unwrap() - 950.0 / 1_000_000.0).abs() < 1e-9);
+    assert_eq!(row.cost_usd, Some(Decimal::parse_input("0.00095").unwrap()));
 
     std::fs::remove_dir_all(&dir).ok();
 }

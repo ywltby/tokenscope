@@ -1,4 +1,4 @@
-"""AC03–AC05 原生工作流接线契约；只执行替身命令，不启动应用。"""
+"""原生工作流接线契约；只执行替身命令，不启动应用。"""
 
 import json
 from pathlib import Path
@@ -11,11 +11,20 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 ARTIFACT_ROOT = "qa-artifacts/ui-adjustment/native-e2e"
+# 与 native-instance.test.mjs 的工作流预算一致：首启及最多两次重启。
+# 实际监听端口从 base + 1 开始，不使用传入的基准端口。
+WORKFLOW_LAUNCH_BUDGET = 3
 SCENARIOS = {
     "ui-identity": (9500, "identity"),
     "ui-ccs-import": (9510, "ccs-import"),
     "ui-pricing": (9520, "pricing"),
+    "ui-cache-tiers": (9525, "cache-tiers"),
+    "privacy-revision5-consent": (9577, "privacy-revision5-consent"),
 }
+
+
+def launch_ports(base):
+    return set(range(base + 1, base + WORKFLOW_LAUNCH_BUDGET + 1))
 
 
 def steps(text):
@@ -46,7 +55,7 @@ class AcceptanceNativeWorkflowCase(unittest.TestCase):
         self.assertIsNotNone(block, f"{scenario} 缺少独立的多行运行块")
         return "\n".join(line[10:] for line in block[1].splitlines()) + "\n"
 
-    def test_three_scenarios_have_independent_pwsh_steps(self):
+    def test_scenarios_have_independent_pwsh_steps(self):
         selected = []
         for scenario in SCENARIOS:
             with self.subTest(scenario=scenario):
@@ -55,7 +64,7 @@ class AcceptanceNativeWorkflowCase(unittest.TestCase):
                 self.assertRegex(step, r"(?m)^        shell: pwsh$")
                 self.assertNotRegex(step, r"(?m)^        (?:if|continue-on-error):")
                 self.assertEqual(self.run_body(scenario).count("node frontend/scripts/native-acceptance.mjs"), 1)
-        self.assertEqual(len(set(selected)), 3)
+        self.assertEqual(len(set(selected)), len(SCENARIOS))
 
     def test_synthetic_event_and_evidence_arguments(self):
         for scenario, (port, directory) in SCENARIOS.items():
@@ -77,7 +86,7 @@ class AcceptanceNativeWorkflowCase(unittest.TestCase):
             step = self.scenario_step(scenario)
             chosen_steps.append(step)
             self.assertRegex(self.run_body(scenario), rf"--port\s+{port}\b")
-            segment = set(range(port, port + 10))
+            segment = launch_ports(port)
             self.assertFalse(reserved & segment, f"{scenario} 与其它新增场景端口重叠")
             reserved |= segment
         # 同时读取旧步骤的字面 --port 与缩放轮使用的端口映射，不写死旧场景名单。
@@ -87,8 +96,13 @@ class AcceptanceNativeWorkflowCase(unittest.TestCase):
             literals = re.findall(r"--port\s+(\d+)|['\"]\d+(?:\.\d+)?['\"]\s*=\s*(\d+)", step)
             for direct, mapped in literals:
                 port = int(direct or mapped)
-                self.assertFalse(reserved & set(range(port, port + 10)),
+                self.assertFalse(reserved & launch_ports(port),
                                  f"已有步骤端口 {port} 的启动段与新增场景重叠")
+
+    def test_launch_port_budget_catches_overlap_and_allows_adjacent_slots(self):
+        self.assertEqual(launch_ports(9525), {9526, 9527, 9528})
+        self.assertEqual(launch_ports(9525) & launch_ports(9527), {9528})
+        self.assertFalse(launch_ports(9525) & launch_ports(9528))
 
     def test_real_step_bodies_propagate_native_failure_exit(self):
         powershell = shutil.which("pwsh")

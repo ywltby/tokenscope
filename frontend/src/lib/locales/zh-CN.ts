@@ -155,6 +155,7 @@ const zhCN = {
     groupCostAriaUnknown: "费用未知，查看缺失依据",
     groupCostResultTitle: "费用",
     groupCostMainLabel: "本行费用",
+    groupCostScopeLabel: "当前范围费用",
     groupCostPartsTitle: "构成",
     groupCostEstimateLabel: "请求明细估算",
     groupCostEstimateNote:

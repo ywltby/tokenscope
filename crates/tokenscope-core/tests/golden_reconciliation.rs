@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use tokenscope::aggregate::GroupBy;
+use tokenscope::decimal::Decimal;
 use tokenscope::model::AgentKind;
 use tokenscope::report::{EventFilter, SummaryOptions, summary};
 
@@ -136,8 +137,9 @@ fn test_golden_summary_events_parity() {
     assert_eq!(r.totals.tokens.output, 455);
     assert_eq!(r.totals.tokens.cache_write, 6000);
     assert_eq!(r.totals.tokens.cache_read, 17020);
-    assert!(
-        (r.totals.cost_usd - 0.044268).abs() < 1e-9,
+    assert_eq!(
+        r.totals.cost_usd,
+        Decimal::parse_input("0.044268").unwrap(),
         "{}",
         r.totals.cost_usd
     );
@@ -152,11 +154,11 @@ fn test_golden_summary_events_parity() {
     let d1 = &r.groups[0];
     assert_eq!(d1.key, "2026-08-01");
     assert_eq!(d1.requests, 4);
-    assert!((d1.cost_usd - 0.04294).abs() < 1e-9);
+    assert_eq!(d1.cost_usd, Decimal::parse_input("0.04294").unwrap());
     let d2 = &r.groups[1];
     assert_eq!(d2.key, "2026-08-02");
     assert_eq!(d2.requests, 1);
-    assert!((d2.cost_usd - 1328.0 / 1_000_000.0).abs() < 1e-9);
+    assert_eq!(d2.cost_usd, Decimal::parse_input("0.001328").unwrap());
 
     // 模型 / 项目 / 应用维度（去重后口径）。
     let m = summary(&SummaryOptions {

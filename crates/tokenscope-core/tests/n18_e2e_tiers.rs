@@ -9,6 +9,7 @@
 //! 也不显示为未计价；候选未声明分档时保持合并价完整估算（既有兼容口径）。
 
 use std::path::{Path, PathBuf};
+use tokenscope::decimal::Decimal;
 use tokenscope::model::AgentKind;
 use tokenscope::pricing::CostLineKind;
 use tokenscope::query;
@@ -137,11 +138,22 @@ fn n18_e2e_known_tiers_two_lines_and_total() {
     );
     let total_tokens: u64 = writes.iter().map(|l| l.tokens).sum();
     assert_eq!(total_tokens, 2_000_000, "两档之和=写入总量，无重复计入");
-    assert_eq!(writes[0].unit_price, Some(3.75), "5m 档单价 $3.75");
-    assert_eq!(writes[1].unit_price, Some(6.0), "1h 档单价 $6");
-    let write_cost: f64 = writes.iter().map(|l| l.subtotal).sum();
-    assert!(
-        (write_cost - 9.75).abs() < 1e-9,
+    assert_eq!(
+        writes[0].unit_price,
+        Some(Decimal::parse_input("3.75").unwrap()),
+        "5m 档单价 $3.75"
+    );
+    assert_eq!(
+        writes[1].unit_price,
+        Some(Decimal::parse_input("6.0").unwrap()),
+        "1h 档单价 $6"
+    );
+    let write_cost = writes.iter().fold(Decimal::ZERO, |total, line| {
+        total.checked_add(&line.subtotal).unwrap()
+    });
+    assert_eq!(
+        write_cost,
+        Decimal::parse_input("9.75").unwrap(),
         "写费合计应为 $9.75，实际 {write_cost}"
     );
     assert!(bd.complete, "两档齐且可信 → 完整计价");
@@ -183,9 +195,13 @@ fn n18_e2e_unknown_tiers_estimated_with_marker() {
     let write = writes[0];
     assert!(matches!(write.kind, CostLineKind::CacheWrite));
     assert_eq!(write.tokens, 2_000_000, "写总量不重复、不丢失");
-    assert_eq!(write.unit_price, Some(3.0), "按该候选合并写价 $3 估算");
+    assert_eq!(
+        write.unit_price,
+        Some(Decimal::parse_input("3.0").unwrap()),
+        "按该候选合并写价 $3 估算"
+    );
     assert!(write.priced, "已按合并价估算 → 已计价（不是未知/未计价）");
-    assert!((write.subtotal - 6.0).abs() < 1e-9, "估算金额 = $6");
+    assert_eq!(write.subtotal, Decimal::from(6), "估算金额 = $6");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -213,6 +229,10 @@ fn n18_e2e_unknown_tiers_nodeclared_keeps_legacy_complete() {
     assert!(bd.complete, "既有兼容口径：合并价完整计价");
     let writes = write_lines(bd);
     assert_eq!(writes.len(), 1);
-    assert_eq!(writes[0].unit_price, Some(1.5), "未声明分档候选的合并写价");
+    assert_eq!(
+        writes[0].unit_price,
+        Some(Decimal::parse_input("1.5").unwrap()),
+        "未声明分档候选的合并写价"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }

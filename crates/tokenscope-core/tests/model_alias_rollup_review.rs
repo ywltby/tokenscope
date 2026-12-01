@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokenscope::aggregate::GroupBy;
+use tokenscope::decimal::Decimal;
 use tokenscope::history::{
     DailyRollupWrite, EventWrite, HistoryDb, ImportRunRecord, RollupConflictPolicy, WritePrecedence,
 };
@@ -142,7 +143,7 @@ fn write_rollup(
     requests: u64,
     tokens: TokenCounts,
     started_utc: &str,
-    source_cost_usd: Option<f64>,
+    source_cost_usd: Option<Decimal>,
 ) {
     let rollup = DailyRollupWrite {
         logical_source: "ccs".into(),
@@ -274,8 +275,8 @@ fn group_of<'a>(
         })
 }
 
-fn close(a: f64, b: f64) -> bool {
-    (a - b).abs() < 1e-9
+fn close(a: &Decimal, b: &Decimal) -> bool {
+    a == b
 }
 
 /// 五条 Fable 请求：两种渠道写法混用（2 条带前缀 + 3 条裸名）。
@@ -364,8 +365,8 @@ fn fable_merges_under_multi_channel_price_snapshot() {
     assert_eq!(g.tokens.input, 5000);
     assert_eq!(g.tokens.output, 2500);
     // 每请求 (1000×3 + 500×15)/1e6 = 0.0105，5 请求 = 0.0525。
-    assert!(close(g.cost_usd, 0.0525), "{}", g.cost_usd);
-    assert!(close(g.total_cost_usd.unwrap(), 0.0525));
+    assert!(close(&g.cost_usd, &dec("0.0525")), "{}", g.cost_usd);
+    assert!(close(g.total_cost_usd.as_ref().unwrap(), &dec("0.0525")));
 
     // 下钻：规范键与两种原始写法都命中全部 5 行，行内保留原始 ID。
     for spelling in [
@@ -395,8 +396,8 @@ fn fable_merges_under_multi_channel_price_snapshot() {
             ],
             "明细必须保留各自原始 ID"
         );
-        let sum: f64 = list.rows.iter().filter_map(|r| r.cost_usd).sum();
-        assert!(close(sum, g.cost_usd), "{spelling} 逐请求费用之和 {sum}");
+        let sum = sum_costs(&list.rows);
+        assert!(close(&sum, &g.cost_usd), "{spelling} 逐请求费用之和 {sum}");
         assert!(
             list.rows.iter().all(|r| !is_rollup(r)),
             "纯原生模型下钻不得出现日汇总行"
@@ -557,7 +558,7 @@ fn alias_coverage_uses_one_identity_in_both_directions() {
             10,
             counts(1000, 0, 0, 0),
             "2026-11-10T12:00:00Z",
-            Some(1.5),
+            Some(dec("1.5")),
         );
         // 快照内裸名/前缀明细（应被覆盖）与快照后新增（独立计入）。
         write_detail(
@@ -591,7 +592,10 @@ fn alias_coverage_uses_one_identity_in_both_directions() {
         );
         assert_eq!(report.totals.requests, 11, "汇总 10 + 快照后 1，不双计");
         assert_eq!(report.totals.tokens.input, 1200);
-        assert!(close(report.totals.total_cost_usd.unwrap(), 1.5));
+        assert!(close(
+            report.totals.total_cost_usd.as_ref().unwrap(),
+            &dec("1.5")
+        ));
 
         let list = drill(
             &o,
@@ -646,7 +650,7 @@ fn unknown_project_drill_returns_ccs_day_rows() {
         223,
         counts(100_000_000, 5_000_000, 2_000_000, 3_000_000),
         "2026-05-28T12:00:00Z",
-        Some(42.5),
+        Some(dec("42.5")),
     );
     write_rollup(
         &history,
@@ -656,7 +660,7 @@ fn unknown_project_drill_returns_ccs_day_rows() {
         11,
         counts(100_000, 50_000, 20_000, 28_123),
         "2026-05-29T12:00:00Z",
-        Some(1.25),
+        Some(dec("1.25")),
     );
     let o = opts(
         &dir,
@@ -670,7 +674,7 @@ fn unknown_project_drill_returns_ccs_day_rows() {
     assert_eq!(g.key, "(未知)");
     assert_eq!(g.requests, 234);
     assert_eq!(g.tokens.total(), 110_198_123);
-    assert!(close(g.total_cost_usd.unwrap(), 43.75));
+    assert!(close(g.total_cost_usd.as_ref().unwrap(), &dec("43.75")));
 
     let list = drill(
         &o,
@@ -698,10 +702,10 @@ fn unknown_project_drill_returns_ccs_day_rows() {
     assert_eq!(day28.output, 5_000_000);
     assert_eq!(day28.cache_write, 2_000_000);
     assert_eq!(day28.cache_read, 3_000_000);
-    assert!(close(day28.cost_usd.unwrap(), 42.5));
+    assert!(close(day28.cost_usd.as_ref().unwrap(), &dec("42.5")));
     let day29 = list.rows.iter().find(|r| r.ts == "2026-05-29").unwrap();
     assert_eq!(row_json(day29)["rollup"]["requests"].as_u64(), Some(11));
-    assert!(close(day29.cost_usd.unwrap(), 1.25));
+    assert!(close(day29.cost_usd.as_ref().unwrap(), &dec("1.25")));
     // 对账：Σ日行 == 分组 requests / 四桶 / 费用。
     let requests: u64 = list
         .rows
@@ -715,8 +719,8 @@ fn unknown_project_drill_returns_ccs_day_rows() {
         .map(|r| &r.input + &r.output + &r.cache_write + &r.cache_read)
         .sum();
     assert_eq!(total, g.tokens.total());
-    let cost: f64 = list.rows.iter().filter_map(|r| r.cost_usd).sum();
-    assert!(close(cost, g.total_cost_usd.unwrap()));
+    let cost = sum_costs(&list.rows);
+    assert!(close(&cost, g.total_cost_usd.as_ref().unwrap()));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -735,7 +739,7 @@ fn unknown_project_drill_mixes_requests_and_rollups() {
         223,
         counts(100_000_000, 5_000_000, 2_000_000, 3_000_000),
         "2026-05-28T12:00:00Z",
-        Some(42.5),
+        Some(dec("42.5")),
     );
     write_rollup(
         &history,
@@ -745,7 +749,7 @@ fn unknown_project_drill_mixes_requests_and_rollups() {
         11,
         counts(100_000, 50_000, 20_000, 28_123),
         "2026-05-29T12:00:00Z",
-        Some(1.25),
+        Some(dec("1.25")),
     );
     // 无项目归属、快照之后新增 → 独立计入（不被覆盖）。
     write_detail(
@@ -807,8 +811,11 @@ fn unknown_project_drill_mixes_requests_and_rollups() {
         .map(|r| &r.input + &r.output + &r.cache_write + &r.cache_read)
         .sum();
     assert_eq!(tokens, unknown.tokens.total());
-    let cost: f64 = list.rows.iter().filter_map(|r| r.cost_usd).sum();
-    assert!(close(cost, unknown.total_cost_usd.unwrap()), "{cost}");
+    let cost = sum_costs(&list.rows);
+    assert!(
+        close(&cost, unknown.total_cost_usd.as_ref().unwrap()),
+        "{cost}"
+    );
 
     // 具体项目：只匹配有该项目归属的请求，不含任何日汇总行。
     let named_list = drill(
@@ -840,7 +847,7 @@ fn opus_model_drill_still_shows_two_ccs_days() {
         223,
         counts(100_000_000, 5_000_000, 2_000_000, 3_000_000),
         "2026-05-28T12:00:00Z",
-        Some(42.5),
+        Some(dec("42.5")),
     );
     write_rollup(
         &history,
@@ -850,7 +857,7 @@ fn opus_model_drill_still_shows_two_ccs_days() {
         11,
         counts(100_000, 50_000, 20_000, 28_123),
         "2026-05-29T12:00:00Z",
-        Some(1.25),
+        Some(dec("1.25")),
     );
     let o = opts(
         &dir,
@@ -874,4 +881,14 @@ fn opus_model_drill_still_shows_two_ccs_days() {
     let days: Vec<&str> = list.rows.iter().map(|r| r.ts.as_str()).collect();
     assert_eq!(days, vec!["2026-05-29", "2026-05-28"]);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+fn dec(value: &str) -> Decimal {
+    Decimal::parse_input(value).unwrap()
+}
+
+fn sum_costs(rows: &[EventRow]) -> Decimal {
+    rows.iter()
+        .filter_map(|r| r.cost_usd.as_ref())
+        .fold(Decimal::default(), |sum, fee| sum.checked_add(fee).unwrap())
 }

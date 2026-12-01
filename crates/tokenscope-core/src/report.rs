@@ -18,6 +18,7 @@ use crate::aggregate::{GroupBy, preset_days_range};
 use crate::bigint::BigUint;
 use crate::cache::{Cache, mtime_ms};
 use crate::collection_status::CollectionStatusTracker;
+use crate::decimal::Decimal;
 use crate::dedupe::dedupe_events;
 use crate::model::{AgentKind, BigTokenCounts, TokenCounts, UsageEvent};
 use crate::pricing::Pricing;
@@ -3119,6 +3120,81 @@ pub struct RollupSelection {
     pub(crate) covered_detail: Vec<CoveredBucket>,
 }
 
+impl RollupSelection {
+    pub(crate) fn retained_bytes(&self) -> Result<usize, String> {
+        use retained::{ByteCount, opt_string_bytes, string_bytes, strings_bytes, vec_bytes};
+        let mut n = ByteCount::default();
+        n.add(vec_bytes(&self.contributions)?)?;
+        for item in &self.contributions {
+            for value in [&item.day, &item.source_tz, &item.model, &item.source] {
+                n.add(string_bytes(value)?)?;
+            }
+            if let Some(cost) = &item.source_cost_usd {
+                n.add(cost.heap_bytes())?;
+            }
+        }
+        n.add(vec_bytes(&self.covered_detail)?)?;
+        for item in &self.covered_detail {
+            for value in [&item.day, &item.source_tz, &item.model_identity] {
+                n.add(string_bytes(value)?)?;
+            }
+        }
+        n.add(self.coverage.covered_detail_tokens.heap_bytes())?;
+        n.add(self.coverage.unresolved_covered_tokens.heap_bytes())?;
+        n.add(strings_bytes(&self.coverage.conflict_kinds)?)?;
+        for value in [
+            &self.coverage.timezone_mismatch,
+            &self.coverage.multi_batch_boundary,
+            &self.coverage.legacy_boundary,
+        ] {
+            n.add(opt_string_bytes(value)?)?;
+        }
+        Ok(n.get())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn rollup_selection_and_drill_index_charge_source_cost_coefficients() {
+    let mut selection = RollupSelection {
+        contributions: vec![crate::aggregate::RollupContribution {
+            day: "2026-08-02".into(),
+            source_tz: "UTC".into(),
+            app: AgentKind::ClaudeCode,
+            model: "synthetic".into(),
+            tokens: TokenCounts::default(),
+            requests: 1,
+            source_cost_usd: Some(Decimal::from(1u64)),
+            source: "ccs".into(),
+        }],
+        coverage: Default::default(),
+        covered_detail: Vec::new(),
+    };
+    let pricing = crate::pricing::Pricing::empty();
+    let selection_before = selection.retained_bytes().unwrap();
+    let drill_before = build_rollup_drill_index(&selection, &pricing).unwrap();
+    let fee: Decimal = "123456789.123456789123456789123456789".parse().unwrap();
+    let fee_bytes = fee.heap_bytes();
+    assert!(fee_bytes > 0);
+    selection.contributions[0].source_cost_usd = Some(fee);
+    assert_eq!(
+        selection.retained_bytes().unwrap() - selection_before,
+        fee_bytes,
+    );
+    let drill_after = build_rollup_drill_index(&selection, &pricing).unwrap();
+    let retained_coefficient = drill_after
+        .row(0)
+        .source_cost_usd
+        .as_ref()
+        .unwrap()
+        .heap_bytes();
+    assert!(retained_coefficient > 0);
+    assert_eq!(
+        drill_after.retained_bytes().unwrap() - drill_before.retained_bytes().unwrap(),
+        retained_coefficient,
+    );
+}
+
 /// 一个被日汇总替代的明细桶（来源时区下的 `(日, 应用, 等价模型)`）。
 ///
 /// 覆盖按"信任 CCS 日汇总"的口径执行：`since`（来源快照建立时刻）之前的
@@ -3472,7 +3548,7 @@ fn push_rollup_rows(selection: &mut RollupSelection, rows: &[&crate::history::St
                 model: r.model.clone(),
                 tokens: r.tokens,
                 requests: r.request_count,
-                source_cost_usd: r.source_cost_usd,
+                source_cost_usd: r.source_cost_usd.clone(),
                 source: r.logical_source.clone(),
             });
     }
@@ -3736,7 +3812,7 @@ pub struct EventCostBreakdown {
     /// 四类分项明细（token / 单价 / 小计 / 是否计价）。
     pub lines: Vec<crate::pricing::CostLine>,
     /// 已计价小计（= 行级 cost_usd）。
-    pub cost_usd: f64,
+    pub cost_usd: Decimal,
     /// 未计价分项的 token（缺价 ≠ 0）。
     pub unknown: TokenCounts,
     /// false = 部分计价（存在非零 token 的缺价分项）。
@@ -3790,7 +3866,7 @@ pub struct EventRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_write_1h: Option<BigUint>,
     /// None = 模型无价格（unknown），不按 0。
-    pub cost_usd: Option<f64>,
+    pub cost_usd: Option<Decimal>,
     /// Task 6：请求级费用计算明细（与 cost_usd 同一次 estimate 产出）；
     /// None = 未收录模型。
     pub cost_breakdown: Option<EventCostBreakdown>,
@@ -3820,10 +3896,10 @@ pub struct RollupRowMeta {
     /// 合并的原始渠道模型 ID（去重排序）——浮层披露「算的是谁」。
     pub models: Vec<String>,
     /// 估算部分金额（来源费用已提供时为 0）。
-    pub cost_usd: f64,
+    pub cost_usd: Decimal,
     /// 单一显示金额（与 Group.total_cost_usd 同规则）；None = 无费用依据。
-    pub total_cost_usd: Option<f64>,
-    pub source_cost_usd: Option<f64>,
+    pub total_cost_usd: Option<Decimal>,
+    pub source_cost_usd: Option<Decimal>,
     pub source_cost_state: Option<&'static str>,
     /// 恒为 "rollup_only"：本行全部用量来自采用的日汇总。
     pub cost_detail: &'static str,
@@ -3853,20 +3929,20 @@ pub(crate) struct DrillRollupRow {
     tokens: BigTokenCounts,
     models: Vec<String>,
     representative: String,
-    source_cost_usd: Option<f64>,
+    source_cost_usd: Option<Decimal>,
     source_cost_state: Option<&'static str>,
     /// 本行合并的贡献在 `RollupSelection.contributions` 里的下标——选择结果
     /// 随快照冻结，下标在会话内恒定。
     contributions: Vec<usize>,
     /// 按需计价单元：`Err` 保存受检累加失败的诊断（与旧实现同样显式报错）。
-    cost: std::sync::OnceLock<Result<DrillRollupCost, String>>,
+    cost: std::sync::Mutex<Option<Result<DrillRollupCost, String>>>,
 }
 
 /// 日行的估算费用构成：逐条走 [`crate::aggregate::rollup_cost_parts`] 后按任意精度
 /// 累加未知 token，与聚合 `push_rollup_into`/`finish` 同口径（不另写一套计价）。
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DrillRollupCost {
-    cost_usd: f64,
+    cost_usd: Decimal,
     unknown_tokens: BigTokenCounts,
     has_estimated_cost: bool,
     cache_write_split_estimated: bool,
@@ -3875,29 +3951,47 @@ pub(crate) struct DrillRollupCost {
 
 impl DrillRollupRow {
     /// 取本行估算费用：首次访问才计价，之后复用同一快照内的结果。
-    fn cost(
-        &self,
-        selection: &RollupSelection,
-        pricing: &crate::pricing::Pricing,
-    ) -> Result<&DrillRollupCost> {
-        let indices = &self.contributions;
-        let cell = self.cost.get_or_init(|| {
+    fn cost(&self, snapshot: &crate::query::QuerySnapshot) -> Result<DrillRollupCost> {
+        let mut cell = self.cost.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = cell.as_ref() {
+            return cached.clone().map_err(|e| anyhow!("{e}"));
+        }
+        let compute = || -> Result<DrillRollupCost, String> {
             let mut acc = DrillRollupCost::default();
-            for &i in indices {
-                let parts =
-                    crate::aggregate::rollup_cost_parts(&selection.contributions[i], pricing);
-                acc.cost_usd += parts.cost_usd;
-                if !acc.cost_usd.is_finite() {
-                    return Err("日汇总行费用累计出现非有限值".to_string());
-                }
+            for &i in &self.contributions {
+                let parts = crate::aggregate::rollup_cost_parts(
+                    &snapshot.rollup_selection().contributions[i],
+                    snapshot.pricing(),
+                );
+                acc.cost_usd = acc
+                    .cost_usd
+                    .checked_add(&parts.cost_usd)
+                    .ok_or_else(|| "日汇总行费用累计超出十进制算术范围".to_string())?;
                 acc.unknown_tokens.add_counts(&parts.unknown_tokens);
                 acc.has_estimated_cost |= parts.has_estimated_cost;
                 acc.cache_write_split_estimated |= parts.cache_write_split_estimated;
                 acc.cache_price_zero_estimated |= parts.cache_price_zero_estimated;
             }
+            acc.cost_usd
+                .validate_output_bounds()
+                .map_err(|e| e.to_string())?;
             Ok(acc)
-        });
-        cell.as_ref().map_err(|e| anyhow!("{e}"))
+        };
+        let result = compute();
+        let delta = match &result {
+            Ok(value) => value
+                .cost_usd
+                .heap_bytes()
+                .checked_add(value.unknown_tokens.heap_bytes()),
+            Err(error) => Some(error.capacity()),
+        }
+        .ok_or_else(|| anyhow!("日汇总费用保留字节记账溢出"))?;
+        if delta > 0 {
+            snapshot
+                .try_charge_retained_bytes(delta)
+                .map_err(|e| anyhow!(e))?;
+        }
+        cell.insert(result).clone().map_err(|e| anyhow!(e))
     }
 }
 
@@ -3931,6 +4025,9 @@ impl RollupDrillIndex {
             n.add(strings_bytes(&r.models)?)?;
             n.add(vec_bytes(&r.contributions)?)?;
             n.add(r.tokens.heap_bytes())?;
+            if let Some(cost) = &r.source_cost_usd {
+                n.add(cost.heap_bytes())?;
+            }
         }
         Ok(n.get())
     }
@@ -3971,7 +4068,7 @@ pub(crate) fn build_rollup_drill_index(
             source_cost_usd: None,
             source_cost_state: None,
             contributions: Vec::new(),
-            cost: std::sync::OnceLock::new(),
+            cost: std::sync::Mutex::new(None),
         });
         row.contributions.push(i);
         row.requests = row
@@ -3995,19 +4092,21 @@ pub(crate) fn build_rollup_drill_index(
             (None, false) => "absent",
             (Some(_), _) => "partial",
         });
-        if let Some(cost) = r.source_cost_usd {
-            if !cost.is_finite() {
-                anyhow::bail!("日汇总行来源费用出现非有限值");
-            }
-            let summed = row.source_cost_usd.unwrap_or(0.0) + cost;
-            if !summed.is_finite() {
-                anyhow::bail!("日汇总行来源费用累计出现非有限值");
-            }
-            row.source_cost_usd = Some(summed);
+        if let Some(cost) = &r.source_cost_usd {
+            row.source_cost_usd = Some(
+                row.source_cost_usd
+                    .as_ref()
+                    .unwrap_or(&Decimal::ZERO)
+                    .checked_add(cost)
+                    .ok_or_else(|| anyhow!("日汇总行来源费用累计超出十进制算术范围"))?,
+            );
         }
     }
     let mut rows: Vec<DrillRollupRow> = map.into_values().collect();
     for row in &mut rows {
+        if let Some(cost) = &row.source_cost_usd {
+            cost.validate_output_bounds()?;
+        }
         row.models.sort();
     }
     Ok(RollupDrillIndex { rows })
@@ -4022,17 +4121,18 @@ fn build_rollup_event_row(
 ) -> Result<EventRow> {
     let pricing = snapshot.pricing();
     let r = snapshot.rollup_drill().row(ridx);
-    let cost = r.cost(snapshot.rollup_selection(), pricing)?;
+    let cost = r.cost(snapshot)?;
     let has_unknown = !cost.unknown_tokens.is_zero();
-    let total_cost_usd = match (cost.has_estimated_cost, r.source_cost_usd) {
+    let total_cost_usd = match (cost.has_estimated_cost, &r.source_cost_usd) {
         (_, Some(src)) => {
-            let combined = cost.cost_usd + src;
-            if !combined.is_finite() {
-                anyhow::bail!("日汇总行合并费用出现非有限值");
-            }
+            let combined = cost
+                .cost_usd
+                .checked_add(src)
+                .ok_or_else(|| anyhow!("日汇总行合并费用超出十进制算术范围"))?;
+            combined.validate_output_bounds()?;
             Some(combined)
         }
-        (true, None) => Some(cost.cost_usd),
+        (true, None) => Some(cost.cost_usd.clone()),
         (false, None) => None,
     };
     let meta = RollupRowMeta {
@@ -4043,8 +4143,8 @@ fn build_rollup_event_row(
         label: crate::aggregate::model_label(&r.model_key, Some(&r.representative), pricing),
         models: r.models.clone(),
         cost_usd: cost.cost_usd,
-        total_cost_usd,
-        source_cost_usd: r.source_cost_usd,
+        total_cost_usd: total_cost_usd.clone(),
+        source_cost_usd: r.source_cost_usd.clone(),
         source_cost_state: r.source_cost_state,
         cost_detail: "rollup_only",
         unknown_pricing: has_unknown,
@@ -4246,7 +4346,7 @@ fn build_event_row(
     // B3：部分计价模型的明细行展示已计价小计（unknown 分项随总计披露）。
     // Task 6：同一次 estimate 同时产出 cost_usd 与 breakdown，前端不重算。
     let estimate = pricing.estimate_for_agent(e.agent, &e.model, &TokenCounts::from_event(e), e.ts);
-    let cost_usd = estimate.as_ref().map(|est| est.cost);
+    let cost_usd = estimate.as_ref().map(|est| est.cost.clone());
     let cost_breakdown = estimate.map(|est| EventCostBreakdown {
         matched: est.matched.expect("estimate 命中必有候选元数据"),
         basis: est.basis,
@@ -4715,7 +4815,7 @@ cache_read = 4.0
             };
             let unknown = mk("unknown", "1", 1);
             let tokens = TokenCounts::from_event(&unknown);
-            assert!(pricing.estimate("unknown", &tokens, ts).unwrap().cost > 0.0);
+            assert!(pricing.estimate("unknown", &tokens, ts).unwrap().cost > Decimal::ZERO);
             assert!(pricing.display_name_for_agent(agent, "unknown").is_none());
             assert!(
                 pricing
@@ -4750,12 +4850,11 @@ cache_read = 4.0
             assert_eq!(group.total_cost_usd, None);
             assert!(group.unknown_pricing);
             assert_eq!(group.unknown_tokens, tokens);
-            assert!(
-                aggregated
-                    .groups
-                    .iter()
-                    .any(|g| g.total_cost_usd.is_some_and(|c| c > 0.0))
-            );
+            assert!(aggregated.groups.iter().any(|g| {
+                g.total_cost_usd
+                    .as_ref()
+                    .is_some_and(|c| c > &Decimal::ZERO)
+            }));
             let detail = list_events(&opts, &EventFilter::default()).unwrap();
             let row = detail.rows.iter().find(|r| r.model == "unknown").unwrap();
             assert_eq!(row.cost_usd, None);
@@ -5106,8 +5205,12 @@ cache_read = 4.0
             "the newer request must arrive while the older flight is open"
         );
         let cost = |snapshot| query_summary_from(snapshot).unwrap().totals.cost_usd;
-        assert_eq!(cost(&old), 1.0);
-        assert_eq!(cost(&new), 20.0, "new prices must not join the old flight");
+        assert_eq!(cost(&old), Decimal::from(1u64));
+        assert_eq!(
+            cost(&new),
+            Decimal::from(20u64),
+            "new prices must not join the old flight"
+        );
         assert_ne!(new.pricing_revision, old.pricing_revision);
         assert_eq!(
             new.generation, old.generation,
@@ -5775,7 +5878,12 @@ cache_read = 4.0
         let (_, original) = nm_query(&opts);
         assert_eq!(original.model, "gemini-model-x");
         assert_eq!(original.input, 80u64);
-        assert!(original.cost_usd.is_some_and(|usd| usd > 0.0));
+        assert!(
+            original
+                .cost_usd
+                .as_ref()
+                .is_some_and(|usd| usd > &Decimal::ZERO)
+        );
         let history = open_history(&opts).unwrap();
         let generation = history.generation().unwrap();
         let event = || {
@@ -6436,8 +6544,8 @@ cache_read = 0.4
         // 07-17 组：sonnet-4-5 input 1000 / output 200 / cw 5000 / cr 10000，
         // 外置价后费用 = (1000*99 + 200*99) / 1M；另有 codex gpt-5.6-sol 5330/1M
         //（B1 桶语义 + 外置 gpt-5.6 价：750*4 + 100*20 + 50*5.0 + 200*0.4）。
-        let expected = (1000.0 * 99.0 + 200.0 * 99.0 + 5330.0) / 1_000_000.0;
-        assert!((r.groups[0].cost_usd - expected).abs() < 1e-9);
+        let expected: Decimal = "0.12413".parse().unwrap();
+        assert!(r.groups[0].cost_usd == expected);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -6928,8 +7036,8 @@ cache_read = 0.4
         assert_eq!(bd.matched.reason, "highest_complete_cost");
         assert!(bd.complete, "完整候选胜出 → 无 unknown");
         assert_eq!(bd.unknown.cache_read, 0);
-        assert!((bd.cost_usd - 1.29).abs() < 1e-9);
-        assert!((row.cost_usd.unwrap() - bd.cost_usd).abs() < 1e-12);
+        assert!(bd.cost_usd == "1.29".parse::<Decimal>().unwrap());
+        assert!(row.cost_usd.clone().unwrap() == bd.cost_usd);
         assert_eq!(bd.matched.incomplete_candidates_excluded, 1);
         let warn = bd
             .excluded_candidate_warning
@@ -6942,7 +7050,10 @@ cache_read = 0.4
             .iter()
             .find(|l| l.kind == crate::pricing::CostLineKind::CacheRead)
             .unwrap();
-        assert_eq!((cr.tokens, cr.unit_price), (300_000, Some(0.3)));
+        assert_eq!(
+            (cr.tokens, cr.unit_price.clone()),
+            (300_000, Some("0.3".parse::<Decimal>().unwrap()))
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -7024,22 +7135,25 @@ cache_write = 10.0
         use crate::pricing::CostLineKind;
         let li = line(CostLineKind::Input);
         assert_eq!(
-            (li.tokens, li.unit_price, li.priced),
-            (272_001, Some(8.0), true)
+            (li.tokens, li.unit_price.clone(), li.priced),
+            (272_001, Some("8.0".parse::<Decimal>().unwrap()), true)
         );
-        assert!((li.subtotal - 272_001.0 * 8.0 / 1e6).abs() < 1e-9);
+        assert!(li.subtotal == "2.176008".parse::<Decimal>().unwrap());
         let lo_line = line(CostLineKind::Output);
-        assert_eq!((lo_line.tokens, lo_line.unit_price), (1_000, Some(30.0)));
+        assert_eq!(
+            (lo_line.tokens, lo_line.unit_price.clone()),
+            (1_000, Some("30.0".parse::<Decimal>().unwrap()))
+        );
         let lcr = line(CostLineKind::CacheRead);
         assert_eq!(
-            (lcr.tokens, lcr.unit_price, lcr.priced),
+            (lcr.tokens, lcr.unit_price.clone(), lcr.priced),
             (5_000, None, false),
             "高档缺缓存读价 → 未计价行"
         );
         assert!(!bd.complete);
         assert_eq!(bd.unknown.cache_read, 5_000);
         // breakdown 总价 == 行 cost_usd（同一次估算，不重算）。
-        assert!((bd.cost_usd - hi.cost_usd.unwrap()).abs() < 1e-12);
+        assert!(bd.cost_usd == hi.cost_usd.clone().unwrap());
         // 低档：无分段命中 → 基础价；缓存读缺价 → 部分计价（unknown 可解释）。
         let bdl = lo.cost_breakdown.as_ref().expect("低档请求必须有明细");
         assert_eq!(bdl.segment_label, None);
@@ -7051,17 +7165,20 @@ cache_write = 10.0
             .iter()
             .find(|l| l.kind == CostLineKind::Input)
             .unwrap();
-        assert_eq!((lil.tokens, lil.unit_price), (100_000, Some(4.0)));
+        assert_eq!(
+            (lil.tokens, lil.unit_price.clone()),
+            (100_000, Some("4.0".parse::<Decimal>().unwrap()))
+        );
         let lcl = bdl
             .lines
             .iter()
             .find(|l| l.kind == CostLineKind::CacheRead)
             .unwrap();
         assert_eq!(
-            (lcl.tokens, lcl.unit_price, lcl.priced),
+            (lcl.tokens, lcl.unit_price.clone(), lcl.priced),
             (20_000, None, false)
         );
-        assert!((bdl.cost_usd - lo.cost_usd.unwrap()).abs() < 1e-12);
+        assert!(bdl.cost_usd == lo.cost_usd.clone().unwrap());
         // breakdown 可序列化（tooltip 载体）且不泄露内部结构。
         let json = serde_json::to_string(&hi).unwrap();
         assert!(json.contains("\"cost_breakdown\""));
@@ -7070,9 +7187,13 @@ cache_write = 10.0
         assert!(!json.contains("Entry"), "不得泄露 Rust 内部类型");
         // 不变量 7：聚合总价 == 逐请求明细求和（同一 estimate 的两种视图）。
         let report = summary(&opts).unwrap();
-        let row_sum: f64 = list.rows.iter().filter_map(|r| r.cost_usd).sum();
+        let row_sum = list
+            .rows
+            .iter()
+            .filter_map(|r| r.cost_usd.as_ref())
+            .fold(Decimal::ZERO, |sum, cost| sum.checked_add(cost).unwrap());
         assert!(
-            (report.totals.cost_usd - row_sum).abs() < 1e-9,
+            report.totals.cost_usd == row_sum,
             "聚合 {} != 明细求和 {}",
             report.totals.cost_usd,
             row_sum
@@ -7152,9 +7273,9 @@ cache_write_1h = 6.0
             .iter()
             .find(|l| l.kind == CostLineKind::CacheWrite1h)
             .unwrap();
-        assert!((w5.subtotal - 3.75).abs() < 1e-9);
-        assert!((w1.subtotal - 6.0).abs() < 1e-9);
-        assert!((bd.cost_usd - 9.75).abs() < 1e-9);
+        assert!(w5.subtotal == "3.75".parse::<Decimal>().unwrap());
+        assert!(w1.subtotal == "6.0".parse::<Decimal>().unwrap());
+        assert!(bd.cost_usd == "9.75".parse::<Decimal>().unwrap());
         assert!(bd.complete);
         assert!(!bd.cache_write_split_estimated);
         // 旧日志行：分项未知 → 估算标示，行级分项字段缺省。
@@ -7164,12 +7285,16 @@ cache_write_1h = 6.0
         let bdo = old.cost_breakdown.as_ref().unwrap();
         assert!(!bdo.complete, "估算不得显示为完整精确费用");
         assert!(bdo.cache_write_split_estimated);
-        assert!((bdo.cost_usd - 3.75).abs() < 1e-9);
+        assert!(bdo.cost_usd == "3.75".parse::<Decimal>().unwrap());
         // 不变量 7：聚合总价 == 逐请求求和（9.75 + 3.75）。
         let report = summary(&opts).unwrap();
-        let row_sum: f64 = list.rows.iter().filter_map(|r| r.cost_usd).sum();
+        let row_sum = list
+            .rows
+            .iter()
+            .filter_map(|r| r.cost_usd.as_ref())
+            .fold(Decimal::ZERO, |sum, cost| sum.checked_add(cost).unwrap());
         assert!(
-            (report.totals.cost_usd - row_sum).abs() < 1e-9,
+            report.totals.cost_usd == row_sum,
             "聚合 {} != 明细求和 {}",
             report.totals.cost_usd,
             row_sum
@@ -7242,12 +7367,12 @@ cache_read = 0.0
         assert_eq!(list.rows.len(), 2);
         // ts 降序：13:00 UTC（窗外 → 基础 2.0）在前；11:00 UTC（峰时 → 10.0）在后。
         assert!(
-            (list.rows[0].cost_usd.unwrap() - 2.0).abs() < 1e-9,
+            list.rows[0].cost_usd.clone().unwrap() == "2.0".parse::<Decimal>().unwrap(),
             "rows: {:?}",
             list.rows
         );
         assert!(
-            (list.rows[1].cost_usd.unwrap() - 10.0).abs() < 1e-9,
+            list.rows[1].cost_usd.clone().unwrap() == "10.0".parse::<Decimal>().unwrap(),
             "rows: {:?}",
             list.rows
         );
@@ -8684,13 +8809,13 @@ cache_write = 3.75
         assert!(bde.cache_write_split_estimated, "估算必须标示");
         assert!(!bde.complete, "估算不是完整精确费用");
         assert_eq!(bde.unknown.total(), 0, "估算不产生未计价 token");
-        assert!((bde.cost_usd - 7.5).abs() < 1e-9);
+        assert!(bde.cost_usd == "7.5".parse::<Decimal>().unwrap());
         let bdu = unp.cost_breakdown.as_ref().unwrap();
         assert!(!bdu.cache_write_split_estimated, "真缺价不是估算");
         assert_eq!(bdu.unknown.cache_write, 2_000_000);
-        assert_eq!(bdu.cost_usd, 0.0);
+        assert_eq!(bdu.cost_usd, Decimal::ZERO);
         let report = summary(&opts).unwrap();
-        assert!((report.totals.cost_usd - 7.5).abs() < 1e-9);
+        assert!(report.totals.cost_usd == "7.5".parse::<Decimal>().unwrap());
         assert_eq!(
             report.totals.unknown_tokens.cache_write, 2_000_000,
             "汇总 unknown 只含真缺价的写 token"
@@ -8741,7 +8866,7 @@ cache_write_1h = 6.0
             ..Default::default()
         };
         let report2 = summary(&opts2).unwrap();
-        assert!((report2.totals.cost_usd - 7.5).abs() < 1e-9);
+        assert!(report2.totals.cost_usd == "7.5".parse::<Decimal>().unwrap());
         assert_eq!(report2.totals.unknown_tokens.total(), 0);
         assert!(
             !report2.totals.unknown_pricing,
@@ -8819,14 +8944,18 @@ cache_write_1h = 6.0
         assert!(report.totals.cache_write_split_estimated);
         assert!(!report.totals.unknown_pricing);
         assert_eq!(report.totals.unknown_tokens.total(), 0);
-        assert!((report.totals.cost_usd - 7.5).abs() < 1e-9);
+        assert!(report.totals.cost_usd == "7.5".parse::<Decimal>().unwrap());
         assert_eq!(report.totals.tokens.cache_write, 2_000_000);
         let bd = list.rows[0].cost_breakdown.as_ref().unwrap();
         assert_eq!(bd.matched.reason, "highest_partial_cost");
         assert!(bd.cache_write_split_estimated && !bd.complete);
         assert_eq!(bd.unknown.total(), 0);
-        let row_sum: f64 = list.rows.iter().filter_map(|r| r.cost_usd).sum();
-        assert!((report.totals.cost_usd - row_sum).abs() < 1e-9);
+        let row_sum = list
+            .rows
+            .iter()
+            .filter_map(|r| r.cost_usd.as_ref())
+            .fold(Decimal::ZERO, |sum, cost| sum.checked_add(cost).unwrap());
+        assert!(report.totals.cost_usd == row_sum);
         std::fs::remove_dir_all(&d).ok();
 
         // (b) 纯缺价：estimated=false、unknown_pricing=true。
@@ -8850,11 +8979,15 @@ cache_write_1h = 6.0
         );
         assert!(report.totals.cache_write_split_estimated);
         assert!(report.totals.unknown_pricing);
-        assert!((report.totals.cost_usd - 7.5).abs() < 1e-9);
+        assert!(report.totals.cost_usd == "7.5".parse::<Decimal>().unwrap());
         assert_eq!(report.totals.unknown_tokens.cache_write, 2_000_000);
         assert_eq!(report.totals.tokens.cache_write, 4_000_000);
-        let row_sum: f64 = list.rows.iter().filter_map(|r| r.cost_usd).sum();
-        assert!((report.totals.cost_usd - row_sum).abs() < 1e-9);
+        let row_sum = list
+            .rows
+            .iter()
+            .filter_map(|r| r.cost_usd.as_ref())
+            .fold(Decimal::ZERO, |sum, cost| sum.checked_add(cost).unwrap());
+        assert!(report.totals.cost_usd == row_sum);
         std::fs::remove_dir_all(&d).ok();
 
         // (d) 合并价显式 0、1h 有价：estimated=true 但金额 0、无未计价。
@@ -8863,7 +8996,7 @@ cache_write_1h = 6.0
         assert!(report.totals.cache_write_split_estimated);
         assert!(!report.totals.unknown_pricing);
         assert_eq!(report.totals.unknown_tokens.total(), 0);
-        assert_eq!(report.totals.cost_usd, 0.0);
+        assert_eq!(report.totals.cost_usd, Decimal::ZERO);
         assert_eq!(report.totals.tokens.cache_write, 2_000_000);
         std::fs::remove_dir_all(&d).ok();
     }

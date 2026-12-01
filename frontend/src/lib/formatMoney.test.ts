@@ -1,6 +1,5 @@
 // UX07：金额格式化与 token 显示词契约。
-// - request_amount_matches_breakdown_result：请求金额与公式结果同一规则
-//  （0.0126 → $0.0126 四位）；
+// - 请求主金额保持习惯精度，费用浮层公式与单价保留十进制精确金额；
 // - tiny_nonzero_is_never_displayed_as_zero：1e-8 不得显示为 $0.00/$0；
 // - zero_and_unknown_are_distinct：0 = $0.00，未知由调用点显式传递；
 // - unit_price_keeps_its_precision_and_unit：单价场景保留有效精度；
@@ -14,6 +13,39 @@ import { SERIES } from "./chartData";
 import { kindLabel } from "./costBreakdown";
 
 describe("formatMoney（UX07 单一金额入口）", () => {
+  it.each([
+    ["0.3", "$0.3"],
+    ["12144", "$12144"],
+    ["12144.50000", "$12144.5"],
+    ["45232.998123456789012345", "$45232.998123456789012345"],
+    ["1e-8", "$1e-8"],
+    ["0", "$0.00"],
+    ["0.00", "$0.00"],
+    ["-0", "$0.00"],
+    ["+000e-42", "$0.00"],
+  ])("精确场景不舍入金额 %s", (raw, expected) => {
+    expect(formatMoney(raw, "exact")).toBe(expected);
+    expect(formatMoney(raw, "unit")).toBe(expected);
+  });
+
+  it("主金额以十进制半进位，包含恰在边界和相邻长小数", () => {
+    expect(formatMoney("1.005", "summary")).toBe("$1.01");
+    expect(formatMoney(1.005, "summary")).toBe("$1.01");
+    expect(formatMoney("1.00499999999999999999", "summary")).toBe("$1.00");
+    expect(formatMoney("1.00500000000000000001", "summary")).toBe("$1.01");
+    expect(formatMoney("-1.005", "request")).toBe("-$1.01");
+    expect(formatMoney("45232.998", "summary")).toBe("$45233.00");
+    expect(formatMoney("0.000000995", "request")).toBe("$0.000001");
+    expect(formatMoney("9.995e-9", "request")).toBe("$1.00e-8");
+    expect(formatMoney("1234567890123456789012.345", "summary")).toBe("$1234567890123456789012.35");
+  });
+
+  it("非法金额仍显示未知", () => {
+    for (const raw of ["", " ", "0x10", "NaN", "1e", "+Infinity", "2 USD"]) {
+      expect(formatMoney(raw, "exact")).toBe("未知");
+    }
+  });
+
   it("request_amount_matches_breakdown_result：0.0126 四位精度", () => {
     expect(formatMoney(0.0126, "request")).toBe("$0.0126");
     expect(formatMoney(0.0126, "unit")).toBe("$0.0126");

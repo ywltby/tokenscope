@@ -13,6 +13,10 @@ use tokenscope::aggregate::{GroupBy, RollupContribution, aggregate_with_rollups}
 use tokenscope::model::{AgentKind, TokenCounts, UsageEvent};
 use tokenscope::pricing::Pricing;
 
+fn dec(text: &str) -> tokenscope::decimal::Decimal {
+    tokenscope::decimal::Decimal::parse_input(text).unwrap()
+}
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -96,7 +100,7 @@ fn request_cost(
     input: u64,
     output: u64,
     read: u64,
-) -> f64 {
+) -> tokenscope::decimal::Decimal {
     aggregate_with_rollups(
         &[event(model, at, at, input, output, read)],
         &[],
@@ -167,7 +171,7 @@ fn spring_forward_transition_splits_real_price_window() {
     ];
     assert_eq!(
         costs,
-        vec![1.0, 10.0, 1.0],
+        vec![dec("1.0"), dec("10.0"), dec("1.0")],
         "请求级三次时刻费率必须变化（前拨前后各一个价）"
     );
 
@@ -211,7 +215,7 @@ fn spring_forward_transition_splits_real_price_window() {
             0,
             0
         ),
-        1.0,
+        dec("1.0"),
         "01:44 不在窗口内"
     );
     assert_eq!(
@@ -224,7 +228,7 @@ fn spring_forward_transition_splits_real_price_window() {
             0,
             0
         ),
-        10.0,
+        dec("10.0"),
         "01:45 命中窗口起点"
     );
     // 前拨之后：03:10 已过 02:30，回到 $1。
@@ -238,7 +242,7 @@ fn spring_forward_transition_splits_real_price_window() {
             0,
             0
         ),
-        1.0,
+        dec("1.0"),
         "03:10 不在窗口内"
     );
 
@@ -277,7 +281,7 @@ input = 10.0
     .unwrap();
     assert_eq!(
         r.totals.total_cost_usd,
-        Some(1.0),
+        Some(dec("1.0")),
         "窗口整段落在不存在的本地时刻里，当日只能按 $1 计价"
     );
     assert!(!r.totals.unknown_pricing);
@@ -321,7 +325,7 @@ fn incomplete_rule_cannot_win_requests_that_carry_cache_read() {
             1_000_000,
             1_000_000
         ),
-        2.0,
+        dec("2.0"),
         "output+read 由完整的 A 胜出"
     );
     assert_eq!(
@@ -334,7 +338,7 @@ fn incomplete_rule_cannot_win_requests_that_carry_cache_read() {
             0,
             1_000_000
         ),
-        1.0,
+        dec("1.0"),
         "只含缓冲读取时 A 完整"
     );
     assert_eq!(
@@ -347,7 +351,7 @@ fn incomplete_rule_cannot_win_requests_that_carry_cache_read() {
             1_000_000,
             0
         ),
-        3.0,
+        dec("3.0"),
         "只含输出时 B 更贵且同样完整"
     );
 
@@ -375,7 +379,7 @@ fn incomplete_rule_cannot_win_requests_that_carry_cache_read() {
     );
     assert_eq!(
         t.total_cost_usd,
-        Some(1.0),
+        Some(dec("1.0")),
         "只保留可证明的缓存读取小计 $1，实际 {:?}",
         t.total_cost_usd
     );

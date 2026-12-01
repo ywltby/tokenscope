@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use jiff::tz::TimeZone;
 use serde::Serialize;
 
+use crate::decimal::Decimal;
 use crate::model::{
     AgentKind, BigTokenCounts, TokenCounts, UNKNOWN_MODEL, UNKNOWN_PROJECT, UsageEvent,
 };
@@ -108,7 +109,7 @@ pub struct Group {
     pub label: Option<String>,
     pub requests: u64,
     pub tokens: BigTokenCounts,
-    pub cost_usd: f64,
+    pub cost_usd: Decimal,
     pub unknown_pricing: bool,
     /// N18：本组含「事件缺写入分档、按合并价估算」的请求——独立于
     /// `unknown_pricing`（后者只表示真有未计价 token）。UI 必须分开披露。
@@ -130,7 +131,7 @@ pub struct Group {
     /// 汇总估算/缺失依据）全部进悬浮详情，不再常驻展示。`None` = 组内完全
     /// 没有费用依据（纯未定价组，显示未知）。
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub total_cost_usd: Option<f64>,
+    pub total_cost_usd: Option<Decimal>,
     /// v0.9.2（第四轮复核）：本组有**实际使用中的 token 获得估算覆盖**——
     /// 与金额是否为零无关（零元费率覆盖实际用量 = true），也与「找到候选」
     /// 无关（全部实际用量缺价 = false）。前端悬浮详情用它判断是否展示
@@ -148,7 +149,7 @@ pub struct Group {
     /// 也不是实际账单——前端必须单独披露，不得与主估算 `cost_usd` 混同。
     /// 缺失（来源未提供费用）时如实按无来源费用处理，不按 0 冒充。
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_cost_usd: Option<f64>,
+    pub source_cost_usd: Option<Decimal>,
     /// v0.9.1 缺陷 C（2026-11-14）：本组费用的**构成**——把「没有请求级
     /// 估算」「来源已提供费用」「模型真正缺价」三件事分开。
     ///
@@ -200,7 +201,7 @@ pub struct RollupContribution {
     pub tokens: TokenCounts,
     pub requests: u64,
     /// 来源费用（CCS 记录值，仅作来源证据）。
-    pub source_cost_usd: Option<f64>,
+    pub source_cost_usd: Option<Decimal>,
     /// 逻辑来源标识。
     pub source: String,
 }
@@ -519,16 +520,13 @@ fn push_event_into(
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("分组 {} 的请求数累计超出可表示范围", key_err))?;
         let event_tokens = e.tokens;
-        let mut new_cost = g.cost_usd;
+        let mut new_cost = g.cost_usd.clone();
         // 确定性计价只算一次（百万事件聚合下两次调用是纯浪费）；estimate
         // 不产生失败路径，求值先后不影响"临时值全部成功才提交"的纪律。
         let estimate = pricing.estimate_for_agent(e.agent, e.model, &event_tokens, e.ts);
         let unknown_delta = match &estimate {
             Some(est) => {
-                new_cost += est.cost;
-                if !new_cost.is_finite() {
-                    anyhow::bail!("分组 {} 的费用累计出现非有限值", key_err);
-                }
+                new_cost = checked_cost_sum(&new_cost, &est.cost)?;
                 // B3：部分计价（分项缺价格）不按 0——未知分项的 token 单列，
                 // † 标记语义即"费用仅含已计价部分"。
                 if !est.complete {
@@ -586,7 +584,7 @@ fn push_event_into(
 /// 下钻日汇总行共用，保证两个视图金额逐项一致。
 pub(crate) struct RollupCostParts {
     /// 估算部分金额（来源费用已提供时为 0——同一份用量只选一次依据）。
-    pub cost_usd: f64,
+    pub cost_usd: Decimal,
     /// 实际产生用量且缺价的分项 token（来源费用已提供时为 0）。
     pub unknown_tokens: TokenCounts,
     /// 有实际使用中的 token 获得估算覆盖（含零元费率；来源费用不置位）。
@@ -617,7 +615,7 @@ pub fn take_rollup_cost_calls_for_tests() -> u64 {
 pub(crate) fn rollup_cost_parts(r: &RollupContribution, pricing: &Pricing) -> RollupCostParts {
     ROLLUP_COST_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let mut parts = RollupCostParts {
-        cost_usd: 0.0,
+        cost_usd: Decimal::ZERO,
         unknown_tokens: TokenCounts::default(),
         has_estimated_cost: false,
         cache_write_split_estimated: false,
@@ -698,21 +696,14 @@ fn push_rollup_into(
         // [`rollup_cost_parts`]。聚合与下钻日汇总行共用同一函数，两个视图的
         // 金额/未知 token/估算标记逐项一致（v0.9.4）。
         let parts = rollup_cost_parts(r, pricing);
-        let new_cost = g.cost_usd + parts.cost_usd;
-        if !new_cost.is_finite() {
-            anyhow::bail!("分组 {key_err} 的费用累计出现非有限值");
-        }
-        let new_source_cost = if let Some(cost) = r.source_cost_usd {
-            if !cost.is_finite() {
-                anyhow::bail!("分组 {key_err} 的来源费用出现非有限值");
-            }
-            let summed = g.source_cost_usd.unwrap_or(0.0) + cost;
-            if !summed.is_finite() {
-                anyhow::bail!("分组 {key_err} 的来源费用累计出现非有限值");
-            }
-            Some(summed)
+        let new_cost = checked_cost_sum(&g.cost_usd, &parts.cost_usd)?;
+        let new_source_cost = if let Some(cost) = &r.source_cost_usd {
+            Some(checked_cost_sum(
+                g.source_cost_usd.as_ref().unwrap_or(&Decimal::ZERO),
+                cost,
+            )?)
         } else {
-            g.source_cost_usd
+            g.source_cost_usd.take()
         };
         g.requests = new_requests;
         g.tokens.add_counts(&r.tokens);
@@ -820,17 +811,7 @@ impl AggregateState {
         // `has_estimated_cost`（有使用中的 token 获得估算覆盖，含零元费率）
         // 或来源费用存在；「找到候选」和「金额非零」都不算依据。
         for g in &mut groups {
-            g.total_cost_usd = match (g.has_estimated_cost, g.source_cost_usd) {
-                (_, Some(src)) => {
-                    let combined = g.cost_usd + src;
-                    if !combined.is_finite() {
-                        anyhow::bail!("分组 {} 的合并费用出现非有限值", g.key);
-                    }
-                    Some(combined)
-                }
-                (true, None) => Some(g.cost_usd),
-                (false, None) => None,
-            };
+            finalize_cost(g)?;
             g.cost_partially_unknown = !g.unknown_tokens.is_zero();
         }
         let mut totals = Group {
@@ -844,18 +825,12 @@ impl AggregateState {
                 .checked_add(g.requests)
                 .ok_or_else(|| anyhow::anyhow!("总计请求数累计超出可表示范围"))?;
             totals.tokens.add_big(&g.tokens);
-            totals.cost_usd += g.cost_usd;
-            if !totals.cost_usd.is_finite() {
-                anyhow::bail!("总计费用累计出现非有限值");
-            }
-            // T2（2026-11-13）：来源费用与主估算同构受检累计；任一组携带
-            // 来源费用时总计也必须如实呈现（None 组不贡献）。
-            if let Some(cost) = g.source_cost_usd {
-                let summed = totals.source_cost_usd.unwrap_or(0.0) + cost;
-                if !summed.is_finite() {
-                    anyhow::bail!("总计来源费用累计出现非有限值");
-                }
-                totals.source_cost_usd = Some(summed);
+            totals.cost_usd = checked_cost_sum(&totals.cost_usd, &g.cost_usd)?;
+            if let Some(cost) = &g.source_cost_usd {
+                totals.source_cost_usd = Some(checked_cost_sum(
+                    totals.source_cost_usd.as_ref().unwrap_or(&Decimal::ZERO),
+                    cost,
+                )?);
             }
             totals.unknown_pricing |= g.unknown_pricing;
             totals.cache_write_split_estimated |= g.cache_write_split_estimated;
@@ -908,17 +883,7 @@ impl AggregateState {
         // v0.9.2（第四轮复核）：totals 的单一显示金额与部分缺失标记（与分组
         // 行同规则——按实际覆盖判定，零元费率覆盖显示 $0.00，全部实际用量
         // 缺价显示 None）。
-        totals.total_cost_usd = match (totals.has_estimated_cost, totals.source_cost_usd) {
-            (_, Some(src)) => {
-                let combined = totals.cost_usd + src;
-                if !combined.is_finite() {
-                    anyhow::bail!("总计合并费用出现非有限值");
-                }
-                Some(combined)
-            }
-            (true, None) => Some(totals.cost_usd),
-            (false, None) => None,
-        };
+        finalize_cost(&mut totals)?;
         totals.cost_partially_unknown = !totals.unknown_tokens.is_zero();
         groups.push(totals.clone());
         Ok(Aggregated {
@@ -927,6 +892,27 @@ impl AggregateState {
             totals,
         })
     }
+}
+
+/// 中间和允许宽于线格式的范围，最后在分组及总体输出边界统一校验。
+fn checked_cost_sum(a: &Decimal, b: &Decimal) -> anyhow::Result<Decimal> {
+    a.checked_add(b)
+        .ok_or_else(|| anyhow::anyhow!("费用累计超出十进制算术范围"))
+}
+
+fn finalize_cost(group: &mut Group) -> anyhow::Result<()> {
+    group.cost_usd.validate_output_bounds()?;
+    group.total_cost_usd = match (group.has_estimated_cost, &group.source_cost_usd) {
+        (_, Some(source)) => {
+            source.validate_output_bounds()?;
+            let total = checked_cost_sum(&group.cost_usd, source)?;
+            total.validate_output_bounds()?;
+            Some(total)
+        }
+        (true, None) => Some(group.cost_usd.clone()),
+        (false, None) => None,
+    };
+    Ok(())
 }
 
 /// SF05：预设"近 N 天"的解析结果——统计时区下 `[起始自然日, 今天]` 的
@@ -1106,7 +1092,7 @@ mod tests {
                 codex.ts,
             )
             .expect("Codex 中同身份的原始模型仍可按正常费率计价");
-        assert!(estimate.cost > 0.0 && estimate.unknown.is_zero());
+        assert!(estimate.cost > Decimal::ZERO && estimate.unknown.is_zero());
 
         let ordinary = aggregate(
             std::slice::from_ref(&codex),
@@ -1131,7 +1117,7 @@ mod tests {
                 assert_eq!(row.tokens.output, 31);
                 assert_eq!(row.tokens.cache_write, 19);
                 assert_eq!(row.tokens.cache_read, 20);
-                assert_eq!(row.total_cost_usd, Some(estimate.cost));
+                assert_eq!(row.total_cost_usd.as_ref(), Some(&estimate.cost));
                 assert!(row.cost_partially_unknown);
                 assert_eq!(row.unknown_tokens, ag_tokens);
             }

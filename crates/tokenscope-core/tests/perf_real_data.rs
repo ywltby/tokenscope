@@ -66,7 +66,7 @@ fn real_data_cold_warm_timing() {
         cold.totals.requests, warm.totals.requests,
         "冷/热请求总数不一致（缓存命中路径数字必须与全量一致）"
     );
-    assert!((cold.totals.cost_usd - warm.totals.cost_usd).abs() < 1e-9);
+    assert_eq!(cold.totals.cost_usd, warm.totals.cost_usd);
     assert!(cold.totals.requests > 0, "本机应有真实用量数据");
 
     println!(

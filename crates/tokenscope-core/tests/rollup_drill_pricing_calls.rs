@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use tokenscope::aggregate::{GroupBy, take_rollup_cost_calls_for_tests};
+use tokenscope::decimal::Decimal;
 use tokenscope::history::{
     DailyRollupWrite, EventWrite, HistoryDb, ImportRunRecord, RollupConflictPolicy, WritePrecedence,
 };
@@ -79,7 +80,7 @@ fn write_rollup(
     day: &str,
     requests: u64,
     tokens: TokenCounts,
-    source_cost_usd: Option<f64>,
+    source_cost_usd: Option<Decimal>,
 ) {
     let rollup = DailyRollupWrite {
         logical_source: "ccs".into(),
@@ -430,12 +431,18 @@ fn lazy_pricing_matches_aggregate_and_full_page() {
     assert_eq!(full_calls, 4, "整页一次读取：4 条日行各计价一次");
     let rollup_rows: Vec<&EventRow> = full.rows.iter().filter(|r| is_rollup(r)).collect();
     assert_eq!(rollup_rows.len(), 4);
-    let full_sum: f64 = rollup_rows.iter().filter_map(|r| r.cost_usd).sum();
-    assert!(full_sum > 0.0, "无来源费用时必须给出估算金额");
+    let full_sum = rollup_rows
+        .iter()
+        .filter_map(|r| r.cost_usd.as_ref())
+        .fold(Decimal::default(), |sum, fee| sum.checked_add(fee).unwrap());
+    assert!(
+        full_sum > Decimal::default(),
+        "无来源费用时必须给出估算金额"
+    );
 
     // 逐页（limit=1）取同一批日行：金额逐项一致，总计价次数仍为 4。
     let mut before: Option<String> = None;
-    let mut seen: Vec<(String, Option<f64>)> = Vec::new();
+    let mut seen: Vec<(String, Option<Decimal>)> = Vec::new();
     for _ in 0..7 {
         let list = page(EventFilter {
             limit: Some(1),
@@ -444,7 +451,7 @@ fn lazy_pricing_matches_aggregate_and_full_page() {
         });
         let row = &list.rows[0];
         if is_rollup(row) {
-            seen.push((row.ts.clone(), row.cost_usd));
+            seen.push((row.ts.clone(), row.cost_usd.clone()));
         }
         before = Some(row.cursor.clone());
     }
@@ -453,8 +460,11 @@ fn lazy_pricing_matches_aggregate_and_full_page() {
         assert_eq!(ts, &rollup_rows[i].ts);
         assert_eq!(cost, &rollup_rows[i].cost_usd, "按需计价与整页金额一致");
     }
-    let paged_sum: f64 = seen.iter().filter_map(|(_, c)| *c).sum();
-    assert!((paged_sum - full_sum).abs() < 1e-9);
+    let paged_sum = seen
+        .iter()
+        .filter_map(|(_, c)| c.as_ref())
+        .fold(Decimal::default(), |sum, fee| sum.checked_add(fee).unwrap());
+    assert_eq!(paged_sum, full_sum);
     assert_eq!(
         take_rollup_cost_calls_for_tests(),
         0,

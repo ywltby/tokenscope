@@ -6,7 +6,7 @@ import { formatMoney } from "./formatMoney";
 import { TOKEN_BUCKETS, UNIT_PRICE_SUFFIX_AFTER_AMOUNT, tokenBucketLabel } from "./tokenDisplay";
 import { toTokenBigInt } from "./tokenUsage";
 import { t } from "./translate";
-import type { CostLine, CostLineKind, EventCostBreakdown, MatchMode } from "../types";
+import type { CostLine, CostLineKind, EventCostBreakdown, MatchMode, MoneyValue } from "../types";
 
 /** 单行展示模型：label/value 两列；detail 为整行说明；divider 分组。 */
 export interface BreakdownRow {
@@ -44,14 +44,13 @@ export function kindLabel(kind: CostLineKind): string {
 }
 
 /** USD/百万 token 单价（UX07：unit 场景单一入口）。 */
-function fmtUnit(v: number): string {
+function fmtUnit(v: MoneyValue): string {
   return formatMoney(v, "unit");
 }
 
-/** 金额展示：仅排版舍入，不参与计算；极小非零金额不得显示为 $0.00。 */
-/** 金额展示（UX07：request 场景单一入口，极小非零不得显示为 $0.00）。 */
-function fmtMoney(v: number): string {
-  return formatMoney(v, "request");
+/** 公式和结果展示后端的精确金额，不参与重算或截位。 */
+function fmtMoney(v: MoneyValue): string {
+  return formatMoney(v, "exact");
 }
 
 /** N18：prompt token 算式里的「缓存写」分量。

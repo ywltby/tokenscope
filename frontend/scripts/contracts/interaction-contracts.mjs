@@ -3295,6 +3295,15 @@ const IMPL = {
         const result = await originalIpc(cmd, args);
         if (cmd === "query_summary" && result) {
           result.rollup_coverage = { detail_selected_buckets: 2 };
+          result.totals = {
+            ...result.totals,
+            cost_usd: "33088.994",
+            source_cost_usd: "12144.004",
+            total_cost_usd: "45232.998",
+            cost_detail: "mixed",
+            source_cost_state: "full",
+            has_estimated_cost: true,
+          };
         }
         return result;
       };
@@ -3302,6 +3311,24 @@ const IMPL = {
         await openDashboard(session);
         await clickSegment(page, "按模型");
         await page.waitForTimeout(500);
+
+        const overviewFee = page.locator(".metric-value-main .gcb-trigger");
+        const overviewAmount = (await overviewFee.innerText()).trim();
+        const overviewAria = await overviewFee.getAttribute("aria-label");
+        await overviewFee.hover();
+        const overviewTip = page.locator(".gcb-tooltip:visible").filter({ hasText: "当前范围费用" });
+        await overviewTip.waitFor({ state: "visible" });
+        const overviewTipText = await overviewTip.innerText();
+        ctx.record(
+          name,
+          `${viewport.label}:总览主金额进位与悬浮精确十进制金额`,
+          overviewAmount === "$45233.00" &&
+            overviewAria?.includes("$45233.00") &&
+            overviewTipText.includes("$45232.998") &&
+            overviewTipText.includes("$33088.994") &&
+            overviewTipText.includes("$12144.004"),
+          overviewTipText,
+        );
 
         // 表后两组栏目已移除（只在标题浮层内存在）。
         const afterText = await page.evaluate(
@@ -3427,6 +3454,7 @@ const IMPL = {
           name,
           `${viewport.label}:费用浮层含构成与未定价明细`,
           feeTip != null &&
+            feeTip.includes("本行费用") &&
             feeTip.includes("\u6784\u6210") &&
             feeTip.includes("\u65e5\u6c47\u603b\u6765\u6e90\u8bb0\u5f55\u8d39\u7528") &&
             feeTip.includes("\u672a\u5b9a\u4ef7 token \u5408\u8ba1") &&

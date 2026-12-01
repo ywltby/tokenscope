@@ -168,8 +168,8 @@ describe("EventTable 费用悬浮（Task 7）", () => {
 
   it("每个分项展示 token、USD/百万单价与小计；金额无二进制浮点长尾", () => {
     const t = text(highTierBd());
-    expect(t).toContain("输入（扣除缓存） 272,001 × $8/M = $2.18");
-    expect(t).toContain("输出 1,000 × $30/M = $0.0300");
+    expect(t).toContain("输入（扣除缓存） 272,001 × $8/M = $2.176008");
+    expect(t).toContain("输出 1,000 × $30/M = $0.03");
     expect(t).toContain("缓存写 0 × $10/M = $0.00");
     expect(t).not.toMatch(/2\.1760080\d*0000/);
     expect(t).not.toContain("0.030000000000000002");
@@ -182,7 +182,7 @@ describe("EventTable 费用悬浮（Task 7）", () => {
     expect(unknownRow!.value).toContain("缺少单价");
     expect(unknownRow!.unknown).toBe(true);
     const t = formatCostBreakdownText(highTierBd());
-    expect(t).toContain("估算合计 $2.21");
+    expect(t).toContain("估算合计 $2.206008");
     expect(t).toContain("未计价：缺价 ≠ 免费：未计价 token 不计入合计");
     // 完整计价请求不出缺价说明。
     expect(text(lowTierBd())).not.toContain("未计价");

@@ -1,46 +1,91 @@
-// UX07：金额格式化单一入口——请求金额、汇总金额与每百万 token 单价
-// 三种场景显式区分，显示层只做舍入排版，格式化字符串不参与计算
-//（不变量 7：金额一律来自后端）。未知（null/undefined）由调用点按
-// 类型明确传递并显示"未知"，不用 0 代替（zero_and_unknown_are_distinct）。
-//
-// 规则（RC07：scenario **真正进入分支**，不再被丢弃）：
-// - `unit`（USD / 1M token 单价）：保留 JS number 的**最短可往返十进制
-//   有效表示**（以 `String(value)` 为基础），不额外强制两/四/六位舍入——
-//   1.234567 必须显示 `$1.234567` 而不是 `$1.23`（2026-10-08 复核 RC07：
-//   旧实现丢弃 scenario 并对 >= 1 的值固定两位小数，真实单价精度丢失）；
-//   极小/极大值由 JS 给出清晰科学记数法（如 `$1e-8`），明确非零；
-// - `request` / `summary`：保留既有展示策略（0 为 `$0.00`；0 < v < 1 至少
-//   四位小数，更小按需六位；六位舍入后仍为零 → 科学记数法，绝不把非零值
-//   显示成 `$0.00`；≥ 1 两位习惯精度）；
-// - 0 在两种策略下都明确为 `$0.00`（免费 ≠ 未知）。
-//
-// 返回完整 USD 文本（含 $）——调用方不得再次拼接货币符号。
+// 金额一律来自后端。主界面只做十进制 half-up 排版，浮层与单价保留原值
+// 不经 number 中转。旧数值只按其现有最短十进制表示读取。
 
 import { t } from "./translate";
+import type { MoneyValue } from "../types";
 
-export type MoneyScenario = "request" | "summary" | "unit";
+export type MoneyScenario = "request" | "summary" | "unit" | "exact";
+
+type DecimalView = { sign: string; digits: string; order: bigint };
+
+function parseDecimal(value: MoneyValue | null | undefined): DecimalView | null {
+  if (value == null || (typeof value !== "string" && typeof value !== "number")) return null;
+  const raw = typeof value === "string" ? value.trim() : String(value);
+  // Rust 输出（至多约 2048 个有效数字）不会超过此长度。拒绝意外的超长旧值，
+  // 避免任意大的指数/补零影响展示线程。
+  if (raw.length > 4096) return null;
+  const match = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(raw);
+  if (!match) return null;
+  const fraction = match[3] ?? match[4] ?? "";
+  const coefficient = ((match[2] ?? "") + fraction).replace(/^0+/, "");
+  if (!coefficient) return { sign: "", digits: "0", order: 0n };
+  const order = BigInt(match[5] ?? "0") + BigInt(coefficient.length - fraction.length - 1);
+  // 后端金额输出有数量级上限。先限制补零范围，再生成普通十进制主读数。
+  if (order < -1000n || order > 1000n) return null;
+  return {
+    sign: match[1] === "-" ? "-" : "",
+    digits: coefficient.replace(/0+$/, ""),
+    order,
+  };
+}
+
+function incrementDigits(digits: string): string {
+  let i = digits.length - 1;
+  while (i >= 0 && digits[i] === "9") i--;
+  if (i < 0) return "1" + "0".repeat(digits.length);
+  return (
+    digits.slice(0, i) +
+    String.fromCharCode(digits.charCodeAt(i) + 1) +
+    "0".repeat(digits.length - i - 1)
+  );
+}
+
+/** 去掉第 keep 位以后的数位，首个舍去数位 >= 5 时给末位进一。 */
+function roundDigits(digits: string, keep: number): string {
+  if (keep === 0) return digits[0] >= "5" ? "1" : "0";
+  if (keep >= digits.length) return digits.padEnd(keep, "0");
+  const kept = digits.slice(0, keep);
+  return digits[keep] >= "5" ? incrementDigits(kept) : kept;
+}
+
+function scientific({ digits, order }: DecimalView, compact: boolean): string {
+  if (compact) {
+    const rounded = roundDigits(digits, 3);
+    if (rounded.length > 3) order++;
+    digits = rounded.slice(0, 3);
+  }
+  const mantissa = digits.length === 1 ? digits : `${digits[0]}.${digits.slice(1)}`;
+  return `${mantissa}e${order >= 0n ? "+" : ""}${order}`;
+}
+
+function exactText(value: DecimalView): string {
+  const { digits, order } = value;
+  if (order < -6n || order >= 21n) return scientific(value, false);
+  // 只把已经限制范围的小数点位置转成数组索引，不转换金额本身。
+  const point = Number(order + 1n);
+  if (point <= 0) return `0.${"0".repeat(-point)}${digits}`;
+  if (point >= digits.length) return digits.padEnd(point, "0");
+  return `${digits.slice(0, point)}.${digits.slice(point)}`;
+}
+
+function compactText(value: DecimalView): string {
+  const { digits, order } = value;
+  const places = order >= 0n ? 2 : order >= -3n ? 4 : 6;
+  const keep = order + BigInt(places + 1);
+  const rounded = keep < 0n ? "0" : roundDigits(digits, Number(keep));
+  if (rounded === "0") return scientific(value, true);
+  const unscaled = rounded.padStart(places + 1, "0");
+  return `${unscaled.slice(0, -places)}.${unscaled.slice(-places)}`;
+}
 
 export function formatMoney(
-  v: number | null | undefined,
+  v: MoneyValue | null | undefined,
   scenario: MoneyScenario = "request",
 ): string {
-  if (v == null || Number.isNaN(v)) return t("dashboard.unknownTag");
-  if (!Number.isFinite(v)) return t("dashboard.unknownTag");
-  if (v === 0) return "$0.00";
-  const abs = Math.abs(v);
-  const sign = v < 0 ? "-" : "";
-  if (scenario === "unit") {
-    // RC07：最短可往返十进制有效表示——`String(abs)` 即 JS number 的最短
-    // 往返表示，不做额外舍入；科学记数法（1e-8 / 1e+21）是合法且清晰的
-    // 非零表达。
-    return `${sign}$${abs}`;
-  }
-  // 微小非零：六位小数舍入后仍为零 → 科学记数法（明确非零表达）。
-  if (abs < 0.001) {
-    const six = abs.toFixed(6);
-    if (Number(six) === 0) return `${sign}$${abs.toExponential(2)}`;
-    return `${sign}$${six}`;
-  }
-  if (abs < 1) return `${sign}$${abs.toFixed(4)}`;
-  return `${sign}$${abs.toFixed(2)}`;
+  const value = parseDecimal(v);
+  if (!value) return t("dashboard.unknownTag");
+  if (value.digits === "0") return "$0.00";
+  const amount =
+    scenario === "exact" || scenario === "unit" ? exactText(value) : compactText(value);
+  return `${value.sign}$${amount}`;
 }

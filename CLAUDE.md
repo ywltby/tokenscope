@@ -96,6 +96,7 @@ $env:TOKENSCOPE_REAL_PERF = "1"; python -B scripts/run_rust_tests.py -- cargo te
 - **WorkBuddy 口径要点（WB03/WB09）**：只读 `projects/` 下的 `*.jsonl`（主文件与 `<sessionId>/subagents/agent-*.jsonl`），不打开 `workbuddy.db`、不读 `traces/`、`file-history/`、`models.json`；一次调用 = 一行 = 一个 `providerData.messageId`（跨文件全局唯一），三处用量容器只取 `rawUsage` 一处；缓存真值只在 `prompt_tokens_details.cached_tokens`（缺失回退 `prompt_cache_hit_tokens`），`input = prompt − cached`（OpenAI 语义）、输出不叠加 reasoning；失败调用（`status: incomplete`）与无 `messageId` 用量行不补造事件；模型取 `providerData.model`（缺失回退 `requestModelId`）；云端会话本机无用量记录，不在统计范围。权威口径见 `docs/stats-semantics.md` §2.3。
 - **Antigravity CLI 口径要点**：请求与四桶只来自目标 `transcript.jsonl`。工作区摘要与候选步骤的会话库均取受保护的只读内存快照，分别限定两列及 `steps.metadata` / `gen_metadata.data`。后者只给转写仍缺模型的同一步补值，不覆写已知转写和 checkpoint，不为无候选会话读库。冻结映射、FRESH 四桶、同会话步骤强身份、哈希复核门控和显式退选见 `docs/stats-semantics.md` §2.4、§3.3.2。`unknown` 不借名、不计价。专项本机真实数据对账仅在明确授权时单独执行，全部历史库、缓存、价格与脚本输出隔离；不使用会写真实缓存的预热命令。只回填脱敏计数、采样时刻与一致输入清单摘要前 12 位，不保留真实正文或路径。
 - **数据源与隐私门禁**：设置页只提供五个应用总开关。历史自定义来源仍读写兼容，`source_paths_reset_default` 是同意后才允许的单应用事务，保留该应用最新总开关、其他应用配置和历史。设置与仪表盘都消费 `source_status` 的应用级故障（含文件归属冲突），技术详情继续从 `source_paths_list` 获取生效目录。共同同意修订 6 已取代 1–5，明确同意现行隐私政策和协议前不读写业务数据。
+- **精确计费**：USD 单价、金额与累计均使用 `Decimal`，日汇总费率裁决用 `BigRat`，不以浮点容差判相等。JSON/TOML 从原文解析，金额 IPC 用字符串。CCS 原费用保存在既有 TEXT 列；重导旧批次若仅有浮点舍入差异，原位补齐精度但不改变原批次覆盖边界。单独重建 v12 价格索引与 v27 视图快照，不迁移设置/历史表。
 - 全量 `cargo test` 绿只能证明已有测试通过，不能证明本次设计目标被覆盖；关键边界（跨日聚合、去重、时区）必须有定向测试。
 
 ## 协作约定

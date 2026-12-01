@@ -182,7 +182,7 @@ fn ccs_alias_merges_into_native_event_without_double_count() {
         parser_revision: 1,
         source_model_raw: Some("claude-opus-5-5".into()),
         pricing_model: Some("claude-opus-5-5".into()),
-        source_cost_usd: Some(0.5),
+        source_cost_usd: Some(tokenscope::decimal::Decimal::parse_input("0.5").unwrap()),
         ts_precision_seconds: true,
     }];
     let s = h.write_batch(&[ccs]).unwrap();
@@ -213,7 +213,7 @@ fn ccs_alias_merges_into_native_event_without_double_count() {
         parser_revision: 1,
         source_model_raw: Some("claude-opus-5-5".into()),
         pricing_model: Some("claude-opus-5-5".into()),
-        source_cost_usd: Some(0.5),
+        source_cost_usd: Some(tokenscope::decimal::Decimal::parse_input("0.5").unwrap()),
         ts_precision_seconds: true,
     }];
     let s = h.write_batch(&[again]).unwrap();

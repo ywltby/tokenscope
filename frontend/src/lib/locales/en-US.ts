@@ -167,6 +167,7 @@ const enUS: AppMessages = {
     groupCostAriaUnknown: "Cost unknown; view missing basis",
     groupCostResultTitle: "Cost",
     groupCostMainLabel: "This row",
+    groupCostScopeLabel: "Current scope",
     groupCostPartsTitle: "Composition",
     groupCostEstimateLabel: "Per-request estimates",
     groupCostEstimateNote:

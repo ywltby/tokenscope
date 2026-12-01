@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokenscope::aggregate::GroupBy;
+use tokenscope::decimal::Decimal;
 use tokenscope::history::HistoryDb;
 use tokenscope::import::ccs::{self, CcsSource};
 use tokenscope::model::AgentKind;
@@ -341,8 +342,9 @@ fn rollup_only_history_counts_with_unknown_cost_and_no_fake_requests() {
     assert!(!r.totals.unknown_pricing, "有来源费用的汇总不是未计价组");
     assert_eq!(r.totals.unknown_reason, None);
     assert_eq!(r.totals.unknown_tokens.total(), 0);
-    assert!(
-        (r.totals.source_cost_usd.unwrap() - 9.0).abs() < 1e-9,
+    assert_eq!(
+        r.totals.source_cost_usd.unwrap(),
+        Decimal::parse_input("9").unwrap(),
         "来源费用照常累计"
     );
     assert_eq!(r.rollup_coverage.rollup_buckets, 1);
@@ -391,8 +393,9 @@ fn partial_detail_under_rollup_uses_rollup_total() {
     // → token 已获费用覆盖，不再计入未定价（旧规则已撤销）。
     assert_eq!(r.totals.unknown_reason, None);
     assert_eq!(r.totals.unknown_tokens.total(), 0);
-    assert!(
-        (r.totals.source_cost_usd.unwrap() - 9.0).abs() < 1e-9,
+    assert_eq!(
+        r.totals.source_cost_usd.unwrap(),
+        Decimal::parse_input("9").unwrap(),
         "来源费用照常累计"
     );
     assert_eq!(r.rollup_coverage.covered_buckets, 1);

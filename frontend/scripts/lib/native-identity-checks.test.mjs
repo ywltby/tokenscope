@@ -34,8 +34,8 @@ const agyRow = (session_id, record_id, model, project, [input, output, cache_wri
   event_cwd: project === "(未知)" ? null : C,
 });
 const agy = [
-  agyRow("agy-fixture-main", "1", "synthetic-agy-model-high", C, [40,20,0,10], 0.0001),
-  agyRow("agy-fixture-main", "3", "synthetic-agy-model-high", C, [9,2,0,3], 0.0001),
+  agyRow("agy-fixture-main", "1", "synthetic-agy-model-high", C, [40,20,0,10], "0.0001"),
+  agyRow("agy-fixture-main", "3", "synthetic-agy-model-high", C, [9,2,0,3], "0.0001"),
   agyRow("agy-fixture-main", "4", "agy-fixture-explicit", C, [31,5,0,2], null),
   agyRow("agy-fixture-child", "0", "unknown", C, [13,7,0,11], null),
   agyRow("agy-fixture-unmapped", "0", "agy-fixture-explicit", "(未知)", [17,4,5,0], null),

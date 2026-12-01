@@ -1,7 +1,8 @@
 //! 零依赖任意精度无符号整数（类似 Python `int` 的无限长非负计数）。
 //!
-//! 仅用于**聚合累计总量**（`Group.tokens` / `unknown_tokens` / `RollupCoverage` /
-//! `HistoryDb::totals`）；单条请求事件（`UsageEvent`）仍保留 `u64` 与受检校验。
+//! 用于**聚合累计总量**（`Group.tokens` / `unknown_tokens` / `RollupCoverage` /
+//! `HistoryDb::totals`）和精确十进制费用的系数；单条请求事件（`UsageEvent`）
+//! 的 token 仍保留 `u64` 与受检校验。
 //!
 //! # 表示与不变量
 //! - `Small(u64)`：所有常规 `<= u64::MAX` 的计数值零堆分配、单指令累加；
@@ -72,6 +73,7 @@ pub struct BigUint(Repr);
 
 impl BigUint {
     pub const ZERO: Self = Self(Repr::Small(0));
+    pub(crate) const ONE: Self = Self(Repr::Small(1));
 
     pub fn is_zero(&self) -> bool {
         matches!(self.0, Repr::Small(0))
@@ -131,6 +133,244 @@ impl BigUint {
             }
             _ => Self(Repr::Big(limbs)),
         }
+    }
+
+    fn limbs<'a>(&'a self, scratch: &'a mut [u64; 2]) -> &'a [u64] {
+        match &self.0 {
+            Repr::Small(v) => {
+                let (words, len) = u64_to_limbs(*v);
+                *scratch = words;
+                &scratch[..len]
+            }
+            Repr::Big(words) => words,
+        }
+    }
+
+    pub(crate) fn checked_sub(&self, rhs: &Self) -> Option<Self> {
+        if let (Repr::Small(a), Repr::Small(b)) = (&self.0, &rhs.0) {
+            return Some(Self::from(a.checked_sub(*b)?));
+        }
+        if self < rhs {
+            return None;
+        }
+        let mut left = [0; 2];
+        let mut right = [0; 2];
+        let a = self.limbs(&mut left);
+        let b = rhs.limbs(&mut right);
+        let mut out = Vec::with_capacity(a.len());
+        let mut borrow = 0;
+        for (i, &word) in a.iter().enumerate() {
+            let sub = b.get(i).copied().unwrap_or(0) + borrow;
+            let (digit, next) = sub_word(word, sub);
+            out.push(digit);
+            borrow = next;
+        }
+        debug_assert_eq!(borrow, 0);
+        Some(Self::from_limbs(out))
+    }
+
+    pub(crate) fn mul_u64(&self, rhs: u64) -> Self {
+        if rhs == 0 {
+            return Self::ZERO;
+        }
+        match &self.0 {
+            Repr::Small(a) => Self::from(u128::from(*a) * u128::from(rhs)),
+            Repr::Big(a) => Self::from_limbs(mul_word(a, rhs)),
+        }
+    }
+
+    pub(crate) fn mul_big(&self, rhs: &Self) -> Self {
+        match (&self.0, &rhs.0) {
+            (Repr::Small(a), _) => rhs.mul_u64(*a),
+            (_, Repr::Small(b)) => self.mul_u64(*b),
+            (Repr::Big(a), Repr::Big(b)) => {
+                let mut out = vec![0; a.len() + b.len()];
+                for (i, &x) in a.iter().enumerate() {
+                    let mut carry = 0;
+                    for (j, &y) in b.iter().enumerate() {
+                        let work = u128::from(x) * u128::from(y) + carry + u128::from(out[i + j]);
+                        out[i + j] = (work % BASE_128) as u64;
+                        carry = work / BASE_128;
+                    }
+                    out[i + b.len()] = carry as u64;
+                }
+                Self::from_limbs(out)
+            }
+        }
+    }
+
+    pub(crate) fn mul_pow10(&self, power: usize) -> Self {
+        if power == 0 || self.is_zero() {
+            return self.clone();
+        }
+        let shift = power / LIMB_DIGITS;
+        let factor = 10_u64.pow((power % LIMB_DIGITS) as u32);
+        if shift == 0 {
+            return self.mul_u64(factor);
+        }
+        let scaled = self.mul_u64(factor);
+        let mut scratch = [0; 2];
+        let words = scaled.limbs(&mut scratch);
+        let mut out = Vec::with_capacity(words.len() + shift);
+        out.resize(shift, 0);
+        out.extend_from_slice(words);
+        Self::from_limbs(out)
+    }
+
+    pub(crate) fn div_rem_u64(&self, rhs: u64) -> Option<(Self, u64)> {
+        if rhs == 0 {
+            return None;
+        }
+        match &self.0 {
+            Repr::Small(a) => Some((Self::from(a / rhs), a % rhs)),
+            Repr::Big(a) => {
+                let mut rem = 0;
+                let mut out = Vec::with_capacity(a.len());
+                for &word in a.iter().rev() {
+                    let work = rem * BASE_128 + u128::from(word);
+                    out.push((work / u128::from(rhs)) as u64);
+                    rem = work % u128::from(rhs);
+                }
+                out.reverse();
+                Some((Self::from_limbs(out), rem as u64))
+            }
+        }
+    }
+
+    pub(crate) fn div_rem_big(&self, rhs: &Self) -> Option<(Self, Self)> {
+        if let Repr::Small(divisor) = rhs.0 {
+            let (quotient, rem) = self.div_rem_u64(divisor)?;
+            return Some((quotient, Self::from(rem)));
+        }
+        match self.cmp(rhs) {
+            Ordering::Less => return Some((Self::ZERO, self.clone())),
+            Ordering::Equal => return Some((Self::ONE, Self::ZERO)),
+            Ordering::Greater => {}
+        }
+        let (Repr::Big(a), Repr::Big(b)) = (&self.0, &rhs.0) else {
+            unreachable!("非短除且被除数更大时必为多分片")
+        };
+        let n = b.len();
+        let m = a.len() - n;
+        // 最高除数分片先放大到至少半个基数，用前两片估商，至多一次减后加回。
+        let scale = BASE / (b[n - 1] + 1);
+        let mut u = mul_word(a, scale);
+        let v = mul_word(b, scale);
+        debug_assert_eq!(v.len(), n);
+        u.resize(a.len() + 1, 0);
+        let mut out = vec![0; m + 1];
+        let high = u128::from(v[n - 1]);
+        for j in (0..=m).rev() {
+            let top = u128::from(u[j + n]) * BASE_128 + u128::from(u[j + n - 1]);
+            let mut q = (top / high).min(BASE_128 - 1);
+            let mut r = top - q * high;
+            while r < BASE_128 && q * u128::from(v[n - 2]) > r * BASE_128 + u128::from(u[j + n - 2])
+            {
+                q -= 1;
+                r += high;
+            }
+            let mut carry = 0;
+            let mut borrow = 0;
+            for (dst, &word) in u[j..j + n].iter_mut().zip(&v) {
+                let prod = q * u128::from(word) + carry;
+                carry = prod / BASE_128;
+                (*dst, borrow) = sub_word(*dst, (prod % BASE_128) as u64 + borrow);
+            }
+            let (digit, underflow) = sub_word(u[j + n], carry as u64 + borrow);
+            u[j + n] = digit;
+            if underflow != 0 {
+                q -= 1;
+                let mut carry = 0;
+                for (dst, &word) in u[j..j + n].iter_mut().zip(&v) {
+                    let sum = *dst + word + carry;
+                    *dst = sum % BASE;
+                    carry = sum / BASE;
+                }
+                u[j + n] = (u[j + n] + carry) % BASE;
+            }
+            out[j] = q as u64;
+        }
+        u.truncate(n);
+        let (rem, frac) = Self::from_limbs(u).div_rem_u64(scale).expect("scale > 0");
+        debug_assert_eq!(frac, 0);
+        Some((Self::from_limbs(out), rem))
+    }
+
+    pub(crate) fn gcd(&self, rhs: &Self) -> Self {
+        let mut a = self.clone();
+        let mut b = rhs.clone();
+        while !b.is_zero() {
+            let (_, rem) = a.div_rem_big(&b).expect("除数非零");
+            a = b;
+            b = rem;
+        }
+        a
+    }
+
+    pub(crate) fn decimal_digits(&self) -> usize {
+        match &self.0 {
+            Repr::Small(v) => v.checked_ilog10().unwrap_or(0) as usize + 1,
+            Repr::Big(words) => {
+                LIMB_DIGITS * (words.len() - 1) + words[words.len() - 1].ilog10() as usize + 1
+            }
+        }
+    }
+
+    pub(crate) fn strip_trailing_decimal_zeros(&mut self) -> usize {
+        if self.is_zero() {
+            return 0;
+        }
+        let mut zeros = 0;
+        if let Repr::Big(words) = &mut self.0 {
+            let whole = words.iter().take_while(|&&word| word == 0).count();
+            if whole != 0 {
+                words.drain(..whole);
+                zeros = whole * LIMB_DIGITS;
+                if words.len() <= 2 {
+                    *self = Self::from_limbs(std::mem::take(words));
+                }
+            }
+        }
+        let mut low = match &self.0 {
+            Repr::Small(word) => *word,
+            Repr::Big(words) => words[0],
+        };
+        debug_assert_ne!(low, 0);
+        let mut factor = 1;
+        while low.is_multiple_of(10) {
+            low /= 10;
+            factor *= 10;
+            zeros += 1;
+        }
+        if factor > 1 {
+            let (quotient, rem) = self.div_rem_u64(factor).expect("factor > 0");
+            debug_assert_eq!(rem, 0);
+            *self = quotient;
+        }
+        zeros
+    }
+}
+
+fn mul_word(words: &[u64], factor: u64) -> Vec<u64> {
+    let mut out = Vec::with_capacity(words.len() + 1);
+    let mut carry = 0;
+    for &word in words {
+        let acc = u128::from(word) * u128::from(factor) + carry;
+        out.push((acc % BASE_128) as u64);
+        carry = acc / BASE_128;
+    }
+    while carry > 0 {
+        out.push((carry % BASE_128) as u64);
+        carry /= BASE_128;
+    }
+    out
+}
+
+fn sub_word(word: u64, sub: u64) -> (u64, u64) {
+    if word < sub {
+        (word + BASE - sub, 1)
+    } else {
+        (word - sub, 0)
     }
 }
 

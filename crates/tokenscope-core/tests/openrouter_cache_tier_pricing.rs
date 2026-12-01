@@ -16,6 +16,10 @@
 use tokenscope::model::TokenCounts;
 use tokenscope::pricing::{CostLineKind, Pricing};
 
+fn dec(text: &str) -> tokenscope::decimal::Decimal {
+    tokenscope::decimal::Decimal::parse_input(text).unwrap()
+}
+
 fn write_openrouter(dir: &std::path::Path, entries: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let p = dir.join("pricing-openrouter.json");
@@ -58,7 +62,7 @@ fn openrouter_official_candidate_prices_split_cache_writes() {
         )
         .expect("OpenRouter 候选存在，必须计价");
     assert!(
-        (est.cost - 26.0).abs() < 1e-9,
+        est.cost == dec("26.0"),
         "写费两档合计 $26，实际 {}",
         est.cost
     );
@@ -76,18 +80,18 @@ fn openrouter_official_candidate_prices_split_cache_writes() {
         .expect("必须有 1h 行");
     assert_eq!(w5.tokens, 1_000_000);
     assert!(
-        (w5.unit_price.unwrap() - 10.0).abs() < 1e-9,
+        w5.unit_price.as_ref().unwrap() == &dec("10.0"),
         "{}",
-        w5.unit_price.unwrap()
+        w5.unit_price.as_ref().unwrap()
     );
-    assert!((w5.subtotal - 10.0).abs() < 1e-9);
+    assert!(w5.subtotal == dec("10.0"));
     assert_eq!(w1.tokens, 1_000_000);
     assert!(
-        (w1.unit_price.unwrap() - 16.0).abs() < 1e-9,
+        w1.unit_price.as_ref().unwrap() == &dec("16.0"),
         "{}",
-        w1.unit_price.unwrap()
+        w1.unit_price.as_ref().unwrap()
     );
-    assert!((w1.subtotal - 16.0).abs() < 1e-9);
+    assert!(w1.subtotal == dec("16.0"));
 
     // 全桶验收：输入/输出/缓存读/写各 100 万（写拆两档各 100 万）
     // = 8 + 40 + 0.20 + 10 + 16 = 74.20。缓存读用快照显式 0.20，不是 0.1×input=0.80。
@@ -101,7 +105,7 @@ fn openrouter_official_candidate_prices_split_cache_writes() {
         )
         .unwrap();
     assert!(
-        (est.cost - 74.20).abs() < 1e-9,
+        est.cost == dec("74.20"),
         "全桶合计 $74.20，实际 {}",
         est.cost
     );
@@ -111,9 +115,9 @@ fn openrouter_official_candidate_prices_split_cache_writes() {
         .find(|l| l.kind == CostLineKind::CacheRead)
         .unwrap();
     assert!(
-        (cr.unit_price.unwrap() - 0.20).abs() < 1e-9,
+        cr.unit_price.as_ref().unwrap() == &dec("0.20"),
         "缓存读价必须是快照显式 0.20，实际 {}",
-        cr.unit_price.unwrap()
+        cr.unit_price.as_ref().unwrap()
     );
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -132,7 +136,7 @@ fn openrouter_official_tiers_survive_equivalent_model_spelling() {
             at(),
         )
         .expect("等价写法必须命中同一候选");
-    assert!((est.cost - 26.0).abs() < 1e-9, "{}", est.cost);
+    assert!(est.cost == dec("26.0"), "{}", est.cost);
     assert!(est.complete);
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -191,10 +195,10 @@ fn openrouter_official_split_with_zero_and_missing_tiers() {
         .iter()
         .find(|l| l.kind == CostLineKind::CacheRead)
         .unwrap();
-    assert_eq!(cr.unit_price, Some(0.0), "显式 0 = 免费，不是未知");
-    assert_eq!(cr.subtotal, 0.0);
+    assert_eq!(cr.unit_price, Some(dec("0.0")), "显式 0 = 免费，不是未知");
+    assert_eq!(cr.subtotal, dec("0.0"));
     assert!(
-        (est.cost - 26.0).abs() < 1e-9,
+        est.cost == dec("26.0"),
         "缓存读免费，写费仍 26，实际 {}",
         est.cost
     );
@@ -224,6 +228,6 @@ fn openrouter_candidate_without_cache_prices_estimate_at_zero() {
     assert_eq!(est.unknown.cache_write, 0, "缓存写按 0 计入，不再进未知");
     assert_eq!(est.unknown.cache_read, 0);
     // 已知分项照常：8 + 40，缓存两项按 0。
-    assert!((est.cost - 48.0).abs() < 1e-9, "{}", est.cost);
+    assert!(est.cost == dec("48.0"), "{}", est.cost);
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -9,6 +9,9 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+use crate::decimal::{Decimal, parse_sync_price};
 
 pub const API_URL: &str = "https://openrouter.ai/api/v1/models";
 
@@ -33,19 +36,10 @@ pub(crate) struct ApiModel {
 /// - 只放宽**价格字段**——`id`/`name` 仍是字符串，不对整份响应文本做替换，
 ///   也不把任意 JSON 宽松转成数字；时间条件字段（`utc_start`/`utc_end`/
 ///   `utc_days`）只检测是否存在、不约束类型（只用于跳过该档，见 [`ApiOverride`]）；
-/// - 布尔/数组/对象等**显式非法**（`Other`），随模型与分项报告，不因宽松
+/// - 布尔/数组/对象等**显式非法**，随模型与分项报告，不因宽松
 ///   匹配变成"未知的合法值"；
 /// - 根响应结构损坏仍由 `ApiResponse` 反序列化明确失败。
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-enum PriceInput {
-    /// JSON 数字（含整数 0）。
-    Number(f64),
-    /// JSON 字符串（数字串；空串仍表示"缺失"）。
-    Str(String),
-    /// 布尔/数组/对象等——非法价格，携带原始形态用于诊断。
-    Other(serde_json::Value),
-}
+type PriceInput = Box<RawValue>;
 
 #[derive(Debug, Default, Deserialize)]
 struct ApiPricing {
@@ -100,13 +94,13 @@ impl ApiOverride {
 pub struct SnapshotOverride {
     pub min_prompt_tokens: u64,
     #[serde(default)]
-    pub prompt: Option<f64>,
+    pub prompt: Option<Decimal>,
     #[serde(default)]
-    pub completion: Option<f64>,
+    pub completion: Option<Decimal>,
     #[serde(default)]
-    pub cache_read: Option<f64>,
+    pub cache_read: Option<Decimal>,
     #[serde(default)]
-    pub cache_write: Option<f64>,
+    pub cache_write: Option<Decimal>,
 }
 
 /// 快照条目：只保留计价所需字段（单位：USD / token）。
@@ -116,10 +110,10 @@ pub struct SnapshotOverride {
 pub struct SnapshotEntry {
     pub id: String,
     pub name: Option<String>,
-    pub prompt: Option<f64>,
-    pub completion: Option<f64>,
-    pub cache_read: Option<f64>,
-    pub cache_write: Option<f64>,
+    pub prompt: Option<Decimal>,
+    pub completion: Option<Decimal>,
+    pub cache_read: Option<Decimal>,
+    pub cache_write: Option<Decimal>,
     /// Task 3：条件价格档（升序、去重后）；v2 快照起写入，旧快照缺省为空。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<SnapshotOverride>,
@@ -171,32 +165,8 @@ pub struct SyncReport {
 /// 才有效。数字与数字字符串走**同一**校验；显式 0 合法（免费）。
 /// 返回 Err 表示非法（负价 / NaN / Infinity / 坏数字串 / 非数字类型），
 /// 由调用方整条拒绝该模型并给出含模型与分项的诊断。
-fn parse_price(v: &Option<PriceInput>) -> Result<Option<f64>, String> {
-    let Some(raw) = v else {
-        return Ok(None);
-    };
-    match raw {
-        PriceInput::Number(n) => validate_price(*n),
-        PriceInput::Str(s) => {
-            let s = s.trim();
-            if s.is_empty() {
-                return Ok(None); // 空串 = 未知（既有语义不变）
-            }
-            let n: f64 = s.parse().map_err(|e| format!("价格串非法 {s:?}: {e}"))?;
-            validate_price(n)
-        }
-        PriceInput::Other(v) => Err(format!("价格类型非法（须为数字或数字字符串）: {v}")),
-    }
-}
-
-/// 有限非负校验（数字与数字字符串共用）。
-/// R06：API 可能返回 NaN/Infinity/-Infinity——必须在此拒绝，避免脏值进入
-/// 快照（快照字段是数值，无法二次拦截）。
-fn validate_price(n: f64) -> Result<Option<f64>, String> {
-    if !n.is_finite() || n < 0.0 {
-        return Err(format!("价格非法（须为有限非负）: {n}"));
-    }
-    Ok(Some(n))
+fn parse_price(v: &Option<PriceInput>) -> Result<Option<Decimal>, String> {
+    parse_sync_price(v.as_deref())
 }
 
 /// 拉取 OpenRouter 模型清单并写快照（原子替换；同 provider 串行）。
@@ -225,10 +195,11 @@ fn fetch_openrouter(_snapshot_path: &Path) -> Result<ApiResponse> {
         .header("User-Agent", "tokenscope")
         .call()
         .with_context(|| format!("请求 OpenRouter 失败: {url}"))?;
-    response
+    let bytes = response
         .body_mut()
-        .read_json()
-        .context("解析 OpenRouter 响应失败")
+        .read_to_vec()
+        .context("读取 OpenRouter 响应失败")?;
+    serde_json::from_slice(&bytes).context("解析 OpenRouter 响应失败")
 }
 
 /// 同步丢弃诊断的统一入口：`warnings`（字符串，内容与顺序保持不变）与
@@ -519,22 +490,26 @@ pub(crate) enum ApiEntry {
 
 impl<'de> Deserialize<'de> for ApiEntry {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = serde_json::Value::deserialize(deserializer)?;
-        let id = raw
-            .get("id")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned);
-        let name = raw
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned);
-        Ok(match serde_json::from_value::<ApiModel>(raw) {
+        #[derive(Default, Deserialize)]
+        struct ModelMetadata {
+            id: Option<Box<RawValue>>,
+            name: Option<Box<RawValue>>,
+        }
+        let raw = Box::<RawValue>::deserialize(deserializer)?;
+        Ok(match serde_json::from_str::<ApiModel>(raw.get()) {
             Ok(model) => ApiEntry::Model(model),
-            Err(e) => ApiEntry::Invalid {
-                id,
-                name,
-                reason: e.to_string(),
-            },
+            Err(error) => {
+                // 诊断路径只解码模型身份，不经 Value 重解析真实价格文本。
+                let metadata: ModelMetadata = serde_json::from_str(raw.get()).unwrap_or_default();
+                let decode = |v: Option<Box<RawValue>>| {
+                    v.and_then(|v| serde_json::from_str::<String>(v.get()).ok())
+                };
+                ApiEntry::Invalid {
+                    id: decode(metadata.id),
+                    name: decode(metadata.name),
+                    reason: error.to_string(),
+                }
+            }
         })
     }
 }
@@ -562,6 +537,36 @@ pub(crate) fn parse_snapshot_text(text: &str) -> Result<Snapshot> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn sync_preserves_exact_price_lexemes_and_rejects_only_the_bad_model() {
+        let dir = std::env::temp_dir().join(format!("tokenscope-or-exact-{}", std::process::id()));
+        let path = dir.join("pricing-openrouter.json");
+        let report = sync_with_body_for_tests(
+            &path,
+            r#"{"data":[
+          {"id":"provider/precise","pricing":{
+            "prompt":0.1234567890123456789, "completion":"0.1234567890123456789",
+            "overrides":[{"min_prompt_tokens":1000,"prompt":0.1234567890123456790}]}},
+          {"id":"provider/huge","name":"Huge","pricing":{"prompt":1e999}}
+        ]}"#,
+        )
+        .unwrap();
+        assert_eq!(report.count, 1);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("provider/huge"))
+        );
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let entry = &json["entries"][0];
+        assert_eq!(entry["prompt"], "0.1234567890123456789");
+        assert_eq!(entry["completion"], entry["prompt"]);
+        assert_eq!(entry["overrides"][0]["prompt"], "0.123456789012345679");
+        assert_eq!(json["names"][0]["name"], "Huge");
+    }
+
     impl ApiEntry {
         /// 测试取已解析模型；结构异常的元素直接失败并给出原因。
         fn model(&self) -> &ApiModel {
@@ -573,13 +578,17 @@ mod tests {
     }
 
     /// 数字形态（RC08）。
-    fn num(v: f64) -> Option<PriceInput> {
-        Some(PriceInput::Number(v))
+    fn num(v: &str) -> Option<PriceInput> {
+        Some(RawValue::from_string(v.to_owned()).unwrap())
     }
 
     /// 字符串形态（RC08）。
     fn str_(v: &str) -> Option<PriceInput> {
-        Some(PriceInput::Str(v.to_string()))
+        num(&serde_json::to_string(v).unwrap())
+    }
+
+    fn price(v: &str) -> Option<Decimal> {
+        Some(Decimal::parse_input(v).unwrap())
     }
 
     #[test]
@@ -589,17 +598,17 @@ mod tests {
         // 整条反序列化失败 → 整个响应解析失败 → 0 条导入）。
         assert!(parse_price(&None).unwrap().is_none(), "缺失 = 未知");
         assert!(parse_price(&str_("")).unwrap().is_none(), "空串 = 未知");
-        for v in [0.0, 0.0000005, 3.0, 1e-8] {
+        for v in ["0.0", "0.0000005", "3.0", "1e-8"] {
             assert_eq!(
                 parse_price(&num(v)).unwrap(),
-                parse_price(&str_(&format!("{v}"))).unwrap(),
+                parse_price(&str_(v)).unwrap(),
                 "数字与数字串必须等价：{v}"
             );
         }
         // 整数 0 与 "0" 都是显式免费（未知 ≠ 0）
-        assert_eq!(parse_price(&num(0.0)).unwrap(), Some(0.0));
-        assert_eq!(parse_price(&str_("0")).unwrap(), Some(0.0));
-        assert_ne!(parse_price(&None).unwrap(), Some(0.0), "未知不得变成 0");
+        assert_eq!(parse_price(&num("0.0")).unwrap(), price("0.0"));
+        assert_eq!(parse_price(&str_("0")).unwrap(), price("0.0"));
+        assert_ne!(parse_price(&None).unwrap(), price("0.0"), "未知不得变成 0");
     }
 
     #[test]
@@ -609,17 +618,10 @@ mod tests {
         for bad in ["NaN", "Infinity", "-Infinity", "inf", "-5", "-0.1"] {
             assert!(parse_price(&str_(bad)).is_err(), "字符串 {bad} 必须被拒绝");
         }
-        // RC08：数字形态同样受校验（f64::NAN / 负数不可能来自合法 API，
-        // 但必须同路径拒绝，不能因绕过字符串解析而放行）。
-        assert!(parse_price(&num(f64::NAN)).is_err(), "NaN 必须被拒绝");
-        assert!(
-            parse_price(&num(f64::INFINITY)).is_err(),
-            "Infinity 必须被拒绝"
-        );
-        assert!(parse_price(&num(-0.1)).is_err(), "负价必须被拒绝");
+        assert!(parse_price(&num("1e999")).is_err(), "过大数量级必须被拒绝");
+        assert!(parse_price(&num("-0.1")).is_err(), "负价必须被拒绝");
         // 显式非法类型（布尔/数组/对象）→ 带形态的诊断，不当作"未知"
-        let other: PriceInput = serde_json::from_value(serde_json::json!(true)).unwrap();
-        let err = parse_price(&Some(other)).unwrap_err();
+        let err = parse_price(&num("true")).unwrap_err();
         assert!(err.contains("类型非法"), "{err}");
         assert!(err.contains("true"), "诊断须含原始形态：{err}");
     }
@@ -657,15 +659,10 @@ mod tests {
         assert_eq!(api.data.len(), 3);
         let p = &api.data[0].model().pricing.as_ref().unwrap();
         // Task 7.4：数值正常解析；缺失/空串 → None（未知 ≠ 0）。
-        assert!(
-            parse_price(&p.prompt)
-                .unwrap()
-                .is_some_and(|v| (v * 1e6 - 3.0).abs() < 1e-9)
-        );
-        assert!(
-            parse_price(&p.input_cache_read)
-                .unwrap()
-                .is_some_and(|v| (v * 1e6 - 0.3).abs() < 1e-9)
+        assert_eq!(parse_price(&p.prompt).unwrap(), price("0.000003"));
+        assert_eq!(
+            parse_price(&p.input_cache_read).unwrap(),
+            price("0.0000003")
         );
         assert_eq!(parse_price(&None).unwrap(), None, "缺失字段 = 未知");
         let broken = &api.data[2].model().pricing.as_ref().unwrap();
@@ -777,30 +774,27 @@ mod tests {
 
         // (a) 数字与字符串混用：两者等价导入，精度保留（USD/token 原单位）
         let mixed = find("prov/numeric-mixed");
-        assert!((mixed.prompt.unwrap() - 0.000003).abs() < 1e-12, "数字价");
-        assert!(
-            (mixed.completion.unwrap() - 0.000015).abs() < 1e-12,
-            "字符串价与数字同路径"
-        );
-        assert!((mixed.cache_read.unwrap() - 0.0000003).abs() < 1e-15);
-        assert!((mixed.cache_write.unwrap() - 0.00000375).abs() < 1e-12);
+        assert_eq!(mixed.prompt, price("0.000003"), "数字价");
+        assert_eq!(mixed.completion, price("0.000015"), "字符串价与数字同路径");
+        assert_eq!(mixed.cache_read, price("0.0000003"));
+        assert_eq!(mixed.cache_write, price("0.00000375"));
         // 数字形态的 override 同样导入（此前数字会让整条丢失）
         assert_eq!(mixed.overrides.len(), 1, "数字 override 不得丢失");
         assert_eq!(mixed.overrides[0].min_prompt_tokens, 200_000);
-        assert!((mixed.overrides[0].prompt.unwrap() - 0.000006).abs() < 1e-12);
+        assert_eq!(mixed.overrides[0].prompt, price("0.000006"));
 
         // (b) 数字 0 = 显式免费（不被当作缺失）
         let zero = find("prov/numeric-zero");
-        assert_eq!(zero.prompt, Some(0.0), "数字 0 = 免费");
-        assert_eq!(zero.completion, Some(0.0));
-        assert_eq!(zero.cache_read, Some(0.0));
-        assert_eq!(zero.cache_write, Some(0.0));
+        assert_eq!(zero.prompt.clone(), price("0.0"), "数字 0 = 免费");
+        assert_eq!(zero.completion.clone(), price("0.0"));
+        assert_eq!(zero.cache_read.clone(), price("0.0"));
+        assert_eq!(zero.cache_write.clone(), price("0.0"));
 
         // (c) override 里的数字 0 同样保留（min_prompt_tokens 是数字）
         let zero_ov = find("prov/zero-override");
         assert_eq!(zero_ov.overrides.len(), 1);
         assert_eq!(zero_ov.overrides[0].min_prompt_tokens, 100_000);
-        assert_eq!(zero_ov.overrides[0].prompt, Some(0.0));
+        assert_eq!(zero_ov.overrides[0].prompt.clone(), price("0.0"));
 
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -867,12 +861,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             (
-                zero.prompt,
-                zero.completion,
-                zero.cache_read,
-                zero.cache_write
+                zero.prompt.clone(),
+                zero.completion.clone(),
+                zero.cache_read.clone(),
+                zero.cache_write.clone()
             ),
-            (Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
+            (price("0.0"), price("0.0"), price("0.0"), price("0.0")),
             "基础四价的数字 0 必须逐字段保留"
         );
         let zero_ov = snap
@@ -880,16 +874,16 @@ mod tests {
             .iter()
             .find(|e| e.id == "prov/zero-override")
             .unwrap();
-        assert_eq!(zero_ov.prompt, Some(0.000001), "字符串基础价不受影响");
+        assert_eq!(zero_ov.prompt, price("0.000001"), "字符串基础价不受影响");
         assert_eq!(zero_ov.overrides.len(), 1);
         assert_eq!(
             (
-                zero_ov.overrides[0].prompt,
-                zero_ov.overrides[0].completion,
-                zero_ov.overrides[0].cache_read,
-                zero_ov.overrides[0].cache_write
+                zero_ov.overrides[0].prompt.clone(),
+                zero_ov.overrides[0].completion.clone(),
+                zero_ov.overrides[0].cache_read.clone(),
+                zero_ov.overrides[0].cache_write.clone()
             ),
-            (Some(0.0), Some(0.0), None, None),
+            (price("0.0"), price("0.0"), None, None),
             "override 的数字 0 保留，缺失分项保持未知"
         );
 
@@ -913,10 +907,10 @@ mod tests {
                 &zero_v.cache_write
             ),
             (
-                &RateSpec::Fixed(0.0),
-                &RateSpec::Fixed(0.0),
-                &RateSpec::Fixed(0.0),
-                &RateSpec::Fixed(0.0)
+                &RateSpec::Fixed(Decimal::ZERO),
+                &RateSpec::Fixed(Decimal::ZERO),
+                &RateSpec::Fixed(Decimal::ZERO),
+                &RateSpec::Fixed(Decimal::ZERO)
             ),
             "视图四价必须都是显式 0（免费），input={:?} output={:?} cache_read={:?} cache_write={:?}",
             zero_v.input,
@@ -933,12 +927,12 @@ mod tests {
         );
         assert_eq!(
             zero_ov_v.segments[0].prices.input,
-            RateSpec::Fixed(0.0),
+            RateSpec::Fixed(Decimal::ZERO),
             "分段输入价的 0 保留"
         );
         assert_eq!(
             zero_ov_v.segments[0].prices.output,
-            RateSpec::Fixed(0.0),
+            RateSpec::Fixed(Decimal::ZERO),
             "分段输出价的 0 保留"
         );
         assert_eq!(
@@ -949,7 +943,7 @@ mod tests {
         assert_eq!(zero_ov_v.segments[0].prices.cache_write, RateSpec::Unknown);
         // 序列化：显式 0 输出为 0，缺失输出为 null（前端三态依赖此形态）。
         let json = serde_json::to_string(&zero_v).unwrap();
-        assert!(json.contains("\"input\":0.0"), "{json}");
+        assert!(json.contains("\"input\":\"0\""), "{json}");
         let seg_json = serde_json::to_string(&zero_ov_v.segments[0]).unwrap();
         assert!(seg_json.contains("\"cache_read\":null"), "{seg_json}");
         assert!(
@@ -996,11 +990,11 @@ mod tests {
             "解析失败不得改写快照"
         );
 
-        // (c) 离线读取仍拿到原有全部条目与三态（0 仍是 Some(0.0)）
+        // (c) 离线读取仍拿到原有全部条目与三态（0 仍是 price("0.0")）
         let snap = load_snapshot(&path).unwrap().unwrap();
         assert_eq!(snap.entries.len(), 1);
         assert_eq!(snap.entries[0].id, "prov/keep");
-        assert_eq!(snap.entries[0].cache_write, Some(0.0));
+        assert_eq!(snap.entries[0].cache_write, price("0.0"));
 
         // (d) 成功同步才替换快照，且仍是原子写
         let ok = r#"{"data":[{"id":"prov/new","pricing":{"prompt":0.000001,"completion":0}}]}"#;
@@ -1011,7 +1005,7 @@ mod tests {
         assert_eq!(report.count, 1);
         let snap = load_snapshot(&path).unwrap().unwrap();
         assert_eq!(snap.entries[0].id, "prov/new");
-        assert_eq!(snap.entries[0].completion, Some(0.0));
+        assert_eq!(snap.entries[0].completion, price("0.0"));
         let tmp_leftovers: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|r| r.ok())
@@ -1068,16 +1062,22 @@ mod tests {
         // 新 schema：同一份响应完整解析，四个模型都在。
         let new = serde_json::from_str::<ApiResponse>(&body).unwrap();
         assert_eq!(new.data.len(), 4);
-        // 且数字与字符串各自落到同一 PriceInput 语义（数字 → Number 分支）
+        // 数字和字符串各自保留原始文本。
         let first = new.data[0].model().pricing.as_ref().unwrap();
         assert!(
-            matches!(first.prompt, Some(PriceInput::Number(_))),
-            "数字形态走 Number 分支：{:?}",
+            first
+                .prompt
+                .as_deref()
+                .is_some_and(|price| !price.get().starts_with('"')),
+            "裸数字价格：{:?}",
             first.prompt
         );
         assert!(
-            matches!(first.completion, Some(PriceInput::Str(_))),
-            "字符串形态走 Str 分支：{:?}",
+            first
+                .completion
+                .as_deref()
+                .is_some_and(|price| price.get().starts_with('"')),
+            "引号包围的价格：{:?}",
             first.completion
         );
     }
@@ -1171,12 +1171,12 @@ mod tests {
         assert_eq!(e.overrides.len(), 2, "时间条件/缺阈值/重复档被剔除");
         // 乱序 → 升序；重复 272000 保留首个；空串/null = 未知。
         assert_eq!(e.overrides[0].min_prompt_tokens, 272_000);
-        assert_eq!(e.overrides[0].prompt, Some(0.000006));
+        assert_eq!(e.overrides[0].prompt, price("0.000006"));
         assert_eq!(e.overrides[0].cache_read, None, "空串 = 未知");
         assert_eq!(e.overrides[0].cache_write, None, "null = 未知");
         assert_eq!(e.overrides[1].min_prompt_tokens, 1_000_000);
-        assert_eq!(e.overrides[1].cache_read, Some(0.0000008));
-        assert_eq!(e.overrides[1].cache_write, Some(0.00001));
+        assert_eq!(e.overrides[1].cache_read, price("0.0000008"));
+        assert_eq!(e.overrides[1].cache_write, price("0.00001"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1192,10 +1192,10 @@ mod tests {
             entries: vec![SnapshotEntry {
                 id: "x-ai/grok-4.5".into(),
                 name: Some("xAI: Grok 4.5".into()),
-                prompt: Some(2e-6),
-                completion: Some(6e-6),
-                cache_read: Some(3e-7),
-                cache_write: Some(0.0),
+                prompt: price("2e-6"),
+                completion: price("6e-6"),
+                cache_read: price("3e-7"),
+                cache_write: price("0.0"),
                 overrides: Vec::new(),
             }],
             names: Vec::new(),
@@ -1326,7 +1326,7 @@ mod tests {
         );
         let plain = entry("prov/plain");
         assert!(plain.overrides.is_empty());
-        assert!((plain.prompt.unwrap() * 1e6 - 3.0).abs() < 1e-9);
+        assert_eq!(plain.prompt, price("0.000003"));
 
         let time_skips = |id: &str| {
             report
@@ -1383,12 +1383,12 @@ mod tests {
         format!("{}SYNCED_AT{}", &text[..start], &text[end..]).into_bytes()
     }
 
-    /// 不变量 7：同一份上游响应，报价条目区（v/synced_at/entries）与改造前
-    /// golden 基准逐字节相同，`SyncReport.warnings` 的字符串内容与顺序不变；
+    /// 同一份响应与旧裸数字 golden 的报价精确相等，再作字符串快照字节比对。
+    /// `SyncReport.warnings` 的字符串内容与顺序不变；
     /// 同时，负价被拒模型 `prov/neg` 的有效名称保留在独立的 `names` 元数据区，
     /// 不进入报价 `entries`。
     #[test]
-    fn golden_snapshot_bytes_and_warnings_unchanged() {
+    fn golden_snapshot_preserves_legacy_prices_and_warning_order() {
         let dir = std::env::temp_dir().join(format!("tokenscope-golden-or-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1406,12 +1406,14 @@ mod tests {
         parsed.names.clear();
         let pricing_only = serde_json::to_string_pretty(&parsed).unwrap();
         let actual = normalize_synced_at(pricing_only.as_bytes());
-        let expected = std::fs::read("tests/fixtures/openrouter/snapshot-golden.json")
+        let legacy = std::fs::read_to_string("tests/fixtures/openrouter/snapshot-golden.json")
             .expect("golden 基准 fixture 缺失");
+        let legacy = parse_snapshot_text(&legacy).expect("必须离线读取旧版裸数字快照");
+        let expected = serde_json::to_string_pretty(&legacy).unwrap();
         assert_eq!(
             String::from_utf8_lossy(&actual),
-            String::from_utf8_lossy(&expected),
-            "报价快照区字节与改造前基准不一致"
+            expected,
+            "新字符串快照与旧快照中记录的十进制价格不一致"
         );
         // warnings 字符串内容与顺序保持不变（4 条：时间条件/重复阈值/非法单价/结构异常）。
         let warnings: Vec<&str> = report.warnings.iter().map(String::as_str).collect();

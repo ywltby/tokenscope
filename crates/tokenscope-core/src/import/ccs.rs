@@ -34,6 +34,7 @@ use jiff::Timestamp;
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 
+use crate::decimal::Decimal;
 use crate::history::{
     DailyRollupWrite, EventAlias, EventOrigin, EventWrite, HistoryDb, ImportRunRecord,
     ORIGIN_KIND_CCS_REQUEST, RollupClass, RollupConflictPolicy, WriteClass, WritePrecedence,
@@ -52,6 +53,8 @@ pub const CCS_LOGICAL_SOURCE: &str = "ccs";
 /// - `2`（2026-11-05 起）：`started_utc` 是 `CcsSource::open` 在开启读事务
 ///   **之前**捕获的下界，可作为日汇总覆盖判定的边界。
 pub const IMPORT_RUN_REVISION_SNAPSHOT_BOUNDARY: i64 = 2;
+/// 从此修订起，来源金额以原始十进制精度写入；不改变既有覆盖边界语义。
+pub const IMPORT_RUN_REVISION_DECIMAL_COST: i64 = 3;
 /// CCS `input_token_semantics` 取值。
 pub const INPUT_TOKEN_SEMANTICS_LEGACY: i64 = 0;
 pub const INPUT_TOKEN_SEMANTICS_TOTAL: i64 = 1;
@@ -739,7 +742,7 @@ pub fn commit(
         started_utc: plan.preview.snapshot_started_utc.clone(),
         status: "committed".to_string(),
         detail: None,
-        import_revision: IMPORT_RUN_REVISION_SNAPSHOT_BOUNDARY,
+        import_revision: IMPORT_RUN_REVISION_DECIMAL_COST,
     };
     // generation 在**事务内**再校验一次：预览之后、提交之前发生的任何采集或
     // 导入都会让整批拒绝（不拿过期预览插入重复请求）。
@@ -894,8 +897,7 @@ fn request_write(app: AgentKind, raw: &RawRequest, logical_source: &str) -> Resu
     let source_cost = raw
         .total_cost_usd
         .as_deref()
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .filter(|v| v.is_finite());
+        .and_then(|s| Decimal::parse_input(s.trim()).ok());
     // 来源记录键：逻辑来源 + 应用 + data_source + CCS 原始 request_id。
     let source_key = format!(
         "{logical_source}|{}|{}|{request_id}",
@@ -1016,8 +1018,7 @@ fn rollup_write(
         source_cost_usd: raw
             .total_cost_usd
             .as_deref()
-            .and_then(|s| s.trim().parse::<f64>().ok())
-            .filter(|v| v.is_finite()),
+            .and_then(|s| Decimal::parse_input(s.trim()).ok()),
         // CCS 不提供可验证修订：内容不同的同键快照一律计冲突，不自动覆盖。
         revision: 0,
     })

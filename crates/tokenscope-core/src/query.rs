@@ -103,7 +103,7 @@ pub struct QuerySnapshot {
     /// RC05：保留字节额度凭证——随本快照的**最后一个 Arc** 释放。
     /// 会话被淘汰但仍有读取者持有时继续占账
     ///（`evicted_but_borrowed_snapshot_stays_charged`）。
-    _reservation: QuotaReservation,
+    reservation: Mutex<QuotaReservation>,
 }
 
 #[derive(Debug, Clone)]
@@ -121,6 +121,20 @@ pub struct SnapshotRow {
 }
 
 impl QuerySnapshot {
+    /// 为本会话的懒加载数据追加预算。发生超限时调用方不得写入缓存。
+    pub(crate) fn try_charge_retained_bytes(&self, bytes: usize) -> Result<(), String> {
+        let mut reservation = self.reservation.lock().unwrap_or_else(|e| e.into_inner());
+        let total = reservation
+            .bytes
+            .checked_add(bytes)
+            .ok_or_else(|| "查询保留字节记账溢出".to_string())?;
+        let mut extra = acquire_with_eviction(bytes, self.trigger.is_auto())?;
+        reservation.bytes = total;
+        // 额度转入主凭证，由快照最后一个 Arc 释放。
+        extra.released = true;
+        Ok(())
+    }
+
     // H08 修订：不再提供"整份懒物化"的事件视图——分页与下钻一律走
     // `for_each_row_event` / `event_by_row`（按批读取，内存与批大小成正比），
     // 否则明细分页会绕过会话预算。
@@ -492,6 +506,7 @@ fn snapshot_retained_bytes(
     collection: &report::CollectionSnapshot,
     rows: &[SnapshotRow],
     rollup_drill: &report::RollupDrillIndex,
+    rollup_selection: &report::RollupSelection,
     query_id: &str,
     tz_label: &str,
     main_fingerprint: &str,
@@ -501,6 +516,7 @@ fn snapshot_retained_bytes(
     n.add(report::collection_retained_bytes(collection)?)?;
     n.add(rows_retained_bytes(rows)?)?;
     n.add(rollup_drill.retained_bytes()?)?;
+    n.add(rollup_selection.retained_bytes()?)?;
     n.add(string_bytes(&query_id.to_string())?)?;
     n.add(string_bytes(&tz_label.to_string())?)?;
     n.add(string_bytes(&main_fingerprint.to_string())?)?;
@@ -636,6 +652,7 @@ pub fn begin_query_with(opts: &SummaryOptions, collect: bool) -> Result<Arc<Quer
         &collection,
         &rows,
         &rollup_drill,
+        &rollup_selection,
         &query_id,
         &tz_label,
         &main_fingerprint,
@@ -676,7 +693,7 @@ pub fn begin_query_with(opts: &SummaryOptions, collect: bool) -> Result<Arc<Quer
         collection,
         read,
         agent: opts.agent,
-        _reservation: reservation,
+        reservation: Mutex::new(reservation),
     });
 
     log::debug!(

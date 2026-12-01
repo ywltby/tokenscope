@@ -18,6 +18,10 @@
 use tokenscope::model::TokenCounts;
 use tokenscope::pricing::{CostLineKind, Pricing, RateKind};
 
+fn dec(text: &str) -> tokenscope::decimal::Decimal {
+    tokenscope::decimal::Decimal::parse_input(text).unwrap()
+}
+
 fn write_modelsdev(dir: &std::path::Path, entries: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let p = dir.join("pricing-modelsdev.json");
@@ -68,7 +72,7 @@ fn missing_online_cache_prices_estimate_at_zero() {
         )
         .expect("模型有候选，必须计价");
     assert!(
-        (est.cost - 3.0).abs() < 1e-9,
+        est.cost == dec("3.0"),
         "缓存价缺失按 0 参与估算：金额 3.00，实际 {}",
         est.cost
     );
@@ -87,8 +91,8 @@ fn missing_online_cache_prices_estimate_at_zero() {
         .find(|l| l.kind == CostLineKind::CacheWrite)
         .unwrap();
     assert!(cw.priced, "按 0 估算是已计价行为");
-    assert_eq!(cw.unit_price, Some(0.0));
-    assert_eq!(cw.subtotal, 0.0);
+    assert_eq!(cw.unit_price, Some(dec("0.0")));
+    assert_eq!(cw.subtotal, dec("0.0"));
     assert_eq!(cw.rate_kind, RateKind::AssumedZero, "必须与来源显式 0 区分");
     assert!(est.cache_price_zero_estimated, "估算依据标志必须随结果披露");
     let cr = est
@@ -117,7 +121,7 @@ fn explicit_zero_from_source_stays_fixed_not_assumed() {
             at(),
         )
         .unwrap();
-    assert!((est.cost - 3.0).abs() < 1e-9);
+    assert!(est.cost == dec("3.0"));
     assert!(est.complete, "来源显式 0 是完整价格");
     let cw = est
         .lines
@@ -146,14 +150,14 @@ fn existing_nonzero_cache_prices_unchanged() {
         )
         .unwrap();
     // 1 + 2 + 6.25 + 0.25 = 9.5；价格照旧，完整计价。
-    assert!((est.cost - 9.5).abs() < 1e-9, "{}", est.cost);
+    assert!(est.cost == dec("9.5"), "{}", est.cost);
     assert!(est.complete);
     let cw = est
         .lines
         .iter()
         .find(|l| l.kind == CostLineKind::CacheWrite)
         .unwrap();
-    assert!((cw.unit_price.unwrap() - 6.25).abs() < 1e-9);
+    assert!(cw.unit_price.as_ref().unwrap() == &dec("6.25"));
     assert_eq!(cw.rate_kind, RateKind::Fixed);
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -180,7 +184,7 @@ fn complete_candidate_still_wins_over_zero_assumed() {
         )
         .unwrap();
     assert!(est_full.complete);
-    assert!((est_full.cost - 9.5).abs() < 1e-9);
+    assert!(est_full.cost == dec("9.5"));
     let est_zero = p
         .estimate(
             "cheap/no-cache-model",
@@ -189,7 +193,7 @@ fn complete_candidate_still_wins_over_zero_assumed() {
         )
         .unwrap();
     assert!(!est_zero.complete);
-    assert!((est_zero.cost - 0.3).abs() < 1e-9, "{}", est_zero.cost);
+    assert!(est_zero.cost == dec("0.3"), "{}", est_zero.cost);
     // 两候选同末段时的完整优先：构造同名候选（同末段 both-model）。
     let entries_same = r#"
         {"id":"full/both-model","name":null,"input":1.0,"output":2.0,"cache_read":0.5,"cache_write":6.25},
@@ -205,7 +209,7 @@ fn complete_candidate_still_wins_over_zero_assumed() {
         )
         .unwrap();
     assert!(
-        (est.cost - 9.5).abs() < 1e-9,
+        est.cost == dec("9.5"),
         "完整候选（9.5）必须胜出按 0 估算候选（0.3），实际 {}",
         est.cost
     );
@@ -241,7 +245,7 @@ fn boundaries_input_output_and_no_candidate_unchanged() {
     assert_eq!(est.unknown.cache_write, 0);
     assert_eq!(est.unknown.cache_read, 0);
     // 金额只有输出 + 缓存两项：2 + 6.25 + 0.25 = 8.5。
-    assert!((est.cost - 8.5).abs() < 1e-9, "{}", est.cost);
+    assert!(est.cost == dec("8.5"), "{}", est.cost);
 
     // 整模型无匹配：照旧 None（全未知），不是 0 费用。
     let est_none = p.estimate("totally-unknown", &counts(1, 1, 1, 1), at());
@@ -273,7 +277,7 @@ fn external_toml_omitted_cache_keys_stay_unknown() {
     assert!(!est.complete);
     assert_eq!(est.unknown.cache_write, 1_000_000, "外置表缺键保持未知语义");
     assert_eq!(est.unknown.cache_read, 500_000);
-    assert!((est.cost - 3.0).abs() < 1e-9);
+    assert!(est.cost == dec("3.0"));
     let cw = est
         .lines
         .iter()

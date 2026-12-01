@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use tokenscope::aggregate::GroupBy;
+use tokenscope::decimal::Decimal;
 use tokenscope::pricing::{INDEX_VERSION, Pricing};
 use tokenscope::report::{SummaryOptions, summary};
 
@@ -87,7 +88,7 @@ fn test_unknown_model_without_sources_is_unknown() {
     };
     let r = summary(&opts).unwrap();
     assert_eq!(r.totals.requests, 1);
-    assert!((r.totals.cost_usd).abs() < 1e-12, "无来源不产生费用");
+    assert!(r.totals.cost_usd.is_zero(), "无来源不产生费用");
     assert!(r.totals.unknown_pricing);
     assert_eq!(
         r.totals.unknown_tokens.input, 100,
@@ -120,8 +121,12 @@ cache_read = 0.0
     let (p, w) = Pricing::load(Some(&toml), Some(&md), None);
     assert!(w.is_empty());
     let hit = p.lookup("prov/x").unwrap();
-    assert_eq!(hit.plan.base.input, Some(99.0), "外置覆盖 models.dev");
-    assert_eq!(hit.plan.base.output, Some(199.0));
+    assert_eq!(
+        hit.plan.base.input,
+        Some(Decimal::from(99)),
+        "外置覆盖 models.dev"
+    );
+    assert_eq!(hit.plan.base.output, Some(Decimal::from(199)));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -140,8 +145,12 @@ fn test_modelsdev_overrides_openrouter() {
     let (p, w) = Pricing::load(None, Some(&md), Some(&or));
     assert!(w.is_empty(), "warnings: {:?}", w);
     let hit = p.lookup("prov/y").unwrap();
-    assert_eq!(hit.plan.base.input, Some(1.0), "models.dev 覆盖 OpenRouter");
-    assert_eq!(hit.plan.base.output, Some(2.0));
+    assert_eq!(
+        hit.plan.base.input,
+        Some(Decimal::from(1)),
+        "models.dev 覆盖 OpenRouter"
+    );
+    assert_eq!(hit.plan.base.output, Some(Decimal::from(2)));
     // OpenRouter 独有条目仍可用（补充源）。
     assert!(p.lookup("prov/only-or").is_none(), "此 fixture 无独立条目");
     std::fs::remove_dir_all(&dir).ok();
@@ -297,7 +306,7 @@ fn explicit_zero_is_valid_available_pricing() {
             "2026-01-05T10:00:00Z".parse().unwrap(),
         )
         .unwrap();
-    assert_eq!(est.cost, 0.0, "显式 0 计费为 0（免费）");
+    assert_eq!(est.cost, Decimal::ZERO, "显式 0 计费为 0（免费）");
     assert!(!est.complete, "缓存价按 0 估算 → 不完整");
     assert!(est.cache_price_zero_estimated, "估算依据必须披露");
     assert_eq!(est.unknown.cache_read, 0, "按 0 估算的 token 不进未知");

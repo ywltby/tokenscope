@@ -15,6 +15,10 @@ use tokenscope::aggregate::{GroupBy, RollupContribution, aggregate_with_rollups}
 use tokenscope::model::{AgentKind, TokenCounts, UsageEvent};
 use tokenscope::pricing::Pricing;
 
+fn dec(text: &str) -> tokenscope::decimal::Decimal {
+    tokenscope::decimal::Decimal::parse_input(text).unwrap()
+}
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -112,7 +116,7 @@ fn partial_overlap_worlds_keep_input_unpriced() {
     let dir = temp_dir("partial-overlap");
     let pricing = pricing_with(&dir, PARTIAL_OVERLAP_TOML);
     let tz = jiff::tz::TimeZone::UTC;
-    let request_costs: Vec<f64> = [
+    let request_costs: Vec<tokenscope::decimal::Decimal> = [
         "2026-11-16T09:00:00Z",
         "2026-11-16T11:00:00Z",
         "2026-11-16T15:00:00Z",
@@ -133,7 +137,7 @@ fn partial_overlap_worlds_keep_input_unpriced() {
     .collect();
     assert_eq!(
         request_costs,
-        vec![2.0, 3.0, 3.0],
+        vec![dec("2.0"), dec("3.0"), dec("3.0")],
         "请求级费率本就随时段变化"
     );
 
@@ -223,8 +227,8 @@ fn daily_token_ratio_cannot_pick_request_winner() {
         "对照：两种构成日总量相同"
     );
     assert_eq!(split_t.requests, balanced_t.requests);
-    assert!((split_t.cost_usd - 6.0).abs() < 1e-9, "拆开请求 = $6");
-    assert!((balanced_t.cost_usd - 4.0).abs() < 1e-9, "均分请求 = $4");
+    assert!(split_t.cost_usd == dec("6.0"), "拆开请求 = $6");
+    assert!(balanced_t.cost_usd == dec("4.0"), "均分请求 = $4");
 
     let r = aggregate_with_rollups(
         &[],
@@ -267,7 +271,7 @@ fn cross_timezone_window_outside_source_day_is_excluded() {
     let dir = temp_dir("timezone-impossible");
     let pricing = pricing_with(&dir, TIMEZONE_IMPOSSIBLE_TOML);
     let tz = jiff::tz::TimeZone::UTC;
-    let request_costs: Vec<f64> = [
+    let request_costs: Vec<tokenscope::decimal::Decimal> = [
         "2026-11-16T00:00:00Z",
         "2026-11-16T12:00:00Z",
         "2026-11-16T23:59:00Z",
@@ -286,7 +290,11 @@ fn cross_timezone_window_outside_source_day_is_excluded() {
         .cost_usd
     })
     .collect();
-    assert_eq!(request_costs, vec![1.0, 1.0, 1.0], "请求级三个时刻都是 $1");
+    assert_eq!(
+        request_costs,
+        vec![dec("1.0"), dec("1.0"), dec("1.0")],
+        "请求级三个时刻都是 $1"
+    );
 
     let r = aggregate_with_rollups(
         &[],
@@ -299,7 +307,7 @@ fn cross_timezone_window_outside_source_day_is_excluded() {
     let t = r.totals;
     assert_eq!(
         t.total_cost_usd,
-        Some(1.0),
+        Some(dec("1.0")),
         "折扣窗口不可发生 → 可证明 $1/M"
     );
     assert_eq!(t.unknown_tokens.input, 0);
@@ -345,7 +353,11 @@ fn fully_overlapping_equal_rates_are_priced() {
     )
     .unwrap();
     let t = r.totals;
-    assert_eq!(t.total_cost_usd, Some(3.0), "各时段费率都 $3 → 可证明");
+    assert_eq!(
+        t.total_cost_usd,
+        Some(dec("3.0")),
+        "各时段费率都 $3 → 可证明"
+    );
     assert_eq!(t.unknown_tokens.total(), 0);
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -405,7 +417,7 @@ fn cross_timezone_window_inside_source_day_stays_unpriced() {
     )
     .unwrap();
     assert!(
-        (hit.totals.cost_usd - 0.1).abs() < 1e-9,
+        hit.totals.cost_usd == dec("0.1"),
         "折扣窗口在来源日内确实可发生，实际 {}",
         hit.totals.cost_usd
     );
@@ -455,7 +467,7 @@ fn globally_dominant_rule_selects_highest() {
     )
     .unwrap();
     let t = r.totals;
-    assert_eq!(t.total_cost_usd, Some(3.0));
+    assert_eq!(t.total_cost_usd, Some(dec("3.0")));
     assert_eq!(t.unknown_tokens.total(), 0);
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -488,7 +500,7 @@ fn dst_source_day_does_not_break_always_active_rule() {
     )
     .unwrap();
     let t = r.totals;
-    assert_eq!(t.total_cost_usd, Some(99.0));
+    assert_eq!(t.total_cost_usd, Some(dec("99.0")));
     assert_eq!(t.unknown_tokens.total(), 0);
     std::fs::remove_dir_all(&dir).ok();
 }

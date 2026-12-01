@@ -19,6 +19,10 @@ use tokenscope::aggregate::{Group, GroupBy, RollupContribution, aggregate_with_r
 use tokenscope::model::{AgentKind, TokenCounts};
 use tokenscope::pricing::{CostLineKind, Pricing};
 
+fn dec(text: &str) -> tokenscope::decimal::Decimal {
+    tokenscope::decimal::Decimal::parse_input(text).unwrap()
+}
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -106,22 +110,22 @@ fn request_decompositions_differ_between_candidates() {
     let dir = temp_dir("cross-request");
     let pricing = pricing_with(&dir, CROSS);
     let at: jiff::Timestamp = "2026-11-16T12:00:00Z".parse().unwrap();
-    let mut balanced = 0.0;
+    let mut balanced = dec("0");
     for _ in 0..2 {
         let est = pricing
             .estimate("cross-model", &pair(500_000, 500_000), at)
             .unwrap();
         assert!(est.complete, "两个候选都完整");
-        balanced += est.cost;
+        balanced = balanced.checked_add(&est.cost).unwrap();
     }
-    let mut separated = 0.0;
+    let mut separated = dec("0");
     for (i, o) in [(1_000_000, 0), (0, 1_000_000)] {
         let est = pricing.estimate("cross-model", &pair(i, o), at).unwrap();
         assert!(est.complete, "单一分项请求由对应候选胜出");
-        separated += est.cost;
+        separated = separated.checked_add(&est.cost).unwrap();
     }
-    assert!((balanced - 4.0).abs() < 1e-9, "balanced 合计 {balanced}");
-    assert!((separated - 6.0).abs() < 1e-9, "separated 合计 {separated}");
+    assert!(balanced == dec("4.0"), "balanced 合计 {balanced}");
+    assert!(separated == dec("6.0"), "separated 合计 {separated}");
 }
 
 /// 核心反例：候选间交叉定价时，日汇总不能给出任一侧费率。
@@ -184,7 +188,12 @@ output = 0.5
     let t = rollup_for(&pricing, "dominant-model", pair(1_000_000, 1_000_000), 2);
     assert_eq!(t.unknown_tokens.input, 0);
     assert_eq!(t.unknown_tokens.output, 0);
-    assert_eq!(t.total_cost_usd, Some(4.0), "实际 {:?}", t.total_cost_usd);
+    assert_eq!(
+        t.total_cost_usd,
+        Some(dec("4.0")),
+        "实际 {:?}",
+        t.total_cost_usd
+    );
 }
 
 /// 对照：交叉候选共有恒定分项（cache_read 都 $1）仍保留。
@@ -216,7 +225,12 @@ cache_read = 1.0
     assert_eq!(t.unknown_tokens.cache_read, 0, "两侧共有恒定价必须保留");
     assert_eq!(t.unknown_tokens.input, 1_000_000, "input 在候选间交叉");
     assert_eq!(t.unknown_tokens.output, 1_000_000, "output 在候选间交叉");
-    assert_eq!(t.total_cost_usd, Some(1.0), "实际 {:?}", t.total_cost_usd);
+    assert_eq!(
+        t.total_cost_usd,
+        Some(dec("1.0")),
+        "实际 {:?}",
+        t.total_cost_usd
+    );
 }
 
 /// 对照：单一候选的平价照常完整计价。
@@ -235,7 +249,7 @@ output = 1.0
     let t = rollup_for(&pricing, "solo-model", pair(1_000_000, 1_000_000), 2);
     assert_eq!(t.unknown_tokens.input, 0);
     assert_eq!(t.unknown_tokens.output, 0);
-    assert_eq!(t.total_cost_usd, Some(4.0));
+    assert_eq!(t.total_cost_usd, Some(dec("4.0")));
 }
 
 /// 对照：两个候选各只覆盖一个分项时，仍无完整候选 → 两项都未知。
@@ -288,12 +302,12 @@ cache_write = 1.0
     let at: jiff::Timestamp = "2026-11-16T12:00:00Z".parse().unwrap();
     let request = pricing.estimate("tier-competition", &tokens, at).unwrap();
     assert!(request.complete, "请求级完整优先选中 B");
-    assert!((request.cost - 1.0).abs() < 1e-9, "实际 {}", request.cost);
+    assert!(request.cost == dec("1.0"), "实际 {}", request.cost);
 
     let t = rollup_for(&pricing, "tier-competition", tokens, 1);
     assert_eq!(
         t.total_cost_usd,
-        Some(1.0),
+        Some(dec("1.0")),
         "日汇总必须与请求级一致，实际 {:?}",
         t.total_cost_usd
     );
@@ -325,7 +339,7 @@ cache_write_1h = 6.0
     };
     let at: jiff::Timestamp = "2026-11-16T12:00:00Z".parse().unwrap();
     let request = pricing.estimate("tier-single", &tokens, at).unwrap();
-    assert!((request.cost - 3.0).abs() < 1e-9);
+    assert!(request.cost == dec("3.0"));
     assert!(!request.complete, "分档未知时按合并价估算，不算完整");
     assert!(request.cache_write_split_estimated);
 
@@ -337,7 +351,7 @@ cache_write_1h = 6.0
             Some(&jiff::tz::TimeZone::UTC),
         )
         .unwrap();
-    assert!((est.cost - 3.0).abs() < 1e-9, "实际 {}", est.cost);
+    assert!(est.cost == dec("3.0"), "实际 {}", est.cost);
     assert!(!est.complete, "扁平化不得恢复成完整定价");
     assert!(est.cache_write_split_estimated, "必须保留估算标记");
     assert!(
@@ -348,7 +362,7 @@ cache_write_1h = 6.0
     );
 
     let t = rollup_for(&pricing, "tier-single", tokens, 1);
-    assert_eq!(t.total_cost_usd, Some(3.0));
+    assert_eq!(t.total_cost_usd, Some(dec("3.0")));
     assert_eq!(t.unknown_tokens.cache_write, 0, "金额已按合并价估算");
     assert!(t.cache_write_split_estimated, "汇总必须披露分档估算");
 }

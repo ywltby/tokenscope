@@ -15,6 +15,10 @@ use tokenscope::aggregate::{GroupBy, RollupContribution, aggregate_with_rollups}
 use tokenscope::model::{AgentKind, TokenCounts, UsageEvent};
 use tokenscope::pricing::Pricing;
 
+fn dec(text: &str) -> tokenscope::decimal::Decimal {
+    tokenscope::decimal::Decimal::parse_input(text).unwrap()
+}
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -126,7 +130,7 @@ fn single_partial_rule_keeps_known_input() {
     .unwrap();
     let rt = req.totals;
     assert!(
-        (rt.cost_usd - 1.0).abs() < 1e-9,
+        rt.cost_usd == dec("1.0"),
         "请求路径 $1，实际 {}",
         rt.cost_usd
     );
@@ -152,7 +156,7 @@ fn single_partial_rule_keeps_known_input() {
     let t = r.totals;
     assert_eq!(
         t.total_cost_usd,
-        Some(1.0),
+        Some(dec("1.0")),
         "已知 input 费用不得丢弃，实际 {:?}",
         t.total_cost_usd
     );
@@ -208,7 +212,7 @@ fn crossing_rules_keep_identical_cache_read_rate() {
     let t = r.totals;
     assert_eq!(
         t.total_cost_usd,
-        Some(1.0),
+        Some(dec("1.0")),
         "公共 cache_read $1 不得丢弃，实际 {:?}",
         t.total_cost_usd
     );
@@ -247,7 +251,7 @@ fn second_fold_window_not_enumerated() {
     let pricing = pricing_with(&dir, FOLD_WINDOW_TOML);
     let source_tz = jiff::tz::TimeZone::get("America/Guatemala").unwrap();
 
-    let costs: Vec<f64> = [
+    let costs: Vec<tokenscope::decimal::Decimal> = [
         "2026-11-01T06:00:00Z",
         "2026-11-01T06:35:00Z",
         "2026-11-01T12:00:00Z",
@@ -266,7 +270,11 @@ fn second_fold_window_not_enumerated() {
         .cost_usd
     })
     .collect();
-    assert_eq!(costs, vec![1.0, 10.0, 1.0], "请求级三次时刻费率应变化");
+    assert_eq!(
+        costs,
+        vec![dec("1.0"), dec("10.0"), dec("1.0")],
+        "请求级三次时刻费率应变化"
+    );
 
     let r = aggregate_with_rollups(
         &[],
@@ -326,11 +334,11 @@ fn second_fold_window_not_enumerated() {
     )
     .unwrap();
     assert!(
-        (at_start.totals.cost_usd - 10.0).abs() < 1e-9,
+        at_start.totals.cost_usd == dec("10.0"),
         "06:30Z 含在折扣窗内"
     );
     assert!(
-        (at_end.totals.cost_usd - 1.0).abs() < 1e-9,
+        at_end.totals.cost_usd == dec("1.0"),
         "06:45Z 是半开终点，不在窗内"
     );
     std::fs::remove_dir_all(&dir).ok();
@@ -361,7 +369,7 @@ fn spring_forward_gap_does_not_fabricate_window() {
     let pricing = pricing_with(&dir, SPRING_GAP_TOML);
     let source_tz = jiff::tz::TimeZone::get("America/Guatemala").unwrap();
 
-    let costs: Vec<f64> = [
+    let costs: Vec<tokenscope::decimal::Decimal> = [
         "2026-03-08T06:00:00Z",
         "2026-03-08T07:15:00Z",
         "2026-03-08T08:00:00Z",
@@ -386,7 +394,7 @@ fn spring_forward_gap_does_not_fabricate_window() {
     // 变短了。08:00Z（04:00 EDT）与 12:00Z 已出窗。
     assert_eq!(
         costs,
-        vec![1.0, 10.0, 1.0, 1.0],
+        vec![dec("1.0"), dec("10.0"), dec("1.0"), dec("1.0")],
         "请求级：前拨后仍有 03:00-03:30 落在窗口内"
     );
 

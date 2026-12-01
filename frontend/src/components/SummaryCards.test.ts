@@ -249,6 +249,32 @@ describe("SummaryCards 指标卡（设计系统 Task 4）", () => {
 // ——总览卡费用区只显示单一金额（未定价用警告色表达，v0.9.3 起无脚注符号）；构成（分档估算、
 // 按 0 估算、来源费用、覆盖完整性）全部进悬浮详情（GroupCostBreakdownTooltip）。
 describe("v0.9.2 费用披露进悬浮（总览卡不再常驻）", () => {
+  it("总览金额主读数半进位，精确金额只在当前范围费用浮层展示", async () => {
+    const w = mountCards(
+      totals({
+        cost_usd: "33088.994",
+        source_cost_usd: "12144.004",
+        total_cost_usd: "45232.998",
+        has_estimated_cost: true,
+        cost_detail: "mixed",
+      }),
+    );
+    try {
+      const trigger = w.get(".gcb-trigger");
+      expect(trigger.text()).toBe("$45233.00");
+      expect(trigger.attributes("aria-label")).toContain("$45233.00");
+      expect(trigger.attributes("aria-describedby")).toBeUndefined();
+      await trigger.trigger("focus");
+      expect(w.get(".gcb-main").text()).toBe("当前范围费用$45232.998");
+      expect(w.get(".gcb-body").text()).toContain("$12144.004");
+      setLocale("en-US");
+      await flushPromises();
+      expect(w.get(".gcb-main").text()).toBe("Current scope$45232.998");
+    } finally {
+      w.unmount();
+    }
+  });
+
   it("N18/T3/来源胶囊均不常驻显示", () => {
     const w = mountCards(
       totals({

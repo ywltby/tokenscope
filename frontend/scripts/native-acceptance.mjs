@@ -25,6 +25,7 @@ import { nativeUiRefresh } from "./contracts/native-ui-refresh.mjs";
 import { nativeCollectionStatus } from "./contracts/native-collection-status.mjs";
 import { nativeSourcePaths, prepareSourcePathsScenario } from "./contracts/native-source-paths.mjs";
 import { nativeIdentity } from "./contracts/native-identity.mjs";
+import { isPositiveMoney } from "./lib/native-decimal.mjs";
 import { nativeCcsImport } from "./contracts/native-ccs-import.mjs";
 import { nativePricing, preparePricingScenario } from "./contracts/native-pricing.mjs";
 // N18：分档（5m/1h）的真实界面验收——合成 Claude 日志 + 隔离分档价格表。
@@ -2175,7 +2176,7 @@ function dataDirChanges(before, after) {
 
 /** 真 IPC：只记录合成子代理相关的模型、桶、行标识和估算状态。 */
 async function antigravityNativeFixtureResult(page, collect) {
-  return page.evaluate(async (collect) => {
+  const result = await page.evaluate(async (collect) => {
     const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
     const { queryId } = await invoke("query_begin", {
       by: "model",
@@ -2203,7 +2204,7 @@ async function antigravityNativeFixtureResult(page, collect) {
               cache_write: row.cache_write,
               cache_read: row.cache_read,
             },
-            priced: typeof row.cost_usd === "number" && row.cost_usd > 0,
+            costUsd: row.cost_usd,
           }
         : null,
       group: group
@@ -2217,6 +2218,11 @@ async function antigravityNativeFixtureResult(page, collect) {
       unknownGroup: summary.groups.some((g) => g.key === "unknown" || g.label === "unknown"),
     };
   }, collect);
+  if (result.row) {
+    const { costUsd, ...row } = result.row;
+    result.row = { ...row, priced: isPositiveMoney(costUsd) };
+  }
+  return result;
 }
 
 function tokenFixtureEquals(tokens, input, output, cacheWrite, cacheRead) {

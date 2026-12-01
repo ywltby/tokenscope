@@ -1,3 +1,5 @@
+import { isPositiveMoney } from "./native-decimal.mjs";
+
 const C = "C:/acceptance/workspace/tokenscope";
 const D = "D:/acceptance/workspace/tokenscope";
 const B = "C:/acceptance/workspace/bee";
@@ -293,7 +295,7 @@ export function judgeIdentity(name, evidence = {}) {
             buckets.every((bucket, index) => row[bucket] === tokens[index]) &&
             (rawModel !== "unknown" || (row.cost_usd === null && row.cost_breakdown === null)) &&
             (rawModel !== "synthetic-agy-model-high" ||
-              (Number.isFinite(row.cost_usd) && row.cost_usd > 0 && Boolean(row.cost_breakdown)))
+              (isPositiveMoney(row.cost_usd) && Boolean(row.cost_breakdown)))
           );
         }) &&
         unknown?.requests === 1 &&
