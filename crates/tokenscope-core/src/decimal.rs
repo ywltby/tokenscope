@@ -18,6 +18,13 @@ const INPUT: Bounds = Bounds {
     lsb: -308,
     digits: 128,
 };
+// CCS 历史导入接受过 f64 次正规金额，最小非零值落在 10^-324 量级。
+// 允许该量级保留完整的输入有效位，但不放宽在线报价的输入边界。
+const MIN_LEGACY_CCS_MSB: i32 = -324;
+const CCS_INPUT: Bounds = Bounds {
+    lsb: MIN_LEGACY_CCS_MSB - (INPUT.digits as i32 - 1),
+    ..INPUT
+};
 const OUTPUT: Bounds = Bounds {
     msb: 1000,
     lsb: -1000,
@@ -98,6 +105,26 @@ pub(crate) fn parse_sync_price(raw: Option<&RawValue>) -> Result<Option<Decimal>
     Ok(Some(price))
 }
 
+/// 从 JSON 数字原文读取非负整数。小数和科学记数法仅在数学值正好为
+/// 整数时接受，不能借浮点舍入落入整数区间。
+pub(crate) fn raw_json_u64(raw: &RawValue) -> Option<u64> {
+    let text = raw.get();
+    if !text.starts_with(|c: char| c == '-' || c.is_ascii_digit()) {
+        // 数字串或其它 JSON 类型不能用作上游分档条件。
+        return None;
+    }
+    let value = Decimal::parse_input(text).ok()?;
+    if value.neg {
+        return None;
+    }
+    // 非零系数已去尾零，负指数意味着确实有非零的小数部分。
+    let exponent = u32::try_from(value.exp10).ok()?;
+    value
+        .coeff
+        .to_u64()?
+        .checked_mul(10u64.checked_pow(exponent)?)
+}
+
 /// `coeff × 10^exp10` 的有符号十进制数。非零系数不含十进制尾零。
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Decimal {
@@ -138,9 +165,23 @@ impl Decimal {
         Self::parse(text, INPUT, false)
     }
 
+    /// CCS 源金额兼容旧版可写入的非零次正规量级，不经 f64 也不舍入。
+    pub(crate) fn parse_ccs_amount(text: &str) -> Result<Self, DecimalError> {
+        let amount = Self::parse(text, CCS_INPUT, false)?;
+        if !amount.is_zero() && amount.msb_exp10() < MIN_LEGACY_CCS_MSB {
+            return Err(DecimalError::OutOfBounds);
+        }
+        Ok(amount)
+    }
+
     /// 读取已经规范化持久化的值；允许计算后的值宽于外部输入。
     pub fn parse_stored(text: &str) -> Result<Self, DecimalError> {
         Self::parse(text, OUTPUT, false)
+    }
+
+    /// 旧缓存可能把持久化值写成裸 JSON 数字，同样适用输出范围。
+    pub(crate) fn parse_stored_json_number(text: &str) -> Result<Self, DecimalError> {
+        Self::parse(text, OUTPUT, true)
     }
 
     pub fn parse_raw_json_number(text: &str) -> Result<Self, DecimalError> {

@@ -117,7 +117,8 @@ pub(crate) struct ApiTier {
 pub(crate) struct ApiTierDescriptor {
     #[serde(rename = "type")]
     kind: String,
-    size: f64,
+    #[serde(default)]
+    size: Option<Box<RawValue>>,
 }
 
 struct DecimalRates {
@@ -424,7 +425,7 @@ fn given_rates_match(over: &DecimalRates, first: &DecimalRates) -> bool {
 /// - 同一 size 重复时保留确定性的一项（排序后首个）并留 warning；
 /// - `context_over_200k` 仅在没有等价 tiers（无 size=200000 档）时生效，
 ///   冲突时优先 tiers 并留 warning，不重复计价；
-/// - 非法 size（负数/非整数）跳过并留 warning；
+/// - 非法 size（非整数、负数、越界或 size + 1 不可表示）跳过并留 warning；
 /// - 缺失价格字段保留 None，显式 0 保持免费。
 pub(crate) fn convert_tiers(
     tiers: &[ApiTier],
@@ -433,7 +434,8 @@ pub(crate) fn convert_tiers(
     let mut warnings: Vec<TierWarning> = Vec::new();
     let mut sized: Vec<(u64, DecimalRates)> = Vec::new();
     for t in tiers {
-        let s = t.tier.size;
+        let raw_size = t.tier.size.as_deref();
+        let s = raw_size.map_or("缺失", RawValue::get);
         let rates = t
             .rates()
             .map_err(|error| format!("tier size {s} {error}"))?;
@@ -445,15 +447,18 @@ pub(crate) fn convert_tiers(
             });
             continue;
         }
-        if !s.is_finite() || s < 0.0 || s.fract() != 0.0 || s >= u64::MAX as f64 {
+        let Some(min_tokens) = raw_size
+            .and_then(crate::decimal::raw_json_u64)
+            .and_then(|size| size.checked_add(1))
+        else {
             warnings.push(TierWarning {
                 category: "invalid_tier_size",
                 text: format!("tier size 非法（{s}），该档跳过"),
                 for_summary: true,
             });
             continue;
-        }
-        sized.push((s as u64, rates));
+        };
+        sized.push((min_tokens, rates));
     }
     sized.sort_by_key(|(s, _)| *s); // 稳定排序：同 size 保留 API 顺序首个
     let mut deduped: Vec<(u64, DecimalRates)> = Vec::new();
@@ -461,7 +466,7 @@ pub(crate) fn convert_tiers(
         if deduped.last().is_some_and(|(ps, _)| *ps == s) {
             warnings.push(TierWarning {
                 category: "duplicate_tier_size",
-                text: format!("重复 tier size {s}，保留首个"),
+                text: format!("重复 tier size {}，保留首个", s - 1),
                 for_summary: true,
             });
             continue;
@@ -473,8 +478,8 @@ pub(crate) fn convert_tiers(
             .rates()
             .map_err(|error| format!("context_over_200k {error}"))?;
         if deduped.is_empty() {
-            deduped.push((200_000, over));
-        } else if !deduped.iter().any(|(s, _)| *s == 200_000) {
+            deduped.push((200_001, over));
+        } else if !deduped.iter().any(|(s, _)| *s == 200_001) {
             // 不变量 8：上游为兼容旧客户端把档位价同时填进 context_over_200k。
             // 只比较旧字段已给出的单价项：与分界点最小的 context 档（deduped
             // 已升序）逐项完全相等 → 兼容字段，仅 debug 明细；任一项不等 →
@@ -503,9 +508,9 @@ pub(crate) fn convert_tiers(
     let mut segments = Vec::with_capacity(ranges.len());
     while let Some((s, r)) = ranges.next() {
         segments.push(SnapshotSegment {
-            label: Some(format!(">{s}")),
-            min_tokens: s + 1,
-            max_tokens: ranges.peek().map(|(ns, _)| ns + 1),
+            label: Some(format!(">{}", s - 1)),
+            min_tokens: s,
+            max_tokens: ranges.peek().map(|(ns, _)| *ns),
             input: r.input,
             output: r.output,
             cache_read: r.cache_read,
@@ -787,6 +792,41 @@ mod tests {
         let (segments, warnings) = convert_tiers(&tiers, None).unwrap();
         assert!(segments.is_empty());
         assert_eq!(warnings.len(), 2);
+    }
+
+    #[test]
+    fn exact_tier_threshold_modelsdev_requires_an_integer_and_exclusive_successor() {
+        let tiers: Vec<ApiTier> = serde_json::from_str(
+            r#"[
+                {"input":7, "tier":{"type":"context","size":200000.000000000001}},
+                {"input":8, "tier":{"type":"context","size":18446744073709551615}},
+                {"input":9, "tier":{"type":"context","size":18446744073709551616}},
+                {"input":2, "tier":{"type":"context","size":2e5}},
+                {"input":3, "tier":{"type":"context","size":9007199254740993}},
+                {"input":4, "tier":{"type":"context","size":18446744073709551614}}
+            ]"#,
+        )
+        .unwrap();
+        let (segments, warnings) = convert_tiers(&tiers, None).unwrap();
+        assert_eq!(
+            segments
+                .iter()
+                .map(|s| (s.min_tokens, s.max_tokens))
+                .collect::<Vec<_>>(),
+            vec![
+                (200_001, Some(9_007_199_254_740_994)),
+                (9_007_199_254_740_994, Some(u64::MAX)),
+                (u64::MAX, None),
+            ],
+        );
+        assert_eq!(segments[0].input.as_ref().unwrap().to_string(), "2");
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|w| w.category == "invalid_tier_size")
+                .count(),
+            3
+        );
     }
 
     /// 构造单档 tier fixture（input 单价即可区分档位）。

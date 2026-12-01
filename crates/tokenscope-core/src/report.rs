@@ -3195,6 +3195,77 @@ fn rollup_selection_and_drill_index_charge_source_cost_coefficients() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn rollup_selection_charges_every_covered_bucket_and_coverage_allocation() {
+    use retained::ALLOC_OVERHEAD;
+    use std::mem::size_of;
+
+    let mut selection = RollupSelection {
+        contributions: Vec::new(),
+        coverage: Default::default(),
+        covered_detail: Vec::with_capacity(5),
+    };
+    // 贡献、覆盖明细与冲突类型三个缓冲各保守计入固定开销。
+    let base = 3 * ALLOC_OVERHEAD + 5 * size_of::<CoveredBucket>();
+    assert_eq!(selection.retained_bytes().unwrap(), base);
+    for (i, model_len) in [1_000, 2_000, 3_000].into_iter().enumerate() {
+        selection.covered_detail.push(CoveredBucket {
+            source_tz: ["UTC", "Asia/Shanghai", "Europe/Berlin"][i].to_owned(),
+            day: format!("2026-08-0{}", i + 1),
+            app: AgentKind::ClaudeCode,
+            model_identity: "m".repeat(model_len),
+            since: None,
+        });
+    }
+    let bucket_bytes = base
+        + selection
+            .covered_detail
+            .iter()
+            .map(|bucket| {
+                3 * ALLOC_OVERHEAD
+                    + bucket.source_tz.capacity()
+                    + bucket.day.capacity()
+                    + bucket.model_identity.capacity()
+            })
+            .sum::<usize>();
+    assert_eq!(selection.retained_bytes().unwrap(), bucket_bytes);
+
+    let coverage = &mut selection.coverage;
+    coverage.covered_detail_tokens.input = "18446744073709551616".parse().unwrap();
+    coverage.unresolved_covered_tokens.output = "18446744073709551617".parse().unwrap();
+    coverage.conflict_kinds = Vec::with_capacity(4);
+    coverage.conflict_kinds.extend([
+        "crossed_token_buckets".into(),
+        "opposed_requests_tokens".into(),
+    ]);
+    coverage.timezone_mismatch = Some("a".repeat(150));
+    coverage.multi_batch_boundary = Some("b".repeat(250));
+    coverage.legacy_boundary = Some("c".repeat(350));
+    let coverage_bytes = coverage.covered_detail_tokens.input.heap_bytes()
+        + coverage.unresolved_covered_tokens.output.heap_bytes()
+        + coverage.conflict_kinds.capacity() * size_of::<String>()
+        + (coverage.conflict_kinds.len() + 3) * ALLOC_OVERHEAD
+        + coverage
+            .conflict_kinds
+            .iter()
+            .map(String::capacity)
+            .sum::<usize>()
+        + [
+            &coverage.timezone_mismatch,
+            &coverage.multi_batch_boundary,
+            &coverage.legacy_boundary,
+        ]
+        .iter()
+        .filter_map(|value| value.as_ref())
+        .map(String::capacity)
+        .sum::<usize>();
+    assert_eq!(
+        selection.retained_bytes().unwrap(),
+        bucket_bytes + coverage_bytes
+    );
+}
+
 /// 一个被日汇总替代的明细桶（来源时区下的 `(日, 应用, 等价模型)`）。
 ///
 /// 覆盖按"信任 CCS 日汇总"的口径执行：`since`（来源快照建立时刻）之前的

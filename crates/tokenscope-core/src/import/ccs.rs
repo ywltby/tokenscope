@@ -897,7 +897,7 @@ fn request_write(app: AgentKind, raw: &RawRequest, logical_source: &str) -> Resu
     let source_cost = raw
         .total_cost_usd
         .as_deref()
-        .and_then(|s| Decimal::parse_input(s.trim()).ok());
+        .and_then(|s| Decimal::parse_ccs_amount(s.trim()).ok());
     // 来源记录键：逻辑来源 + 应用 + data_source + CCS 原始 request_id。
     let source_key = format!(
         "{logical_source}|{}|{}|{request_id}",
@@ -1018,7 +1018,7 @@ fn rollup_write(
         source_cost_usd: raw
             .total_cost_usd
             .as_deref()
-            .and_then(|s| Decimal::parse_input(s.trim()).ok()),
+            .and_then(|s| Decimal::parse_ccs_amount(s.trim()).ok()),
         // CCS 不提供可验证修订：内容不同的同键快照一律计冲突，不自动覆盖。
         revision: 0,
     })

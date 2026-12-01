@@ -61,7 +61,7 @@ struct ApiPricing {
 #[derive(Debug, Default, Deserialize)]
 struct ApiOverride {
     #[serde(default)]
-    min_prompt_tokens: Option<f64>,
+    min_prompt_tokens: Option<Box<RawValue>>,
     #[serde(default)]
     prompt: Option<PriceInput>,
     #[serde(default)]
@@ -339,7 +339,8 @@ pub(crate) fn sync_with(
             }
             let Some(min) = o
                 .min_prompt_tokens
-                .filter(|v| v.is_finite() && *v >= 0.0 && v.fract() == 0.0)
+                .as_deref()
+                .and_then(crate::decimal::raw_json_u64)
             else {
                 skip(
                     "override_invalid_threshold",
@@ -359,7 +360,7 @@ pub(crate) fn sync_with(
             }
             let [prompt, completion, cache_read, cache_write] = rates.map(|r| r.unwrap());
             overrides.push(SnapshotOverride {
-                min_prompt_tokens: min as u64,
+                min_prompt_tokens: min,
                 prompt,
                 completion,
                 cache_read,
@@ -536,6 +537,43 @@ pub(crate) fn parse_snapshot_text(text: &str) -> Result<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_tier_threshold_openrouter_rejects_fractional_and_overflowing_values() {
+        let dir =
+            std::env::temp_dir().join(format!("tokenscope-or-threshold-{}", std::process::id()));
+        let path = dir.join("pricing-openrouter.json");
+        let report = sync_with_body_for_tests(
+            &path,
+            r#"{"data":[{"id":"provider/threshold","pricing":{"prompt":0.1,"overrides":[
+                {"min_prompt_tokens":200000.000000000001,"prompt":0.7},
+                {"min_prompt_tokens":18446744073709551616,"prompt":0.8},
+                {"min_prompt_tokens":2e5,"prompt":0.2},
+                {"min_prompt_tokens":9007199254740993,"prompt":0.3},
+                {"min_prompt_tokens":18446744073709551615,"prompt":0.4}
+            ]}}]}"#,
+        )
+        .unwrap();
+        let snapshot = load_snapshot(&path).unwrap().unwrap();
+        let overrides = &snapshot.entries[0].overrides;
+        assert_eq!(
+            overrides
+                .iter()
+                .map(|o| o.min_prompt_tokens)
+                .collect::<Vec<_>>(),
+            vec![200_000, 9_007_199_254_740_993, u64::MAX],
+        );
+        assert_eq!(overrides[0].prompt.as_ref().unwrap().to_string(), "0.2");
+        assert_eq!(overrides[2].prompt.as_ref().unwrap().to_string(), "0.4");
+        assert_eq!(
+            report
+                .warnings
+                .iter()
+                .filter(|warning| warning.contains("非法或缺失"))
+                .count(),
+            2,
+        );
+    }
 
     #[test]
     fn sync_preserves_exact_price_lexemes_and_rejects_only_the_bad_model() {

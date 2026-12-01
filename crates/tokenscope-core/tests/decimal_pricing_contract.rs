@@ -2,6 +2,7 @@
 
 use serde_json::json;
 use std::path::PathBuf;
+use tokenscope::pricing::{INDEX_VERSION, clear_price_cache_for_tests, load_index};
 use tokenscope::{
     aggregate::{GroupBy, RollupContribution, aggregate_with_rollups},
     decimal::Decimal,
@@ -63,6 +64,71 @@ fn synced_prices_keep_distinct_19_digit_literals_and_accept_strings() {
     assert_eq!(saved["entries"][0]["input"], json!("0.1234567890123456789"));
     assert_eq!(saved["entries"][1]["input"], json!("0.123456789012345679"));
     assert_eq!(saved["entries"][2]["input"], saved["entries"][0]["input"]);
+}
+
+#[test]
+fn legacy_numeric_snapshot_prices_keep_subnormal_rates() {
+    let temp = temp_dir("legacy-numeric-snapshots");
+    let router = temp.join("router.json");
+    let dev = temp.join("models.json");
+    std::fs::write(
+        &router,
+        r#"{"v":2,"synced_at":"t","entries":[{"id":"a/router-tiny","prompt":1e-309}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &dev,
+        r#"{"v":4,"synced_at":"t","entries":[{"id":"b/dev-tiny","input":1e-309}]}"#,
+    )
+    .unwrap();
+    let (pricing, warnings) = Pricing::load(None, Some(&dev), Some(&router));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let rate = |id| serde_json::to_value(pricing.lookup(id).unwrap().plan.base.input).unwrap();
+    assert_eq!(rate("router-tiny"), "1e-303");
+    assert_eq!(rate("dev-tiny"), "1e-309");
+}
+
+#[test]
+fn legacy_bare_numeric_cache_plan_keeps_subnormal_rate() {
+    let temp = temp_dir("legacy-numeric-index");
+    let path = temp.join("pricing-index.json");
+    std::fs::write(
+        &path,
+        r#"{"v":11,"sig":"synthetic","synced_at":"t","entries":[{
+            "prefix":"tiny","display":"a/tiny","tier":2,"plan":{"base":{"input":1e-309}}
+        }]}"#,
+    )
+    .unwrap();
+    let index = load_index(&path).unwrap().unwrap();
+    assert_eq!(index.v, 11, "保留旧索引的解析能力，不绕过生产版本门禁");
+    let base = &index.entries[0].plan.as_ref().unwrap().base;
+    assert_eq!(serde_json::to_value(&base.input).unwrap(), "1e-309");
+}
+
+#[test]
+fn v12_index_reloads_a_per_million_rate_larger_than_raw_input_bound() {
+    let temp = temp_dir("derived-index");
+    let router = temp.join("router.json");
+    let index = temp.join("pricing-index.json");
+    openrouter::sync_with_body_for_tests(
+        &router,
+        r#"{"data":[{"id":"a/large","pricing":{"prompt":1e305}}]}"#,
+    )
+    .unwrap();
+    let (fresh, warnings, hit) = Pricing::load_cached(None, None, Some(&router), &index);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(!hit);
+    let rate = |pricing: &Pricing| {
+        serde_json::to_value(pricing.lookup("large").unwrap().plan.base.input).unwrap()
+    };
+    assert_eq!(rate(&fresh), "1e311");
+    assert_eq!(load_index(&index).unwrap().unwrap().v, INDEX_VERSION);
+
+    clear_price_cache_for_tests();
+    let (restored, warnings, hit) = Pricing::load_cached(None, None, Some(&router), &index);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(hit, "必须从磁盘 v12 索引恢复，而不是重新派生");
+    assert_eq!(rate(&restored), rate(&fresh));
 }
 
 #[test]

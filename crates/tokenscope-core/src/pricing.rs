@@ -139,7 +139,7 @@ impl<'de> serde::Deserialize<'de> for RateSpec {
                 .map(Self::Fixed)
                 .map_err(serde::de::Error::custom);
         }
-        Decimal::parse_raw_json_number(text)
+        Decimal::parse_stored_json_number(text)
             .map(Self::Fixed)
             .map_err(serde::de::Error::custom)
     }
