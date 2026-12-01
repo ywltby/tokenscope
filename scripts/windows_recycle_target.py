@@ -3,7 +3,7 @@
 from contextlib import ExitStack, contextmanager
 import ctypes
 from ctypes import wintypes
-import secrets
+import re
 import stat
 
 import run_rust_tests
@@ -18,6 +18,7 @@ _OPEN_DIRECTORY_NO_FOLLOW = 0x02200000  # BACKUP_SEMANTICS | OPEN_REPARSE_POINT
 _FILE_RENAME_INFO_CLASS = 3
 _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 _WINDOWS_EPOCH_100NS = 116444736000000000
+_STAGING_NAME = re.compile(r"ts-r-[a-f0-9]{20}")
 
 
 class _HandleInfo(ctypes.Structure):
@@ -101,11 +102,13 @@ def _rename_by_handle(api, handle, stage):
 
 
 @contextmanager
-def bind_recycle_target(root, parent, expected_identity):
+def bind_recycle_target(root, parent, expected_identity, staging_name):
     """用已核验的句柄转入同一父目录的新名字，原路径不再交给 Shell。"""
+    if not _STAGING_NAME.fullmatch(staging_name):
+        raise OSError("拒绝不符合约定的验收回收暂存名")
     api = _kernel32()
     # 25 字符，不超过最短自动根名称，保留已有路径预算。
-    stage = parent / f"ts-r-{secrets.token_hex(10)}"
+    stage = parent / staging_name
     with _pin_directory(api, parent, _FILE_LIST_DIRECTORY), ExitStack() as source:
         if parent.resolve() != parent:
             raise OSError(f"验收临时根父目录已变化：{parent}")

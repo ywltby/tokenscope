@@ -21,6 +21,7 @@ class RecycleNativeTempRootCase(unittest.TestCase):
         self.parent = Path(keeper.name).resolve()
         self.root = self.parent / "tokenscope-native-00112233"
         self.root.mkdir()
+        self.stage_name = "ts-r-" + "0" * 20
 
     @staticmethod
     def identity_of(path):
@@ -31,7 +32,9 @@ class RecycleNativeTempRootCase(unittest.TestCase):
         cleanup = Mock()
         for root, parent in [(self.root, self.parent.parent), (self.parent, self.parent.parent)]:
             with self.assertRaises(OSError):
-                recycle_native_root(root, parent, self.identity_of(self.root), cleanup=cleanup)
+                recycle_native_root(
+                    root, parent, self.identity_of(self.root), self.stage_name, cleanup=cleanup,
+                )
         cleanup.assert_not_called()
         self.assertTrue(self.root.is_dir())
 
@@ -43,7 +46,9 @@ class RecycleNativeTempRootCase(unittest.TestCase):
         alias = self.root / "alias"
         os.link(marker, alias)
         with self.assertRaisesRegex(OSError, "非独立普通文件"):
-            recycle_native_root(self.root, self.parent, self.identity_of(self.root), cleanup=cleanup)
+            recycle_native_root(
+                self.root, self.parent, self.identity_of(self.root), self.stage_name, cleanup=cleanup,
+            )
         cleanup.assert_not_called()
         self.assertTrue(alias.is_file())
         self.assertEqual(marker.read_bytes(), b"sentinel")
@@ -58,7 +63,7 @@ class RecycleNativeTempRootCase(unittest.TestCase):
         marker.write_bytes(b"sentinel")
         cleanup = Mock()
         with self.assertRaisesRegex(OSError, "身份"):
-            recycle_native_root(self.root, self.parent, claimed, cleanup=cleanup)
+            recycle_native_root(self.root, self.parent, claimed, self.stage_name, cleanup=cleanup)
         cleanup.assert_not_called()
         self.assertTrue(moved.is_dir())
         self.assertEqual(marker.read_bytes(), b"sentinel")
@@ -76,7 +81,7 @@ class RecycleNativeTempRootCase(unittest.TestCase):
         with (patch("run_rust_tests._has_overlong_entry", side_effect=swap_before_recycle),
               patch("run_rust_tests._send_to_recycle_bin") as send):
             with self.assertRaisesRegex(OSError, "身份"):
-                recycle_native_root(self.root, self.parent, claimed)
+                recycle_native_root(self.root, self.parent, claimed, self.stage_name)
         send.assert_not_called()
         self.assertTrue(moved.is_dir())
         self.assertTrue(self.root.is_dir())
@@ -103,8 +108,9 @@ class RecycleNativeTempRootCase(unittest.TestCase):
 
         with patch("run_rust_tests._send_to_recycle_bin", side_effect=select_in_shell):
             with self.assertRaisesRegex(OSError, "shell refused") as error:
-                recycle_native_root(self.root, self.parent, claimed)
+                recycle_native_root(self.root, self.parent, claimed, self.stage_name)
         self.assertEqual(len(received), 1)
+        self.assertEqual(received[0], self.parent / self.stage_name)
         self.assertIn(str(received[0]), str(error.exception))
         self.assertEqual(replacement.read_bytes(), b"not ours")
         self.assertTrue((received[0] / "owned").is_file())
@@ -126,21 +132,20 @@ class RecycleNativeTempRootCase(unittest.TestCase):
 
         with patch("run_rust_tests._default_file_operation", side_effect=queue) as shell:
             with self.assertRaisesRegex(OSError, "80070005"):
-                recycle_native_root(self.root, self.parent, claimed)
+                recycle_native_root(self.root, self.parent, claimed, self.stage_name)
         shell.assert_called_once()
         self.assertEqual(self.identity_of(Path(shell.call_args.args[0])), claimed)
 
     @unittest.skipUnless(os.name == "nt", "requires Windows handle rename")
     def test_staging_name_collision_is_not_overwritten_or_recycled(self):
         claimed = self.identity_of(self.root)
-        occupied = self.parent / ("ts-r-" + "0" * 20)
+        occupied = self.parent / self.stage_name
         occupied.mkdir()
         marker = occupied / "replacement"
         marker.write_bytes(b"not ours")
-        with (patch("windows_recycle_target.secrets.token_hex", return_value="0" * 20),
-              patch("run_rust_tests._send_to_recycle_bin") as shell):
+        with patch("run_rust_tests._send_to_recycle_bin") as shell:
             with self.assertRaisesRegex(OSError, "无法暂存"):
-                recycle_native_root(self.root, self.parent, claimed)
+                recycle_native_root(self.root, self.parent, claimed, self.stage_name)
         shell.assert_not_called()
         self.assertEqual(self.identity_of(self.root), claimed)
         self.assertEqual(marker.read_bytes(), b"not ours")
@@ -150,9 +155,19 @@ class RecycleNativeTempRootCase(unittest.TestCase):
         marker = self.parent / "outside"
         marker.write_bytes(b"sentinel")
         (self.root / "synthetic.txt").write_bytes(b"fixture")
-        recycle_native_root(self.root, self.parent, self.identity_of(self.root))
+        recycle_native_root(self.root, self.parent, self.identity_of(self.root), self.stage_name)
         self.assertFalse(self.root.exists())
         self.assertEqual(marker.read_bytes(), b"sentinel")
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows native acceptance fixtures")
+    def test_supplied_staging_name_must_stay_within_the_temp_parent(self):
+        claimed = self.identity_of(self.root)
+        with patch("run_rust_tests._send_to_recycle_bin") as shell:
+            for invalid in [str(self.parent / self.stage_name), "../" + self.stage_name, self.root.name]:
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(OSError, "暂存名"):
+                    recycle_native_root(self.root, self.parent, claimed, invalid)
+        shell.assert_not_called()
+        self.assertEqual(self.identity_of(self.root), claimed)
 
     @unittest.skipUnless(os.name == "nt", "requires Windows native acceptance fixtures")
     def test_entire_privacy_revision4_fixture_recycles_with_node_identity(self):
@@ -181,9 +196,11 @@ const fixture = path.join(
 );
 assert.equal(fs.statSync(fixture).isFile(), true);
 assert.deepEqual(finishNativeTempRoot(owned, { passed: true, stopped: true }, (dir, identity) => {
-  execFileSync(python, ["-B", "scripts/recycle_native_temp_root.py", dir, identity], {
+  const stageName = "ts-r-" + "1".repeat(20);
+  execFileSync(python, ["-B", "scripts/recycle_native_temp_root.py", dir, identity, stageName], {
     env: { ...process.env, TEMP: base }, timeout: 20000,
   });
+  assert.equal(fs.existsSync(path.join(base, stageName)), false);
 }), { status: "recycled" });
 assert.equal(fs.existsSync(fixture), false);
 """

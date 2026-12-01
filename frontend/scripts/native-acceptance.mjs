@@ -33,7 +33,12 @@ import { nativeUiRelaunch, nativeUiSystem } from "./contracts/native-ui-system.m
 import { nativeSingleInstance, readTrayObservation } from "./contracts/native-single-instance.mjs";
 import { decodePng } from "./lib/png.mjs";
 import { freshNativeRoot } from "./lib/native-root-name.mjs";
-import { claimNativeTempRoot, finishNativeTempRoot } from "./lib/native-temp-root.mjs";
+import {
+  claimNativeTempRoot,
+  finishNativeTempRoot,
+  nativeTempRootCleanupFailure,
+  recycleNativeTempRoot,
+} from "./lib/native-temp-root.mjs";
 import {
   captureStartupDiagnostics,
   parseStartupMarkers,
@@ -5326,22 +5331,15 @@ async function main() {
   try {
     const passed =
       !setupError && !scenarioError && !ev.isolation_violation && !ck.failures.length && !ck.pendingRows.length;
+    const recyclerScript = path.join(REPO, "scripts", "recycle_native_temp_root.py");
     ev.temp_root_cleanup = finishNativeTempRoot(
       ownedTempRoot,
       { passed, stopped: instanceStopped },
-      (owned, identity) => {
-        const result = spawnSyncBounded(
-          "python",
-          ["-B", path.join(REPO, "scripts", "recycle_native_temp_root.py"), owned, identity],
-          { action: "recycle-native-temp-root" },
-        );
-        if (result.status !== 0) throw new Error(result.stderr.trim() || `回收退出码 ${result.status}`);
-      },
+      (owned, identity) => recycleNativeTempRoot(recyclerScript, owned, identity),
     );
   } catch (error) {
-    const detail = String(error?.message ?? error);
-    ev.temp_root_cleanup = { status: "failed", detail };
-    ck.add("automatic_temp_root_recycled", false, detail);
+    ev.temp_root_cleanup = nativeTempRootCleanupFailure(error);
+    ck.add("automatic_temp_root_recycled", false, ev.temp_root_cleanup.detail);
   }
   persistEvidence();
   const summary = {

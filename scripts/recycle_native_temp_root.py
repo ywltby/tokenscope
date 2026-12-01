@@ -15,7 +15,7 @@ ROOT_NAME = re.compile(r"tokenscope-native-(?:acceptance-workspace-monorepo-comb
 IDENTITY = re.compile(r"[0-9]+:[0-9]+:[0-9]+")
 
 
-def recycle_native_root(root, parent, expected_identity, *, cleanup=_cleanup):
+def recycle_native_root(root, parent, expected_identity, staging_name, *, cleanup=_cleanup):
     """只接收本轮自动根的绝对路径，不跟随目录内任何链接或重解析点。"""
     if (not root.is_absolute() or root.parent != parent or not ROOT_NAME.fullmatch(root.name)
             or root.resolve() != root):
@@ -46,16 +46,19 @@ def recycle_native_root(root, parent, expected_identity, *, cleanup=_cleanup):
             stack.extend(path.iterdir())
         elif path == root or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise OSError(f"验收临时根含非独立普通文件，保留现场：{path}")
-    cleanup(root, parent, _bind_target=lambda: bind_recycle_target(root, parent, expected_identity))
+    cleanup(
+        root, parent,
+        _bind_target=lambda: bind_recycle_target(root, parent, expected_identity, staging_name),
+    )
 
 
 if __name__ == "__main__":
     sys.stderr.reconfigure(encoding="utf-8")
-    if len(sys.argv) != 3:
-        sys.exit("用法：python -B scripts/recycle_native_temp_root.py <本轮自动验收根> <目录身份>")
+    if len(sys.argv) != 4:
+        sys.exit("用法：python -B scripts/recycle_native_temp_root.py <本轮自动验收根> <目录身份> <暂存名>")
     try:
         base = Path(os.environ.get("TEMP") or tempfile.gettempdir()).resolve()
-        recycle_native_root(Path(sys.argv[1]), base, sys.argv[2])
+        recycle_native_root(Path(sys.argv[1]), base, sys.argv[2], sys.argv[3])
     except OSError as error:
         print(error, file=sys.stderr)
         sys.exit(1)
