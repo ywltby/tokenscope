@@ -2282,6 +2282,77 @@ describe("Settings 自动读取间隔（U06）", () => {
     },
   );
 
+  it.each([
+    { readFirst: true, finalSucceeds: true },
+    { readFirst: false, finalSucceeds: true },
+    { readFirst: true, finalSucceeds: false },
+    { readFirst: false, finalSucceeds: false },
+  ])(
+    "首笔保存失败后实际保存选回的旧间隔（先完成读取=$readFirst，末次保存成功=$finalSucceeds）",
+    async ({ readFirst, finalSucceeds }) => {
+      const [oldSettings, releaseRead] = deferred<{ collect_interval_secs: number }>();
+      const [firstWrite, failFirst] = deferred<void>();
+      const [finalWrite, finishFinal] = deferred<void>();
+      let disk = 10;
+      let reads = 0;
+      const writes: unknown[] = [];
+      settingsBase({
+        settings_get: async () => {
+          reads++;
+          return reads === 2 ? oldSettings : { collect_interval_secs: disk };
+        },
+        settings_set_collect_interval: async (args) => {
+          writes.push(args?.secs);
+          if (args?.secs === 30) {
+            await firstWrite;
+            throw new Error("首次保存失败");
+          }
+          await finalWrite;
+          if (!finalSucceeds) throw new Error("末次保存失败");
+          disk = args?.secs as number;
+          return disk;
+        },
+      });
+      const w = shallowMount(Settings, { props: { refreshKey: 0 } });
+      try {
+        await openSection(w, "sources");
+        const select = intervalRow(w)!.getComponent({ name: "Select" });
+        expect(select.props("value")).toBe(10);
+        disk = 60;
+        await w.setProps({ refreshKey: 1 });
+        await flushPromises();
+        expect(reads).toBe(2);
+
+        select.vm.$emit("update:value", 30);
+        select.vm.$emit("update:value", 10);
+        if (readFirst) releaseRead({ collect_interval_secs: 60 });
+        await flushPromises();
+        expect(writes).toEqual([30]);
+        expect(select.props("value")).toBe(10);
+
+        failFirst();
+        await flushPromises();
+        expect(writes).toEqual([30, 10]);
+        expect(reads).toBe(2);
+        expect(disk).toBe(60);
+        finishFinal();
+        await useCollectInterval().idle();
+        if (!readFirst) releaseRead({ collect_interval_secs: 60 });
+        await flushPromises();
+
+        expect(writes).toEqual([30, 10]);
+        expect(disk).toBe(finalSucceeds ? 10 : 60);
+        expect(select.props("value")).toBe(disk);
+        expect(reads).toBe(finalSucceeds ? 2 : 3);
+        const text = intervalRow(w)!.text();
+        if (finalSucceeds) expect(text).not.toContain("保存失败");
+        else expect(text).toContain("末次保存失败");
+      } finally {
+        w.unmount();
+      }
+    },
+  );
+
   it("预读在保存前发起，保存后首次打开设置也不采用旧间隔", async () => {
     const [snapshot, releasePreload] = deferred<{ collect_interval_secs: number }>();
     let reads = 0;

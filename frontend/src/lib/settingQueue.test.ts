@@ -112,6 +112,18 @@ describe("settingQueue 串行保存（U03）", () => {
     await queue.idle();
     expect(calls).toEqual(["local"]);
   });
+
+  it("默认队列在保存失败后选回可信的已落盘值仍不重复保存", async () => {
+    const { calls, gates, save } = gatedSaver<string>();
+    const queue = createSettingQueue<string>({ save, persisted: "Asia/Shanghai" });
+    queue.set("UTC");
+    queue.set("Asia/Shanghai");
+    gates[0].reject(new Error("写设置失败"));
+    await queue.idle();
+    expect(calls).toEqual(["UTC"]);
+    expect(queue.value.value).toBe("Asia/Shanghai");
+    expect(queue.error.value).toBeNull();
+  });
 });
 
 describe("adoptBaseline（只换落盘基线，不动显示值）", () => {

@@ -81,6 +81,8 @@ function saveCollectInterval(secs: number): Promise<number | null> {
 const queue = createSettingQueue<number>({
   save: saveCollectInterval,
   persisted: DEFAULT_COLLECT_INTERVAL_SECS,
+  // 与读取重叠且保存失败，不能用旧基线跳过用户最后选中的值。
+  shouldSaveEqualAfterFailure: () => recoveryScheduled,
 });
 
 let writeRevision = 0;

@@ -3,7 +3,7 @@
 // 语义（计划 U03）：
 // - 同一时刻最多一个保存请求在途；
 // - 在途期间的新选择只记为「待保存值」（只保留最新）；
-// - 在途请求结束后，如果待保存值与已落盘值不同，再发一次；
+// - 在途请求结束后，待保存值与已落盘值不同或基线可能已过期时，再发一次；
 // - 界面显示用户最新的选择（不回退到在途值）；
 // - 全部保存失败且没有待保存值时，回滚到最后一次成功落盘的值并暴露局部错误。
 import { ref, type Ref } from "vue";
@@ -47,6 +47,8 @@ export function createSettingQueue<T>(opts: {
   save: SettingSaver<T>;
   persisted: T;
   equals?: (a: T, b: T) => boolean;
+  /** 本轮实际保存失败后，基线未必可信时也保存与其相等的待保存值。 */
+  shouldSaveEqualAfterFailure?: () => boolean;
 }): SettingQueue<T> {
   const equals = opts.equals ?? ((a: T, b: T) => Object.is(a, b));
   const value = ref(opts.persisted) as Ref<T>;
@@ -89,10 +91,14 @@ export function createSettingQueue<T>(opts: {
     running = true;
     saving.value = true;
     try {
+      let previousSaveFailed = false;
       while (pending) {
         const target = pending.v;
         pending = null;
-        if (equals(target, persisted)) {
+        if (
+          equals(target, persisted) &&
+          !(previousSaveFailed && opts.shouldSaveEqualAfterFailure?.())
+        ) {
           error.value = null;
           continue;
         }
@@ -105,6 +111,7 @@ export function createSettingQueue<T>(opts: {
         } catch (e) {
           error.value = errorTextOf(e);
         }
+        previousSaveFailed = !ok;
         // 全部保存失败且没有更新的待保存值：回滚到最后一次成功落盘的值。
         // 若期间用户又选了新值，则不回滚——继续保存那个最新值。
         if (!ok && !pending) value.value = persisted;
