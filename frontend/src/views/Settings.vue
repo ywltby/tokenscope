@@ -526,6 +526,7 @@ const agentEnabled = ref<Record<AgentId, boolean>>({
   "antigravity-cli": true,
 });
 const hasLegacyCustom = ref<Partial<Record<AgentId, boolean>>>({});
+const sourceSettingsKnown = ref(false);
 const switchSaving = ref<AgentId[]>([]);
 const switchErrors = ref<Partial<Record<AgentId, string>>>({});
 const resetTarget = ref<AgentId | null>(null);
@@ -564,7 +565,11 @@ function errorTextOf(e: unknown): string {
 }
 
 async function setAgentEnabled(agent: AgentId, enabled: boolean): Promise<void> {
-  if (switchSaving.value.includes(agent) || (resetSaving.value && resetTarget.value === agent)) {
+  if (
+    !sourceSettingsKnown.value ||
+    switchSaving.value.includes(agent) ||
+    (resetSaving.value && resetTarget.value === agent)
+  ) {
     return;
   }
   mutationEpoch++;
@@ -676,6 +681,7 @@ async function loadSettings(): Promise<void> {
         hasLegacyCustom.value[agent] = hasLegacyCustomSourceConfig(config);
       }
     }
+    sourceSettingsKnown.value = true;
   });
 }
 
@@ -1268,6 +1274,7 @@ defineExpose({ priceColumns, pricingListKey, pricingListMaxHeight });
               <div class="setting-control">
                 <NSwitch
                   :value="agentEnabled[agent]"
+                  :disabled="!sourceSettingsKnown"
                   size="small"
                   :loading="switchSaving.includes(agent)"
                   :aria-label="

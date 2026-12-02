@@ -111,6 +111,11 @@ const zhCN = {
     listJoin: "、",
     sourceMissing: "{agent} 数据目录不存在（{dir}）。",
     sourceInaccessible: "{agent} 数据目录无法读取或不是有效目录（{dir}）。",
+    sourceUnreadable: "{agent} 数据目录无法读取（{dir}）。",
+    sourceNotDirectory: "{agent} 来源路径不是目录（{dir}）。",
+    sourceRootConflict:
+      "{agent} 来源目录（{dir}）与其他应用的来源（{peer}）重叠，本轮未采集该目录。",
+    sourceFileConflict: "{agent} 来源目录（{dir}）存在文件归属冲突，已隔离被多个应用认领的日志。",
     sourceDirectoryConflict: "{agent} 来源目录{status}（{dir}），本轮未采集该目录。",
     collectWarnCount: "{count} 条采集警告",
     ioErrorCount: "{count} 个文件读取失败",

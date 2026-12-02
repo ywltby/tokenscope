@@ -1740,7 +1740,7 @@ export function buildFixture(name) {
               exists: true,
               files: 0,
               state: "conflict",
-              diagnostics: ["文件归属冲突：隔离了被多个应用认领的日志（合成）"],
+              diagnostics: [{ kind: "file_conflict", path: LONG_SOURCE_DIR }],
             },
             ...sourceStatusReady.filter((s) => s.agent !== "claude-code"),
           ];

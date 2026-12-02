@@ -502,7 +502,29 @@ describe("Settings 精简数据源", () => {
     }
   });
 
-  it("只使用 source_status 的后端故障诊断，不从可读路径行推断", async () => {
+  it("首份设置返回前不接受来源写入，保留另一应用的停用和旧配置", async () => {
+    const [pending, finish] = deferred<unknown>();
+    invokeMock.mockImplementation((cmd: string) =>
+      cmd === "settings_get" ? pending : settingsImpl(cmd),
+    );
+    const w = mountSources();
+    try {
+      await openSection(w, "sources");
+      await w.get('[data-agent="claude"] [role="switch"]').trigger("click");
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === "source_config_set")).toBe(false);
+      finish({ sources: { codex: { enabled: false, additional_paths: [{ path: "C:/old" }] } } });
+      await flushPromises();
+      const codex = w.get('[data-agent="codex"]');
+      expect(codex.get('[role="switch"]').attributes("aria-checked")).toBe("false");
+      expect(codex.get(".source-legacy-row").text()).toContain("重置为默认");
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("英文设置页翻译来源故障，不从可读路径行推断", async () => {
+    const previousLocale = localeRef.value;
+    applyLocale("en-US");
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "settings_get") return Promise.resolve({ sources: {} });
       if (cmd === "source_status")
@@ -511,7 +533,7 @@ describe("Settings 精简数据源", () => {
             agent: "claude-code",
             dir: "C:/old",
             state: "missing",
-            diagnostics: ["显式旧目录不存在"],
+            diagnostics: [{ kind: "missing", path: "C:/old" }],
           },
           { agent: "codex", dir: "C:/codex/sessions", state: "ready", diagnostics: [] },
           { agent: "workbuddy", dir: "C:/uninstalled", state: "not_installed" },
@@ -520,7 +542,7 @@ describe("Settings 精简数据源", () => {
             agent: "antigravity-cli",
             dir: "C:/ag",
             state: "ready",
-            diagnostics: ["联接冲突：隔离了文件"],
+            diagnostics: [{ kind: "file_conflict", path: "C:/ag" }],
           },
         ]);
       return settingsImpl(cmd);
@@ -529,12 +551,16 @@ describe("Settings 精简数据源", () => {
     try {
       await openSection(w, "sources");
       const blocks = w.findAll(".source-block");
-      expect(blocks[0]!.get(".source-diagnostics").text()).toContain("显式旧目录不存在");
-      expect(blocks[4]!.get(".source-diagnostics").text()).toContain("联接冲突：隔离了文件");
+      expect(blocks[0]!.get(".source-diagnostics").text()).toBe(
+        "Claude Code data directory does not exist (C:/old).",
+      );
+      expect(blocks[4]!.get(".source-diagnostics").text()).toContain("Antigravity CLI");
+      expect(blocks[4]!.get(".source-diagnostics").text()).toContain("claimed by multiple apps");
       expect(w.findAll(".source-diagnostics")).toHaveLength(2);
       expect(w.findAll(".source-legacy-row")).toHaveLength(0);
     } finally {
       w.unmount();
+      applyLocale(previousLocale);
     }
   });
 
@@ -552,7 +578,7 @@ describe("Settings 精简数据源", () => {
           exists: true,
           files: enabled && !conflict ? 1 : 0,
           state: !enabled ? "disabled" : conflict ? "conflict" : "ready",
-          diagnostics: conflict ? ["Claude Code：该目录与 Antigravity CLI 冲突"] : [],
+          diagnostics: conflict ? [{ kind: "root_conflict", path: dir, peer: dir }] : [],
         },
         {
           agent: "antigravity-cli",
@@ -561,7 +587,7 @@ describe("Settings 精简数据源", () => {
           exists: true,
           files: conflict ? 0 : 1,
           state: conflict ? "conflict" : "ready",
-          diagnostics: conflict ? ["Antigravity CLI：该目录与 Claude Code 冲突"] : [],
+          diagnostics: conflict ? [{ kind: "root_conflict", path: dir, peer: dir }] : [],
         },
       ];
     };
@@ -594,8 +620,8 @@ describe("Settings 精简数据源", () => {
       const antigravity = w.get('[data-agent="antigravity-cli"]');
       const toggle = claude.get('[role="switch"]');
       const assertBothConflicts = () => {
-        expect(claude.get(".source-diagnostics").text()).toContain("与 Antigravity CLI 冲突");
-        expect(antigravity.get(".source-diagnostics").text()).toContain("与 Claude Code 冲突");
+        expect(claude.get(".source-diagnostics").text()).toMatch(/^Claude Code .*重叠/);
+        expect(antigravity.get(".source-diagnostics").text()).toMatch(/^Antigravity CLI .*重叠/);
       };
       assertBothConflicts();
       const afterInitial = countStatusReads();
@@ -1003,11 +1029,11 @@ describe("Settings 首载错误恢复（UX06）", () => {
     const gate = new Promise((r) => {
       release = r;
     });
+    let reads = 0;
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "settings_get") {
-        return cmd === "settings_get" && gate
-          ? gate.then(() => ({ price_auto_sync: true, sources: {} }))
-          : Promise.resolve({ price_auto_sync: true, sources: {} });
+        const settings = { price_auto_sync: true, sources: {} };
+        return ++reads === 1 ? Promise.resolve(settings) : gate.then(() => settings);
       }
       if (cmd === "source_paths_list") return Promise.resolve(sourceRowsFixture);
       if (cmd === "source_config_set") return Promise.resolve(null);
@@ -1016,8 +1042,10 @@ describe("Settings 首载错误恢复（UX06）", () => {
       if (cmd === "autostart_status") return Promise.resolve(false);
       return Promise.resolve(null);
     });
-    const w = mount(Settings);
+    const w = mount(Settings, { props: { refreshKey: 0 } });
     await flushPromises();
+    await w.setProps({ refreshKey: 1 });
+    expect(reads).toBe(2);
     // 用户切换总开关（保存完成）；随后晚到的旧设置读取不得覆盖。
     const vm = w.vm as unknown as {
       agentEnabled: Record<string, boolean>;

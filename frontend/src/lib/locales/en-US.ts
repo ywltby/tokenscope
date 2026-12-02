@@ -120,6 +120,12 @@ const enUS: AppMessages = {
     sourceMissing: "{agent} data directory does not exist ({dir}).",
     sourceInaccessible:
       "{agent} data directory cannot be read or is not a valid directory ({dir}).",
+    sourceUnreadable: "{agent} data directory cannot be read ({dir}).",
+    sourceNotDirectory: "{agent} source path is not a directory ({dir}).",
+    sourceRootConflict:
+      "{agent} source directory ({dir}) overlaps another app's source ({peer}) and was skipped.",
+    sourceFileConflict:
+      "{agent} source directory ({dir}) contains logs claimed by multiple apps. Conflicting files were skipped.",
     sourceDirectoryConflict:
       "{agent} source directory ({dir}) — {status}. Skipped this round because it overlaps another app's source.",
     collectWarnCount: "{count} collection warning(s)",

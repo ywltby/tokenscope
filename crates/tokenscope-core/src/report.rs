@@ -4591,7 +4591,18 @@ pub struct SourceStatus {
     pub files: u64,
     pub state: &'static str,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub diagnostics: Vec<String>,
+    pub diagnostics: Vec<SourceFault>,
+}
+
+/// 来源故障的界面参数。由前端按当前语言翻译，不把 OS 文案当作界面正文。
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SourceFault {
+    Missing { path: String },
+    Unreadable { path: String },
+    NotDirectory { path: String },
+    RootConflict { path: String, peer: String },
+    FileConflict { path: String },
 }
 
 pub fn source_status(settings: &crate::settings::Settings) -> Result<Vec<SourceStatus>> {
@@ -4729,31 +4740,31 @@ pub fn source_status_with(
         // 不把目录别名、映射提示或纯默认缺失当成故障。这里的多条明细与
         // 状态来自同一轮根解析和文件仲裁，两个页面无需分别推断。
         let mut source_diagnostics: Vec<_> = file_conflicts()
-            .map(|row| {
-                format!(
-                    "文件归属冲突：{} 下的日志被多个应用认领，已隔离冲突日志",
-                    row.display_path
-                )
+            .map(|row| SourceFault::FileConflict {
+                path: row.display_path.clone(),
             })
             .collect();
         for row in active() {
             let path = &row.display_path;
             if let Some(peer) = &row.conflict_with {
-                source_diagnostics.push(format!("来源目录冲突：{path} 与 {peer} 重叠"));
+                source_diagnostics.push(SourceFault::RootConflict {
+                    path: path.clone(),
+                    peer: peer.clone(),
+                });
             }
             match &row.state {
-                ProbeState::NoPermission(detail) => {
-                    source_diagnostics.push(format!("无法读取来源目录：{path}（{detail}）"));
+                ProbeState::NoPermission(_) => {
+                    source_diagnostics.push(SourceFault::Unreadable { path: path.clone() });
                 }
-                ProbeState::NotADirectory(detail) => {
-                    source_diagnostics.push(format!("来源路径不是目录：{path}（{detail}）"));
+                ProbeState::NotADirectory(_) => {
+                    source_diagnostics.push(SourceFault::NotDirectory { path: path.clone() });
                 }
                 ProbeState::Missing | ProbeState::Ready => {}
             }
         }
-        source_diagnostics.extend(
-            explicit_missing_roots().map(|row| format!("来源目录不存在：{}", row.display_path)),
-        );
+        source_diagnostics.extend(explicit_missing_roots().map(|row| SourceFault::Missing {
+            path: row.display_path.clone(),
+        }));
         out.push(SourceStatus {
             agent: kind,
             dir,
@@ -7981,10 +7992,16 @@ cache_read = 0.0
         let row = |agent| rows.iter().find(|row| row.agent == agent).unwrap();
         assert_eq!(row(AgentKind::ClaudeCode).state, "missing");
         assert_eq!(row(AgentKind::ClaudeCode).dir, legacy.display().to_string());
-        assert!(row(AgentKind::ClaudeCode).diagnostics[0].contains(&*legacy.to_string_lossy()));
+        assert_eq!(
+            serde_json::to_value(&row(AgentKind::ClaudeCode).diagnostics[0]).unwrap(),
+            serde_json::json!({"kind":"missing", "path":legacy.to_string_lossy()})
+        );
         assert_eq!(row(AgentKind::WorkBuddy).state, "missing");
         assert_eq!(row(AgentKind::WorkBuddy).dir, manual.display().to_string());
-        assert!(row(AgentKind::WorkBuddy).diagnostics[0].contains(&*manual.to_string_lossy()));
+        assert_eq!(
+            serde_json::to_value(&row(AgentKind::WorkBuddy).diagnostics[0]).unwrap(),
+            serde_json::json!({"kind":"missing", "path":manual.to_string_lossy()})
+        );
         let codex = row(AgentKind::Codex);
         assert_eq!(codex.state, "missing");
         assert_eq!(codex.diagnostics.len(), 2);
@@ -8066,19 +8083,15 @@ cache_read = 0.0
             |status: &SourceStatus| serde_json::to_value(status).unwrap()["diagnostics"].clone();
         let inaccessible = diagnostics(no_permission);
         let messages = inaccessible.as_array().expect("诊断须随状态一同序列化");
-        assert!(messages.iter().any(|msg| {
-            msg.as_str()
-                .is_some_and(|m| m.contains(&*denied.to_string_lossy()))
-        }));
-        assert!(messages.iter().any(|msg| {
-            msg.as_str()
-                .is_some_and(|m| m.contains(&*missing.to_string_lossy()))
-        }));
-        assert!(
-            diagnostics(not_directory).as_array().unwrap()[0]
-                .as_str()
-                .unwrap()
-                .contains("不是目录")
+        assert!(messages.contains(&serde_json::json!({
+            "kind": "unreadable", "path": denied.to_string_lossy(),
+        })));
+        assert!(messages.contains(&serde_json::json!({
+            "kind": "missing", "path": missing.to_string_lossy(),
+        })));
+        assert_eq!(
+            diagnostics(not_directory)[0],
+            serde_json::json!({"kind":"not_directory", "path":file.to_string_lossy()})
         );
     }
 
@@ -8173,11 +8186,9 @@ cache_read = 0.0
                 (row.state, Path::new(&row.dir), row.files),
                 ("missing", missing.as_path(), 0)
             );
-            assert!(
-                serde_json::to_value(&row).unwrap()["diagnostics"][0]
-                    .as_str()
-                    .unwrap()
-                    .contains(&*missing.to_string_lossy())
+            assert_eq!(
+                serde_json::to_value(&row).unwrap()["diagnostics"][0],
+                serde_json::json!({"kind":"missing", "path":missing.to_string_lossy()})
             );
         }
     }
@@ -8215,6 +8226,15 @@ cache_read = 0.0
             lookup(&settings, AgentKind::ClaudeCode).0,
             "conflict",
             "根冲突先于不可访问"
+        );
+        let status = source_status_with(&settings, &ctx)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.agent == AgentKind::ClaudeCode)
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&status.diagnostics[0]).unwrap(),
+            serde_json::json!({"kind":"root_conflict", "path":shared.to_string_lossy(), "peer":shared.to_string_lossy()})
         );
         settings.sources.claude = Some(source_status_management_manual_config(&[
             &shared, &file, &empty,
@@ -8438,15 +8458,18 @@ cache_read = 0.0
         );
         for (row, path) in [(isolated_ag, &ag_path), (isolated_claude, &claude_path)] {
             assert_eq!((row.0, row.1, row.2, &row.3), ("conflict", 0, true, path));
-            let message = row.4[0].as_str().expect("受影响的应用必须携带文件冲突诊断");
-            assert!(message.contains("文件归属冲突") && message.contains(path));
+            assert_eq!(
+                row.4[0],
+                serde_json::json!({"kind":"file_conflict", "path":path})
+            );
         }
         assert_eq!(
             (mixed.0, mixed.1, mixed.2, mixed.3),
             ("ready", 1, true, healthy.display().to_string())
         );
-        assert!(
-            mixed.4[0].as_str().unwrap().contains(&ag_path),
+        assert_eq!(
+            mixed.4[0],
+            serde_json::json!({"kind":"file_conflict", "path":ag_path}),
             "正常根不得遮蔽其他根的隔离记录"
         );
     }

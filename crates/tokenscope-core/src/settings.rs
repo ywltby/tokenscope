@@ -540,7 +540,7 @@ pub fn accept_privacy_policy(path: &Path) -> Result<()> {
 /// 配置文件头注释：每次保存都随内容重写（GUI 保存会丢自定义注释，见头说明）。
 pub const SETTINGS_HEADER: &str = "\
 # TokenScope 设置文件（GUI 设置页与手工编辑共用；可直接编辑，保存后对下一次读取生效）
-# 注意：GUI 保存会重写整个文件，自定义注释会丢失；字段说明见设置页「高级配置」。
+# 注意：GUI 保存会重写整个文件，自定义注释会丢失。
 # 本文件专属于 TokenScope：GUI 保存会删除本程序不认识的字段/表，请勿把
 # 其它工具的配置写在这里（读取时未知键被忽略仅是向前兼容，不承诺保留）。
 ";
@@ -597,12 +597,14 @@ pub const SETTINGS_TEMPLATE: &str = "\
 #     手工写入的非法值在读取时回退 300 并记一条 warn（不阻断启动）。
 #
 # [sources.claude] / [sources.codex]
+#     设置页显示各应用总开关。有旧自定义来源时，可对该应用「重置为默认」，
+#     恢复自动发现并清除追加目录和排除项，保留总开关与已保存用量。
 #     enabled = true | false    该来源总开关；停用后完全不采集（历史库不删数据）。
 #     auto_discover = true | false
 #         自动发现：当前用户的默认日志根与环境变量指定的根（CODEX_HOME、
 #         CLAUDE_CONFIG_DIR 只在启动时读取，修改后需重启 TokenScope）。
 #     excluded_auto_paths = [\"D:/logs/claude/projects\"]
-#         已停用的自动候选目录（界面停用自动行时写入；重新开启由界面管理）。
+#         旧配置或手工配置排除的自动候选目录。
 #
 #     [[sources.claude.additional_paths]]
 #     path = \"D:/history/claude/projects\"    手动追加的日志根（绝对路径）。
@@ -616,7 +618,7 @@ pub const SETTINGS_TEMPLATE: &str = "\
 #     enabled = true | false    Antigravity CLI 的总开关（缺失 = 启用）。
 #     auto_discover = true | false
 #         自动候选只有 ~/.gemini/antigravity-cli，不读取桌面版、IDE 或 ACP。
-#         可通过设置页手动追加 CLI 根或其 brain 目录。
+#         旧配置或手工配置仍可指定 CLI 根或其 brain 目录。
 ";
 
 /// SF09：目录冲突校验——规范化后检查**相同或嵌套**（组件前缀关系），
@@ -1147,6 +1149,14 @@ mod tests {
                 .contains("close_action")
         );
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn new_settings_template_describes_current_source_controls() {
+        assert!(SETTINGS_TEMPLATE.contains("应用总开关"));
+        assert!(SETTINGS_TEMPLATE.contains("重置为默认"));
+        assert!(!SETTINGS_TEMPLATE.contains("界面停用自动行"));
+        assert!(!SETTINGS_TEMPLATE.contains("通过设置页手动追加"));
     }
 
     #[test]

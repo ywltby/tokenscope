@@ -20,7 +20,11 @@ import { uiChartTransition } from "./ui-chart-transition-contract.mjs";
 import { uiModelRows } from "./ui-model-rows-contract.mjs";
 import { uiSegmentedStartup } from "./ui-segmented-startup-contract.mjs";
 
-import { FIXTURE_APP_VERSION, PRIVACY_PROTECTED_COMMANDS } from "../fixtures/ui-contracts.mjs";
+import {
+  FIXTURE_APP_VERSION,
+  LONG_SOURCE_DIR,
+  PRIVACY_PROTECTED_COMMANDS,
+} from "../fixtures/ui-contracts.mjs";
 import { captureContractFailure, trackSession } from "../lib/contract-failure.mjs";
 import { withTimeout } from "../lib/native-scenario.mjs";
 
@@ -2092,7 +2096,7 @@ const IMPL = {
     try {
       const { page } = session;
       await openDashboard(session);
-      const conflict = "文件归属冲突：隔离了被多个应用认领的日志（合成）";
+      const conflict = `Claude Code 来源目录（${LONG_SOURCE_DIR}）存在文件归属冲突，已隔离被多个应用认领的日志。`;
       const goSettings = page.getByText("去设置 ›", { exact: true });
       await goSettings.waitFor({ state: "visible" });
       const fromDashboard = await page.getByText(conflict, { exact: true }).first().isVisible();
@@ -2102,7 +2106,8 @@ const IMPL = {
       ctx.record(
         name,
         "文件归属诊断在汇总与设置一致",
-        fromDashboard && (await claude.locator(".source-diagnostics").innerText()).trim() === conflict,
+        fromDashboard &&
+          (await claude.locator(".source-diagnostics").innerText()).trim() === conflict,
         await claude.innerText(),
       );
       const reset = claude.locator(".source-legacy-row").getByRole("button");

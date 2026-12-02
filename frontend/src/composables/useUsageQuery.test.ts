@@ -26,6 +26,7 @@ const listenMock = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 import { useUsageQuery, type UsageQueryApi } from "./useUsageQuery";
+import { applyLocale, localeRef } from "../lib/translate";
 import { resetTimezoneForTests, useTimezone } from "./timezone";
 import {
   resetSnapshotQueueForTests,
@@ -1018,8 +1019,13 @@ describe("useUsageQuery 快照首帧（U04）", () => {
 });
 
 describe("useUsageQuery 通知合并（U04）", () => {
-  it("可读来源也直接报告独立路径故障并保留后端细节", async () => {
-    const diagnostics = ["文件归属冲突：隔离了冲突日志", "指定目录不存在：C:/old"];
+  it("英文汇总页翻译可读来源的独立故障，标题保留应用名", async () => {
+    const previousLocale = localeRef.value;
+    applyLocale("en-US");
+    const diagnostics = [
+      { kind: "file_conflict", path: "C:/shared" },
+      { kind: "missing", path: "C:/old" },
+    ];
     okMock({
       source_status: () =>
         Promise.resolve([
@@ -1040,11 +1046,12 @@ describe("useUsageQuery 通知合并（U04）", () => {
       expect(api.notices.value).toHaveLength(1);
       expect(api.notices.value[0]).toMatchObject({
         id: "source-problem",
-        text: diagnostics[0],
-        details: [diagnostics[1]],
+        text: expect.stringMatching(/^Claude Code .*C:\/shared.*claimed by multiple apps/),
+        details: ["Claude Code data directory does not exist (C:/old)."],
       });
     } finally {
       w.unmount();
+      applyLocale(previousLocale);
     }
   });
 
