@@ -20,7 +20,10 @@ import {
   snapshotQueueIdle,
 } from "../lib/viewSnapshot";
 import { initTimezone, resetTimezoneForTests, useTimezone } from "../composables/timezone";
-import { adoptCollectInterval, resetCollectIntervalForTests } from "../composables/collectInterval";
+import {
+  readSettingsWithCollectInterval,
+  resetCollectIntervalForTests,
+} from "../composables/collectInterval";
 import { MODEL_KEY_VERSION, VIEW_FILTERS_KEY } from "../lib/viewFilters";
 import type { RangePreset } from "../lib/rangePreset";
 import { applyLocale, DEFAULT_LOCALE } from "../lib/translate";
@@ -2318,7 +2321,9 @@ describe("Dashboard 自动读取状态（U06）", () => {
   });
 
   it("读取间隔设置变化后悬停提示跟随（5 秒）", async () => {
-    adoptCollectInterval(5);
+    (
+      await readSettingsWithCollectInterval(async () => ({ collect_interval_secs: 5 }))
+    ).adoptInterval();
     mockWithAsOf("2026-10-05T09:05:00+08:00");
     const w = mountDashboard();
     await flushPromises();

@@ -44,8 +44,9 @@ import {
 import { TZ_OPTIONS, useTimezone } from "../composables/timezone";
 import {
   COLLECT_INTERVAL_OPTIONS,
-  adoptCollectInterval,
+  readSettingsWithCollectInterval,
   useCollectInterval,
+  type SettingsWithCollectInterval,
 } from "../composables/collectInterval";
 import { totalTokens } from "../lib/tokenUsage";
 import { fmtPriceOrUnknown, formatTieredPricing } from "../lib/tieredPrice";
@@ -720,8 +721,8 @@ type SettingsPayload = {
 
 /**
  * RC03：统一设置读取——**一次** settings_get 同时填充来源草稿、自动同步
- * 与关闭动作；任一相关写入开始（mutationEpoch 变化）或读取已过期
- * （settingsReadSeq 变化）、组件已卸载时都不提交。
+ * 与关闭动作；读取过期或组件卸载时都不提交。采集间隔有独立写入保护，
+ * 其余字段继续使用 mutationEpoch 防止旧读取覆盖用户操作。
  *
  * 失败是**未知**状态：不清空已有数据、不把 ask/false 伪装成可操作默认值；
  * 关闭动作控件禁用并说明原因，重试入口调用本函数恢复全部依赖项。
@@ -730,9 +731,11 @@ async function loadSettings(): Promise<void> {
   await runBlockRead(settingsBlock, settingsLoading, async () => {
     const readSeq = ++settingsReadSeq;
     const epochAtRead = mutationEpoch;
-    let s: SettingsPayload;
+    let read: SettingsWithCollectInterval<SettingsPayload>;
     try {
-      s = await readInitial<SettingsPayload>("settings_get");
+      read = preload
+        ? await preload.readSettings<SettingsPayload>()
+        : await readSettingsWithCollectInterval(() => invoke<SettingsPayload>("settings_get"));
     } catch (e) {
       if (readSeq !== settingsReadSeq || disposed) return;
       // AP04：晚到的**失败**读取与晚到的成功读取适用同一守卫——写入已
@@ -744,14 +747,15 @@ async function loadSettings(): Promise<void> {
       autoSync.value = null;
       return;
     }
-    // 晚到的旧读取 / 写入已发生 / 已卸载 → 不提交（旧读取不覆盖用户草稿）。
-    if (readSeq !== settingsReadSeq || epochAtRead !== mutationEpoch || disposed) return;
+    if (readSeq !== settingsReadSeq || disposed) return;
+    // 读取间隔有自己的写入代次，不受其他设置项保存影响。
+    read.adoptInterval();
+    if (epochAtRead !== mutationEpoch) return;
+    const s = read.settings;
     settingsError.value = null;
     closeAction.value = s.close_action ?? "ask";
     closeActionKnown.value = true;
     autoSync.value = s.price_auto_sync ?? null;
-    // U06：自动读取间隔的权威值（缺字段、白名单外的脏值都在 adopt 内回缺省）。
-    adoptCollectInterval(s.collect_interval_secs);
     const src = s.sources ?? {};
     for (const agent of AGENT_IDS) {
       // 配置表使用下划线键，查询和设置命令仍用连字符来源 ID。

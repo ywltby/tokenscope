@@ -82,21 +82,39 @@ const queue = createSettingQueue<number>({
   persisted: DEFAULT_COLLECT_INTERVAL_SECS,
 });
 
-/// 用户是否已经选过：启动/重新读取的结果晚到时不得覆盖用户的选择。
-let userTouched = false;
+let writeRevision = 0;
+let readSequence = 0;
+let lastAdoptedRead = 0;
 
 const intervalSecs = computed<number>({
   get: () => queue.value.value,
   set: (v) => {
-    userTouched = true;
+    writeRevision++;
     queue.set(v);
   },
 });
 
-/// 设置页读取成功后的权威值（缺字段、白名单外都回缺省）。
-export function adoptCollectInterval(value: unknown): void {
-  if (userTouched) return;
-  queue.adopt(isAllowedCollectInterval(value) ? value : DEFAULT_COLLECT_INTERVAL_SECS);
+type IntervalSettings = { collect_interval_secs?: unknown } | null;
+
+export type SettingsWithCollectInterval<T> = { settings: T; adoptInterval: () => void };
+
+/** 在实际发起读取时记录代次。预读即使晚消费，也不能当成保存后的新读取。 */
+export async function readSettingsWithCollectInterval<T extends IntervalSettings>(
+  read: () => Promise<T>,
+): Promise<SettingsWithCollectInterval<T>> {
+  const sequence = ++readSequence;
+  const revision = writeRevision;
+  const startedDuringSave = queue.saving.value;
+  const settings = await read();
+  return {
+    settings,
+    adoptInterval() {
+      if (startedDuringSave || revision !== writeRevision || sequence <= lastAdoptedRead) return;
+      lastAdoptedRead = sequence;
+      const value = settings?.collect_interval_secs;
+      queue.adopt(isAllowedCollectInterval(value) ? value : DEFAULT_COLLECT_INTERVAL_SECS);
+    },
+  };
 }
 
 export function useCollectInterval(): {
@@ -119,6 +137,6 @@ export function useCollectInterval(): {
 
 /** 测试钩子：重置模块级单例（队列基线回缺省值）。 */
 export function resetCollectIntervalForTests(): void {
-  userTouched = false;
+  lastAdoptedRead = readSequence;
   queue.resetForTests(DEFAULT_COLLECT_INTERVAL_SECS);
 }

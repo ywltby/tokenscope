@@ -1,4 +1,8 @@
 import type { InjectionKey } from "vue";
+import {
+  readSettingsWithCollectInterval,
+  type SettingsWithCollectInterval,
+} from "../composables/collectInterval";
 
 export const SETTINGS_READ_COMMANDS = [
   "source_status",
@@ -16,6 +20,25 @@ export function createSettingsPreload(invoke: (command: string) => Promise<unkno
   const pending = new Map<ReadCommand, Promise<Result>>();
   let started = false;
   const startedAt = Date.now();
+
+  function dispatch(command: ReadCommand): Promise<unknown> {
+    if (command === "settings_get") {
+      return readSettingsWithCollectInterval(
+        () => invoke(command) as Promise<{ collect_interval_secs?: unknown } | null>,
+      );
+    }
+    return invoke(command);
+  }
+
+  async function take(command: ReadCommand): Promise<unknown> {
+    const warm = pending.get(command);
+    pending.delete(command);
+    if (!warm) return dispatch(command);
+    const result = await warm;
+    if (!result.ok) throw result.error;
+    return result.value;
+  }
+
   return {
     start() {
       if (started) return;
@@ -24,7 +47,7 @@ export function createSettingsPreload(invoke: (command: string) => Promise<unkno
         // 即刻处理拒绝：用户尚未打开设置时也不能产生未处理 rejection。
         pending.set(
           command,
-          invoke(command).then(
+          dispatch(command).then(
             (value) => ({ ok: true, value }),
             (error) => ({ ok: false, error }),
           ),
@@ -32,13 +55,11 @@ export function createSettingsPreload(invoke: (command: string) => Promise<unkno
       }
     },
     age: () => Date.now() - startedAt,
-    async read<T>(command: ReadCommand): Promise<T> {
-      const warm = pending.get(command);
-      pending.delete(command);
-      if (!warm) return (await invoke(command)) as T;
-      const result = await warm;
-      if (!result.ok) throw result.error;
-      return result.value as T;
+    async read<T>(command: Exclude<ReadCommand, "settings_get">): Promise<T> {
+      return (await take(command)) as T;
+    },
+    async readSettings<T>(): Promise<SettingsWithCollectInterval<T>> {
+      return (await take("settings_get")) as SettingsWithCollectInterval<T>;
     },
   };
 }

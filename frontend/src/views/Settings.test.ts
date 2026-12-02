@@ -4,6 +4,7 @@
 // IPC 全 mock；Naive UI 布局组件打桩，只验证行为与事件。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount, shallowMount, type VueWrapper } from "@vue/test-utils";
+import { defineComponent, h, KeepAlive, ref } from "vue";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
@@ -2086,7 +2087,7 @@ describe("Settings 分区导航与文案（U05）", () => {
 describe("Settings 自动读取间隔（U06）", () => {
   /** 挂载设置页并切到「数据源」分区（一次只显示一个分区）。 */
   async function mountSources(): Promise<VueWrapper> {
-    const w = mount(Settings);
+    const w = mount(Settings, { props: { refreshKey: 0 } });
     await flushPromises();
     await openSection(w, "sources");
     return w;
@@ -2129,6 +2130,129 @@ describe("Settings 自动读取间隔（U06）", () => {
     const w2 = await mountSources();
     expect(useCollectInterval().intervalSecs.value, "旧设置文件缺该字段 → 缺省 300").toBe(300);
     w2.unmount();
+  });
+
+  it("保存后重进设置采用手工修改的间隔，并用它作为下次保存失败的回滚值", async () => {
+    let diskInterval = 300;
+    let failWrite = false;
+    settingsBase({
+      settings_get: async () => ({ collect_interval_secs: diskInterval }),
+      settings_set_collect_interval: async (args) => {
+        if (failWrite) throw new Error("磁盘不可写");
+        diskInterval = args?.secs as number;
+        return diskInterval;
+      },
+    });
+    const show = ref(true);
+    const DashboardStub = defineComponent(() => () => h("div", { "data-test": "dashboard" }));
+    const app = mount(
+      defineComponent(
+        () => () =>
+          h(KeepAlive, null, () =>
+            show.value ? h(Settings, { refreshKey: 0 }) : h(DashboardStub),
+          ),
+      ),
+    );
+    try {
+      const settings = app.findComponent(Settings);
+      expect(settings.exists()).toBe(true);
+      await openSection(settings, "sources");
+      const select = intervalRow(settings)!.getComponent({ name: "Select" });
+      select.vm.$emit("update:value", 10);
+      await useCollectInterval().idle();
+      expect(diskInterval).toBe(10);
+
+      show.value = false;
+      await flushPromises();
+      expect(app.find('[data-test="dashboard"]').exists()).toBe(true);
+      diskInterval = 60;
+      show.value = true;
+      await flushPromises();
+      expect(app.getComponent(Settings).element).toBe(settings.element);
+      expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "settings_get")).toHaveLength(2);
+      expect(select.props("value")).toBe(60);
+      expect(
+        invokeMock.mock.calls.filter(([cmd]) => cmd === "settings_set_collect_interval"),
+      ).toHaveLength(1);
+
+      failWrite = true;
+      select.vm.$emit("update:value", 30);
+      await useCollectInterval().idle();
+      await flushPromises();
+      expect(select.props("value")).toBe(60);
+      expect(intervalRow(settings)!.text()).toContain("磁盘不可写");
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it.each([false, true])(
+    "保存跨越读取时不采用其旧值，但仍接受下一轮重读（保存已开始=%s）",
+    async (writeFirst) => {
+      const [oldSettings, releaseRead] = deferred<{ collect_interval_secs: number }>();
+      const [write, releaseWrite] = deferred<number>();
+      let reads = 0;
+      settingsBase({
+        settings_get: async () => {
+          reads++;
+          return reads === 2 ? oldSettings : { collect_interval_secs: reads === 1 ? 300 : 60 };
+        },
+        settings_set_collect_interval: () => write,
+      });
+      const w = await mountSources();
+      try {
+        const select = intervalRow(w)!.getComponent({ name: "Select" });
+        if (writeFirst) select.vm.$emit("update:value", 10);
+        await w.setProps({ refreshKey: 1 });
+        await flushPromises();
+        expect(reads).toBe(2);
+        if (!writeFirst) select.vm.$emit("update:value", 10);
+        expect(useCollectInterval().saving.value).toBe(true);
+        releaseWrite(10);
+        await useCollectInterval().idle();
+
+        releaseRead({ collect_interval_secs: 300 });
+        await flushPromises();
+        expect(select.props("value")).toBe(10);
+        await w.setProps({ refreshKey: 2 });
+        await flushPromises();
+        expect(reads).toBe(3);
+        expect(select.props("value")).toBe(60);
+      } finally {
+        w.unmount();
+      }
+    },
+  );
+
+  it("预读在保存前发起，保存后首次打开设置也不采用旧间隔", async () => {
+    const [snapshot, releasePreload] = deferred<{ collect_interval_secs: number }>();
+    let reads = 0;
+    settingsBase({
+      settings_get: async () => (++reads === 1 ? snapshot : { collect_interval_secs: 60 }),
+      settings_set_collect_interval: async (args) => args?.secs,
+    });
+    const preload = createSettingsPreload(invokeMock);
+    preload.start();
+    useCollectInterval().intervalSecs.value = 10;
+    await useCollectInterval().idle();
+
+    const w = mount(Settings, {
+      props: { refreshKey: 0 },
+      global: { provide: { [SETTINGS_PRELOAD as symbol]: preload } },
+    });
+    try {
+      releasePreload({ collect_interval_secs: 300 });
+      await openSection(w, "sources");
+      const select = intervalRow(w)!.getComponent({ name: "Select" });
+      expect(reads).toBe(1);
+      expect(select.props("value")).toBe(10);
+      await w.setProps({ refreshKey: 1 });
+      await flushPromises();
+      expect(reads).toBe(2);
+      expect(select.props("value")).toBe(60);
+    } finally {
+      w.unmount();
+    }
   });
 
   it("selecting_saves_through_serial_queue：选择值走 settings_set_collect_interval 保存", async () => {

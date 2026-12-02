@@ -12,8 +12,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 import {
   COLLECT_INTERVAL_OPTIONS,
   DEFAULT_COLLECT_INTERVAL_SECS,
-  adoptCollectInterval,
   collectIntervalText,
+  readSettingsWithCollectInterval,
   resetCollectIntervalForTests,
   useCollectInterval,
 } from "./collectInterval";
@@ -27,6 +27,10 @@ function deferredSave(): { gates: ((v: number) => void)[] } {
 
 function savedArgs(): Record<string, unknown>[] {
   return invokeMock.mock.calls.map((c) => c[1] as Record<string, unknown>);
+}
+
+async function readInterval(value: unknown) {
+  return readSettingsWithCollectInterval(async () => ({ collect_interval_secs: value }));
 }
 
 beforeEach(() => {
@@ -53,13 +57,20 @@ describe("自动读取间隔：白名单与文案（U06）", () => {
     expect(useCollectInterval().intervalSecs.value, "缺省与后端一致").toBe(300);
   });
 
-  it("adopt_from_settings_takes_authoritative_value_and_falls_back：权威值来自 settings_get，非法值回缺省", () => {
-    adoptCollectInterval(60);
+  it("adopt_from_settings_takes_authoritative_value_and_falls_back：权威值来自 settings_get，非法值回缺省", async () => {
+    (await readInterval(60)).adoptInterval();
     expect(useCollectInterval().intervalSecs.value).toBe(60);
-    adoptCollectInterval(7); // 白名单外
+    (await readInterval(7)).adoptInterval(); // 白名单外
     expect(useCollectInterval().intervalSecs.value).toBe(300);
-    adoptCollectInterval(undefined); // 旧设置文件没有该字段
+    (await readInterval(undefined)).adoptInterval(); // 旧设置文件没有该字段
     expect(useCollectInterval().intervalSecs.value).toBe(300);
+  });
+
+  it("不采用晚于更新读取才消费的旧快照", async () => {
+    const oldSettings = await readInterval(10);
+    (await readInterval(60)).adoptInterval();
+    oldSettings.adoptInterval();
+    expect(useCollectInterval().intervalSecs.value).toBe(60);
   });
 });
 
@@ -86,7 +97,7 @@ describe("自动读取间隔：串行保存（U06）", () => {
   });
 
   it("failure_rolls_back_to_persisted_and_exposes_local_error：保存失败回滚到已落盘值并给出局部错误", async () => {
-    adoptCollectInterval(300);
+    (await readInterval(300)).adoptInterval();
     invokeMock.mockRejectedValue(new Error("写入设置失败：磁盘不可写"));
     const { intervalSecs, error } = useCollectInterval();
 
@@ -101,8 +112,9 @@ describe("自动读取间隔：串行保存（U06）", () => {
     const { gates } = deferredSave();
     const { intervalSecs } = useCollectInterval();
 
+    const oldSettings = await readInterval(300);
     intervalSecs.value = 10; // 用户选择，保存在途
-    adoptCollectInterval(300); // 晚到的读取结果
+    oldSettings.adoptInterval();
     expect(intervalSecs.value, "以用户选择为准").toBe(10);
 
     gates[0](10);

@@ -7,9 +7,11 @@ describe("设置后台预读", () => {
     const preload = createSettingsPreload(read);
     preload.start();
     expect(read.mock.calls.map(([command]) => command)).toEqual([...SETTINGS_READ_COMMANDS]);
-    await expect(preload.read("settings_get")).resolves.toEqual({ command: "settings_get" });
+    await expect(preload.readSettings()).resolves.toMatchObject({
+      settings: { command: "settings_get" },
+    });
     expect(read).toHaveBeenCalledTimes(6);
-    await preload.read("settings_get");
+    await preload.readSettings();
     expect(read).toHaveBeenCalledTimes(7);
   });
 
@@ -23,10 +25,10 @@ describe("设置后台预读", () => {
     preload.start();
     reject(new Error("配置暂不可读"));
     await Promise.resolve();
-    await expect(preload.read("settings_get")).rejects.toThrow("配置暂不可读");
+    await expect(preload.readSettings()).rejects.toThrow("配置暂不可读");
     // start 起了 6 个读取；失败的 read 不自动重试（由调用方显式重读）→ 仍是 6
     expect(read).toHaveBeenCalledTimes(6);
     read.mockResolvedValueOnce(true);
-    await expect(preload.read("settings_get")).resolves.toBe(true);
+    await expect(preload.readSettings()).resolves.toMatchObject({ settings: true });
   });
 });
