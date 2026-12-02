@@ -217,17 +217,16 @@ const CLOSE_ACTION_OPTIONS = computed<{ label: string; value: "ask" | "minimize"
 
 // RC03：设置读取/写入协调——统一读取一次，写入期间保护已保存字段。
 // - settingsReadSeq：丢弃晚到的旧读取响应；
-// - mutationEpoch：旧读取不得覆盖通用设置或把旧错误当成当前状态；
-// - sourceRevisions：各来源分别保护，一项写入不丢弃其他来源的有效读取；
+// - mutationEpoch：全局读失败不能覆盖本轮写入确认的状态；
+// - 字段代次：写入始末均推进，成功读取只跳过实际被写入的字段；
 // - disposed：卸载后请求不得写状态或发通知。
 let settingsReadSeq = 0;
 let mutationEpoch = 0;
-const sourceRevisions: Partial<Record<AgentId, number>> = {};
+let closeActionRevision = 0;
+let autoSyncRevision = 0;
+const sourceEnabledRevisions: Partial<Record<AgentId, number>> = {};
+const sourceResetRevisions: Partial<Record<AgentId, number>> = {};
 let disposed = false;
-
-function advanceSourceRevision(agent: AgentId): void {
-  sourceRevisions[agent] = (sourceRevisions[agent] ?? 0) + 1;
-}
 
 // AP04：关闭动作写入串行化。此前快速连续选择会并发发出两个写请求，只在
 // 响应端忽略旧结果并不能阻止**后端**按到达顺序落盘旧值——界面显示的默认
@@ -245,13 +244,13 @@ async function setCloseAction(v: "ask" | "minimize" | "quit"): Promise<void> {
     return;
   }
   closeActionBusy.value = true;
+  closeActionRevision = ++mutationEpoch;
   let settled = closeAction.value; // 最后一次**确认落盘**的值
   let target: "ask" | "minimize" | "quit" | undefined = v;
   let failed = false;
   try {
     while (target !== undefined) {
       closeActionPending = undefined;
-      mutationEpoch++; // 写入开始 → 在途读取失去提交资格
       try {
         await invoke("settings_set_close_action", { action: target === "ask" ? null : target });
       } catch (e) {
@@ -268,6 +267,7 @@ async function setCloseAction(v: "ask" | "minimize" | "quit"): Promise<void> {
       target = closeActionPending;
     }
   } finally {
+    closeActionRevision = ++mutationEpoch;
     closeActionBusy.value = false;
     if (failed) {
       // 回退到已落盘的值：界面不保留一个并未写入的选择。
@@ -308,7 +308,7 @@ const autostartLoading = ref(false);
 /**
  * RC03：写入门槛——"设置状态未知"= 最近一次读取失败**且当前没有在途重试**。
  * 重试进行中不新增禁用：用户本地的草稿仍可保存，而那次晚到的旧读取会被
- * mutationEpoch 作废（保存成功 ≠ 读取的数据更新）。错误条在重试期间保持
+ * 字段代次拦下（保存成功 ≠ 读取的数据更新）。错误条在重试期间保持
  * 可见，不让用户以为问题已经消失。
  */
 
@@ -569,14 +569,14 @@ function errorTextOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function sourceWritePending(agent: AgentId): boolean {
-  return switchSaving.value.includes(agent) || (resetSaving.value && resetTarget.value === agent);
+function sourceResetPending(agent: AgentId): boolean {
+  return resetSaving.value && resetTarget.value === agent;
 }
 
 async function setAgentEnabled(agent: AgentId, enabled: boolean): Promise<void> {
-  if (!sourceSettingsKnown.value || sourceWritePending(agent)) return;
-  mutationEpoch++;
-  advanceSourceRevision(agent);
+  if (!sourceSettingsKnown.value || switchSaving.value.includes(agent) || sourceResetPending(agent))
+    return;
+  sourceEnabledRevisions[agent] = ++mutationEpoch;
   const before = agentEnabled.value[agent];
   agentEnabled.value[agent] = enabled;
   switchSaving.value = [...switchSaving.value, agent];
@@ -584,7 +584,6 @@ async function setAgentEnabled(agent: AgentId, enabled: boolean): Promise<void> 
   try {
     await invoke("source_config_set", { agent, enabled, dir: null });
     if (disposed) return;
-    mutationEpoch++; // 作废写入在途时启动、仍可能看到旧配置的读取。
     emit("data-changed");
     void loadSourceStatus();
     void loadSources();
@@ -594,7 +593,7 @@ async function setAgentEnabled(agent: AgentId, enabled: boolean): Promise<void> 
     switchErrors.value[agent] = errorTextOf(e);
   } finally {
     // 写入结束也推进，保护启动于写入期间、却在写入完结后才返回的读取。
-    advanceSourceRevision(agent);
+    sourceEnabledRevisions[agent] = ++mutationEpoch;
     if (!disposed) switchSaving.value = switchSaving.value.filter((entry) => entry !== agent);
   }
 }
@@ -615,8 +614,7 @@ function dismissSourceReset(): void {
 async function confirmSourceReset(): Promise<void> {
   const agent = resetTarget.value;
   if (!agent || resetSaving.value) return;
-  mutationEpoch++;
-  advanceSourceRevision(agent);
+  sourceResetRevisions[agent] = ++mutationEpoch;
   resetSaving.value = true;
   delete resetErrors.value[agent];
   try {
@@ -627,10 +625,9 @@ async function confirmSourceReset(): Promise<void> {
     resetErrors.value[agent] = errorTextOf(e);
     return;
   } finally {
-    advanceSourceRevision(agent);
+    sourceResetRevisions[agent] = ++mutationEpoch;
   }
   if (disposed) return;
-  mutationEpoch++;
   resetSaving.value = false;
   hasLegacyCustom.value[agent] = false;
   resetTarget.value = null;
@@ -649,8 +646,8 @@ type SettingsPayload = {
 
 /**
  * RC03：统一设置读取——**一次** settings_get 同时填充来源草稿、自动同步
- * 与关闭动作。过期/卸载时一律不提交；并发写入时保留全局错误和通用
- * 设置的代次保护，来源配置只跳过已启动或结束写入的应用。
+ * 与关闭动作。过期/卸载时一律不提交；并发写入只保护相应字段。
+ * 总开关不写自定义来源配置，重置来源也保留总开关。
  *
  * 失败是**未知**状态：不清空已有数据、不把 ask/false 伪装成可操作默认值；
  * 关闭动作控件禁用并说明原因，重试入口调用本函数恢复全部依赖项。
@@ -659,7 +656,10 @@ async function loadSettings(): Promise<void> {
   await runBlockRead(settingsBlock, settingsLoading, async () => {
     const readSeq = ++settingsReadSeq;
     const epochAtRead = mutationEpoch;
-    const revisionsAtRead = { ...sourceRevisions };
+    const closeActionAtRead = closeActionRevision;
+    const autoSyncAtRead = autoSyncRevision;
+    const sourceEnabledAtRead = { ...sourceEnabledRevisions };
+    const sourceResetAtRead = { ...sourceResetRevisions };
     let s: SettingsPayload;
     try {
       s = await readInitial<SettingsPayload>("settings_get");
@@ -675,21 +675,29 @@ async function loadSettings(): Promise<void> {
       return;
     }
     if (readSeq !== settingsReadSeq || disposed) return;
-    if (epochAtRead === mutationEpoch) {
-      settingsError.value = null;
+    settingsError.value = null;
+    if (!closeActionBusy.value && closeActionAtRead === closeActionRevision) {
       closeAction.value = s.close_action ?? "ask";
       closeActionKnown.value = true;
-      autoSync.value = s.price_auto_sync ?? null;
-      // U06：自动读取间隔的权威值（缺字段、白名单外的脏值都在 adopt 内回缺省）。
-      adoptCollectInterval(s.collect_interval_secs);
     }
+    if (!autoSyncBusy.value && autoSyncAtRead === autoSyncRevision) {
+      autoSync.value = s.price_auto_sync ?? null;
+    }
+    // 自动读取间隔的写入保护由对应 composable 负责。
+    adoptCollectInterval(s.collect_interval_secs);
     const src = s.sources ?? {};
     for (const agent of AGENT_IDS) {
-      if (sourceWritePending(agent) || revisionsAtRead[agent] !== sourceRevisions[agent]) continue;
       // 配置表使用下划线键，查询和设置命令仍用连字符来源 ID。
       const config = src[agent.replaceAll("-", "_")];
-      agentEnabled.value[agent] = config?.enabled ?? true;
-      hasLegacyCustom.value[agent] = hasLegacyCustomSourceConfig(config);
+      if (
+        !switchSaving.value.includes(agent) &&
+        sourceEnabledAtRead[agent] === sourceEnabledRevisions[agent]
+      ) {
+        agentEnabled.value[agent] = config?.enabled ?? true;
+      }
+      if (!sourceResetPending(agent) && sourceResetAtRead[agent] === sourceResetRevisions[agent]) {
+        hasLegacyCustom.value[agent] = hasLegacyCustomSourceConfig(config);
+      }
     }
     sourceSettingsKnown.value = true;
   });
@@ -794,8 +802,8 @@ async function setAutostart(enabled: boolean): Promise<void> {
 
 async function setAutoSync(enabled: boolean): Promise<void> {
   // RC03：未知状态（读取失败）不得写入，避免把未知改成猜测值。
-  if (autoSync.value == null) return;
-  mutationEpoch++; // 写入开始 → 在途读取失去提交资格
+  if (autoSync.value == null || autoSyncBusy.value) return;
+  autoSyncRevision = ++mutationEpoch;
   autoSyncBusy.value = true;
   try {
     const committed = await invoke<boolean>("settings_set_price_auto_sync", { enabled });
@@ -806,6 +814,7 @@ async function setAutoSync(enabled: boolean): Promise<void> {
     if (disposed) return;
     msg.error(String(e));
   } finally {
+    autoSyncRevision = ++mutationEpoch;
     autoSyncBusy.value = false;
   }
 }

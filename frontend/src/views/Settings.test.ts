@@ -962,9 +962,14 @@ describe("Settings 关闭行为与高级配置（关闭确认与配置文件计�
 // 各读取区块独立失败 + 局部重试；重试不覆盖已编辑草稿；晚到响应不覆盖
 // 已保存值；保存成功后状态刷新失败与保存失败区分。
 describe("Settings 首载错误恢复（UX06）", () => {
-  it.each([false, true])(
-    "重新进入时采用另一应用的新配置，不覆盖同时写入的开关（写入已在途=%s）",
-    async (writeFirst) => {
+  it.each([
+    { writeFirst: false, readFinishesFirst: true },
+    { writeFirst: false, readFinishesFirst: false },
+    { writeFirst: true, readFinishesFirst: true },
+    { writeFirst: true, readFinishesFirst: false },
+  ])(
+    "重进设置时更新所有未被写入的配置（写入已在途=$writeFirst，先读完=$readFinishesFirst）",
+    async ({ writeFirst, readFinishesFirst }) => {
       const initial = {
         close_action: "ask",
         price_auto_sync: true,
@@ -973,6 +978,7 @@ describe("Settings 首载错误恢复（UX06）", () => {
       const reentry = {
         close_action: "minimize",
         price_auto_sync: false,
+        collect_interval_secs: 60,
         sources: {
           claude: { enabled: true, auto_discover: false },
           codex: { enabled: false, additional_paths: [{ path: "C:/synthetic/codex-legacy" }] },
@@ -985,11 +991,7 @@ describe("Settings 首载错误恢复（UX06）", () => {
         if (cmd === "settings_get") {
           reads++;
           if (reads === 1) return Promise.resolve(initial);
-          if (reads === 2) return pendingRead;
-          return Promise.resolve({
-            ...initial,
-            sources: { ...reentry.sources, claude: { enabled: false } },
-          });
+          return pendingRead;
         }
         if (cmd === "source_config_set") return pendingWrite;
         return settingsImpl(cmd);
@@ -1013,6 +1015,7 @@ describe("Settings 首载错误恢复（UX06）", () => {
         const codex = settings.get('[data-agent="codex"]');
         const claudeToggle = claude.get('[role="switch"]');
         const codexToggle = codex.get('[role="switch"]');
+        expect(claude.find(".source-legacy-row").exists()).toBe(false);
         expect(codexToggle.attributes("aria-checked")).toBe("true");
         expect(codex.find(".source-legacy-row").exists()).toBe(false);
         expect(reads).toBe(1);
@@ -1031,17 +1034,29 @@ describe("Settings 首载错误恢复（UX06）", () => {
           enabled: false,
           dir: null,
         });
-        releaseWrite(null);
-        await flushPromises();
+        if (!readFinishesFirst) {
+          releaseWrite(null);
+          await flushPromises();
+        }
         releaseRead(reentry);
         await flushPromises();
 
         expect(claudeToggle.attributes("aria-checked")).toBe("false");
-        expect(claude.find(".source-legacy-row").exists()).toBe(false);
+        expect.soft(claude.find(".source-legacy-row").exists()).toBe(true);
         expect(codexToggle.attributes("aria-checked")).toBe("false");
         expect(codex.get(".source-legacy-row").text()).toContain("重置为默认");
-        expect(vmOfSettings(settings).closeAction).toBe("ask");
-        expect(vmOfSettings(settings).autoSync).toBe(true);
+        expect.soft(vmOfSettings(settings).closeAction).toBe("minimize");
+        expect.soft(vmOfSettings(settings).autoSync).toBe(false);
+        expect.soft(useCollectInterval().intervalSecs.value).toBe(60);
+
+        if (readFinishesFirst) {
+          releaseWrite(null);
+          await flushPromises();
+        }
+        expect(claudeToggle.attributes("aria-checked")).toBe("false");
+        expect(claude.find(".source-legacy-row").exists()).toBe(true);
+        expect(claude.get(".source-legacy-row").text()).toContain("重置为默认");
+        expect(reads).toBe(2);
       } finally {
         app.unmount();
       }
@@ -1541,8 +1556,8 @@ describe("Settings 目录信息与重建（UX08）", () => {
     // 挂起 → 用户改关闭动作并写盘成功 → 释放旧读取（最小化）→ 仍是退出。
     const [pendingRead, resolvePendingRead] = deferred<unknown>();
     let settingsCalls = 0;
-    const settingsOf = (close: string) => ({
-      price_auto_sync: true,
+    const settingsOf = (close: string, autoSync = true) => ({
+      price_auto_sync: autoSync,
       close_action: close,
       sources: {},
     });
@@ -1554,7 +1569,7 @@ describe("Settings 目录信息与重建（UX08）", () => {
       if (cmd === "settings_set_close_action") return Promise.resolve("quit");
       return settingsImpl(cmd);
     });
-    const w = mount(Settings);
+    const w = mount(Settings, { props: { refreshKey: 0 } });
     await flushPromises();
     const vm = vmOfSettings(w);
     expect(vm.closeAction).toBe("ask");
@@ -1570,9 +1585,10 @@ describe("Settings 目录信息与重建（UX08）", () => {
     expect(vm.closeAction).toBe("quit");
     expect(w.text()).toContain("直接退出");
     // 释放旧读取
-    resolvePendingRead(settingsOf("minimize"));
+    resolvePendingRead(settingsOf("minimize", false));
     await flushPromises();
     expect(vm.closeAction, "晚到读取不得把已保存的退出改回最小化").toBe("quit");
+    expect(vm.autoSync, "关闭动作写入不应丢掉更新的自动同步设置").toBe(false);
     expect(w.text()).toContain("直接退出");
     expect(w.text()).not.toContain("最小化到托盘");
     w.unmount();
@@ -1580,8 +1596,9 @@ describe("Settings 目录信息与重建（UX08）", () => {
 
   it("late_settings_response_does_not_overwrite_saved_auto_sync：晚到读取不覆盖已保存自动同步", async () => {
     // RC03：自动同步同样覆盖——保存 false 后释放"true"的旧读取，界面与状态
-    // 都必须停在 false。
+    // 都必须停在 false，即使读取开始时保存已在途。
     const [pendingRead, resolvePendingRead] = deferred<unknown>();
+    const [pendingWrite, resolvePendingWrite] = deferred<boolean>();
     let settingsCalls = 0;
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "settings_get") {
@@ -1590,27 +1607,31 @@ describe("Settings 目录信息与重建（UX08）", () => {
           ? pendingRead
           : Promise.resolve({ price_auto_sync: true, close_action: null, sources: {} });
       }
-      if (cmd === "settings_set_price_auto_sync") return Promise.resolve(false);
+      if (cmd === "settings_set_price_auto_sync") return pendingWrite;
       return settingsImpl(cmd);
     });
-    const w = mount(Settings);
+    const w = mount(Settings, { props: { refreshKey: 0 } });
     await flushPromises();
     const vm = vmOfSettings(w);
     expect(vm.autoSync).toBe(true);
 
+    const write = vm.setAutoSync(false);
     await w.setProps({ refreshKey: 1 });
     await flushPromises();
     expect(settingsCalls).toBe(2);
-    await vm.setAutoSync(false);
     expect(invokeMock).toHaveBeenCalledWith("settings_set_price_auto_sync", { enabled: false });
+    resolvePendingWrite(false);
+    await write;
+    await flushPromises();
     expect(vm.autoSync).toBe(false);
     const sw = w.find('[role="switch"][aria-label="自动同步价格"]');
     expect(sw.exists(), "自动同步开关必须可定位").toBe(true);
     expect(sw.attributes("aria-checked"), "界面开关显示已关闭").toBe("false");
 
-    resolvePendingRead({ price_auto_sync: true, close_action: null, sources: {} });
+    resolvePendingRead({ price_auto_sync: true, close_action: "quit", sources: {} });
     await flushPromises();
     expect(vm.autoSync, "晚到读取不得把已保存的关闭改回开启").toBe(false);
+    expect(vm.closeAction, "自动同步写入不应丢掉更新的关闭动作").toBe("quit");
     expect(
       w.find('[role="switch"][aria-label="自动同步价格"]').attributes("aria-checked"),
       "界面开关不得被旧读取翻回 true",
