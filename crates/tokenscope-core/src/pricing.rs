@@ -1676,7 +1676,7 @@ fn external_rate(text: &str, value: &Option<RawTomlRate>, field: &str) -> Result
         if value == "same_as_input" {
             return Ok(RateSpec::SameAsInput);
         }
-        Decimal::parse_input(&value)
+        Decimal::parse_legacy_input(&value)
     } else {
         Decimal::parse_raw_toml_number(raw)
     };

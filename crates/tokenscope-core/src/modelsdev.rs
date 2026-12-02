@@ -432,13 +432,10 @@ pub(crate) fn convert_tiers(
     over200k: Option<&ApiTierRates>,
 ) -> std::result::Result<(Vec<SnapshotSegment>, Vec<TierWarning>), String> {
     let mut warnings: Vec<TierWarning> = Vec::new();
-    let mut sized: Vec<(u64, DecimalRates)> = Vec::new();
+    let mut sized = Vec::new();
     for t in tiers {
         let raw_size = t.tier.size.as_deref();
         let s = raw_size.map_or("缺失", RawValue::get);
-        let rates = t
-            .rates()
-            .map_err(|error| format!("tier size {s} {error}"))?;
         if t.tier.kind != "context" {
             warnings.push(TierWarning {
                 category: "non_context_tier",
@@ -458,11 +455,11 @@ pub(crate) fn convert_tiers(
             });
             continue;
         };
-        sized.push((min_tokens, rates));
+        sized.push((min_tokens, t));
     }
     sized.sort_by_key(|(s, _)| *s); // 稳定排序：同 size 保留 API 顺序首个
     let mut deduped: Vec<(u64, DecimalRates)> = Vec::new();
-    for (s, rates) in sized {
+    for (s, tier) in sized {
         if deduped.last().is_some_and(|(ps, _)| *ps == s) {
             warnings.push(TierWarning {
                 category: "duplicate_tier_size",
@@ -471,13 +468,16 @@ pub(crate) fn convert_tiers(
             });
             continue;
         }
+        let rates = tier
+            .rates()
+            .map_err(|error| format!("tier size {} {error}", s - 1))?;
         deduped.push((s, rates));
     }
     if let Some(over) = over200k {
-        let over = over
-            .rates()
-            .map_err(|error| format!("context_over_200k {error}"))?;
         if deduped.is_empty() {
+            let over = over
+                .rates()
+                .map_err(|error| format!("context_over_200k {error}"))?;
             deduped.push((200_001, over));
         } else if !deduped.iter().any(|(s, _)| *s == 200_001) {
             // 不变量 8：上游为兼容旧客户端把档位价同时填进 context_over_200k。
@@ -486,7 +486,9 @@ pub(crate) fn convert_tiers(
             // 真冲突。两种情况的计价都只用 tiers，分段结果相同。按精确
             // 十进制值比较，同值的不同文本形式不会被当成冲突。
             let first = &deduped[0].1;
-            let compatible = given_rates_match(&over, first);
+            let compatible = over
+                .rates()
+                .is_ok_and(|rates| given_rates_match(&rates, first));
             if compatible {
                 warnings.push(TierWarning {
                     category: "over200k_compatible",
@@ -619,6 +621,46 @@ mod tests {
         assert_eq!(entry["output"], entry["input"]);
         assert_eq!(entry["segments"][0]["input"], "0.123456789012345679");
         assert_eq!(json["names"][0]["name"], "Named only");
+    }
+
+    #[test]
+    fn prices_of_ignored_tiers_do_not_invalidate_base_prices() {
+        let dir =
+            std::env::temp_dir().join(format!("tokenscope-md-ignored-{}", std::process::id()));
+        let path = dir.join("pricing-modelsdev.json");
+        let body = r#"{"provider":{"models":{
+          "usable":{"cost":{"input":3,"output":9,"tiers":[
+            {"input":-1,"tier":{"type":"media","size":10}},
+            {"input":-1,"tier":{"type":"context","size":200000.000000000001}},
+            {"input":4,"tier":{"type":"context","size":200000}},
+            {"input":-1,"tier":{"type":"context","size":200000}}
+          ],"context_over_200k":{"input":-1}}},
+          "bad":{"cost":{"input":3,"output":9,"tiers":[
+            {"input":-1,"tier":{"type":"context","size":200000}}
+          ]}}
+        }}}"#;
+        let report = sync_with_body_for_tests(&path, body).unwrap();
+        assert_eq!(report.count, 1);
+        let snapshot = load_snapshot(&path).unwrap().unwrap();
+        let usable = &snapshot.entries[0];
+        assert_eq!(usable.id, "provider/usable");
+        assert_eq!(usable.input, price("3"));
+        assert_eq!(usable.output, price("9"));
+        assert_eq!(usable.segments[0].input, price("4"));
+        for kind in [
+            "non_context_tier",
+            "invalid_tier_size",
+            "duplicate_tier_size",
+            "invalid_price_rejected",
+        ] {
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.category == kind),
+                "{kind}"
+            );
+        }
     }
 
     #[test]

@@ -132,6 +132,40 @@ fn v12_index_reloads_a_per_million_rate_larger_than_raw_input_bound() {
 }
 
 #[test]
+fn legacy_external_subnormal_price_keeps_the_entire_model() {
+    let temp = temp_dir("external-subnormal");
+    let path = temp.join("pricing.toml");
+    std::fs::write(
+        &path,
+        "[[model]]\nprefix = \"legacy\"\ninput = 1e-309\noutput = 2\n",
+    )
+    .unwrap();
+    let (pricing, warnings) = Pricing::load(Some(&path), None, None);
+    let rates = serde_json::to_value(
+        pricing
+            .lookup("legacy")
+            .expect("旧配置整条报价应保留")
+            .plan
+            .base,
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(rates["input"], "1e-309");
+    assert_eq!(rates["output"], "2");
+    let quote = pricing
+        .estimate(
+            "legacy",
+            &TokenCounts {
+                output: 1_000_000,
+                ..Default::default()
+            },
+            "2026-10-01T00:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(quote.cost.to_string(), "2");
+}
+
+#[test]
 fn toml_rates_use_raw_spans_without_losing_the_rest_of_the_file() {
     let temp = temp_dir("external");
     let path = temp.join("pricing.toml");

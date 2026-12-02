@@ -18,11 +18,11 @@ const INPUT: Bounds = Bounds {
     lsb: -308,
     digits: 128,
 };
-// CCS 历史导入接受过 f64 次正规金额，最小非零值落在 10^-324 量级。
+// CCS 历史导入和外置 TOML 接受过 f64 次正规数，最小非零值落在 10^-324 量级。
 // 允许该量级保留完整的输入有效位，但不放宽在线报价的输入边界。
-const MIN_LEGACY_CCS_MSB: i32 = -324;
-const CCS_INPUT: Bounds = Bounds {
-    lsb: MIN_LEGACY_CCS_MSB - (INPUT.digits as i32 - 1),
+const MIN_LEGACY_INPUT_MSB: i32 = -324;
+const LEGACY_INPUT: Bounds = Bounds {
+    lsb: MIN_LEGACY_INPUT_MSB - (INPUT.digits as i32 - 1),
     ..INPUT
 };
 const OUTPUT: Bounds = Bounds {
@@ -165,10 +165,10 @@ impl Decimal {
         Self::parse(text, INPUT, false)
     }
 
-    /// CCS 源金额兼容旧版可写入的非零次正规量级，不经 f64 也不舍入。
-    pub(crate) fn parse_ccs_amount(text: &str) -> Result<Self, DecimalError> {
-        let amount = Self::parse(text, CCS_INPUT, false)?;
-        if !amount.is_zero() && amount.msb_exp10() < MIN_LEGACY_CCS_MSB {
+    /// CCS 源金额和外置价格兼容旧版可读的非零次正规量级，不经 f64 也不舍入。
+    pub(crate) fn parse_legacy_input(text: &str) -> Result<Self, DecimalError> {
+        let amount = Self::parse(text, LEGACY_INPUT, false)?;
+        if !amount.is_zero() && amount.msb_exp10() < MIN_LEGACY_INPUT_MSB {
             return Err(DecimalError::OutOfBounds);
         }
         Ok(amount)
@@ -221,9 +221,9 @@ impl Decimal {
             }) {
                 return Err(DecimalError::Invalid);
             }
-            Self::parse_input(&text.replace('_', ""))
+            Self::parse_legacy_input(&text.replace('_', ""))
         } else {
-            Self::parse_input(text)
+            Self::parse_legacy_input(text)
         }
     }
 
