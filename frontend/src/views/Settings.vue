@@ -215,14 +215,19 @@ const CLOSE_ACTION_OPTIONS = computed<{ label: string; value: "ask" | "minimize"
   ],
 );
 
-// RC03：设置读取/写入协调——统一读取一次，写入期间作废在途读取。
+// RC03：设置读取/写入协调——统一读取一次，写入期间保护已保存字段。
 // - settingsReadSeq：丢弃晚到的旧读取响应；
-// - mutationEpoch：任一相关写入开始即推进；旧读取即使 seq 仍最新也不得
-//   提交（**保存成功 ≠ 读取的数据更新**）；
+// - mutationEpoch：旧读取不得覆盖通用设置或把旧错误当成当前状态；
+// - sourceRevisions：各来源分别保护，一项写入不丢弃其他来源的有效读取；
 // - disposed：卸载后请求不得写状态或发通知。
 let settingsReadSeq = 0;
 let mutationEpoch = 0;
+const sourceRevisions: Partial<Record<AgentId, number>> = {};
 let disposed = false;
+
+function advanceSourceRevision(agent: AgentId): void {
+  sourceRevisions[agent] = (sourceRevisions[agent] ?? 0) + 1;
+}
 
 // AP04：关闭动作写入串行化。此前快速连续选择会并发发出两个写请求，只在
 // 响应端忽略旧结果并不能阻止**后端**按到达顺序落盘旧值——界面显示的默认
@@ -564,15 +569,14 @@ function errorTextOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+function sourceWritePending(agent: AgentId): boolean {
+  return switchSaving.value.includes(agent) || (resetSaving.value && resetTarget.value === agent);
+}
+
 async function setAgentEnabled(agent: AgentId, enabled: boolean): Promise<void> {
-  if (
-    !sourceSettingsKnown.value ||
-    switchSaving.value.includes(agent) ||
-    (resetSaving.value && resetTarget.value === agent)
-  ) {
-    return;
-  }
+  if (!sourceSettingsKnown.value || sourceWritePending(agent)) return;
   mutationEpoch++;
+  advanceSourceRevision(agent);
   const before = agentEnabled.value[agent];
   agentEnabled.value[agent] = enabled;
   switchSaving.value = [...switchSaving.value, agent];
@@ -589,6 +593,8 @@ async function setAgentEnabled(agent: AgentId, enabled: boolean): Promise<void> 
     agentEnabled.value[agent] = before;
     switchErrors.value[agent] = errorTextOf(e);
   } finally {
+    // 写入结束也推进，保护启动于写入期间、却在写入完结后才返回的读取。
+    advanceSourceRevision(agent);
     if (!disposed) switchSaving.value = switchSaving.value.filter((entry) => entry !== agent);
   }
 }
@@ -610,6 +616,7 @@ async function confirmSourceReset(): Promise<void> {
   const agent = resetTarget.value;
   if (!agent || resetSaving.value) return;
   mutationEpoch++;
+  advanceSourceRevision(agent);
   resetSaving.value = true;
   delete resetErrors.value[agent];
   try {
@@ -619,6 +626,8 @@ async function confirmSourceReset(): Promise<void> {
     resetSaving.value = false;
     resetErrors.value[agent] = errorTextOf(e);
     return;
+  } finally {
+    advanceSourceRevision(agent);
   }
   if (disposed) return;
   mutationEpoch++;
@@ -640,8 +649,8 @@ type SettingsPayload = {
 
 /**
  * RC03：统一设置读取——**一次** settings_get 同时填充来源草稿、自动同步
- * 与关闭动作；任一相关写入开始（mutationEpoch 变化）或读取已过期
- * （settingsReadSeq 变化）、组件已卸载时都不提交。
+ * 与关闭动作。过期/卸载时一律不提交；并发写入时保留全局错误和通用
+ * 设置的代次保护，来源配置只跳过已启动或结束写入的应用。
  *
  * 失败是**未知**状态：不清空已有数据、不把 ask/false 伪装成可操作默认值；
  * 关闭动作控件禁用并说明原因，重试入口调用本函数恢复全部依赖项。
@@ -650,6 +659,7 @@ async function loadSettings(): Promise<void> {
   await runBlockRead(settingsBlock, settingsLoading, async () => {
     const readSeq = ++settingsReadSeq;
     const epochAtRead = mutationEpoch;
+    const revisionsAtRead = { ...sourceRevisions };
     let s: SettingsPayload;
     try {
       s = await readInitial<SettingsPayload>("settings_get");
@@ -664,22 +674,22 @@ async function loadSettings(): Promise<void> {
       autoSync.value = null;
       return;
     }
-    // 晚到的旧读取 / 写入已发生 / 已卸载 → 不提交（旧读取不覆盖用户草稿）。
-    if (readSeq !== settingsReadSeq || epochAtRead !== mutationEpoch || disposed) return;
-    settingsError.value = null;
-    closeAction.value = s.close_action ?? "ask";
-    closeActionKnown.value = true;
-    autoSync.value = s.price_auto_sync ?? null;
-    // U06：自动读取间隔的权威值（缺字段、白名单外的脏值都在 adopt 内回缺省）。
-    adoptCollectInterval(s.collect_interval_secs);
+    if (readSeq !== settingsReadSeq || disposed) return;
+    if (epochAtRead === mutationEpoch) {
+      settingsError.value = null;
+      closeAction.value = s.close_action ?? "ask";
+      closeActionKnown.value = true;
+      autoSync.value = s.price_auto_sync ?? null;
+      // U06：自动读取间隔的权威值（缺字段、白名单外的脏值都在 adopt 内回缺省）。
+      adoptCollectInterval(s.collect_interval_secs);
+    }
     const src = s.sources ?? {};
     for (const agent of AGENT_IDS) {
+      if (sourceWritePending(agent) || revisionsAtRead[agent] !== sourceRevisions[agent]) continue;
       // 配置表使用下划线键，查询和设置命令仍用连字符来源 ID。
       const config = src[agent.replaceAll("-", "_")];
-      if (!switchSaving.value.includes(agent)) agentEnabled.value[agent] = config?.enabled ?? true;
-      if (!(resetSaving.value && resetTarget.value === agent)) {
-        hasLegacyCustom.value[agent] = hasLegacyCustomSourceConfig(config);
-      }
+      agentEnabled.value[agent] = config?.enabled ?? true;
+      hasLegacyCustom.value[agent] = hasLegacyCustomSourceConfig(config);
     }
     sourceSettingsKnown.value = true;
   });

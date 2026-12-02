@@ -4,6 +4,7 @@
 // IPC 全 mock；Naive UI 布局组件打桩，只验证行为与事件。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount, shallowMount, type VueWrapper } from "@vue/test-utils";
+import { defineComponent, h, KeepAlive, nextTick, ref } from "vue";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
@@ -439,6 +440,7 @@ describe("Settings 精简数据源", () => {
         expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "source_config_set")).toEqual([
           ["source_config_set", { agent, enabled: true, dir: null }],
         ]);
+        expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "settings_get")).toHaveLength(1);
       } finally {
         w.unmount();
       }
@@ -960,6 +962,149 @@ describe("Settings 关闭行为与高级配置（关闭确认与配置文件计�
 // 各读取区块独立失败 + 局部重试；重试不覆盖已编辑草稿；晚到响应不覆盖
 // 已保存值；保存成功后状态刷新失败与保存失败区分。
 describe("Settings 首载错误恢复（UX06）", () => {
+  it.each([false, true])(
+    "重新进入时采用另一应用的新配置，不覆盖同时写入的开关（写入已在途=%s）",
+    async (writeFirst) => {
+      const initial = {
+        close_action: "ask",
+        price_auto_sync: true,
+        sources: { claude: { enabled: true }, codex: { enabled: true } },
+      };
+      const reentry = {
+        close_action: "minimize",
+        price_auto_sync: false,
+        sources: {
+          claude: { enabled: true, auto_discover: false },
+          codex: { enabled: false, additional_paths: [{ path: "C:/synthetic/codex-legacy" }] },
+        },
+      };
+      const [pendingRead, releaseRead] = deferred<typeof reentry>();
+      const [pendingWrite, releaseWrite] = deferred<null>();
+      let reads = 0;
+      invokeMock.mockImplementation((cmd: string) => {
+        if (cmd === "settings_get") {
+          reads++;
+          if (reads === 1) return Promise.resolve(initial);
+          if (reads === 2) return pendingRead;
+          return Promise.resolve({
+            ...initial,
+            sources: { ...reentry.sources, claude: { enabled: false } },
+          });
+        }
+        if (cmd === "source_config_set") return pendingWrite;
+        return settingsImpl(cmd);
+      });
+      const showSettings = ref(true);
+      const DashboardStub = defineComponent(() => () => h("div", { "data-test": "dashboard" }));
+      const app = mount(
+        defineComponent(
+          () => () =>
+            h(KeepAlive, null, {
+              default: () =>
+                showSettings.value ? h(Settings, { refreshKey: 0 }) : h(DashboardStub),
+            }),
+        ),
+      );
+      try {
+        const settings = app.findComponent(Settings);
+        expect(settings.exists()).toBe(true);
+        await openSection(settings, "sources");
+        const claude = settings.get('[data-agent="claude"]');
+        const codex = settings.get('[data-agent="codex"]');
+        const claudeToggle = claude.get('[role="switch"]');
+        const codexToggle = codex.get('[role="switch"]');
+        expect(codexToggle.attributes("aria-checked")).toBe("true");
+        expect(codex.find(".source-legacy-row").exists()).toBe(false);
+        expect(reads).toBe(1);
+
+        if (writeFirst) await claudeToggle.trigger("click");
+        showSettings.value = false;
+        await nextTick();
+        expect(app.find('[data-test="dashboard"]').exists()).toBe(true);
+        showSettings.value = true;
+        await flushPromises();
+        expect(app.getComponent(Settings).element === settings.element).toBe(true);
+        expect(reads).toBe(2);
+        if (!writeFirst) await claudeToggle.trigger("click");
+        expect(invokeMock).toHaveBeenCalledWith("source_config_set", {
+          agent: "claude",
+          enabled: false,
+          dir: null,
+        });
+        releaseWrite(null);
+        await flushPromises();
+        releaseRead(reentry);
+        await flushPromises();
+
+        expect(claudeToggle.attributes("aria-checked")).toBe("false");
+        expect(claude.find(".source-legacy-row").exists()).toBe(false);
+        expect(codexToggle.attributes("aria-checked")).toBe("false");
+        expect(codex.get(".source-legacy-row").text()).toContain("重置为默认");
+        expect(vmOfSettings(settings).closeAction).toBe("ask");
+        expect(vmOfSettings(settings).autoSync).toBe(true);
+      } finally {
+        app.unmount();
+      }
+    },
+  );
+
+  it("重置等待读回时，旧响应不恢复本应用的旧配置，另一应用仍及时更新", async () => {
+    const initial = { sources: { claude: { enabled: true, auto_discover: false } } };
+    const stale = {
+      sources: {
+        ...initial.sources,
+        codex: { enabled: false, additional_paths: [{ path: "C:/synthetic/codex-legacy" }] },
+      },
+    };
+    const [inflightRead, releaseRead] = deferred<typeof stale>();
+    const [readBack, releaseReadBack] = deferred<{
+      sources: { claude: { enabled: boolean }; codex: (typeof stale.sources)["codex"] };
+    }>();
+    let reads = 0;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "settings_get") {
+        reads++;
+        if (reads === 1) return Promise.resolve(initial);
+        return reads === 2 ? inflightRead : readBack;
+      }
+      if (cmd === "source_paths_reset_default") return Promise.resolve(null);
+      return settingsImpl(cmd);
+    });
+    const w = mount(Settings, { props: { refreshKey: 0 } });
+    try {
+      await openSection(w, "sources");
+      const claude = w.get('[data-agent="claude"]');
+      const codex = w.get('[data-agent="codex"]');
+      await w.setProps({ refreshKey: 1 });
+      await flushPromises();
+      expect(reads).toBe(2);
+      await claude.get(".source-legacy-row button").trigger("click");
+      await w
+        .get('[role="dialog"]')
+        .findAll("button")
+        .find((button) => button.text() === "确认重置")!
+        .trigger("click");
+      await flushPromises();
+      expect(invokeMock).toHaveBeenCalledWith("source_paths_reset_default", { agent: "claude" });
+      expect(claude.find(".source-legacy-row").exists()).toBe(false);
+
+      releaseRead(stale);
+      await flushPromises();
+      expect(reads).toBe(3);
+      expect(claude.find(".source-legacy-row").exists()).toBe(false);
+      expect(codex.get('[role="switch"]').attributes("aria-checked")).toBe("false");
+      expect(codex.get(".source-legacy-row").text()).toContain("重置为默认");
+      expect(w.emitted("data-changed")).toBeUndefined();
+
+      releaseReadBack({ sources: { ...stale.sources, claude: { enabled: true } } });
+      await flushPromises();
+      expect(claude.get('[role="switch"]').attributes("aria-checked")).toBe("true");
+      expect(w.emitted("data-changed")).toHaveLength(1);
+    } finally {
+      w.unmount();
+    }
+  });
+
   it("settings_initial_failures_are_independent_and_retryable：单区块失败不影响其他区块，错误可见可重试", async () => {
     // source_status 拒绝，其余成功。
     invokeMock.mockImplementation((cmd: string) => {
