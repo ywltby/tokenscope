@@ -1089,7 +1089,9 @@ export function useUsageQuery(opts: UsageQueryOptions) {
     }
     const problems = problemSources.value;
     if (problems.length > 0) {
-      const messages = problems.flatMap((source) => sourceFaultMessages(source, t));
+      const messagesFor = (source: SourceStatus) =>
+        sourceFaultMessages(source, t, "representative-first");
+      const messages = problems.flatMap(messagesFor);
       const headline =
         problems.length === 1
           ? messages[0]
@@ -1100,7 +1102,7 @@ export function useUsageQuery(opts: UsageQueryOptions) {
       list.push({
         id: "source-problem",
         severity: "warning",
-        text: conflict ? `${headline} ${sourceFaultMessages(conflict, t)[0]}` : headline,
+        text: conflict ? `${headline} ${messagesFor(conflict)[0]}` : headline,
         details: details.length ? details : undefined,
         actions: opts.goSettings
           ? [{ label: t("dashboard.goSettings"), run: () => opts.goSettings?.() }]

@@ -1083,6 +1083,59 @@ describe("useUsageQuery 通知合并（U04）", () => {
     },
   );
 
+  it.each([false, true])("折叠标题采用代表状态和路径的故障（多个来源=%s）", async (multiple) => {
+    const dir = "C:/fixture/Z";
+    const peer = "C:/other/Z";
+    okMock({
+      source_status: () =>
+        Promise.resolve([
+          {
+            agent: "claude-code",
+            dir,
+            enabled: true,
+            exists: true,
+            files: 0,
+            state: "conflict",
+            diagnostics: [
+              { kind: "not_directory", path: "C:/fixture/A" },
+              { kind: "root_conflict", path: "C:/fixture/B", peer: "C:/other/B" },
+              { kind: "not_directory", path: dir },
+              { kind: "root_conflict", path: dir, peer },
+            ],
+          },
+          ...(multiple
+            ? [
+                {
+                  agent: "codex",
+                  dir: "C:/codex",
+                  enabled: true,
+                  exists: false,
+                  files: 0,
+                  state: "missing",
+                },
+              ]
+            : []),
+        ]),
+    });
+    const w = mountHost();
+    try {
+      await flushPromises();
+      const [notice] = api.notices.value;
+      const conflict = `Claude Code 来源目录（${dir}）与其他应用的来源（${peer}）重叠，本轮未采集该目录。`;
+      expect(notice.text).toContain(conflict);
+      expect(notice.text).not.toContain("C:/fixture/A");
+      expect(notice.details).toEqual([
+        ...(multiple ? [conflict] : []),
+        "Claude Code 来源路径不是目录（C:/fixture/A）。",
+        "Claude Code 来源目录（C:/fixture/B）与其他应用的来源（C:/other/B）重叠，本轮未采集该目录。",
+        `Claude Code 来源路径不是目录（${dir}）。`,
+        ...(multiple ? ["Codex 数据目录不存在（C:/codex）。"] : []),
+      ]);
+    } finally {
+      w.unmount();
+    }
+  });
+
   it.each([
     ["missing", "数据目录不存在"],
     ["inaccessible", "数据目录无法读取或不是有效目录"],
