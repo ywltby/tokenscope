@@ -115,6 +115,8 @@ async function readAfterFailedSave(): Promise<void> {
 const intervalSecs = computed<number>({
   get: () => queue.value.value,
   set: (v) => {
+    // 空闲时重选当前值没有写入意图，不作废读取，也不清除保存错误。
+    if (!queue.saving.value && v === queue.value.value) return;
     writeRevision++;
     queue.set(v);
   },

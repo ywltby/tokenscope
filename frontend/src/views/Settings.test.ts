@@ -3,7 +3,7 @@
 // 可见且输入保留、重新加载不清除未提交草稿。
 // IPC 全 mock；Naive UI 布局组件打桩，只验证行为与事件。
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { flushPromises, mount, shallowMount, type VueWrapper } from "@vue/test-utils";
+import { DOMWrapper, flushPromises, mount, shallowMount, type VueWrapper } from "@vue/test-utils";
 import { defineComponent, h, KeepAlive, ref } from "vue";
 
 const invokeMock = vi.hoisted(() => vi.fn());
@@ -2347,6 +2347,76 @@ describe("Settings 自动读取间隔（U06）", () => {
         const text = intervalRow(w)!.text();
         if (finalSucceeds) expect(text).not.toContain("保存失败");
         else expect(text).toContain("末次保存失败");
+      } finally {
+        w.unmount();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "实际点击已选间隔不作废在途读取或清除保存错误（失败补读=%s）",
+    async (recovering) => {
+      const [refresh, releaseRefresh] = deferred<{ collect_interval_secs: number }>();
+      const [recovery, releaseRecovery] = deferred<{ collect_interval_secs: number }>();
+      const writes: unknown[] = [];
+      let reads = 0;
+      settingsBase({
+        settings_get: async () => {
+          reads++;
+          if (reads === 1) return { collect_interval_secs: 10 };
+          return reads === 2 ? refresh : recovery;
+        },
+        settings_set_collect_interval: async (args) => {
+          writes.push(args?.secs);
+          throw new Error("磁盘不可写");
+        },
+      });
+      // happy-dom 不提供虚拟列表需要的行高，只替换布局，保留真实下拉和选项点击。
+      const VirtualList = defineComponent({
+        props: { items: Array },
+        setup(props, { slots, expose }) {
+          expose({ scrollTo: () => {} });
+          return () =>
+            h(
+              "div",
+              (props.items ?? []).flatMap((item) => slots.default?.({ item }) ?? []),
+            );
+        },
+      });
+      const w = mount(Settings, {
+        props: { refreshKey: 0 },
+        attachTo: document.body,
+        global: { stubs: { VirtualList } },
+      });
+      try {
+        await openSection(w, "sources");
+        const row = intervalRow(w)!;
+        const select = row.getComponent({ name: "Select" });
+        await w.setProps({ refreshKey: 1 });
+        if (recovering) {
+          select.vm.$emit("update:value", 30);
+          await useCollectInterval().idle();
+          await flushPromises();
+          expect(row.text()).toContain("磁盘不可写");
+        }
+        expect(reads).toBe(recovering ? 3 : 2);
+        expect(select.props("value")).toBe(10);
+
+        await row.get(".n-base-selection").trigger("click");
+        await flushPromises();
+        const selected = document.body.querySelector(".n-base-select-option--selected");
+        expect(selected?.textContent?.trim()).toBe("10 秒");
+        await new DOMWrapper(selected!).trigger("click");
+        expect(writes).toEqual(recovering ? [30] : []);
+        if (recovering) expect.soft(row.text()).toContain("磁盘不可写");
+
+        releaseRefresh({ collect_interval_secs: 60 });
+        if (recovering) releaseRecovery({ collect_interval_secs: 60 });
+        await flushPromises();
+        expect(select.props("value")).toBe(60);
+        expect(reads).toBe(recovering ? 3 : 2);
+        expect(writes).toEqual(recovering ? [30] : []);
+        if (recovering) expect(row.text()).toContain("磁盘不可写");
       } finally {
         w.unmount();
       }
