@@ -1,0 +1,16 @@
+{
+  "name": "tokenscope",
+  "identifier": "io.github.ywltby.tokenscope",
+  "version": "0.11.0",
+  "main": "./cmd/tokenscope",
+  "out": "build",
+  "icon": "assets/app-icon.png",
+  "resources": ["docs/terms.md"],
+  "i18n": { "dir": "locales", "source": "zh-Hans" },
+  "linux": { "webview": false },
+  "windows": {
+    "displayName": "TokenScope",
+    "installDirName": "TokenScope",
+    "installerInclude": "build/installer.nsh"
+  }
+}
