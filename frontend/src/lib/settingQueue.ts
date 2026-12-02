@@ -20,8 +20,8 @@ export interface SettingQueue<T> {
   readonly error: Ref<string | null>;
   /** 提交一次新选择：立即更新显示值，并按串行规则保存。 */
   set(value: T): void;
-  /** 外部权威值（启动读取/迁移基线）：记为已落盘值，不发保存。 */
-  adopt(value: T): void;
+  /** 外部权威值：更新显示和落盘基线，不发保存。补读可保留写入错误。 */
+  adopt(value: T, options?: { preserveError?: boolean }): void;
   /**
    * 只更新"已落盘值"基线，**不改动界面显示值**（也不清空在途选择）。
    *
@@ -73,10 +73,10 @@ export function createSettingQueue<T>(opts: {
     void drain();
   }
 
-  function adopt(next: T): void {
+  function adopt(next: T, { preserveError = false } = {}): void {
     persisted = next;
     value.value = next;
-    error.value = null;
+    if (!preserveError) error.value = null;
   }
 
   function adoptBaseline(next: T): void {

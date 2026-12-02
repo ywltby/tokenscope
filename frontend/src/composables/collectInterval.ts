@@ -74,6 +74,7 @@ export function isAllowedCollectInterval(value: unknown): value is number {
 }
 
 function saveCollectInterval(secs: number): Promise<number | null> {
+  scheduleReadAfterOverlappingSave();
   return invoke<number | null>("settings_set_collect_interval", { secs });
 }
 
@@ -85,6 +86,29 @@ const queue = createSettingQueue<number>({
 let writeRevision = 0;
 let readSequence = 0;
 let lastAdoptedRead = 0;
+const pendingReads = new Set<number>();
+let recoveryScheduled = false;
+
+function scheduleReadAfterOverlappingSave(): void {
+  if (recoveryScheduled || !queue.saving.value || pendingReads.size === 0) return;
+  recoveryScheduled = true;
+  void readAfterFailedSave();
+}
+
+async function readAfterFailedSave(): Promise<void> {
+  // 等待全部排队选择保存完毕。后续选择保存成功时，无需补读。
+  await queue.idle();
+  recoveryScheduled = false;
+  if (queue.error.value == null) return;
+  try {
+    const read = await readSettingsWithCollectInterval(() =>
+      invoke<IntervalSettings>("settings_get"),
+    );
+    read.adoptInterval({ preserveError: true });
+  } catch {
+    // 补读失败时保留原回滚值与保存错误，不再重试。
+  }
+}
 
 const intervalSecs = computed<number>({
   get: () => queue.value.value,
@@ -96,7 +120,10 @@ const intervalSecs = computed<number>({
 
 type IntervalSettings = { collect_interval_secs?: unknown } | null;
 
-export type SettingsWithCollectInterval<T> = { settings: T; adoptInterval: () => void };
+export type SettingsWithCollectInterval<T> = {
+  settings: T;
+  adoptInterval: (options?: { preserveError?: boolean }) => void;
+};
 
 /** 在实际发起读取时记录代次。预读即使晚消费，也不能当成保存后的新读取。 */
 export async function readSettingsWithCollectInterval<T extends IntervalSettings>(
@@ -105,14 +132,25 @@ export async function readSettingsWithCollectInterval<T extends IntervalSettings
   const sequence = ++readSequence;
   const revision = writeRevision;
   const startedDuringSave = queue.saving.value;
-  const settings = await read();
+  pendingReads.add(sequence);
+  scheduleReadAfterOverlappingSave();
+  let settings: T;
+  try {
+    settings = await read();
+  } finally {
+    pendingReads.delete(sequence);
+  }
   return {
     settings,
-    adoptInterval() {
+    adoptInterval(options) {
       if (startedDuringSave || revision !== writeRevision || sequence <= lastAdoptedRead) return;
       lastAdoptedRead = sequence;
+      // 已被新结果取代的慢请求不再算作下一次保存的重叠读取。
+      for (const pendingSequence of pendingReads) {
+        if (pendingSequence < sequence) pendingReads.delete(pendingSequence);
+      }
       const value = settings?.collect_interval_secs;
-      queue.adopt(isAllowedCollectInterval(value) ? value : DEFAULT_COLLECT_INTERVAL_SECS);
+      queue.adopt(isAllowedCollectInterval(value) ? value : DEFAULT_COLLECT_INTERVAL_SECS, options);
     },
   };
 }
@@ -138,5 +176,6 @@ export function useCollectInterval(): {
 /** 测试钩子：重置模块级单例（队列基线回缺省值）。 */
 export function resetCollectIntervalForTests(): void {
   lastAdoptedRead = readSequence;
+  pendingReads.clear();
   queue.resetForTests(DEFAULT_COLLECT_INTERVAL_SECS);
 }

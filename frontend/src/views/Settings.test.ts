@@ -2224,6 +2224,64 @@ describe("Settings 自动读取间隔（U06）", () => {
     },
   );
 
+  it.each([true, false])(
+    "保存失败且与读取重叠时只补读一次并保留错误（先完成读取=%s）",
+    async (readFirst) => {
+      const [oldSettings, releaseRead] = deferred<{ collect_interval_secs: number }>();
+      const [retrySettings, releaseRetry] = deferred<{ collect_interval_secs: number }>();
+      const [write, failWrite] = deferred<void>();
+      let reads = 0;
+      settingsBase({
+        settings_get: async () => {
+          reads++;
+          if (reads === 1) return { collect_interval_secs: 10 };
+          return reads === 2 ? oldSettings : retrySettings;
+        },
+        settings_set_collect_interval: async () => {
+          await write;
+          throw new Error("磁盘不可写");
+        },
+      });
+      const w = shallowMount(Settings, { props: { refreshKey: 0 } });
+      try {
+        await openSection(w, "sources");
+        const select = intervalRow(w)!.getComponent({ name: "Select" });
+        expect(select.props("value")).toBe(10);
+        await w.setProps({ refreshKey: 1 });
+        await flushPromises();
+        select.vm.$emit("update:value", 30);
+        if (readFirst) releaseRead({ collect_interval_secs: 60 });
+        await flushPromises();
+        expect(select.props("value")).toBe(30);
+        expect(reads).toBe(2);
+
+        failWrite();
+        await useCollectInterval().idle();
+        await flushPromises();
+        expect(reads, "失败后补读不必等待原来的读取").toBe(3);
+        expect(intervalRow(w)!.text()).toContain("磁盘不可写");
+
+        releaseRetry({ collect_interval_secs: 60 });
+        await flushPromises();
+        expect(select.props("value")).toBe(60);
+        expect(intervalRow(w)!.text()).toContain("磁盘不可写");
+        expect(reads).toBe(3);
+
+        select.vm.$emit("update:value", 5);
+        await useCollectInterval().idle();
+        await flushPromises();
+        expect(select.props("value"), "下次保存失败回退到补读值").toBe(60);
+        expect(reads, "只有已被补读取代的旧请求在途时不额外补读").toBe(3);
+        if (!readFirst) releaseRead({ collect_interval_secs: 10 });
+        await flushPromises();
+        expect(select.props("value")).toBe(60);
+        expect(intervalRow(w)!.text()).toContain("磁盘不可写");
+      } finally {
+        w.unmount();
+      }
+    },
+  );
+
   it("预读在保存前发起，保存后首次打开设置也不采用旧间隔", async () => {
     const [snapshot, releasePreload] = deferred<{ collect_interval_secs: number }>();
     let reads = 0;

@@ -121,4 +121,55 @@ describe("自动读取间隔：串行保存（U06）", () => {
     await useCollectInterval().idle();
     expect(useCollectInterval().intervalSecs.value).toBe(10);
   });
+
+  it("与在途保存重叠的读取触发一次补读，补读失败仍只显示原保存错误", async () => {
+    let failWrite!: (reason: Error) => void;
+    const write = new Promise<number>((_, reject) => {
+      failWrite = reject;
+    });
+    invokeMock.mockImplementation((command: string) =>
+      command === "settings_get" ? Promise.reject(new Error("读取失败")) : write,
+    );
+    (await readInterval(10)).adoptInterval();
+    const { intervalSecs, idle, error } = useCollectInterval();
+    intervalSecs.value = 30;
+    (await readInterval(60)).adoptInterval();
+    failWrite(new Error("保存失败"));
+    await idle();
+
+    expect(invokeMock.mock.calls).toEqual([
+      ["settings_set_collect_interval", { secs: 30 }],
+      ["settings_get"],
+    ]);
+    expect(intervalSecs.value).toBe(10);
+    expect(error.value).toBe("保存失败");
+  });
+
+  it("补读在途时，后续成功保存的间隔不被补读覆盖", async () => {
+    let releaseRetry!: (v: { collect_interval_secs: number }) => void;
+    const retry = new Promise<{ collect_interval_secs: number }>((resolve) => {
+      releaseRetry = resolve;
+    });
+    invokeMock.mockImplementation((command: string, args?: { secs: number }) => {
+      if (command === "settings_get") return retry;
+      if (args?.secs === 30) return Promise.reject(new Error("保存失败"));
+      return Promise.resolve(args?.secs);
+    });
+    (await readInterval(10)).adoptInterval();
+    const { intervalSecs, idle, error } = useCollectInterval();
+    const firstRead = readInterval(60);
+    intervalSecs.value = 30;
+    (await firstRead).adoptInterval();
+    await idle();
+    expect(invokeMock).toHaveBeenLastCalledWith("settings_get");
+
+    intervalSecs.value = 5;
+    await idle();
+    releaseRetry({ collect_interval_secs: 60 });
+    await retry;
+    await Promise.resolve();
+    expect(intervalSecs.value).toBe(5);
+    expect(error.value).toBeNull();
+    expect(invokeMock.mock.calls.filter(([command]) => command === "settings_get")).toHaveLength(1);
+  });
 });
