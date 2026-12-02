@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
 use tokenscope::aggregate::{Group, GroupBy};
+use tokenscope::decimal::Decimal;
 use tokenscope::history::{DailyRollupWrite, HistoryDb, ImportRunRecord, RollupConflictPolicy};
 use tokenscope::model::{AgentKind, TokenCounts};
 use tokenscope::modelsdev::sync_with_body_for_tests;
@@ -123,7 +124,7 @@ fn rollup(
     model: &str,
     requests: u64,
     [input, output, cache_write, cache_read]: [u64; 4],
-    cost: Option<f64>,
+    cost: Option<Decimal>,
 ) -> DailyRollupWrite {
     DailyRollupWrite {
         logical_source: "ccs".into(),
@@ -162,25 +163,31 @@ fn only_group(report: &SummaryReport) -> &Group {
     groups[0]
 }
 
-fn close(actual: f64, expected: f64) {
-    assert!((actual - expected).abs() < 1e-10, "{actual} != {expected}");
+fn close(actual: &Decimal, expected: &Decimal) {
+    assert_eq!(actual, expected);
 }
 
 fn reconcile(group: &Group, rows: &[EventRow]) {
     let adopted = rows.iter().filter(|row| row.covered_by_rollup.is_none());
-    let (requests, tokens, fees) = adopted.fold((0, [0; 4], 0.0), |(n, mut t, fees), row| {
-        let count = row.rollup.as_ref().map_or(1, |rollup| rollup.requests);
-        for (sum, bucket) in
-            t.iter_mut()
-                .zip([&row.input, &row.output, &row.cache_write, &row.cache_read])
-        {
-            *sum += bucket.to_u64().unwrap();
-        }
-        (n + count, t, fees + row.cost_usd.unwrap_or(0.0))
-    });
+    let (requests, tokens, fees) =
+        adopted.fold((0, [0; 4], Decimal::default()), |(n, mut t, fees), row| {
+            let count = row.rollup.as_ref().map_or(1, |rollup| rollup.requests);
+            for (sum, bucket) in
+                t.iter_mut()
+                    .zip([&row.input, &row.output, &row.cache_write, &row.cache_read])
+            {
+                *sum += bucket.to_u64().unwrap();
+            }
+            let fees = if let Some(cost) = &row.cost_usd {
+                fees.checked_add(cost).unwrap()
+            } else {
+                fees
+            };
+            (n + count, t, fees)
+        });
     assert_eq!(group.requests, requests);
     assert_eq!(tokens, group_tokens(group));
-    close(group.total_cost_usd.unwrap(), fees);
+    close(group.total_cost_usd.as_ref().unwrap(), &fees);
 }
 
 fn group_tokens(group: &Group) -> [u64; 4] {
@@ -204,7 +211,14 @@ fn formal_display_name_shared_by_aggregate_chart_and_rollup() {
         OPUS,
         [1500, 250, 0, 0],
     )]);
-    f.seed_rollups(&[rollup("route", DAY, OPUS, 2, [2000, 400, 0, 0], Some(0.5))]);
+    f.seed_rollups(&[rollup(
+        "route",
+        DAY,
+        OPUS,
+        2,
+        [2000, 400, 0, 0],
+        Some(dec("0.5")),
+    )]);
     f.write_modelsdev(json!([
         {"id":"302ai/claude-opus-4-7", "name":"claude-opus-4-7", "input":3.0, "output":15.0, "cache_read":1.0},
         {"id":"anthropic/claude-opus-4-7", "name":"Claude Opus 4.7", "input":3.0, "output":15.0, "cache_read":1.0}
@@ -221,7 +235,7 @@ fn formal_display_name_shared_by_aggregate_chart_and_rollup() {
         Some("Claude Opus 4.7"),
         "聚合表与图表共用的标签是正式名，不是 302ai 的 ID 抄写"
     );
-    close(group.source_cost_usd.unwrap(), 0.5);
+    close(group.source_cost_usd.as_ref().unwrap(), &dec("0.5"));
 
     let drill = query_events(
         &handle.query_id,
@@ -260,7 +274,14 @@ fn formal_display_name_shared_by_aggregate_chart_and_rollup() {
         ID48,
         [1500, 250, 0, 0],
     )]);
-    f2.seed_rollups(&[rollup("route", DAY, ID48, 2, [2000, 400, 0, 0], Some(0.5))]);
+    f2.seed_rollups(&[rollup(
+        "route",
+        DAY,
+        ID48,
+        2,
+        [2000, 400, 0, 0],
+        Some(dec("0.5")),
+    )]);
     let entries: Vec<serde_json::Value> = (0..12)
         .map(|i| {
             json!({
@@ -279,7 +300,7 @@ fn formal_display_name_shared_by_aggregate_chart_and_rollup() {
     // 原生请求与 CCS 日行同日，按既有覆盖口径由日行取代，不重复计数。
     assert_eq!(group2.requests, 2);
     assert_eq!(group_tokens(group2), [2000, 400, 0, 0]);
-    close(group2.source_cost_usd.unwrap(), 0.5);
+    close(group2.source_cost_usd.as_ref().unwrap(), &dec("0.5"));
     let drill2 = query_events(
         &handle2.query_id,
         &EventFilter {
@@ -339,7 +360,7 @@ fn same_leaf_mapping_keeps_original_name_across_summary_chart_and_rollup() {
                 ALIAS,
                 1,
                 [600, 120, 0, 0],
-                Some(0.25),
+                Some(dec("0.25")),
             )]
         } else {
             vec![rollup(
@@ -348,7 +369,7 @@ fn same_leaf_mapping_keeps_original_name_across_summary_chart_and_rollup() {
                 ORIGINAL,
                 2,
                 [2000, 400, 0, 0],
-                Some(0.5),
+                Some(dec("0.5")),
             )]
         };
         if scenario != "single" {
@@ -366,7 +387,7 @@ fn same_leaf_mapping_keeps_original_name_across_summary_chart_and_rollup() {
                 ALIAS,
                 1,
                 [600, 120, 0, 0],
-                Some(0.25),
+                Some(dec("0.25")),
             ));
             rows.reverse();
             rolls.reverse();
@@ -417,8 +438,8 @@ fn same_leaf_mapping_keeps_original_name_across_summary_chart_and_rollup() {
 
         let multiple = scenario == "multiple";
         close(
-            group.source_cost_usd.unwrap(),
-            if multiple { 0.75 } else { 0.5 },
+            group.source_cost_usd.as_ref().unwrap(),
+            &dec(if multiple { "0.75" } else { "0.5" }),
         );
 
         let mut expected_models: Vec<&str> = if multiple {
@@ -482,11 +503,14 @@ fn same_leaf_mapping_keeps_original_name_across_summary_chart_and_rollup() {
             .collect();
         expected_rollups.sort();
         assert_eq!(rollup_models, expected_rollups);
-        let fees: Vec<_> = all.rows.iter().filter_map(|r| r.cost_usd).collect();
-        let expected_fees: Vec<f64> = if multiple {
-            vec![0.0019, 0.0038, 0.25, 0.5]
+        let fees: Vec<_> = all.rows.iter().filter_map(|r| r.cost_usd.clone()).collect();
+        let expected_fees: Vec<Decimal> = if multiple {
+            ["0.0019", "0.0038", "0.25", "0.5"]
+                .into_iter()
+                .map(dec)
+                .collect()
         } else {
-            vec![0.0038, 0.5]
+            ["0.0038", "0.5"].into_iter().map(dec).collect()
         };
         assert_eq!(fees, expected_fees, "名称修复不改逐条计价与 CCS 来源费用");
         reconcile(group, &all.rows);
@@ -504,7 +528,7 @@ fn workbuddy_and_imported_hy3_are_one_statistics_group() {
         HY3_FREE,
         3,
         [3000, 600, 90, 200],
-        Some(1.25),
+        Some(dec("1.25")),
     )]);
     f.write_modelsdev(json!([
         {"id":"tencent-tokenhub/hy3", "name":"Hy3", "input":2.0, "output":5.0, "cache_read":1.0},
@@ -519,8 +543,8 @@ fn workbuddy_and_imported_hy3_are_one_statistics_group() {
     );
     assert_eq!(group.requests, 4);
     assert_eq!(group_tokens(group), [4000, 800, 90, 300]);
-    close(group.cost_usd, 0.0031);
-    close(group.source_cost_usd.unwrap(), 1.25);
+    close(&group.cost_usd, &dec("0.0031"));
+    close(group.source_cost_usd.as_ref().unwrap(), &dec("1.25"));
 
     for id in ["hy3", HY3, HY3_FREE] {
         let drill = query_events(
@@ -584,14 +608,21 @@ cache_read = 0.0
     )
     .unwrap();
     f.seed_rollups(&[
-        rollup("paid-discarded", DAY, HY3, 1, [700, 300, 0, 40], Some(99.0)),
+        rollup(
+            "paid-discarded",
+            DAY,
+            HY3,
+            1,
+            [700, 300, 0, 40],
+            Some(dec("99.0")),
+        ),
         rollup(
             "free-with-source",
             DAY,
             HY3_FREE,
             3,
             [3000, 600, 90, 200],
-            Some(1.25),
+            Some(dec("1.25")),
         ),
         rollup("paid-prior", PRIOR_DAY, HY3, 2, [600, 100, 0, 40], None),
         rollup(
@@ -615,9 +646,9 @@ cache_read = 0.0
     assert_eq!(group.unknown_tokens.cache_write, 150);
     assert_eq!(group.unknown_tokens.total(), 150);
     assert!(group.cost_partially_unknown);
-    close(group.cost_usd, 0.00778);
-    close(group.source_cost_usd.unwrap(), 1.25);
-    close(group.total_cost_usd.unwrap(), 1.25778);
+    close(&group.cost_usd, &dec("0.00778"));
+    close(group.source_cost_usd.as_ref().unwrap(), &dec("1.25"));
+    close(group.total_cost_usd.as_ref().unwrap(), &dec("1.25778"));
     assert_eq!(report.rollup_coverage.detail_selected_buckets, 1);
     assert_eq!(report.rollup_coverage.covered_buckets, 1);
     assert_eq!(report.rollup_coverage.rollup_buckets, 2);
@@ -682,13 +713,13 @@ cache_read = 0.0
         (paid.model.as_str(), paid.covered_by_rollup.as_deref()),
         (HY3, None)
     );
-    close(paid.cost_usd.unwrap(), 0.00294);
+    close(paid.cost_usd.as_ref().unwrap(), &dec("0.00294"));
     let free = detail("free");
     assert_eq!(
         (free.model.as_str(), free.covered_by_rollup.as_deref()),
         (HY3_FREE, None)
     );
-    assert_eq!(free.cost_usd, Some(0.0));
+    assert_eq!(free.cost_usd, Some(dec("0.0")));
     let free_cost = free.cost_breakdown.as_ref().unwrap();
     assert!(free_cost.complete && !free_cost.cache_price_zero_estimated);
     assert_eq!(free_cost.unknown.total(), 0);
@@ -710,7 +741,7 @@ cache_read = 0.0
         "当天未采用的普通档日行不能泄漏到下钻"
     );
     assert_eq!(day_meta.requests, 3);
-    assert_eq!(day_meta.source_cost_usd, Some(1.25));
+    assert_eq!(day_meta.source_cost_usd, Some(dec("1.25")));
     let prior_meta = prior.rollup.as_ref().unwrap();
     assert_eq!(prior.ts, PRIOR_DAY);
     assert_eq!(
@@ -719,7 +750,7 @@ cache_read = 0.0
         "同日已采用的两档合成一日行"
     );
     assert_eq!(prior_meta.requests, 4);
-    close(prior_meta.total_cost_usd.unwrap(), 0.00174);
+    close(prior_meta.total_cost_usd.as_ref().unwrap(), &dec("0.00174"));
     reconcile(group, &rows);
 
     let day_drill = query_events(
@@ -735,13 +766,20 @@ cache_read = 0.0
     assert!(day_drill.rows.iter().all(|row| row.ts.starts_with(DAY)));
 
     for (agent, date, expected_requests, expected_tokens, expected_cost, drill_rows) in [
-        (AgentKind::WorkBuddy, DAY, 1, [1000, 200, 0, 100], 0.0031, 1),
+        (
+            AgentKind::WorkBuddy,
+            DAY,
+            1,
+            [1000, 200, 0, 100],
+            "0.0031",
+            1,
+        ),
         (
             AgentKind::ClaudeCode,
             DAY,
             6,
             [3900, 980, 245, 260],
-            1.25294,
+            "1.25294",
             5,
         ),
         (
@@ -749,7 +787,7 @@ cache_read = 0.0
             PRIOR_DAY,
             4,
             [1100, 150, 10, 60],
-            0.00174,
+            "0.00174",
             1,
         ),
     ] {
@@ -768,7 +806,7 @@ cache_read = 0.0
         );
         assert_eq!(group.requests, expected_requests);
         assert_eq!(group_tokens(group), expected_tokens);
-        close(group.total_cost_usd.unwrap(), expected_cost);
+        close(group.total_cost_usd.as_ref().unwrap(), &dec(expected_cost));
         let drill = query_events(
             &scoped.query_id,
             &EventFilter {
@@ -855,9 +893,9 @@ fn gemma_catalog_base_model_is_explicit_and_independent_of_channel_count_or_orde
         let fees = list
             .rows
             .iter()
-            .map(|r| r.cost_usd.unwrap())
+            .map(|r| r.cost_usd.clone().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(fees, [0.003, 0.0, 0.003]);
+        assert_eq!(fees, ["0.003", "0", "0.003"].map(dec));
         reconcile(group, &list.rows);
         if iteration == 0 {
             for i in 0..24 {
@@ -953,8 +991,8 @@ fn stats_metadata_survives_restart_without_rebuilding_price_index() {
             output: 200,
             ..Default::default()
         };
-        assert_eq!(p.estimate(GEMMA_FREE, &tokens, at).unwrap().cost, 0.0);
-        close(p.estimate(GEMMA, &tokens, at).unwrap().cost, 0.003);
+        assert_eq!(p.estimate(GEMMA_FREE, &tokens, at).unwrap().cost, dec("0"));
+        close(&p.estimate(GEMMA, &tokens, at).unwrap().cost, &dec("0.003"));
         return;
     }
     let f = Fixture::new();
@@ -1177,8 +1215,8 @@ fn malformed_optional_alias_keeps_prices_and_old_snapshot_compatibility() {
             ..Default::default()
         };
         let at = "2026-05-28T01:00:00Z".parse().unwrap();
-        close(p.estimate(GEMMA, &t, at).unwrap().cost, 0.003);
-        assert_eq!(p.estimate(GEMMA_FREE, &t, at).unwrap().cost, 0.0);
+        close(&p.estimate(GEMMA, &t, at).unwrap().cost, &dec("0.003"));
+        assert_eq!(p.estimate(GEMMA_FREE, &t, at).unwrap().cost, dec("0"));
         assert_eq!(
             p.display_name_for(GEMMA).as_deref(),
             Some("Gemma 4 26B A4B IT"),
@@ -1190,7 +1228,7 @@ fn malformed_optional_alias_keeps_prices_and_old_snapshot_compatibility() {
             if version == 1 {
                 tokenscope::pricing::RateSpec::Unknown
             } else {
-                tokenscope::pricing::RateSpec::Fixed(0.0)
+                tokenscope::pricing::RateSpec::Fixed(dec("0"))
             }
         );
     }
@@ -1243,4 +1281,8 @@ fn migrated_first_page_cursor_resumes_with_the_new_key_only() {
         second.model_filter_migration.is_none(),
         "普通续页不重复迁移"
     );
+}
+
+fn dec(value: &str) -> Decimal {
+    Decimal::parse_input(value).unwrap()
 }

@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use tokenscope::decimal::Decimal;
 use tokenscope::model::TokenCounts;
 use tokenscope::pricing::{INDEX_VERSION, MatchMode, Pricing, clear_price_cache_for_tests};
 
@@ -59,7 +60,7 @@ fn model_equivalence_three_spellings_same_candidates_and_cost() {
     let dir = tmp("three");
     let spellings = ["claude-opus-5-5", "claude-opus-5.5", "Claude_Opus_5_5"];
     let c = counts(1_000_000, 0, 0, 0);
-    let mut costs: Vec<f64> = Vec::new();
+    let mut costs: Vec<Decimal> = Vec::new();
     for (ei, entry) in spellings.iter().enumerate() {
         let body = format!(
             "[[model]]\nprefix = \"{entry}\"\ninput = 3.0\noutput = 15.0\ncache_write = 3.75\ncache_read = 0.3\n"
@@ -73,8 +74,9 @@ fn model_equivalence_three_spellings_same_candidates_and_cost() {
             assert_eq!(m.match_mode, MatchMode::Full, "{entry} vs {query}");
             assert!(est.complete, "{entry} vs {query}");
             assert_eq!(est.unknown.total(), 0, "{entry} vs {query}");
-            assert!(
-                (est.cost - 3.0).abs() < 1e-9,
+            assert_eq!(
+                est.cost,
+                Decimal::parse_input("3").unwrap(),
                 "{entry} vs {query}: {}",
                 est.cost
             );
@@ -82,7 +84,7 @@ fn model_equivalence_three_spellings_same_candidates_and_cost() {
         }
     }
     assert_eq!(costs.len(), 9, "3×3 交叉组合全覆盖");
-    assert!(costs.iter().all(|c| (c - 3.0).abs() < 1e-9), "{costs:?}");
+    assert!(costs.iter().all(|c| *c == Decimal::from(3)), "{costs:?}");
 }
 
 #[test]
@@ -97,8 +99,9 @@ fn model_equivalence_full_precedes_prefix() {
         .unwrap();
     let m = est.matched.clone().unwrap();
     assert_eq!(m.match_mode, MatchMode::Full);
-    assert!(
-        (est.cost - 9.0).abs() < 1e-9,
+    assert_eq!(
+        est.cost,
+        Decimal::parse_input("9").unwrap(),
         "完整等价匹配优先于更便宜的前缀条目: {}",
         est.cost
     );
@@ -116,14 +119,14 @@ fn model_equivalence_prefix_keeps_boundary() {
         .estimate("gpt-50", &counts(1_000_000, 0, 0, 0), at())
         .unwrap();
     assert_eq!(est.matched.clone().unwrap().match_mode, MatchMode::Full);
-    assert!((est.cost - 9.0).abs() < 1e-9);
+    assert_eq!(est.cost, Decimal::parse_input("9").unwrap());
 
     // 带日期后缀：只在分隔符边界截断 → 命中 `gpt-50`（不是 `gpt-5`）。
     let est = p
         .estimate("gpt-50-20260101", &counts(1_000_000, 0, 0, 0), at())
         .unwrap();
     assert_eq!(est.matched.clone().unwrap().match_mode, MatchMode::Prefix);
-    assert!((est.cost - 9.0).abs() < 1e-9, "{}", est.cost);
+    assert_eq!(est.cost, Decimal::parse_input("9").unwrap(), "{}", est.cost);
 
     // 无分隔符边界：不得猜测后缀边界。
     assert!(
@@ -166,19 +169,31 @@ fn model_equivalence_variant_isolation() {
         .estimate("opus55", &counts(1_000_000, 0, 0, 0), at())
         .unwrap();
     assert_eq!(base.matched.clone().unwrap().match_mode, MatchMode::Full);
-    assert!((base.cost - 3.0).abs() < 1e-9, "基础查询不串用变体价");
+    assert_eq!(
+        base.cost,
+        Decimal::parse_input("3").unwrap(),
+        "基础查询不串用变体价"
+    );
 
     let free = p
         .estimate("opus5-5:free", &counts(1_000_000, 0, 0, 0), at())
         .unwrap();
     assert_eq!(free.matched.clone().unwrap().match_mode, MatchMode::Full);
-    assert!((free.cost - 0.0).abs() < 1e-9, "显式 0 = 免费，不是未知");
+    assert_eq!(
+        free.cost,
+        Decimal::parse_input("0").unwrap(),
+        "显式 0 = 免费，不是未知"
+    );
     assert!(free.complete);
 
     let thinking = p
         .estimate("Opus_5.5:THINKING", &counts(1_000_000, 0, 0, 0), at())
         .unwrap();
-    assert!((thinking.cost - 9.0).abs() < 1e-9, "变体大小写折叠但不合并");
+    assert_eq!(
+        thinking.cost,
+        Decimal::parse_input("9").unwrap(),
+        "变体大小写折叠但不合并"
+    );
 
     // 未知变体 → 只能走显式标记的基名回退。
     let unknown = p
@@ -188,7 +203,7 @@ fn model_equivalence_variant_isolation() {
         unknown.matched.clone().unwrap().match_mode,
         MatchMode::FullVariantFallback
     );
-    assert!((unknown.cost - 3.0).abs() < 1e-9);
+    assert_eq!(unknown.cost, Decimal::parse_input("3").unwrap());
 }
 
 #[test]
@@ -217,8 +232,9 @@ fn model_equivalence_collisions_keep_all_candidates() {
         .unwrap();
     let m = est.matched.clone().unwrap();
     assert_eq!(m.candidate_count, 3, "三条等价条目全部进入候选");
-    assert!(
-        (est.cost - 5.0).abs() < 1e-9,
+    assert_eq!(
+        est.cost,
+        Decimal::parse_input("5").unwrap(),
         "按最高费用保守估算: {}",
         est.cost
     );
@@ -261,7 +277,7 @@ fn model_equivalence_policy_respects_channel() {
         .estimate("opus5.5", &counts(0, 0, 0, 1_000_000), at())
         .unwrap();
     assert!(est.complete, "策略声明沿用输入价后应完整计价");
-    assert!((est.cost - 3.0).abs() < 1e-9, "{}", est.cost);
+    assert_eq!(est.cost, Decimal::parse_input("3").unwrap(), "{}", est.cost);
 
     // 渠道限定不匹配 → 策略不生效（cache_read 仍未知，进 unknown）。
     let dir2 = tmp("policy2");
@@ -282,8 +298,9 @@ fn model_equivalence_policy_respects_channel() {
     let est = p3
         .estimate("opus5.5", &counts(0, 0, 0, 1_000_000), at())
         .unwrap();
-    assert!(
-        (est.cost - 0.3).abs() < 1e-9,
+    assert_eq!(
+        est.cost,
+        Decimal::parse_input("0.3").unwrap(),
         "显式 cache_read 覆盖策略: {}",
         est.cost
     );
@@ -318,7 +335,7 @@ fn model_equivalence_price_view_comparison_is_deterministic() {
             .iter()
             .find(|e| e.prefix.contains("opus"))
             .and_then(|e| e.openrouter.as_ref())
-            .map(|o| (o.name.clone(), o.input))
+            .map(|o| (o.name.clone(), o.input.clone()))
     };
     assert_eq!(
         pick(&p1),

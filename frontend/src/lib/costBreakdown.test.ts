@@ -75,6 +75,24 @@ const text = (b: EventCostBreakdown) => formatCostBreakdownText(b);
 const rows = (b: EventCostBreakdown) => formatCostBreakdownRows(b);
 
 describe("costBreakdown 行模型（设计系统 Task 6）", () => {
+  it("明细浮层按 DTO 原值展示计算小计和估算合计", () => {
+    const b = bd({
+      lines: [
+        {
+          kind: "input",
+          tokens: "1000000",
+          unit_price: "1.005123456789012345",
+          subtotal: "1.005123456789012345",
+          priced: true,
+        },
+      ],
+      cost_usd: "1.005123456789012345",
+    });
+    const t = text(b);
+    expect(t).toContain("1,000,000 × $1.005123456789012345/M = $1.005123456789012345");
+    expect(t).toContain("估算合计 $1.005123456789012345");
+  });
+
   it("总输入展示不合并普通输入与缓存写入计费量", () => {
     const b = bd({
       basis_value: 2060,
@@ -88,7 +106,7 @@ describe("costBreakdown 行模型（设计系统 Task 6）", () => {
     const before = structuredClone(b);
     const t = text(b);
     expect(t).toContain("输入（扣除缓存） 3 × $2/M = $0.000006");
-    expect(t).toContain("缓存写 2,057 × $5/M = $0.0103");
+    expect(t).toContain("缓存写 2,057 × $5/M = $0.010285");
     expect(t).toContain("总输入 2,060");
     expect(b).toEqual(before);
   });
@@ -105,8 +123,8 @@ describe("costBreakdown 行模型（设计系统 Task 6）", () => {
 
   it("公式行展示 token × 单价/M = 小计；未计价行显式说明", () => {
     const t = text(bd());
-    expect(t).toContain("输入（扣除缓存） 272,001 × $8/M = $2.18");
-    expect(t).toContain("输出 1,000 × $30/M = $0.0300");
+    expect(t).toContain("输入（扣除缓存） 272,001 × $8/M = $2.176008");
+    expect(t).toContain("输出 1,000 × $30/M = $0.03");
     expect(t).toContain("缓存写 0 × $10/M = $0.00");
     expect(t).toContain("缓存命中 5,000 token，缺少单价");
   });
@@ -115,7 +133,7 @@ describe("costBreakdown 行模型（设计系统 Task 6）", () => {
     const b = bd({ cost_usd: 0.0000126 });
     b.lines = b.lines.map((l) => ({ ...l, subtotal: l.priced ? 0.0000126 : 0 }));
     const t = text(b);
-    expect(t).toContain("$0.000013");
+    expect(t).toContain("$0.0000126");
     expect(t).not.toMatch(/\$0\.00(?!\d)/);
   });
 
@@ -187,7 +205,7 @@ describe("costBreakdown 行模型（设计系统 Task 6）", () => {
 describe("costBreakdown 三态与排除诊断（缓存读取定价解析计划 Task 5）", () => {
   it("same_as_input 公式行标注「输入价」且单价为解析后的实际数值", () => {
     const t = text(sameAsInputBd());
-    expect(t).toContain("缓存命中 5,000 × 输入价 $8/M = $0.0400");
+    expect(t).toContain("缓存命中 5,000 × 输入价 $8/M = $0.04");
     expect(t).not.toContain("缺少单价");
   });
 
@@ -354,7 +372,7 @@ describe("N18 cache write tiers", () => {
     expect(rows.some((r) => r.label === "缓存写（1 小时档）")).toBe(true);
     const text = formatCostBreakdownText(tiered);
     expect(text).toContain("$3.75");
-    expect(text).toContain("$6.00");
+    expect(text).toContain("1,000,000 × $6/M = $6");
     expect(text).toContain("估算合计 $9.75");
     expect(text).not.toContain("写入分档未知");
   });
@@ -375,7 +393,7 @@ describe("N18 cache write tiers", () => {
     const rows = formatCostBreakdownRows(estimated);
     expect(rows.some((r) => r.label === "写入分档未知" && r.unknown)).toBe(true);
     const text = formatCostBreakdownText(estimated);
-    expect(text).toContain("估算合计 $7.50");
+    expect(text).toContain("估算合计 $7.5");
     expect(text).toContain("写入分档未知");
     expect(text).toContain("按写入总量单价估算");
   });
@@ -506,7 +524,7 @@ describe("N18 estimated vs unpriced wording", () => {
     const text = formatCostBreakdownText(est);
     expect(text).toContain("写入分档未知");
     expect(text).toContain("按写入总量单价估算");
-    expect(text).toContain("估算合计 $7.50");
+    expect(text).toContain("估算合计 $7.5");
     // 复核项 6：纯估算没有未计价 token——不得出现未计价说明或提示。
     expect(text).not.toContain("未计价");
     expect(text).not.toContain("缺价 ≠ 免费");
@@ -653,7 +671,7 @@ describe("T3 assumed-zero cache pricing", () => {
     const text = formatCostBreakdownText(free);
     expect(text).not.toContain("缺失缓存价按 0 估算");
     expect(text).not.toContain("来源未提供缓存价");
-    expect(text).toContain("估算合计 $48.00");
+    expect(text).toContain("估算合计 $48");
   });
 });
 

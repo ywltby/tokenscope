@@ -200,7 +200,7 @@ fn test_frozen_pipeline_totals_and_groups() {
     assert_eq!(r.totals.tokens.cache_write, 9000);
     assert_eq!(r.totals.tokens.cache_read, 29030);
     assert!(
-        (r.totals.cost_usd - 0.082106).abs() < 1e-9,
+        r.totals.cost_usd.to_string() == "0.082106",
         "{}",
         r.totals.cost_usd
     );
@@ -212,10 +212,10 @@ fn test_frozen_pipeline_totals_and_groups() {
     assert_eq!(r.groups.len(), 3);
     assert_eq!(r.groups[0].key, "2026-08-01");
     assert_eq!(r.groups[0].requests, 6);
-    assert!((r.groups[0].cost_usd - 0.081442).abs() < 1e-9);
+    assert!(r.groups[0].cost_usd.to_string() == "0.081442");
     assert_eq!(r.groups[1].key, "2026-08-02");
     assert_eq!(r.groups[1].requests, 1);
-    assert!((r.groups[1].cost_usd - 664.0 / 1_000_000.0).abs() < 1e-9);
+    assert!(r.groups[1].cost_usd.to_string() == "0.000664");
 
     // 按模型：四桶互斥 + 等价键分组（m1 去重保末条已并入）。
     let m = summary(&SummaryOptions {

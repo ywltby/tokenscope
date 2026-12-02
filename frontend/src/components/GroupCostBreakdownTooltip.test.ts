@@ -79,6 +79,26 @@ describe("汇总费用浮层：缓存缺价按零估算", () => {
     w.unmount();
   });
 
+  it("分组主金额舍入，浮层本行费用与两部分保留原值", async () => {
+    const w = mountOpen({
+      cost_usd: "33088.994",
+      source_cost_usd: "12144.004",
+      total_cost_usd: "45232.998",
+      cost_detail: "mixed",
+    });
+    try {
+      await w.setProps({ displayText: "$45233.00" });
+      expect(w.get(".gcb-trigger").text()).toBe("$45233.00");
+      expect(document.querySelector(".gcb-main")?.textContent).toBe("本行费用$45232.998");
+      const body = document.querySelector(".gcb-body")?.textContent ?? "";
+      expect(body).toContain("$33088.994");
+      expect(body).toContain("$12144.004");
+      expect(body).not.toContain("$45233.00");
+    } finally {
+      w.unmount();
+    }
+  });
+
   it("未定价区显示总额、分项与可用原因，且无脚注符号", async () => {
     const w = mountOpen({
       total_cost_usd: 2,

@@ -319,6 +319,13 @@ if ($NativeModelFixture) {
 }
 foreach ($d in $plannedDirs) { Assert-AcceptanceWriteTarget -Path $d -Directory }
 foreach ($f in $plannedFiles) { Assert-AcceptanceWriteTarget -Path $f }
+# 普通场景总是预置受测源码的共同修订，旧同意场景由驱动显式改写。
+$revisionJson = python -B (Join-Path $PSScriptRoot 'upgrade_baselines.py') privacy-revision
+if ($LASTEXITCODE -ne 0) { throw '读取 PRIVACY_POLICY_REVISION 失败' }
+$consentRevision = ($revisionJson | ConvertFrom-Json).privacy_revision
+if ($consentRevision -notmatch '^[1-9][0-9]{0,2}$' -or [int]$consentRevision -gt 255) {
+    throw 'PRIVACY_POLICY_REVISION 必须是合法的正 u8'
+}
 foreach ($d in @($dataDir, $claudeDir, $codexDir, $webviewDir)) {
     New-AcceptanceDirectory -Path $d
 }
@@ -676,9 +683,9 @@ cache_read = 100.0
 $settings = @"
 # 验收专用设置（由 scripts/prepare-native-acceptance.ps1 生成）
 privacy_policy_accepted = true
-privacy_policy_revision = 5
+privacy_policy_revision = $consentRevision
 user_agreement_accepted = true
-user_agreement_revision = 5
+user_agreement_revision = $consentRevision
 price_auto_sync = false
 
 [sources.claude]

@@ -10,6 +10,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+use crate::decimal::{Decimal, parse_sync_price};
 
 pub const API_URL: &str = "https://models.dev/api.json";
 
@@ -53,19 +56,19 @@ where
 #[derive(Debug, Default, Deserialize)]
 struct ApiCost {
     #[serde(default)]
-    input: Option<f64>,
+    input: Option<Box<RawValue>>,
     #[serde(default)]
-    output: Option<f64>,
+    output: Option<Box<RawValue>>,
     #[serde(default)]
-    cache_read: Option<f64>,
+    cache_read: Option<Box<RawValue>>,
     #[serde(default)]
-    cache_write: Option<f64>,
+    cache_write: Option<Box<RawValue>>,
     /// N18：缓存写分档（USD/百万 token）。models.dev 当前未发布这两键；
     /// 显式字段一旦存在即优先生效（快照层不做任何派生）。
     #[serde(default)]
-    cache_write_5m: Option<f64>,
+    cache_write_5m: Option<Box<RawValue>>,
     #[serde(default)]
-    cache_write_1h: Option<f64>,
+    cache_write_1h: Option<Box<RawValue>>,
     /// Task 2：上下文分段价格（只接受 tier.type = "context"）。
     #[serde(default)]
     tiers: Vec<ApiTier>,
@@ -78,35 +81,35 @@ struct ApiCost {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct ApiTierRates {
     #[serde(default)]
-    pub(crate) input: Option<f64>,
+    pub(crate) input: Option<Box<RawValue>>,
     #[serde(default)]
-    pub(crate) output: Option<f64>,
+    pub(crate) output: Option<Box<RawValue>>,
     #[serde(default)]
-    pub(crate) cache_read: Option<f64>,
+    pub(crate) cache_read: Option<Box<RawValue>>,
     #[serde(default)]
-    pub(crate) cache_write: Option<f64>,
+    pub(crate) cache_write: Option<Box<RawValue>>,
     /// N18：缓存写分档（显式给出；缺省由计价层按该层数据自证派生）。
     #[serde(default)]
-    pub(crate) cache_write_5m: Option<f64>,
+    pub(crate) cache_write_5m: Option<Box<RawValue>>,
     #[serde(default)]
-    pub(crate) cache_write_1h: Option<f64>,
+    pub(crate) cache_write_1h: Option<Box<RawValue>>,
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ApiTier {
     #[serde(default)]
-    input: Option<f64>,
+    input: Option<Box<RawValue>>,
     #[serde(default)]
-    output: Option<f64>,
+    output: Option<Box<RawValue>>,
     #[serde(default)]
-    cache_read: Option<f64>,
+    cache_read: Option<Box<RawValue>>,
     #[serde(default)]
-    cache_write: Option<f64>,
+    cache_write: Option<Box<RawValue>>,
     /// N18：分段级缓存写分档（显式给出；缺省由计价层按该段自证派生）。
     #[serde(default)]
-    cache_write_5m: Option<f64>,
+    cache_write_5m: Option<Box<RawValue>>,
     #[serde(default)]
-    cache_write_1h: Option<f64>,
+    cache_write_1h: Option<Box<RawValue>>,
     tier: ApiTierDescriptor,
 }
 
@@ -114,21 +117,42 @@ pub(crate) struct ApiTier {
 pub(crate) struct ApiTierDescriptor {
     #[serde(rename = "type")]
     kind: String,
-    size: f64,
+    #[serde(default)]
+    size: Option<Box<RawValue>>,
 }
 
-impl ApiTier {
-    fn rates(&self) -> ApiTierRates {
-        ApiTierRates {
-            input: self.input,
-            output: self.output,
-            cache_read: self.cache_read,
-            cache_write: self.cache_write,
-            cache_write_5m: self.cache_write_5m,
-            cache_write_1h: self.cache_write_1h,
-        }
-    }
+struct DecimalRates {
+    input: Option<Decimal>,
+    output: Option<Decimal>,
+    cache_read: Option<Decimal>,
+    cache_write: Option<Decimal>,
+    cache_write_5m: Option<Decimal>,
+    cache_write_1h: Option<Decimal>,
 }
+
+// API 基础价、档位与旧兼容档保留各自的原文结构；共用同一解析与校验。
+macro_rules! impl_decimal_rates {
+    ($kind:ty) => {
+        impl $kind {
+            fn rates(&self) -> std::result::Result<DecimalRates, String> {
+                let parse = |field, value| {
+                    parse_sync_price(value).map_err(|error| format!("{field}: {error}"))
+                };
+                Ok(DecimalRates {
+                    input: parse("input", self.input.as_deref())?,
+                    output: parse("output", self.output.as_deref())?,
+                    cache_read: parse("cache_read", self.cache_read.as_deref())?,
+                    cache_write: parse("cache_write", self.cache_write.as_deref())?,
+                    cache_write_5m: parse("cache_write_5m", self.cache_write_5m.as_deref())?,
+                    cache_write_1h: parse("cache_write_1h", self.cache_write_1h.as_deref())?,
+                })
+            }
+        }
+    };
+}
+impl_decimal_rates!(ApiCost);
+impl_decimal_rates!(ApiTier);
+impl_decimal_rates!(ApiTierRates);
 
 /// 快照中的规范分段（Task 2）：`[min_tokens, max_tokens)` 左闭右开，
 /// max None = 无上限；models.dev 的 `size = S`（短档覆盖 prompt <= S）
@@ -142,19 +166,19 @@ pub struct SnapshotSegment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u64>,
     #[serde(default)]
-    pub input: Option<f64>,
+    pub input: Option<Decimal>,
     #[serde(default)]
-    pub output: Option<f64>,
+    pub output: Option<Decimal>,
     #[serde(default)]
-    pub cache_read: Option<f64>,
+    pub cache_read: Option<Decimal>,
     #[serde(default)]
-    pub cache_write: Option<f64>,
+    pub cache_write: Option<Decimal>,
     /// N18：缓存写分档（USD/百万 token）。显式字段优先；缺省 None 时由
     /// 计价层对该段数据自证派生（见 pricing::modelsdev_segment_cache_write_tiers）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_write_5m: Option<f64>,
+    pub cache_write_5m: Option<Decimal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_write_1h: Option<f64>,
+    pub cache_write_1h: Option<Decimal>,
 }
 
 /// 快照条目：cost 已是 USD/百万 token，直接入库。
@@ -173,16 +197,16 @@ pub struct SnapshotEntry {
         deserialize_with = "deserialize_canonical_id"
     )]
     pub canonical_model_id: Option<String>,
-    pub input: Option<f64>,
-    pub output: Option<f64>,
-    pub cache_read: Option<f64>,
-    pub cache_write: Option<f64>,
+    pub input: Option<Decimal>,
+    pub output: Option<Decimal>,
+    pub cache_read: Option<Decimal>,
+    pub cache_write: Option<Decimal>,
     /// N18：缓存写分档（显式字段；缺省 None = 未发布，由计价层按来源
     /// 渠道规则决定是否派生——快照层不猜）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_write_5m: Option<f64>,
+    pub cache_write_5m: Option<Decimal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_write_1h: Option<f64>,
+    pub cache_write_1h: Option<Decimal>,
     /// Task 2：上下文分段（v3 快照起写入；v1/v2 旧快照缺省为空 = 仅基础价）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub segments: Vec<SnapshotSegment>,
@@ -260,10 +284,11 @@ fn fetch_modelsdev(_snapshot_path: &Path) -> Result<BTreeMap<String, ApiEntry>> 
         .header("User-Agent", "tokenscope")
         .call()
         .with_context(|| format!("请求 models.dev 失败: {url}"))?;
-    response
+    let bytes = response
         .body_mut()
-        .read_json()
-        .context("解析 models.dev 响应失败")
+        .read_to_vec()
+        .context("读取 models.dev 响应失败")?;
+    serde_json::from_slice(&bytes).context("解析 models.dev 响应失败")
 }
 
 /// 可注入 fetch 的同步实现（测试 mock，不请求真实服务）。
@@ -288,7 +313,28 @@ pub(crate) fn sync_with(
                 });
                 continue;
             };
-            let (segments, warnings) = convert_tiers(&cost.tiers, cost.context_over_200k.as_ref());
+            let parsed = cost.rates().and_then(|rates| {
+                convert_tiers(&cost.tiers, cost.context_over_200k.as_ref())
+                    .map(|(segments, warnings)| (rates, segments, warnings))
+            });
+            let (rates, segments, warnings) = match parsed {
+                Ok(valid) => valid,
+                Err(error) => {
+                    let id = format!("{provider}/{model_id}");
+                    report_warnings.push(crate::sync_diag::SyncWarning {
+                        category: "invalid_price_rejected",
+                        model: id.clone(),
+                        detail: format!("models.dev {id}: 存在非法单价，整条模型已拒绝（{error}）"),
+                        for_summary: true,
+                    });
+                    names.push(SnapshotNameEntry {
+                        id,
+                        name: m.name,
+                        canonical_model_id: m.canonical_model_id,
+                    });
+                    continue;
+                }
+            };
             // 只收集不写日志：调用方经 sync_diag::log_sync_warnings 统一记录
             //（明细文本与改造前的逐条 warn 一致，仅级别降为 debug）。
             for w in warnings {
@@ -305,12 +351,12 @@ pub(crate) fn sync_with(
                 // 不得兜底（旧实现会在模型无 name 时写入供应商名称）。
                 name: m.name,
                 canonical_model_id: m.canonical_model_id,
-                input: cost.input,
-                output: cost.output,
-                cache_read: cost.cache_read,
-                cache_write: cost.cache_write,
-                cache_write_5m: cost.cache_write_5m,
-                cache_write_1h: cost.cache_write_1h,
+                input: rates.input,
+                output: rates.output,
+                cache_read: rates.cache_read,
+                cache_write: rates.cache_write,
+                cache_write_5m: rates.cache_write_5m,
+                cache_write_1h: rates.cache_write_1h,
                 segments,
             });
         }
@@ -356,16 +402,16 @@ pub(crate) struct TierWarning {
 
 /// 不变量 8 的兼容判定：旧字段（over）已给出的每一项单价，都必须在
 /// `first`（分界点最小的 context 档）有对应项且完全相等；未给出的项不参与。
-fn given_rates_match(over: &ApiTierRates, first: &ApiTierRates) -> bool {
+fn given_rates_match(over: &DecimalRates, first: &DecimalRates) -> bool {
     [
-        (over.input, first.input),
-        (over.output, first.output),
-        (over.cache_read, first.cache_read),
-        (over.cache_write, first.cache_write),
+        (&over.input, &first.input),
+        (&over.output, &first.output),
+        (&over.cache_read, &first.cache_read),
+        (&over.cache_write, &first.cache_write),
     ]
     .into_iter()
     .all(|(o, f)| match o {
-        Some(ov) => f.is_some_and(|fv| fv == ov),
+        Some(ov) => f.as_ref().is_some_and(|fv| fv == ov),
         None => true,
     })
 }
@@ -379,15 +425,17 @@ fn given_rates_match(over: &ApiTierRates, first: &ApiTierRates) -> bool {
 /// - 同一 size 重复时保留确定性的一项（排序后首个）并留 warning；
 /// - `context_over_200k` 仅在没有等价 tiers（无 size=200000 档）时生效，
 ///   冲突时优先 tiers 并留 warning，不重复计价；
-/// - 非法 size（负数/非整数）跳过并留 warning；
+/// - 非法 size（非整数、负数、越界或 size + 1 不可表示）跳过并留 warning；
 /// - 缺失价格字段保留 None，显式 0 保持免费。
 pub(crate) fn convert_tiers(
     tiers: &[ApiTier],
     over200k: Option<&ApiTierRates>,
-) -> (Vec<SnapshotSegment>, Vec<TierWarning>) {
+) -> std::result::Result<(Vec<SnapshotSegment>, Vec<TierWarning>), String> {
     let mut warnings: Vec<TierWarning> = Vec::new();
-    let mut sized: Vec<(u64, ApiTierRates)> = Vec::new();
+    let mut sized = Vec::new();
     for t in tiers {
+        let raw_size = t.tier.size.as_deref();
+        let s = raw_size.map_or("缺失", RawValue::get);
         if t.tier.kind != "context" {
             warnings.push(TierWarning {
                 category: "non_context_tier",
@@ -396,41 +444,51 @@ pub(crate) fn convert_tiers(
             });
             continue;
         }
-        let s = t.tier.size;
-        if !s.is_finite() || s < 0.0 || s.fract() != 0.0 {
+        let Some(min_tokens) = raw_size
+            .and_then(crate::decimal::raw_json_u64)
+            .and_then(|size| size.checked_add(1))
+        else {
             warnings.push(TierWarning {
                 category: "invalid_tier_size",
                 text: format!("tier size 非法（{s}），该档跳过"),
                 for_summary: true,
             });
             continue;
-        }
-        sized.push((s as u64, t.rates()));
+        };
+        sized.push((min_tokens, t));
     }
     sized.sort_by_key(|(s, _)| *s); // 稳定排序：同 size 保留 API 顺序首个
-    let mut deduped: Vec<(u64, ApiTierRates)> = Vec::new();
-    for (s, rates) in sized {
+    let mut deduped: Vec<(u64, DecimalRates)> = Vec::new();
+    for (s, tier) in sized {
         if deduped.last().is_some_and(|(ps, _)| *ps == s) {
             warnings.push(TierWarning {
                 category: "duplicate_tier_size",
-                text: format!("重复 tier size {s}，保留首个"),
+                text: format!("重复 tier size {}，保留首个", s - 1),
                 for_summary: true,
             });
             continue;
         }
+        let rates = tier
+            .rates()
+            .map_err(|error| format!("tier size {} {error}", s - 1))?;
         deduped.push((s, rates));
     }
     if let Some(over) = over200k {
         if deduped.is_empty() {
-            deduped.push((200_000, over.clone()));
-        } else if !deduped.iter().any(|(s, _)| *s == 200_000) {
+            let over = over
+                .rates()
+                .map_err(|error| format!("context_over_200k {error}"))?;
+            deduped.push((200_001, over));
+        } else if !deduped.iter().any(|(s, _)| *s == 200_001) {
             // 不变量 8：上游为兼容旧客户端把档位价同时填进 context_over_200k。
             // 只比较旧字段已给出的单价项：与分界点最小的 context 档（deduped
             // 已升序）逐项完全相等 → 兼容字段，仅 debug 明细；任一项不等 →
-            // 真冲突。两种情况的计价都只用 tiers，分段结果相同。浮点用 ==
-            //：两侧来自上游同一十进制字面量，不引入容差。
+            // 真冲突。两种情况的计价都只用 tiers，分段结果相同。按精确
+            // 十进制值比较，同值的不同文本形式不会被当成冲突。
             let first = &deduped[0].1;
-            let compatible = given_rates_match(over, first);
+            let compatible = over
+                .rates()
+                .is_ok_and(|rates| given_rates_match(&rates, first));
             if compatible {
                 warnings.push(TierWarning {
                     category: "over200k_compatible",
@@ -448,22 +506,22 @@ pub(crate) fn convert_tiers(
         }
         // 等价档（size=200000）已存在时静默去重，不重复计价。
     }
-    let segments = deduped
-        .iter()
-        .enumerate()
-        .map(|(i, (s, r))| SnapshotSegment {
-            label: Some(format!(">{s}")),
-            min_tokens: s + 1,
-            max_tokens: deduped.get(i + 1).map(|(ns, _)| ns + 1),
+    let mut ranges = deduped.into_iter().peekable();
+    let mut segments = Vec::with_capacity(ranges.len());
+    while let Some((s, r)) = ranges.next() {
+        segments.push(SnapshotSegment {
+            label: Some(format!(">{}", s - 1)),
+            min_tokens: s,
+            max_tokens: ranges.peek().map(|(ns, _)| *ns),
             input: r.input,
             output: r.output,
             cache_read: r.cache_read,
             cache_write: r.cache_write,
             cache_write_5m: r.cache_write_5m,
             cache_write_1h: r.cache_write_1h,
-        })
-        .collect();
-    (segments, warnings)
+        });
+    }
+    Ok((segments, warnings))
 }
 
 /// 读快照：缺失 → Ok(None)；损坏 → Err（调用方警告并忽略该层）。
@@ -490,8 +548,8 @@ pub(crate) fn parse_snapshot_text(text: &str) -> Result<Snapshot> {
         for e in &mut snapshot.entries {
             // 非零值是真实价格（price() 只把缺失键填 0），保留；
             // 0 无法区分真免费与 0 填充 → 按未知保守处理。v2 严格区分。
-            e.cache_read = e.cache_read.filter(|v| *v != 0.0);
-            e.cache_write = e.cache_write.filter(|v| *v != 0.0);
+            e.cache_read = e.cache_read.take().filter(|v| !v.is_zero());
+            e.cache_write = e.cache_write.take().filter(|v| !v.is_zero());
         }
         snapshot.v = 2;
     }
@@ -519,6 +577,92 @@ pub fn sync_with_body_for_tests(snapshot_path: &Path, body: &str) -> Result<Sync
 mod tests {
     use super::*;
 
+    fn price(text: &str) -> Option<Decimal> {
+        Some(Decimal::parse_input(text).unwrap())
+    }
+
+    fn raw_rate(text: &str) -> Option<Box<RawValue>> {
+        Some(RawValue::from_string(text.to_owned()).unwrap())
+    }
+
+    #[test]
+    fn sync_preserves_exact_price_lexemes_and_rejects_only_the_bad_model() {
+        let dir = std::env::temp_dir().join(format!("tokenscope-md-exact-{}", std::process::id()));
+        let path = dir.join("pricing-modelsdev.json");
+        let report = sync_with_body_for_tests(
+            &path,
+            r#"{"provider":{"models":{
+          "precise":{"cost":{
+            "input":0.1234567890123456789, "output":"0.1234567890123456789",
+            "tiers":[{"input":0.1234567890123456790, "tier":{"type":"context","size":1000}}],
+            "context_over_200k":{"input":"0.1234567890123456789"}
+          }},
+          "wrong-price":{"name":"Named only","cost":{"input":true}}
+        }}}"#,
+        )
+        .unwrap();
+        assert_eq!(report.count, 1);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.category == "invalid_price_rejected")
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|warning| warning.category == "over200k_conflict")
+        );
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let entry = &json["entries"][0];
+        assert_eq!(entry["input"], "0.1234567890123456789");
+        assert_eq!(entry["output"], entry["input"]);
+        assert_eq!(entry["segments"][0]["input"], "0.123456789012345679");
+        assert_eq!(json["names"][0]["name"], "Named only");
+    }
+
+    #[test]
+    fn prices_of_ignored_tiers_do_not_invalidate_base_prices() {
+        let dir =
+            std::env::temp_dir().join(format!("tokenscope-md-ignored-{}", std::process::id()));
+        let path = dir.join("pricing-modelsdev.json");
+        let body = r#"{"provider":{"models":{
+          "usable":{"cost":{"input":3,"output":9,"tiers":[
+            {"input":-1,"tier":{"type":"media","size":10}},
+            {"input":-1,"tier":{"type":"context","size":200000.000000000001}},
+            {"input":4,"tier":{"type":"context","size":200000}},
+            {"input":-1,"tier":{"type":"context","size":200000}}
+          ],"context_over_200k":{"input":-1}}},
+          "bad":{"cost":{"input":3,"output":9,"tiers":[
+            {"input":-1,"tier":{"type":"context","size":200000}}
+          ]}}
+        }}}"#;
+        let report = sync_with_body_for_tests(&path, body).unwrap();
+        assert_eq!(report.count, 1);
+        let snapshot = load_snapshot(&path).unwrap().unwrap();
+        let usable = &snapshot.entries[0];
+        assert_eq!(usable.id, "provider/usable");
+        assert_eq!(usable.input, price("3"));
+        assert_eq!(usable.output, price("9"));
+        assert_eq!(usable.segments[0].input, price("4"));
+        for kind in [
+            "non_context_tier",
+            "invalid_tier_size",
+            "duplicate_tier_size",
+            "invalid_price_rejected",
+        ] {
+            assert!(
+                report
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.category == kind),
+                "{kind}"
+            );
+        }
+    }
+
     #[test]
     fn test_modelsdev_parse_fixture() {
         let body = r#"{
@@ -532,43 +676,22 @@ mod tests {
                 "free-model": {"name": "Free"}
             }}
         }"#;
-        let api: BTreeMap<String, ApiEntry> = serde_json::from_str(body).unwrap();
-        let entries: Vec<SnapshotEntry> = api
-            .into_iter()
-            .flat_map(|(provider, entry)| {
-                entry.models.into_iter().filter_map(move |(id, m)| {
-                    m.cost.map(|c| {
-                        let (segments, _) = convert_tiers(&c.tiers, c.context_over_200k.as_ref());
-                        SnapshotEntry {
-                            cache_write_5m: None,
-                            cache_write_1h: None,
-                            id: format!("{provider}/{id}"),
-                            name: m.name,
-                            canonical_model_id: m.canonical_model_id,
-                            input: c.input,
-                            output: c.output,
-                            cache_read: c.cache_read,
-                            cache_write: c.cache_write,
-                            segments,
-                        }
-                    })
-                })
-            })
-            .collect();
+        let dir = std::env::temp_dir().join(format!("tokenscope-md-parse-{}", std::process::id()));
+        let path = dir.join("pricing-modelsdev.json");
+        let report = sync_with_body_for_tests(&path, body).unwrap();
+        assert_eq!(report.count, 2);
+        let entries = load_snapshot(&path).unwrap().unwrap().entries;
         assert_eq!(entries.len(), 2, "无 cost 的模型应被跳过");
         let doubao = entries
             .iter()
             .find(|e| e.id.ends_with("doubao-seed-2-0-pro-260215"))
             .unwrap();
-        assert!(
-            doubao.input.is_some_and(|v| (v - 0.47).abs() < 1e-9),
-            "models.dev 单位已是 USD/Mtok"
-        );
+        assert_eq!(doubao.input, price("0.47"), "models.dev 单位已是 USD/Mtok");
         let sonnet = entries
             .iter()
             .find(|e| e.id == "anthropic/claude-sonnet-4-5")
             .unwrap();
-        assert!(sonnet.output.is_some_and(|v| (v - 15.0).abs() < 1e-9));
+        assert_eq!(sonnet.output, price("15"));
     }
 
     #[test]
@@ -608,8 +731,8 @@ mod tests {
         let seg = &e.segments[0];
         assert_eq!(seg.min_tokens, 272_001, "size 272000 → 高档从 272001 开始");
         assert_eq!(seg.max_tokens, None);
-        assert_eq!(seg.input, Some(8.0));
-        assert_eq!(seg.cache_read, Some(0.8));
+        assert_eq!(seg.input, price("8.0"));
+        assert_eq!(seg.cache_read, price("0.8"));
         // 端到端：快照 → Pricing → 272000 基础档 / 272001 高档。
         let (p, warnings) = crate::pricing::Pricing::load(None, Some(&path), None);
         assert!(warnings.is_empty(), "warnings: {warnings:?}");
@@ -629,10 +752,7 @@ mod tests {
                 "2026-01-05T10:00:00Z".parse().unwrap(),
             )
             .unwrap();
-        assert!(
-            (est.cost - 272_000.0 * 4.0 / 1e6).abs() < 1e-9,
-            "272000 仍命中基础档"
-        );
+        assert_eq!(est.cost.to_string(), "1.088", "272000 仍命中基础档");
         let tc = crate::model::TokenCounts {
             input: 272_001,
             output: 0,
@@ -649,10 +769,7 @@ mod tests {
                 "2026-01-05T10:00:00Z".parse().unwrap(),
             )
             .unwrap();
-        assert!(
-            (est.cost - 272_001.0 * 8.0 / 1e6).abs() < 1e-9,
-            "272001 命中高档"
-        );
+        assert_eq!(est.cost.to_string(), "2.176008", "272001 命中高档");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -663,7 +780,7 @@ mod tests {
             tier_of("context", 272000.0, 8.0),
             tier_of("context", 100000.0, 6.0),
         ];
-        let (segments, warnings) = convert_tiers(&tiers, None);
+        let (segments, warnings) = convert_tiers(&tiers, None).unwrap();
         assert!(warnings.is_empty(), "warnings: {warnings:?}");
         assert_eq!(segments.len(), 2);
         assert_eq!(segments[0].min_tokens, 100_001);
@@ -673,7 +790,7 @@ mod tests {
 
         // 非 context 类型被忽略并留下 warning。
         let tiers = vec![tier_of("time", 100000.0, 6.0)];
-        let (segments, warnings) = convert_tiers(&tiers, None);
+        let (segments, warnings) = convert_tiers(&tiers, None).unwrap();
         assert!(segments.is_empty());
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].text.contains("time"));
@@ -683,28 +800,28 @@ mod tests {
             tier_of("context", 272000.0, 8.0),
             tier_of("context", 272000.0, 9.0),
         ];
-        let (segments, warnings) = convert_tiers(&tiers, None);
+        let (segments, warnings) = convert_tiers(&tiers, None).unwrap();
         assert_eq!(segments.len(), 1);
-        assert_eq!(segments[0].input, Some(8.0), "保留首个");
+        assert_eq!(segments[0].input, price("8.0"), "保留首个");
         assert_eq!(warnings.len(), 1);
 
         // context_over_200k 仅在没有等价 tiers 时生效。
         let over = ApiTierRates {
-            input: Some(8.0),
-            output: Some(30.0),
-            cache_read: Some(0.8),
-            cache_write: Some(10.0),
+            input: raw_rate("8.0"),
+            output: raw_rate("30.0"),
+            cache_read: raw_rate("0.8"),
+            cache_write: raw_rate("10.0"),
             cache_write_5m: None,
             cache_write_1h: None,
         };
-        let (segments, warnings) = convert_tiers(&[], Some(&over));
+        let (segments, warnings) = convert_tiers(&[], Some(&over)).unwrap();
         assert!(warnings.is_empty());
         assert_eq!(segments.len(), 1);
         assert_eq!(segments[0].min_tokens, 200_001);
         assert_eq!(segments[0].max_tokens, None);
         // tiers 存在但无 200000 档 → 冲突，优先 tiers 并 warning。
         let tiers = vec![tier_of("context", 100000.0, 6.0)];
-        let (segments, warnings) = convert_tiers(&tiers, Some(&over));
+        let (segments, warnings) = convert_tiers(&tiers, Some(&over)).unwrap();
         assert_eq!(segments.len(), 1, "只用 tiers，不重复计价");
         assert_eq!(segments[0].min_tokens, 100_001);
         assert_eq!(warnings.len(), 1, "冲突必须留 warning");
@@ -714,18 +831,53 @@ mod tests {
             tier_of("context", 272000.5, 8.0),
             tier_of("context", -1.0, 9.0),
         ];
-        let (segments, warnings) = convert_tiers(&tiers, None);
+        let (segments, warnings) = convert_tiers(&tiers, None).unwrap();
         assert!(segments.is_empty());
         assert_eq!(warnings.len(), 2);
     }
 
+    #[test]
+    fn exact_tier_threshold_modelsdev_requires_an_integer_and_exclusive_successor() {
+        let tiers: Vec<ApiTier> = serde_json::from_str(
+            r#"[
+                {"input":7, "tier":{"type":"context","size":200000.000000000001}},
+                {"input":8, "tier":{"type":"context","size":18446744073709551615}},
+                {"input":9, "tier":{"type":"context","size":18446744073709551616}},
+                {"input":2, "tier":{"type":"context","size":2e5}},
+                {"input":3, "tier":{"type":"context","size":9007199254740993}},
+                {"input":4, "tier":{"type":"context","size":18446744073709551614}}
+            ]"#,
+        )
+        .unwrap();
+        let (segments, warnings) = convert_tiers(&tiers, None).unwrap();
+        assert_eq!(
+            segments
+                .iter()
+                .map(|s| (s.min_tokens, s.max_tokens))
+                .collect::<Vec<_>>(),
+            vec![
+                (200_001, Some(9_007_199_254_740_994)),
+                (9_007_199_254_740_994, Some(u64::MAX)),
+                (u64::MAX, None),
+            ],
+        );
+        assert_eq!(segments[0].input.as_ref().unwrap().to_string(), "2");
+        assert_eq!(
+            warnings
+                .iter()
+                .filter(|w| w.category == "invalid_tier_size")
+                .count(),
+            3
+        );
+    }
+
     /// 构造单档 tier fixture（input 单价即可区分档位）。
     fn tier_of(kind: &str, size: f64, input: f64) -> ApiTier {
-        serde_json::from_value(serde_json::json!({
+        let body = serde_json::json!({
             "input": input, "output": 30.0, "cache_read": 0.8, "cache_write": 10.0,
             "tier": {"type": kind, "size": size}
-        }))
-        .unwrap()
+        });
+        serde_json::from_str(&body.to_string()).unwrap()
     }
 
     #[test]
@@ -742,10 +894,10 @@ mod tests {
                 id: "volcengine/doubao-seed-2-0-pro-260215".into(),
                 name: Some("Doubao Seed 2.0 Pro".into()),
                 canonical_model_id: None,
-                input: Some(0.47),
-                output: Some(2.37),
-                cache_read: Some(0.09),
-                cache_write: Some(0.0),
+                input: price("0.47"),
+                output: price("2.37"),
+                cache_read: price("0.09"),
+                cache_write: price("0.0"),
                 cache_write_5m: None,
                 cache_write_1h: None,
                 segments: Vec::new(),
@@ -779,12 +931,12 @@ mod tests {
         let loaded = load_snapshot(&path).unwrap().unwrap();
         assert_eq!(
             loaded.entries[0].cache_read,
-            Some(0.09),
+            price("0.09"),
             "非零缓存读必须保留"
         );
         assert_eq!(
             loaded.entries[0].cache_write,
-            Some(3.75),
+            price("3.75"),
             "非零缓存写必须保留"
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -812,7 +964,7 @@ mod tests {
 
     #[test]
     fn test_modelsdev_v2_keeps_explicit_zero_prices() {
-        // Task 3：v2 严格区分——显式 Some(0.0) 是真免费，不降级。
+        // Task 3：v2 严格区分——显式 price("0.0") 是真免费，不降级。
         let dir = std::env::temp_dir().join(format!("tokenscope-t3-v2-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -825,8 +977,8 @@ mod tests {
         )
         .unwrap();
         let loaded = load_snapshot(&path).unwrap().unwrap();
-        assert_eq!(loaded.entries[0].cache_read, Some(0.0));
-        assert_eq!(loaded.entries[0].cache_write, Some(0.0));
+        assert_eq!(loaded.entries[0].cache_read, price("0.0"));
+        assert_eq!(loaded.entries[0].cache_write, price("0.0"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -847,7 +999,7 @@ mod tests {
         )
         .unwrap();
         let loaded = load_snapshot(&path).unwrap().unwrap();
-        assert_eq!(loaded.entries[0].input, Some(1.0));
+        assert_eq!(loaded.entries[0].input, price("1.0"));
         assert_eq!(loaded.entries[0].cache_read, None, "v1 缓存分项按未知");
         assert_eq!(loaded.entries[0].cache_write, None);
         std::fs::remove_dir_all(&dir).ok();
@@ -945,10 +1097,9 @@ mod tests {
         format!("{}SYNCED_AT{}", &text[..start], &text[end..]).into_bytes()
     }
 
-    /// 不变量 7：同一份上游响应，改造前后快照逐字节相同（synced_at 除外）。
-    /// 基准 fixture 由改造前实现生成后固定，本测试不得改动基准。
+    /// 旧裸数字 fixture 保留不改；规范化编码后与同一份响应的新快照字节比对。
     #[test]
-    fn golden_snapshot_bytes_unchanged() {
+    fn golden_snapshot_preserves_legacy_prices() {
         let dir = std::env::temp_dir().join(format!("tokenscope-golden-md-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -956,12 +1107,14 @@ mod tests {
         let report = sync_with_body_for_tests(&path, &golden_body()).unwrap();
         assert_eq!(report.count, 4);
         let actual = normalize_synced_at(&std::fs::read(&path).unwrap());
-        let expected = std::fs::read("tests/fixtures/modelsdev/snapshot-golden.json")
+        let legacy = std::fs::read_to_string("tests/fixtures/modelsdev/snapshot-golden.json")
             .expect("golden 基准 fixture 缺失");
+        let legacy = parse_snapshot_text(&legacy).expect("必须离线读取旧版裸数字快照");
+        let expected = serde_json::to_vec_pretty(&legacy).unwrap();
         assert_eq!(
             String::from_utf8_lossy(&actual),
             String::from_utf8_lossy(&expected),
-            "快照字节与改造前基准不一致"
+            "新字符串快照与旧快照中记录的十进制价格不一致"
         );
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1006,15 +1159,15 @@ mod tests {
     #[test]
     fn over200k_matching_first_tier_is_compatible_not_conflict() {
         let over = ApiTierRates {
-            input: Some(8.0),
-            output: Some(30.0),
-            cache_read: Some(0.8),
-            cache_write: Some(10.0),
+            input: raw_rate("8.0"),
+            output: raw_rate("30.0"),
+            cache_read: raw_rate("0.8"),
+            cache_write: raw_rate("10.0"),
             cache_write_5m: None,
             cache_write_1h: None,
         };
         let tiers = vec![tier_of("context", 272000.0, 8.0)];
-        let (segments, warnings) = convert_tiers(&tiers, Some(&over));
+        let (segments, warnings) = convert_tiers(&tiers, Some(&over)).unwrap();
         assert!(
             warnings.iter().all(|w| w.category != "over200k_conflict"),
             "完全相等不得报冲突: {warnings:?}"
@@ -1030,8 +1183,8 @@ mod tests {
     #[test]
     fn over200k_partial_rates_only_compare_given_items() {
         let over = ApiTierRates {
-            input: Some(8.0),
-            output: Some(30.0),
+            input: raw_rate("8.0"),
+            output: raw_rate("30.0"),
             cache_read: None,
             cache_write: None,
             cache_write_5m: None,
@@ -1039,10 +1192,10 @@ mod tests {
         };
         // 首档 cache 分项存在且不同——旧字段未给出的项不参与比较，仍兼容。
         let tiers = vec![ApiTier {
-            input: Some(8.0),
-            output: Some(30.0),
-            cache_read: Some(0.9),
-            cache_write: Some(11.0),
+            input: raw_rate("8.0"),
+            output: raw_rate("30.0"),
+            cache_read: raw_rate("0.9"),
+            cache_write: raw_rate("11.0"),
             cache_write_5m: None,
             cache_write_1h: None,
             tier: serde_json::from_value(serde_json::json!({
@@ -1050,29 +1203,29 @@ mod tests {
             }))
             .unwrap(),
         }];
-        let (segments, warnings) = convert_tiers(&tiers, Some(&over));
+        let (segments, warnings) = convert_tiers(&tiers, Some(&over)).unwrap();
         assert!(
             warnings.iter().all(|w| w.category != "over200k_conflict"),
             "未给出的项不参与比较: {warnings:?}"
         );
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].category, "over200k_compatible");
-        assert_eq!(segments[0].cache_read, Some(0.9), "计价只用 tiers");
+        assert_eq!(segments[0].cache_read, price("0.9"), "计价只用 tiers");
     }
 
     /// 不变量 8：任一项不等 → 真冲突，保留原文本。
     #[test]
     fn over200k_price_mismatch_is_real_conflict() {
         let over = ApiTierRates {
-            input: Some(9.0),
-            output: Some(30.0),
-            cache_read: Some(0.8),
-            cache_write: Some(10.0),
+            input: raw_rate("9.0"),
+            output: raw_rate("30.0"),
+            cache_read: raw_rate("0.8"),
+            cache_write: raw_rate("10.0"),
             cache_write_5m: None,
             cache_write_1h: None,
         };
         let tiers = vec![tier_of("context", 272000.0, 8.0)];
-        let (segments, warnings) = convert_tiers(&tiers, Some(&over));
+        let (segments, warnings) = convert_tiers(&tiers, Some(&over)).unwrap();
         assert_eq!(warnings.len(), 1, "真冲突必须留 warning: {warnings:?}");
         assert_eq!(warnings[0].category, "over200k_conflict");
         assert!(warnings[0].for_summary);
@@ -1091,7 +1244,7 @@ mod tests {
     #[test]
     fn over200k_rate_missing_in_first_tier_is_conflict() {
         let over = ApiTierRates {
-            input: Some(8.0),
+            input: raw_rate("8.0"),
             output: None,
             cache_read: None,
             cache_write: None,
@@ -1101,7 +1254,7 @@ mod tests {
         // 首档 input 缺失（None）——旧字段给出了 input，无法判等 → 冲突。
         let tiers = vec![ApiTier {
             input: None,
-            output: Some(30.0),
+            output: raw_rate("30.0"),
             cache_read: None,
             cache_write: None,
             cache_write_5m: None,
@@ -1111,7 +1264,7 @@ mod tests {
             }))
             .unwrap(),
         }];
-        let (segments, warnings) = convert_tiers(&tiers, Some(&over));
+        let (segments, warnings) = convert_tiers(&tiers, Some(&over)).unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert_eq!(warnings[0].category, "over200k_conflict");
         assert_eq!(segments[0].min_tokens, 100_001);

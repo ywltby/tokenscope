@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
+use crate::decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{AgentKind, TokenCounts};
@@ -102,13 +103,13 @@ struct Entry {
 ///   整体拒绝（不静默改语义）。
 ///
 /// serde 线格式：`Fixed` → 数字、`SameAsInput` → `"same_as_input"`、
-/// `Unknown` → null。与旧 v4 索引/计划里 `Option<f64>` 的线格式完全兼容
+/// `Unknown` → null。与旧 v4 索引/计划里 `Option<Decimal>` 的线格式完全兼容
 /// （数字 / null / 缺省语义不变），因此旧索引可直接按 v5 语义读取。
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub enum RateSpec {
     #[default]
     Unknown,
-    Fixed(f64),
+    Fixed(Decimal),
     SameAsInput,
 }
 
@@ -116,7 +117,7 @@ impl serde::Serialize for RateSpec {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             RateSpec::Unknown => serializer.serialize_none(),
-            RateSpec::Fixed(v) => serializer.serialize_f64(*v),
+            RateSpec::Fixed(v) => v.serialize(serializer),
             RateSpec::SameAsInput => serializer.serialize_str("same_as_input"),
         }
     }
@@ -124,48 +125,30 @@ impl serde::Serialize for RateSpec {
 
 impl<'de> serde::Deserialize<'de> for RateSpec {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> serde::de::Visitor<'de> for V {
-            type Value = RateSpec;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("数字单价、\"same_as_input\" 或 null（未知）")
-            }
-            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
-                Ok(RateSpec::Fixed(v))
-            }
-            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
-                Ok(RateSpec::Fixed(v as f64))
-            }
-            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
-                Ok(RateSpec::Fixed(v as f64))
-            }
-            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                match v {
-                    "same_as_input" => Ok(RateSpec::SameAsInput),
-                    other => Err(E::custom(format!("未知价格声明 {other:?}"))),
-                }
-            }
-            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Ok(RateSpec::Unknown)
-            }
-            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-                Ok(RateSpec::Unknown)
-            }
-            fn visit_some<D: serde::Deserializer<'de>>(
-                self,
-                d: D,
-            ) -> Result<Self::Value, D::Error> {
-                RateSpec::deserialize(d)
-            }
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        let text = raw.get();
+        if text == "null" {
+            return Ok(Self::Unknown);
         }
-        deserializer.deserialize_any(V)
+        if text.starts_with('"') {
+            let value: String = serde_json::from_str(text).map_err(serde::de::Error::custom)?;
+            if value == "same_as_input" {
+                return Ok(Self::SameAsInput);
+            }
+            return Decimal::parse_stored(&value)
+                .map(Self::Fixed)
+                .map_err(serde::de::Error::custom);
+        }
+        Decimal::parse_stored_json_number(text)
+            .map(Self::Fixed)
+            .map_err(serde::de::Error::custom)
     }
 }
 
 impl RateSpec {
-    /// `Option<f64>` → 三态（None = Unknown；显式 0 保留为 Fixed(0)）。
+    /// `Option<Decimal>` → 三态（None = Unknown；显式 0 保留为 Fixed(0)）。
     /// models.dev / OpenRouter 等数值来源的保守转换入口。
-    pub fn fixed_or_unknown(v: Option<f64>) -> Self {
+    pub fn fixed_or_unknown(v: Option<Decimal>) -> Self {
         match v {
             Some(x) => RateSpec::Fixed(x),
             None => RateSpec::Unknown,
@@ -175,9 +158,9 @@ impl RateSpec {
     /// 直接解析为数值单价：仅 `Fixed`；`SameAsInput` 必须由调用方按解析
     /// 顺序（先解析 input）引用输入价，`Unknown` 保持未知——任何路径都
     /// 不允许把 Unknown 变成 0。
-    pub fn resolve_direct(&self) -> Option<f64> {
+    pub fn resolve_direct(&self) -> Option<Decimal> {
         match self {
-            RateSpec::Fixed(v) => Some(*v),
+            RateSpec::Fixed(v) => Some(v.clone()),
             _ => None,
         }
     }
@@ -194,10 +177,10 @@ impl RateSpec {
 }
 
 /// 断言便利桥：`Fixed(v) == Some(v)`、`Unknown == None`、
-/// `SameAsInput` 与任何 `Option<f64>` 都不等（三态互不混淆）。
+/// `SameAsInput` 与任何 `Option<Decimal>` 都不等（三态互不混淆）。
 /// 主要供测试断言沿用 `Some(x)` 字面量书写。
-impl PartialEq<Option<f64>> for RateSpec {
-    fn eq(&self, other: &Option<f64>) -> bool {
+impl PartialEq<Option<Decimal>> for RateSpec {
+    fn eq(&self, other: &Option<Decimal>) -> bool {
         match (self, other) {
             (RateSpec::Fixed(v), Some(o)) => v == o,
             (RateSpec::Unknown, None) => true,
@@ -206,7 +189,7 @@ impl PartialEq<Option<f64>> for RateSpec {
     }
 }
 
-impl PartialEq<RateSpec> for Option<f64> {
+impl PartialEq<RateSpec> for Option<Decimal> {
     fn eq(&self, other: &RateSpec) -> bool {
         other == self
     }
@@ -218,7 +201,7 @@ impl PartialEq<RateSpec> for Option<f64> {
 /// （见 models.dev 转换处注释——Claude Code 可能路由到任意提供商，
 /// 绝不按应用名套倍率）。`Unknown` 档 = 该档缺价 → 可信分档事件的
 /// 写费不完整（不得用写入总单价冒充分档价）。
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CacheWriteTiers {
     pub five_min: RateSpec,
     pub one_hour: RateSpec,
@@ -232,7 +215,7 @@ pub struct CacheWriteTiers {
 /// 单价完全一致（分段显式值 > 时间规则显式值 > 基础层显式值）——来源
 /// **有依据**地在同一层声明分档时才参与；None = 该层未声明分档，由下一
 /// 层回退决定，全部层都缺 = 分档价未知（估算按不完整处理）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PriceRates {
     pub input: RateSpec,
@@ -248,10 +231,10 @@ impl PriceRates {
     /// None = Unknown，显式值 = Fixed。分档价不在数值来源里，恒 None
     /// （分档只能来自显式声明或可证明的派生，见调用方）。
     pub fn from_options(
-        input: Option<f64>,
-        output: Option<f64>,
-        cache_write: Option<f64>,
-        cache_read: Option<f64>,
+        input: Option<Decimal>,
+        output: Option<Decimal>,
+        cache_write: Option<Decimal>,
+        cache_read: Option<Decimal>,
     ) -> Self {
         Self {
             input: RateSpec::fixed_or_unknown(input),
@@ -343,10 +326,32 @@ pub struct SchedulePeriod {
     pub prices: PriceRates,
 }
 
+fn rates_bytes(rates: &PriceRates) -> Result<usize, String> {
+    use crate::report::retained::ByteCount;
+    let mut n = ByteCount::default();
+    let base = [
+        &rates.input,
+        &rates.output,
+        &rates.cache_write,
+        &rates.cache_read,
+    ];
+    let tiers = rates
+        .cache_write_tiers
+        .iter()
+        .flat_map(|t| [&t.five_min, &t.one_hour]);
+    for rate in base.into_iter().chain(tiers) {
+        if let RateSpec::Fixed(value) = rate {
+            n.add(value.heap_bytes())?;
+        }
+    }
+    Ok(n.get())
+}
+
 /// RC05：价格计划被保留时的堆占用（分段 + 峰谷规则，含规则内嵌套分段）。
 fn plan_bytes(p: &PricePlan) -> Result<usize, String> {
     use crate::report::retained::{ByteCount, vec_bytes};
     let mut n = ByteCount::default();
+    n.add(rates_bytes(&p.base)?)?;
     n.add(vec_bytes(&p.segments)?)?;
     for s in &p.segments {
         n.add(segment_bytes(s)?)?;
@@ -363,6 +368,7 @@ fn segment_bytes(s: &PriceSegment) -> Result<usize, String> {
     use crate::report::retained::{ByteCount, opt_string_bytes};
     let mut n = ByteCount::default();
     n.add(opt_string_bytes(&s.label)?)?;
+    n.add(rates_bytes(&s.prices)?)?;
     Ok(n.get())
 }
 
@@ -373,10 +379,12 @@ fn schedule_bytes(s: &PriceSchedule) -> Result<usize, String> {
     };
     let mut n = ByteCount::default();
     n.add(opt_string_bytes(&s.label)?)?;
+    n.add(rates_bytes(&s.prices)?)?;
     n.add(opt_string_bytes(&s.timezone)?)?;
     n.add(vec_bytes(&s.periods)?)?;
     for p in &s.periods {
         n.add(opt_string_bytes(&p.label)?)?;
+        n.add(rates_bytes(&p.prices)?)?;
         n.add(string_bytes(&p.start_time)?)?;
         n.add(string_bytes(&p.end_time)?)?;
         if let Some(days) = &p.weekdays {
@@ -453,19 +461,19 @@ pub fn validate_price_plan(plan: &PricePlan) -> Result<(), String> {
 
 /// 合法单价条件（R06 统一口径）：有限且非负。所有来源（外置/在线解析/
 /// 本地快照/当前版索引恢复）共用；NaN/inf/-inf 与负价同等非法。
-fn valid_rate_value(v: f64) -> bool {
-    v.is_finite() && v >= 0.0
+fn valid_rate_value(v: &Decimal) -> bool {
+    !v.is_negative() && v.validate_output_bounds().is_ok()
 }
 
 /// 价格组内非法数值检查（Fixed 才是数值；Unknown/SameAsInput 无数值语义）。
 /// 非法 = 非有限（NaN/±inf）或负。调用方必须拒绝所在候选条目——不得把
 /// 非法显式值改成 Unknown（会悄悄恢复基础价并伪装 complete）。
-fn invalid_rate(r: &PriceRates) -> Option<(&'static str, f64)> {
+fn invalid_rate(r: &PriceRates) -> Option<(&'static str, &Decimal)> {
     for (comp, spec) in [
-        ("input", r.input),
-        ("output", r.output),
-        ("cache_write", r.cache_write),
-        ("cache_read", r.cache_read),
+        ("input", &r.input),
+        ("output", &r.output),
+        ("cache_write", &r.cache_write),
+        ("cache_read", &r.cache_read),
     ] {
         if let RateSpec::Fixed(v) = spec
             && !valid_rate_value(v)
@@ -481,9 +489,9 @@ fn invalid_rate(r: &PriceRates) -> Option<(&'static str, f64)> {
 /// N18：分档单价的合法性——Fixed 须为有限非负；SameAsInput 对分档
 /// 无意义（输入价沿用不适用于"两次写入"），显式拒绝；Unknown = 该档
 /// 缺价（合法，估算按不完整处理）。
-fn tier_rate_invalid(spec: RateSpec) -> bool {
+fn tier_rate_invalid(spec: &RateSpec) -> bool {
     match spec {
-        RateSpec::Fixed(v) => !(v.is_finite() && v >= 0.0),
+        RateSpec::Fixed(v) => !valid_rate_value(v),
         RateSpec::SameAsInput => true,
         RateSpec::Unknown => false,
     }
@@ -497,14 +505,14 @@ fn tier_rate_invalid(spec: RateSpec) -> bool {
 ///   派生：官方文档价 5 分钟写入 = 1.25 × 基础输入、1 小时写入 =
 ///   2 × 基础输入（依据 docs/research/2026-10-27-usage-semantics-cross-tool-
 ///   audit.md §4.5 引用的 Anthropic 定价）。派生以候选自身发布价自证：
-///   仅当其 `cache_write` 与 1.25 × 输入一致（相对误差 1e-9）才认定
+///   仅当其 `cache_write` 与 1.25 × 输入一致（精确相等）才认定
 ///   该候选确为官方 API 价并派生 1 小时档；否则不派生（宁可缺价，
 ///   估算按不完整处理）。Bedrock/Vertex/OpenRouter 等其他渠道一概
 ///   不派生——Claude Code 应用日志可能路由到任意提供商，绝不按
 ///   应用名套倍率。
 ///
 /// 显式字段优先；两者都缺时才考虑派生。
-fn explicit_tiers(five_min: Option<f64>, one_hour: Option<f64>) -> Option<CacheWriteTiers> {
+fn explicit_tiers(five_min: Option<Decimal>, one_hour: Option<Decimal>) -> Option<CacheWriteTiers> {
     if five_min.is_some() || one_hour.is_some() {
         return Some(CacheWriteTiers {
             five_min: RateSpec::fixed_or_unknown(five_min),
@@ -516,20 +524,21 @@ fn explicit_tiers(five_min: Option<f64>, one_hour: Option<f64>) -> Option<CacheW
 
 /// N18：Anthropic 官方分档派生（自证）——5 分钟写 = 1.25 × 输入、
 /// 1 小时写 = 2 × 输入（依据 §4.5 引用的官方文档价）。仅当该层发布价
-/// 自身满足 `cache_write == 1.25 × input`（相对误差 1e-9）才认定派生
+/// 自身满足 `cache_write == 1.25 × input`（精确相等）才认定派生
 /// 依据充分；否则不派生（宁可缺价 → 估算按不完整处理）。绝不按应用名
 /// 或渠道名套倍率。
-fn anthropic_derived_tiers(input: Option<f64>, write: Option<f64>) -> Option<CacheWriteTiers> {
-    let (input, write) = match (input, write) {
-        (Some(i), Some(w)) if i > 0.0 => (i, w),
-        _ => return None,
-    };
-    let five_min_expected = input * 1.25;
-    if (write - five_min_expected).abs() > 1e-9 * five_min_expected.max(1.0) {
+fn anthropic_derived_tiers(
+    input: Option<Decimal>,
+    write: Option<Decimal>,
+) -> Option<CacheWriteTiers> {
+    let input = input.filter(|p| !p.is_zero() && !p.is_negative())?;
+    let write = write?;
+    let multiplier = Decimal::parse_input("1.25").expect("constant valid rate");
+    if write != input.checked_mul(&multiplier)? {
         return None;
     }
-    let one_hour = input * 2.0;
-    if !(one_hour.is_finite() && one_hour >= 0.0) {
+    let one_hour = input.checked_mul(&Decimal::from(2u64))?;
+    if !valid_rate_value(&one_hour) {
         return None;
     }
     Some(CacheWriteTiers {
@@ -541,13 +550,13 @@ fn anthropic_derived_tiers(input: Option<f64>, write: Option<f64>) -> Option<Cac
 /// N18：条目基础层分档价——显式字段优先，否则仅 Anthropic 官方渠道
 /// （provider 恰为 `anthropic`）按该条目自身发布价自证派生。
 fn modelsdev_cache_write_tiers(e: &crate::modelsdev::SnapshotEntry) -> Option<CacheWriteTiers> {
-    if let Some(tiers) = explicit_tiers(e.cache_write_5m, e.cache_write_1h) {
+    if let Some(tiers) = explicit_tiers(e.cache_write_5m.clone(), e.cache_write_1h.clone()) {
         return Some(tiers);
     }
     if e.id.split_once('/').map(|(p, _)| p) != Some("anthropic") {
         return None;
     }
-    anthropic_derived_tiers(e.input, e.cache_write)
+    anthropic_derived_tiers(e.input.clone(), e.cache_write.clone())
 }
 
 /// N18：**分段**分档价——显式字段优先；否则仅 Anthropic 官方渠道按该
@@ -557,13 +566,13 @@ fn modelsdev_segment_cache_write_tiers(
     provider: &str,
     s: &crate::modelsdev::SnapshotSegment,
 ) -> Option<CacheWriteTiers> {
-    if let Some(tiers) = explicit_tiers(s.cache_write_5m, s.cache_write_1h) {
+    if let Some(tiers) = explicit_tiers(s.cache_write_5m.clone(), s.cache_write_1h.clone()) {
         return Some(tiers);
     }
     if provider != "anthropic" {
         return None;
     }
-    anthropic_derived_tiers(s.input, s.cache_write)
+    anthropic_derived_tiers(s.input.clone(), s.cache_write.clone())
 }
 
 /// T1（2026-11-13）：OpenRouter 条目基础层分档价——与 models.dev 的
@@ -575,22 +584,24 @@ fn modelsdev_segment_cache_write_tiers(
 ///
 /// 背景：models.dev 快照可能落后（同步超时）而没有新模型，此时
 /// OpenRouter 快照的完整官方价不应因「候选未声明分档」整体失效。
+fn per_million(rate: &Option<Decimal>) -> Option<Decimal> {
+    rate.as_ref().and_then(|v| v.checked_mul_pow10(6))
+}
+
 fn openrouter_cache_write_tiers(e: &crate::openrouter::SnapshotEntry) -> Option<CacheWriteTiers> {
     if e.id.split_once('/').map(|(p, _)| p) != Some("anthropic") {
         return None;
     }
     // 自证基准取 prompt（OpenRouter 侧的输入价）；换算后回到 USD/百万。
-    anthropic_derived_tiers(
-        e.prompt.map(|v| v * 1_000_000.0),
-        e.cache_write.map(|v| v * 1_000_000.0),
-    )
+    anthropic_derived_tiers(per_million(&e.prompt), per_million(&e.cache_write))
 }
 
 /// N18：某层分档价合法性（非法值 → 整条候选拒绝，与其他单价同规则）。
 fn rates_tiers_invalid(rates: &PriceRates) -> bool {
     rates
         .cache_write_tiers
-        .is_some_and(|tw| tier_rate_invalid(tw.five_min) || tier_rate_invalid(tw.one_hour))
+        .as_ref()
+        .is_some_and(|tw| tier_rate_invalid(&tw.five_min) || tier_rate_invalid(&tw.one_hour))
 }
 
 fn price_plan_invalid(plan: &PricePlan) -> bool {
@@ -618,7 +629,12 @@ fn price_plan_invalid(plan: &PricePlan) -> bool {
 /// 归一、再校验（price_plan_invalid）、再入库，不留未校验的恢复通道。
 fn index_entry_plan(e: &IndexEntry) -> PricePlan {
     e.plan.clone().unwrap_or_else(|| PricePlan {
-        base: PriceRates::from_options(e.input, e.output, e.cache_write, e.cache_read),
+        base: PriceRates::from_options(
+            e.input.clone(),
+            e.output.clone(),
+            e.cache_write.clone(),
+            e.cache_read.clone(),
+        ),
         ..Default::default()
     })
 }
@@ -626,12 +642,12 @@ fn index_entry_plan(e: &IndexEntry) -> PricePlan {
 /// SameAsInput 白名单：仅 cache_read 可声明沿用输入价。
 fn same_as_input_violation(r: &PriceRates) -> Option<&'static str> {
     for (comp, spec, allowed) in [
-        ("input", r.input, false),
-        ("output", r.output, false),
-        ("cache_write", r.cache_write, false),
-        ("cache_read", r.cache_read, true),
+        ("input", &r.input, false),
+        ("output", &r.output, false),
+        ("cache_write", &r.cache_write, false),
+        ("cache_read", &r.cache_read, true),
     ] {
-        if spec == RateSpec::SameAsInput && !allowed {
+        if *spec == RateSpec::SameAsInput && !allowed {
             return Some(comp);
         }
     }
@@ -672,28 +688,28 @@ pub fn effective_rates(
     let layer = |seg_v: RateSpec, time_v: RateSpec, base_v: RateSpec| -> RateSpec {
         seg_v.or_explicit(time_v).or_explicit(base_v)
     };
-    let tiers = pick_cache_write_tiers(seg, time, plan.base.cache_write_tiers);
+    let tiers = pick_cache_write_tiers(seg, time, plan.base.cache_write_tiers.clone());
     EffectiveRates {
         rates: PriceRates {
             input: layer(
-                seg.map(|s| s.input).unwrap_or_default(),
-                time.map(|r| r.input).unwrap_or_default(),
-                plan.base.input,
+                seg.map(|s| s.input.clone()).unwrap_or_default(),
+                time.map(|r| r.input.clone()).unwrap_or_default(),
+                plan.base.input.clone(),
             ),
             output: layer(
-                seg.map(|s| s.output).unwrap_or_default(),
-                time.map(|r| r.output).unwrap_or_default(),
-                plan.base.output,
+                seg.map(|s| s.output.clone()).unwrap_or_default(),
+                time.map(|r| r.output.clone()).unwrap_or_default(),
+                plan.base.output.clone(),
             ),
             cache_write: layer(
-                seg.map(|s| s.cache_write).unwrap_or_default(),
-                time.map(|r| r.cache_write).unwrap_or_default(),
-                plan.base.cache_write,
+                seg.map(|s| s.cache_write.clone()).unwrap_or_default(),
+                time.map(|r| r.cache_write.clone()).unwrap_or_default(),
+                plan.base.cache_write.clone(),
             ),
             cache_read: layer(
-                seg.map(|s| s.cache_read).unwrap_or_default(),
-                time.map(|r| r.cache_read).unwrap_or_default(),
-                plan.base.cache_read,
+                seg.map(|s| s.cache_read.clone()).unwrap_or_default(),
+                time.map(|r| r.cache_read.clone()).unwrap_or_default(),
+                plan.base.cache_read.clone(),
             ),
             cache_write_tiers: tiers.declared_tiers(),
         },
@@ -702,7 +718,7 @@ pub fn effective_rates(
 }
 
 /// N18：`effective_rates` 的返回体——四类单价 + 分档价解析结果。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EffectiveRates {
     pub rates: PriceRates,
     pub tiers: TierResolution,
@@ -712,7 +728,7 @@ pub struct EffectiveRates {
 /// 分档价」与「整个候选从未声明分档价」：前者说明该层给出了自己的写入
 /// 单价（事件分档未知时仍可按它估算并标记不完整），后者只是沿用候选
 /// 既有合并价口径（保持既有兼容：complete=true、无估算标志）。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TierResolution {
     /// 某层显式声明了分档价（`Some` 两档齐全或层内缺档 = Unknown 档）。
     Declared(Option<CacheWriteTiers>),
@@ -726,7 +742,7 @@ pub enum TierResolution {
 impl TierResolution {
     pub fn declared_tiers(&self) -> Option<CacheWriteTiers> {
         match self {
-            TierResolution::Declared(t) => *t,
+            TierResolution::Declared(t) => t.clone(),
             _ => None,
         }
     }
@@ -764,13 +780,13 @@ fn pick_cache_write_tiers(
         if rates.cache_write != RateSpec::Unknown {
             // 写入价已在本层改写：分档价只认本层依据；没有就是「阻断」，
             // 不得回退下层（写入价结构已变，下层比率不再适用）。
-            return match rates.cache_write_tiers {
-                Some(t) => TierResolution::Declared(Some(t)),
+            return match &rates.cache_write_tiers {
+                Some(t) => TierResolution::Declared(Some(t.clone())),
                 None => TierResolution::BlockedByWriteOverride,
             };
         }
         if rates.cache_write_tiers.is_some() {
-            return TierResolution::Declared(rates.cache_write_tiers);
+            return TierResolution::Declared(rates.cache_write_tiers.clone());
         }
     }
     match base {
@@ -793,9 +809,9 @@ fn rule_tier_resolution(
     base: &PriceRates,
 ) -> TierResolution {
     let layers = [
-        seg.map(|s| (s.cache_write, s.cache_write_tiers)),
-        period.map(|p| (p.prices.cache_write, p.prices.cache_write_tiers)),
-        sched.map(|s| (s.prices.cache_write, s.prices.cache_write_tiers)),
+        seg.map(|s| (&s.cache_write, s.cache_write_tiers.as_ref())),
+        period.map(|p| (&p.prices.cache_write, p.prices.cache_write_tiers.as_ref())),
+        sched.map(|s| (&s.prices.cache_write, s.prices.cache_write_tiers.as_ref())),
     ];
     // 预检：全部层都未声明分档 → Undeclared（即使上层改写了写入价）。
     let any_declared = layers
@@ -807,13 +823,13 @@ fn rule_tier_resolution(
     }
     for (write, tiers) in layers.into_iter().flatten() {
         if tiers.is_some() {
-            return TierResolution::Declared(tiers);
+            return TierResolution::Declared(tiers.cloned());
         }
-        if write != RateSpec::Unknown {
+        if *write != RateSpec::Unknown {
             return TierResolution::BlockedByWriteOverride;
         }
     }
-    match base.cache_write_tiers {
+    match base.cache_write_tiers.clone() {
         Some(t) => TierResolution::Declared(Some(t)),
         None => TierResolution::Undeclared,
     }
@@ -984,23 +1000,40 @@ fn estimate_entry(
             };
             let time_prices = match period {
                 Some(p) => PriceRates {
-                    input: p.prices.input.or_explicit(sched.prices.input),
-                    output: p.prices.output.or_explicit(sched.prices.output),
-                    cache_write: p.prices.cache_write.or_explicit(sched.prices.cache_write),
-                    cache_read: p.prices.cache_read.or_explicit(sched.prices.cache_read),
+                    input: p
+                        .prices
+                        .input
+                        .clone()
+                        .or_explicit(sched.prices.input.clone()),
+                    output: p
+                        .prices
+                        .output
+                        .clone()
+                        .or_explicit(sched.prices.output.clone()),
+                    cache_write: p
+                        .prices
+                        .cache_write
+                        .clone()
+                        .or_explicit(sched.prices.cache_write.clone()),
+                    cache_read: p
+                        .prices
+                        .cache_read
+                        .clone()
+                        .or_explicit(sched.prices.cache_read.clone()),
                     // N18：period 与 schedule 的分档层级身份必须保留——
                     // period 自己改写了写入价但没给分档时，不得借用
                     // schedule 的比率（写入价结构已在 period 层改变）；
                     // period 未改写写入价时才按 period ?? schedule 继承。
                     cache_write_tiers: if p.prices.cache_write != RateSpec::Unknown {
-                        p.prices.cache_write_tiers
+                        p.prices.cache_write_tiers.clone()
                     } else {
                         p.prices
                             .cache_write_tiers
-                            .or(sched.prices.cache_write_tiers)
+                            .clone()
+                            .or_else(|| sched.prices.cache_write_tiers.clone())
                     },
                 },
-                None => sched.prices,
+                None => sched.prices.clone(),
             };
             (selected, Some(time_prices))
         }
@@ -1017,7 +1050,7 @@ fn estimate_entry(
         None => pick_cache_write_tiers(
             selected.map(|s| &s.prices),
             None,
-            plan.base.cache_write_tiers,
+            plan.base.cache_write_tiers.clone(),
         ),
     };
     let rates = effective.rates;
@@ -1044,20 +1077,20 @@ fn estimate_entry(
     let resolve = |spec: RateSpec,
                    is_cache_read: bool,
                    allow_assumed_zero: bool|
-     -> (Option<f64>, RateKind, bool) {
+     -> (Option<Decimal>, RateKind, bool) {
         match spec {
             RateSpec::Fixed(v) => (Some(v), RateKind::Fixed, false),
-            RateSpec::SameAsInput if is_cache_read => match input_price {
-                Some(p) => (Some(p), RateKind::SameAsInput, false),
+            RateSpec::SameAsInput if is_cache_read => match &input_price {
+                Some(p) => (Some(p.clone()), RateKind::SameAsInput, false),
                 None => (None, RateKind::Unknown, false),
             },
             RateSpec::Unknown if online_source && allow_assumed_zero => {
-                (Some(0.0), RateKind::AssumedZero, true)
+                (Some(Decimal::ZERO), RateKind::AssumedZero, true)
             }
             _ => (None, RateKind::Unknown, false),
         }
     };
-    let mut cost = 0.0;
+    let mut cost = Decimal::ZERO;
     let mut complete = true;
     let mut unknown = TokenCounts::default();
     let mut lines = Vec::with_capacity(4);
@@ -1072,10 +1105,12 @@ fn estimate_entry(
     //   既有兼容口径（complete=true、无估算标志）。
     let tiers = tiers_resolution.declared_tiers();
     let five_price = tiers
-        .map(|tw| tw.five_min)
+        .as_ref()
+        .map(|tw| tw.five_min.clone())
         .map(|s| resolve(s, false, false));
     let one_price = tiers
-        .map(|tw| tw.one_hour)
+        .as_ref()
+        .map(|tw| tw.one_hour.clone())
         .map(|s| resolve(s, false, false));
     let split_known = t.cache_write_split_known && t.cache_write > 0;
     let mut split_estimated = false;
@@ -1086,7 +1121,7 @@ fn estimate_entry(
         &mut lines,
         CostLineKind::Input,
         t.input,
-        input_price,
+        input_price.clone(),
         input_kind,
         &mut unknown.input,
     );
@@ -1138,7 +1173,7 @@ fn estimate_entry(
                 let (wp, wk, _) = match rates.cache_write {
                     RateSpec::Fixed(_) => (None, RateKind::Unknown, false),
                     _ if online_source && t.cache_write > 0 => {
-                        (Some(0.0), RateKind::AssumedZero, true)
+                        (Some(Decimal::ZERO), RateKind::AssumedZero, true)
                     }
                     _ => (None, RateKind::Unknown, false),
                 };
@@ -1218,24 +1253,27 @@ fn estimate_entry(
 /// 返回该行是否**实际计入金额**（用于区分「按合并价估算」与「未计价」）。
 #[allow(clippy::too_many_arguments)]
 fn push_cost_line(
-    cost: &mut f64,
+    cost: &mut Decimal,
     complete: &mut bool,
     lines: &mut Vec<CostLine>,
     kind: CostLineKind,
     tokens: u64,
-    price: Option<f64>,
+    price: Option<Decimal>,
     rate_kind: RateKind,
     unknown_slot: &mut u64,
 ) -> bool {
     match price {
         Some(p) => {
-            // F04：先除后乘，避免有限单价的中间溢出（1M × 1e308/M
-            // 数学结果 1e308 有限）；求和同样防溢出。仍超出 f64 表示
-            // 范围时该分项不计金额、token 保留为未计价，带结构化溢出
-            // 原因（overflow）——不得夹成 0/最大值或伪装 complete=true。
-            let subtotal = tokens as f64 / 1_000_000.0 * p;
-            let summed = *cost + subtotal;
-            if subtotal.is_finite() && summed.is_finite() {
+            // F04：将 token 与单价相乘及 USD/M 的指数位移合并，再检查范围。
+            let priced = Decimal::from(tokens)
+                .checked_mul_scaled(&p, -6)
+                .and_then(|subtotal| {
+                    subtotal.validate_output_bounds().ok()?;
+                    let summed = cost.checked_add(&subtotal)?;
+                    summed.validate_output_bounds().ok()?;
+                    Some((subtotal, summed))
+                });
+            if let Some((subtotal, summed)) = priced {
                 *cost = summed;
                 lines.push(CostLine {
                     kind,
@@ -1258,7 +1296,7 @@ fn push_cost_line(
                     kind,
                     tokens,
                     unit_price: Some(p),
-                    subtotal: 0.0,
+                    subtotal: Decimal::ZERO,
                     priced: false,
                     rate_kind,
                     overflow: true,
@@ -1275,7 +1313,7 @@ fn push_cost_line(
                 kind,
                 tokens,
                 unit_price: None,
-                subtotal: 0.0,
+                subtotal: Decimal::ZERO,
                 priced: false,
                 rate_kind: RateKind::Unknown,
                 overflow: false,
@@ -1343,15 +1381,15 @@ pub struct MatchedCandidate {
 /// 单个分项的费用明细行（Task 5）：token 数、单价与小计同源，
 /// `priced = false` 表示该分项无最终单价（token 进 unknown，不按 0 计费）。
 /// rate_kind 区分 fixed / same_as_input（单价已解析为实际数值）/ unknown。
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CostLine {
     pub kind: CostLineKind,
     #[serde(with = "crate::bigint::serde_u64")]
     pub tokens: u64,
     /// USD / 百万 token；None = 该分项缺价。
-    pub unit_price: Option<f64>,
+    pub unit_price: Option<Decimal>,
     /// tokens × unit_price / 1e6（未计价时为 0，不计入总价）。
-    pub subtotal: f64,
+    pub subtotal: Decimal,
     pub priced: bool,
     /// 单价来源（三态语义；unknown + priced=false = 缺价，不得显示为免费）。
     #[serde(default)]
@@ -1385,7 +1423,7 @@ pub enum CostLineKind {
 /// 候选元数据随同一结果返回；聚合与明细复用，前端不重算。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CostEstimate {
-    pub cost: f64,
+    pub cost: Decimal,
     pub unknown: TokenCounts,
     pub complete: bool,
     /// 最终命中候选（None = 理论上不出现：estimate 返回 None 表示未收录）。
@@ -1454,7 +1492,7 @@ pub struct PricingEntry {
     pub channel: Option<String>,
     /// SF07：四类基础单价保留三态 RateSpec——Fixed(0) = 免费、
     /// Unknown = 未知、cache_read SameAsInput = 沿用输入价（随分段/时间
-    /// 规则解析）；不再压平成 Option<f64>。
+    /// 规则解析）；不再压平成 Option<Decimal>。
     pub input: RateSpec,
     pub output: RateSpec,
     pub cache_write: RateSpec,
@@ -1518,18 +1556,18 @@ struct ExternalModel {
     #[serde(default)]
     application: Option<String>,
     #[serde(default)]
-    input: RateSpec,
+    input: Option<RawTomlRate>,
     #[serde(default)]
-    output: RateSpec,
+    output: Option<RawTomlRate>,
     #[serde(default)]
-    cache_write: RateSpec,
+    cache_write: Option<RawTomlRate>,
     #[serde(default)]
-    cache_read: RateSpec,
+    cache_read: Option<RawTomlRate>,
     /// N18：缓存写分档价（可单独给出；缺档 = Unknown → 可信分档估算不完整）。
     #[serde(default)]
-    cache_write_5m: RateSpec,
+    cache_write_5m: Option<RawTomlRate>,
     #[serde(default)]
-    cache_write_1h: RateSpec,
+    cache_write_1h: Option<RawTomlRate>,
     #[serde(default)]
     segment: Vec<ExternalSegment>,
     /// Task 4A：峰谷时间规则。Task 4 阶段仅解析——含时间规则的条目整条
@@ -1550,18 +1588,18 @@ struct ExternalSegment {
     #[serde(default)]
     application: Option<String>,
     #[serde(default)]
-    input: RateSpec,
+    input: Option<RawTomlRate>,
     #[serde(default)]
-    output: RateSpec,
+    output: Option<RawTomlRate>,
     #[serde(default)]
-    cache_write: RateSpec,
+    cache_write: Option<RawTomlRate>,
     #[serde(default)]
-    cache_read: RateSpec,
+    cache_read: Option<RawTomlRate>,
     /// N18：缓存写分档价（两键都 Unknown = 该层未声明分档）。
     #[serde(default)]
-    cache_write_5m: RateSpec,
+    cache_write_5m: Option<RawTomlRate>,
     #[serde(default)]
-    cache_write_1h: RateSpec,
+    cache_write_1h: Option<RawTomlRate>,
 }
 
 /// 外置峰谷时间规则（Task 4A）。
@@ -1576,18 +1614,18 @@ struct ExternalSchedule {
     period: Vec<ExternalPeriod>,
     /// 规则级价格覆盖（period 未给价时沿用）。
     #[serde(default)]
-    input: RateSpec,
+    input: Option<RawTomlRate>,
     #[serde(default)]
-    output: RateSpec,
+    output: Option<RawTomlRate>,
     #[serde(default)]
-    cache_write: RateSpec,
+    cache_write: Option<RawTomlRate>,
     #[serde(default)]
-    cache_read: RateSpec,
+    cache_read: Option<RawTomlRate>,
     /// N18：缓存写分档价（两键都 Unknown = 该层未声明分档）。
     #[serde(default)]
-    cache_write_5m: RateSpec,
+    cache_write_5m: Option<RawTomlRate>,
     #[serde(default)]
-    cache_write_1h: RateSpec,
+    cache_write_1h: Option<RawTomlRate>,
     /// 规则内可选上下文分段（Task 4A）。
     #[serde(default)]
     segment: Vec<ExternalSegment>,
@@ -1603,19 +1641,81 @@ struct ExternalPeriod {
     #[serde(default)]
     weekdays: Option<Vec<String>>,
     #[serde(default)]
-    input: RateSpec,
+    input: Option<RawTomlRate>,
     #[serde(default)]
-    output: RateSpec,
+    output: Option<RawTomlRate>,
     #[serde(default)]
-    cache_write: RateSpec,
+    cache_write: Option<RawTomlRate>,
     #[serde(default)]
-    cache_read: RateSpec,
+    cache_read: Option<RawTomlRate>,
     /// N18：时段级缓存写分档价。
     #[serde(default)]
-    cache_write_5m: RateSpec,
+    cache_write_5m: Option<RawTomlRate>,
     #[serde(default)]
-    cache_write_1h: RateSpec,
+    cache_write_1h: Option<RawTomlRate>,
 }
+
+// 先仅接收 TOML 语法节点与字节范围，价格不从浮点访问器取值。
+type RawTomlRate = toml::Spanned<serde::de::IgnoredAny>;
+
+fn external_rate(text: &str, value: &Option<RawTomlRate>, field: &str) -> Result<RateSpec, String> {
+    let Some(value) = value else {
+        return Ok(RateSpec::Unknown);
+    };
+    let raw = text
+        .get(value.span())
+        .ok_or_else(|| format!("价格位置无效: {field}"))?;
+    let parsed = if raw.starts_with(['"', '\'']) {
+        #[derive(Deserialize)]
+        struct StringLiteral {
+            value: String,
+        }
+        let value = toml::from_str::<StringLiteral>(&format!("value = {raw}"))
+            .map_err(|e| format!("分项 {field} 价格非法: {e}"))?
+            .value;
+        if value == "same_as_input" {
+            return Ok(RateSpec::SameAsInput);
+        }
+        Decimal::parse_legacy_input(&value)
+    } else {
+        Decimal::parse_raw_toml_number(raw)
+    };
+    parsed
+        .map(RateSpec::Fixed)
+        .map_err(|e| format!("分项 {field} 价格非法: {e}"))
+}
+
+macro_rules! external_rates_impl {
+    ($($ty:ty),+) => {$(
+        impl $ty {
+            fn rates(&self, text: &str) -> Result<PriceRates, String> {
+                let prices = PriceRates {
+                    input: external_rate(text, &self.input, "input")?,
+                    output: external_rate(text, &self.output, "output")?,
+                    cache_write: external_rate(text, &self.cache_write, "cache_write")?,
+                    cache_read: external_rate(text, &self.cache_read, "cache_read")?,
+                    cache_write_tiers: external_tiers(
+                        external_rate(text, &self.cache_write_5m, "cache_write_5m")?,
+                        external_rate(text, &self.cache_write_1h, "cache_write_1h")?,
+                    ),
+                };
+                if let Some((field, value)) = invalid_rate(&prices) {
+                    return Err(format!("分项 {field} 价格非法（须为有限非负）: {value}"));
+                }
+                if rates_tiers_invalid(&prices) {
+                    return Err("缓存写分档价非法（须为有限非负数字；分档不支持 same_as_input）".into());
+                }
+                Ok(prices)
+            }
+        }
+    )+};
+}
+external_rates_impl!(
+    ExternalModel,
+    ExternalSegment,
+    ExternalSchedule,
+    ExternalPeriod
+);
 
 /// 支持的计价依据/应用方式白名单（Task 4：未知值显式拒绝）。
 fn parse_external_basis(s: Option<&str>) -> Result<Option<PricingBasis>, String> {
@@ -1648,6 +1748,7 @@ fn external_tiers(five_min: RateSpec, one_hour: RateSpec) -> Option<CacheWriteTi
 
 fn external_segment(
     s: &ExternalSegment,
+    text: &str,
     basis: Option<PricingBasis>,
     application: Option<PricingApplication>,
 ) -> Result<PriceSegment, String> {
@@ -1665,25 +1766,11 @@ fn external_segment(
             s.min_tokens, s.application, s.application
         ));
     }
-    // N18：分段级分档价合法性（负数/非有限/same_as_input → 整段拒绝）。
-    if tier_rate_invalid(s.cache_write_5m) || tier_rate_invalid(s.cache_write_1h) {
-        return Err(format!(
-            "分段 {} 缓存写分档价非法（须为有限非负数字；分档不支持 same_as_input）",
-            s.min_tokens
-        ));
-    }
     Ok(PriceSegment {
         label: s.label.clone(),
         min_tokens: s.min_tokens,
         max_tokens: s.max_tokens,
-        prices: PriceRates {
-            input: s.input,
-            output: s.output,
-            cache_write: s.cache_write,
-            cache_read: s.cache_read,
-            // N18：分段级分档价（两键都 Unknown = 该层未声明）。
-            cache_write_tiers: external_tiers(s.cache_write_5m, s.cache_write_1h),
-        },
+        prices: s.rates(text)?,
     })
 }
 
@@ -1691,6 +1778,7 @@ fn external_segment(
 /// 价格合法性在此校验；非法规则整体跳过（调用方给诊断），不猜测价格。
 fn external_schedule_plan(
     s: &ExternalSchedule,
+    text: &str,
     basis: Option<PricingBasis>,
     application: Option<PricingApplication>,
 ) -> Result<PriceSchedule, String> {
@@ -1709,13 +1797,6 @@ fn external_schedule_plan(
                 p.start_time, p.end_time
             ));
         }
-        // N18：时段级分档价合法性（非法 → 整条规则拒绝）。
-        if tier_rate_invalid(p.cache_write_5m) || tier_rate_invalid(p.cache_write_1h) {
-            return Err(format!(
-                "时间规则 {:?} 时段 {}–{} 缓存写分档价非法（须为有限非负数字；分档不支持 same_as_input）",
-                s.label, p.start_time, p.end_time
-            ));
-        }
         let weekdays = p
             .weekdays
             .as_ref()
@@ -1730,32 +1811,18 @@ fn external_schedule_plan(
             start_time: p.start_time.clone(),
             end_time: p.end_time.clone(),
             weekdays,
-            prices: PriceRates {
-                input: p.input,
-                output: p.output,
-                cache_write: p.cache_write,
-                cache_read: p.cache_read,
-                // N18：时段级分档价。
-                cache_write_tiers: external_tiers(p.cache_write_5m, p.cache_write_1h),
-            },
+            prices: p.rates(text)?,
         });
     }
     let mut segments = Vec::with_capacity(s.segment.len());
     for seg in &s.segment {
-        segments.push(external_segment(seg, basis, application)?);
+        segments.push(external_segment(seg, text, basis, application)?);
     }
     let sched = PriceSchedule {
         label: s.label.clone(),
         timezone: s.timezone.clone(),
         periods,
-        prices: PriceRates {
-            input: s.input,
-            output: s.output,
-            cache_write: s.cache_write,
-            cache_read: s.cache_read,
-            // N18：规则级分档价。
-            cache_write_tiers: external_tiers(s.cache_write_5m, s.cache_write_1h),
-        },
+        prices: s.rates(text)?,
         segments,
     };
     // 规则内价格不得为负；SameAsInput 仅限 cache_read；规则分段须满足区间不变量。
@@ -1781,101 +1848,28 @@ fn external_schedule_plan(
 /// 任何非法规则拒绝整条并给出诊断（不静默回退到基础价）。
 /// Task 4A：时间规则解析失败只跳过该规则（诊断随 Vec 返回），条目其余
 /// 部分仍生效。
-fn external_model_plan(m: &ExternalModel) -> Result<(PricePlan, Vec<String>), String> {
+fn external_model_plan(m: &ExternalModel, text: &str) -> Result<(PricePlan, Vec<String>), String> {
     let basis = parse_external_basis(m.basis.as_deref())?;
     let application = parse_external_application(m.application.as_deref())?;
-    let base = PriceRates {
-        input: m.input,
-        output: m.output,
-        cache_write: m.cache_write,
-        cache_read: m.cache_read,
-        // N18：条目基础层分档价。
-        cache_write_tiers: external_tiers(m.cache_write_5m, m.cache_write_1h),
-    };
-    // F04：数值预检先于任何结构性丢弃——原始候选的时间规则（规则级/
-    // 时段/规则分段）任一显式单价非法 → **整条候选拒绝**，不得丢弃脏
-    // 规则后按基础价完整计费。结构性错误仍沿"跳过该规则 + 诊断"契约。
-    // N18：分档价同样预检（SameAsInput 对分档无意义，显式拒绝）。
-    if tier_rate_invalid(m.cache_write_5m) || tier_rate_invalid(m.cache_write_1h) {
-        return Err("缓存写分档价非法（须为有限非负数字；分档不支持 same_as_input）".to_string());
-    }
-    for s in &m.schedule {
-        let rule = PriceRates {
-            input: s.input,
-            output: s.output,
-            cache_write: s.cache_write,
-            cache_read: s.cache_read,
-            cache_write_tiers: external_tiers(s.cache_write_5m, s.cache_write_1h),
-        };
-        if let Some((comp, v)) = invalid_rate(&rule) {
-            return Err(format!(
-                "时间规则 {:?} 分项 {comp} 价格非法（须为有限非负）: {v}",
-                s.label
-            ));
+    let base = m.rates(text)?;
+    // 每项非法单价整条拒绝；时间窗口结构非法仍按既有规则仅拒绝该档。
+    for schedule in &m.schedule {
+        schedule.rates(text)?;
+        for p in &schedule.period {
+            p.rates(text)?;
         }
-        // N18：规则级/时段/规则内分段的分档价与四类单价同规则——显式
-        // 数值非法一律**整条候选拒绝**（不得跳过脏规则后按基础价计费）。
-        if tier_rate_invalid(s.cache_write_5m) || tier_rate_invalid(s.cache_write_1h) {
-            return Err(format!(
-                "时间规则 {:?} 缓存写分档价非法（须为有限非负数字；分档不支持 same_as_input）: {s:?}",
-                s.label
-            ));
-        }
-        for p in &s.period {
-            if tier_rate_invalid(p.cache_write_5m) || tier_rate_invalid(p.cache_write_1h) {
-                return Err(format!(
-                    "时间规则 {:?} 时段 {}–{} 缓存写分档价非法（须为有限非负数字；分档不支持 same_as_input）",
-                    s.label, p.start_time, p.end_time
-                ));
-            }
-        }
-        for seg in &s.segment {
-            if tier_rate_invalid(seg.cache_write_5m) || tier_rate_invalid(seg.cache_write_1h) {
-                return Err(format!(
-                    "时间规则 {:?} 分段（min {}）缓存写分档价非法（须为有限非负数字；分档不支持 same_as_input）",
-                    s.label, seg.min_tokens
-                ));
-            }
-        }
-        for p in &s.period {
-            let pr = PriceRates {
-                input: p.input,
-                output: p.output,
-                cache_write: p.cache_write,
-                cache_read: p.cache_read,
-                cache_write_tiers: external_tiers(p.cache_write_5m, p.cache_write_1h),
-            };
-            if let Some((comp, v)) = invalid_rate(&pr) {
-                return Err(format!(
-                    "时间规则 {:?} 时段 {}–{} 分项 {comp} 价格非法（须为有限非负）: {v}",
-                    s.label, p.start_time, p.end_time
-                ));
-            }
-        }
-        for seg in &s.segment {
-            let sg = PriceRates {
-                input: seg.input,
-                output: seg.output,
-                cache_write: seg.cache_write,
-                cache_read: seg.cache_read,
-                cache_write_tiers: external_tiers(seg.cache_write_5m, seg.cache_write_1h),
-            };
-            if let Some((comp, v)) = invalid_rate(&sg) {
-                return Err(format!(
-                    "时间规则 {:?} 分段（min {}）分项 {comp} 价格非法（须为有限非负）: {v}",
-                    s.label, seg.min_tokens
-                ));
-            }
+        for s in &schedule.segment {
+            s.rates(text)?;
         }
     }
     let mut segments = Vec::with_capacity(m.segment.len());
     for s in &m.segment {
-        segments.push(external_segment(s, basis, application)?);
+        segments.push(external_segment(s, text, basis, application)?);
     }
     let mut rule_warnings = Vec::new();
     let mut schedules = Vec::new();
     for s in &m.schedule {
-        match external_schedule_plan(s, basis, application) {
+        match external_schedule_plan(s, text, basis, application) {
             Ok(sched) => schedules.push(sched),
             Err(err) => rule_warnings.push(err),
         }
@@ -1975,7 +1969,7 @@ fn default_index_v1() -> u8 {
 /// v11（2026-11-13）：T1 OpenRouter 官方渠道分档派生 + T3 线上缺失缓存价
 /// 按 0 估算——两处计价规则都改变派生产物与金额，旧 v10 索引**拒绝读取**，
 /// 按来源离线重建（升级后无需用户清库/重扫/手改价格文件）。
-pub const INDEX_VERSION: u8 = 11;
+pub const INDEX_VERSION: u8 = 12;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexEntry {
@@ -1987,10 +1981,10 @@ pub struct IndexEntry {
     /// Task 1：分段价格计划（None = 旧索引扁平四价，读取时包装为无分段计划）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<PricePlan>,
-    pub input: Option<f64>,
-    pub output: Option<f64>,
-    pub cache_write: Option<f64>,
-    pub cache_read: Option<f64>,
+    pub input: Option<Decimal>,
+    pub output: Option<Decimal>,
+    pub cache_write: Option<Decimal>,
+    pub cache_read: Option<Decimal>,
 }
 
 pub fn save_index(path: &Path, index: &PricingIndex) -> anyhow::Result<()> {
@@ -2176,8 +2170,8 @@ fn plan_has_resolvable_rate_path(plan: &PricePlan) -> bool {
     if rates_have_explicit(&plan.base) {
         return true;
     }
-    if matches!(plan.base.cache_read, RateSpec::SameAsInput)
-        && !matches!(plan.base.input, RateSpec::Unknown)
+    if matches!(plan.base.cache_read.clone(), RateSpec::SameAsInput)
+        && !matches!(plan.base.input.clone(), RateSpec::Unknown)
     {
         return true;
     }
@@ -2523,10 +2517,10 @@ impl Pricing {
                                         .as_deref()
                                         .and_then(|p| modelsdev_segment_cache_write_tiers(p, s)),
                                     ..PriceRates::from_options(
-                                        s.input,
-                                        s.output,
-                                        s.cache_write,
-                                        s.cache_read,
+                                        s.input.clone(),
+                                        s.output.clone(),
+                                        s.cache_write.clone(),
+                                        s.cache_read.clone(),
                                     )
                                 },
                             })
@@ -2536,16 +2530,16 @@ impl Pricing {
                             // 其他渠道/无依据一律 None（分档价未知）。
                             cache_write_tiers: modelsdev_cache_write_tiers(e),
                             ..PriceRates::from_options(
-                                e.input,
-                                e.output,
-                                e.cache_write,
-                                e.cache_read,
+                                e.input.clone(),
+                                e.output.clone(),
+                                e.cache_write.clone(),
+                                e.cache_read.clone(),
                             )
                         };
                         let plan = PricePlan {
                             basis: Some(PricingBasis::PromptTokens),
                             application: Some(PricingApplication::WholeRequest),
-                            base,
+                            base: base.clone(),
                             segments: segments.clone(),
                             schedules: Vec::new(),
                         };
@@ -2629,18 +2623,18 @@ impl Pricing {
                             .iter()
                             .enumerate()
                             .map(|(i, o)| {
-                                let conv = |v: Option<f64>| {
-                                    RateSpec::fixed_or_unknown(v.map(|p| p * 1_000_000.0))
+                                let conv = |v: Option<Decimal>| {
+                                    RateSpec::fixed_or_unknown(per_million(&v))
                                 };
                                 PriceSegment {
                                     label: Some(format!("≥{}", o.min_prompt_tokens)),
                                     min_tokens: o.min_prompt_tokens,
                                     max_tokens: e.overrides.get(i + 1).map(|n| n.min_prompt_tokens),
                                     prices: PriceRates {
-                                        input: conv(o.prompt),
-                                        output: conv(o.completion),
-                                        cache_write: conv(o.cache_write),
-                                        cache_read: conv(o.cache_read),
+                                        input: conv(o.prompt.clone()),
+                                        output: conv(o.completion.clone()),
+                                        cache_write: conv(o.cache_write.clone()),
+                                        cache_read: conv(o.cache_read.clone()),
                                         cache_write_tiers: None,
                                     },
                                 }
@@ -2652,18 +2646,12 @@ impl Pricing {
                             // R01：快照中的数值缓存价保留（×1e6 统一
                             // USD/M），缺失保持 Unknown，显式 0 = 免费。
                             base: PriceRates {
-                                input: RateSpec::fixed_or_unknown(
-                                    e.prompt.map(|v| v * 1_000_000.0),
-                                ),
-                                output: RateSpec::fixed_or_unknown(
-                                    e.completion.map(|v| v * 1_000_000.0),
-                                ),
-                                cache_write: RateSpec::fixed_or_unknown(
-                                    e.cache_write.map(|v| v * 1_000_000.0),
-                                ),
-                                cache_read: RateSpec::fixed_or_unknown(
-                                    e.cache_read.map(|v| v * 1_000_000.0),
-                                ),
+                                input: RateSpec::fixed_or_unknown(per_million(&e.prompt)),
+                                output: RateSpec::fixed_or_unknown(per_million(&e.completion)),
+                                cache_write: RateSpec::fixed_or_unknown(per_million(
+                                    &e.cache_write,
+                                )),
+                                cache_read: RateSpec::fixed_or_unknown(per_million(&e.cache_read)),
                                 // T1（2026-11-13）：官方渠道发布价自证派生
                                 // 5m/1h 分档（与 models.dev Anthropic 同规
                                 // 则）；其他渠道/自证不过 → None。
@@ -2755,7 +2743,7 @@ impl Pricing {
                     diagnostics.push(format!("外置条目 {display} 的模型标识归一后为空，已忽略"));
                     continue;
                 }
-                match external_model_plan(&m) {
+                match external_model_plan(&m, text) {
                     Ok((plan, rule_warnings)) => {
                         for w in rule_warnings {
                             diagnostics.push(format!("外置条目 {display}: {w}"));
@@ -2831,7 +2819,7 @@ impl Pricing {
                     }
                     hits += 1;
                     if e.plan.base.cache_read == RateSpec::Unknown {
-                        e.plan.base.cache_read = spec;
+                        e.plan.base.cache_read = spec.clone();
                         log::info!("model_policy 生效：{} cache_read 沿用输入价", e.display);
                     } else {
                         skipped_explicit += 1;
@@ -3150,10 +3138,10 @@ impl Pricing {
                 let openrouter = or_by_prefix
                     .get(e.prefix.as_str())
                     .map(|o| OpenRouterPrice {
-                        input: o.plan.base.input,
-                        output: o.plan.base.output,
-                        cache_write: o.plan.base.cache_write,
-                        cache_read: o.plan.base.cache_read,
+                        input: o.plan.base.input.clone(),
+                        output: o.plan.base.output.clone(),
+                        cache_write: o.plan.base.cache_write.clone(),
+                        cache_read: o.plan.base.cache_read.clone(),
                         name: o.name.clone(),
                     });
                 // SF07：SameAsInput 的基础输入价 Unknown → 依赖未定也算
@@ -3164,10 +3152,10 @@ impl Pricing {
                     prefix: e.display.clone(),
                     name: e.name.clone(),
                     channel: e.display.split_once('/').map(|(c, _)| c.to_string()),
-                    input: e.plan.base.input,
-                    output: e.plan.base.output,
-                    cache_write: e.plan.base.cache_write,
-                    cache_read: e.plan.base.cache_read,
+                    input: e.plan.base.input.clone(),
+                    output: e.plan.base.output.clone(),
+                    cache_write: e.plan.base.cache_write.clone(),
+                    cache_read: e.plan.base.cache_read.clone(),
                     base_incomplete: input_dependent_undefined
                         || e.plan.base.input == RateSpec::Unknown
                         || e.plan.base.output == RateSpec::Unknown
@@ -3538,6 +3526,10 @@ impl Pricing {
 mod tests {
     use super::*;
 
+    fn dec(value: &str) -> Decimal {
+        Decimal::parse_input(value).unwrap()
+    }
+
     /// 测试用固定"事件时间"（历史时刻，绝不读当前墙上时钟）。
     fn at() -> jiff::Timestamp {
         "2026-01-05T10:00:00Z".parse().unwrap()
@@ -3596,18 +3588,18 @@ mod tests {
         let p = fixture_pricing()
             .lookup("claude-sonnet-4-5-20250929")
             .unwrap();
-        assert_eq!(p.plan.base.input, Some(3.0));
-        assert_eq!(p.plan.base.output, Some(15.0));
+        assert_eq!(p.plan.base.input, Some(dec("3.0")));
+        assert_eq!(p.plan.base.output, Some(dec("15.0")));
         let p = fixture_pricing()
             .lookup("Claude-Sonnet-4-20250514")
             .unwrap();
-        assert_eq!(p.plan.base.input, Some(3.0));
+        assert_eq!(p.plan.base.input, Some(dec("3.0")));
     }
 
     #[test]
     fn test_pricing_longest_prefix() {
         let p = fixture_pricing().lookup("gpt-5.6-luna").unwrap();
-        assert_eq!(p.plan.base.input, Some(0.2));
+        assert_eq!(p.plan.base.input, Some(dec("0.2")));
         assert_eq!(
             fixture_pricing()
                 .lookup("gpt-5.6-sol")
@@ -3615,7 +3607,7 @@ mod tests {
                 .plan
                 .base
                 .input,
-            Some(4.0)
+            Some(dec("4.0"))
         );
         assert_eq!(
             fixture_pricing()
@@ -3624,7 +3616,7 @@ mod tests {
                 .plan
                 .base
                 .input,
-            Some(0.2)
+            Some(dec("0.2"))
         );
         assert_eq!(
             fixture_pricing()
@@ -3633,7 +3625,7 @@ mod tests {
                 .plan
                 .base
                 .input,
-            Some(5.0)
+            Some(dec("5.0"))
         );
         assert_eq!(
             fixture_pricing()
@@ -3642,7 +3634,7 @@ mod tests {
                 .plan
                 .base
                 .input,
-            Some(15.0)
+            Some(dec("15.0"))
         );
         assert_eq!(
             fixture_pricing()
@@ -3651,7 +3643,7 @@ mod tests {
                 .plan
                 .base
                 .input,
-            Some(0.3)
+            Some(dec("0.3"))
         );
         assert_eq!(
             fixture_pricing()
@@ -3660,7 +3652,7 @@ mod tests {
                 .plan
                 .base
                 .input,
-            Some(2.0)
+            Some(dec("2.0"))
         );
         assert_eq!(
             fixture_pricing()
@@ -3669,7 +3661,7 @@ mod tests {
                 .plan
                 .base
                 .input,
-            Some(0.2)
+            Some(dec("0.2"))
         );
     }
 
@@ -3683,7 +3675,7 @@ mod tests {
                 .plan
                 .base
                 .input,
-            Some(3.0)
+            Some(dec("3.0"))
         );
     }
 
@@ -3694,35 +3686,39 @@ mod tests {
         // ModelPrice（不经费用反推），证据 = models.dev 权威快照 + OpenAI
         // prompt-caching 文档（写 1.25×、读 0.1×）。
         let gpt56 = fixture_pricing().lookup("gpt-5.6-sol").unwrap();
-        assert_eq!(gpt56.plan.base.input, Some(4.0));
-        assert_eq!(gpt56.plan.base.output, Some(20.0));
+        assert_eq!(gpt56.plan.base.input, Some(dec("4.0")));
+        assert_eq!(gpt56.plan.base.output, Some(dec("20.0")));
         assert_eq!(
             gpt56.plan.base.cache_write,
-            Some(5.0),
+            Some(dec("5.0")),
             "缓存写 = 1.25×input"
         );
-        assert_eq!(gpt56.plan.base.cache_read, Some(0.4), "缓存读 = 0.1×input");
+        assert_eq!(
+            gpt56.plan.base.cache_read,
+            Some(dec("0.4")),
+            "缓存读 = 0.1×input"
+        );
         let luna = fixture_pricing().lookup("gpt-5.6-luna").unwrap();
-        assert_eq!(luna.plan.base.cache_write, Some(0.25));
-        assert_eq!(luna.plan.base.cache_read, Some(0.02));
+        assert_eq!(luna.plan.base.cache_write, Some(dec("0.25")));
+        assert_eq!(luna.plan.base.cache_read, Some(dec("0.02")));
         let gpt55 = fixture_pricing().lookup("gpt-5.5").unwrap();
         assert_eq!(
             gpt55.plan.base.cache_write,
-            Some(0.0),
+            Some(dec("0.0")),
             "GPT-5.6 之前无写计费"
         );
         assert_eq!(
             gpt55.plan.base.cache_read,
-            Some(0.5),
+            Some(dec("0.5")),
             "读价在第三列被填反过"
         );
         let grok4 = fixture_pricing().lookup("grok-4").unwrap();
-        assert_eq!(grok4.plan.base.cache_write, Some(0.0));
-        assert_eq!(grok4.plan.base.cache_read, Some(0.75));
+        assert_eq!(grok4.plan.base.cache_write, Some(dec("0.0")));
+        assert_eq!(grok4.plan.base.cache_read, Some(dec("0.75")));
         // Claude 家族顺序一直正确（对照 aihubmix/claude-opus-4-5）。
         let opus = fixture_pricing().lookup("claude-opus-4-5").unwrap();
-        assert_eq!(opus.plan.base.cache_write, Some(6.25));
-        assert_eq!(opus.plan.base.cache_read, Some(0.5));
+        assert_eq!(opus.plan.base.cache_write, Some(dec("6.25")));
+        assert_eq!(opus.plan.base.cache_read, Some(dec("0.5")));
     }
 
     #[test]
@@ -3730,31 +3726,35 @@ mod tests {
         // 费率结构防线：无写计费家族 cr = 0.1×input 且 cw = 0；
         // 5.6+ 家族 cw = 1.25×input 且 cr = 0.1×input。
         let no_write = [
-            ("gpt-5.5", 5.0),
-            ("gpt-5.4", 2.5),
-            ("gpt-5.3-codex", 1.75),
-            ("gpt-5.2", 1.75),
-            ("gpt-5.1", 1.25),
-            ("gpt-5", 1.25),
-            ("gpt-5-mini", 0.25),
-            ("gpt-5-nano", 0.05),
+            ("gpt-5.5", dec("5.0")),
+            ("gpt-5.4", dec("2.5")),
+            ("gpt-5.3-codex", dec("1.75")),
+            ("gpt-5.2", dec("1.75")),
+            ("gpt-5.1", dec("1.25")),
+            ("gpt-5", dec("1.25")),
+            ("gpt-5-mini", dec("0.25")),
+            ("gpt-5-nano", dec("0.05")),
         ];
         for (prefix, input) in no_write {
             let p = fixture_pricing().lookup(prefix).unwrap();
-            assert_eq!(p.plan.base.cache_write, Some(0.0), "{prefix} 无写计费");
+            assert_eq!(
+                p.plan.base.cache_write,
+                Some(dec("0.0")),
+                "{prefix} 无写计费"
+            );
             assert!(
                 p.plan
                     .base
                     .cache_read
                     .resolve_direct()
-                    .is_some_and(|v| (v - 0.1 * input).abs() < 1e-9),
+                    .is_some_and(|v| v == input.checked_mul(&dec("0.1")).unwrap()),
                 "{prefix} 缓存读 = 0.1×input"
             );
         }
         for (prefix, input) in [
-            ("gpt-5.6", 4.0),
-            ("gpt-5.6-luna", 0.2),
-            ("gpt-5.6-terra", 2.0),
+            ("gpt-5.6", dec("4.0")),
+            ("gpt-5.6-luna", dec("0.2")),
+            ("gpt-5.6-terra", dec("2.0")),
         ] {
             let p = fixture_pricing().lookup(prefix).unwrap();
             assert!(
@@ -3762,7 +3762,7 @@ mod tests {
                     .base
                     .cache_write
                     .resolve_direct()
-                    .is_some_and(|v| (v - 1.25 * input).abs() < 1e-9),
+                    .is_some_and(|v| v == input.checked_mul(&dec("1.25")).unwrap()),
                 "{prefix} 写 = 1.25×input"
             );
             assert!(
@@ -3770,7 +3770,7 @@ mod tests {
                     .base
                     .cache_read
                     .resolve_direct()
-                    .is_some_and(|v| (v - 0.1 * input).abs() < 1e-9),
+                    .is_some_and(|v| v == input.checked_mul(&dec("0.1")).unwrap()),
                 "{prefix} 读 = 0.1×input"
             );
         }
@@ -3796,30 +3796,168 @@ mod tests {
     fn fixture_pricing() -> Pricing {
         let mut p = Pricing::empty();
         for (prefix, i, o, cw, cr) in [
-            ("claude-opus-5", 5.0, 25.0, Some(6.25), Some(0.5)),
-            ("claude-opus-4-5", 5.0, 25.0, Some(6.25), Some(0.5)),
-            ("claude-opus-4", 15.0, 75.0, Some(18.75), Some(1.5)),
-            ("claude-sonnet-4-5", 3.0, 15.0, Some(3.75), Some(0.3)),
-            ("claude-sonnet-4", 3.0, 15.0, Some(3.75), Some(0.3)),
-            ("deepseek-v4-flash", 0.3, 1.2, Some(0.006), Some(0.0)),
-            ("grok-4.5", 2.0, 6.0, Some(0.3), None),
-            ("grok-4-1-fast", 0.2, 0.5, Some(0.05), None),
-            ("gpt-5.6", 4.0, 20.0, Some(5.0), Some(0.4)),
-            ("gpt-5.6-luna", 0.2, 1.2, Some(0.25), Some(0.02)),
-            ("gpt-5.6-terra", 2.0, 12.0, Some(2.5), Some(0.2)),
-            ("gpt-5.5", 5.0, 30.0, Some(0.0), Some(0.5)),
-            ("gpt-5.4-nano", 0.2, 1.25, Some(0.0), Some(0.02)),
-            ("gpt-5.4", 2.5, 15.0, Some(0.0), Some(0.25)),
-            ("gpt-5.3-codex", 1.75, 14.0, Some(0.0), Some(0.175)),
-            ("gpt-5.2", 1.75, 14.0, Some(0.0), Some(0.175)),
-            ("gpt-5.1", 1.25, 10.0, Some(0.0), Some(0.125)),
-            ("gpt-5-mini", 0.25, 2.0, Some(0.0), Some(0.025)),
-            ("gpt-5-nano", 0.05, 0.4, Some(0.0), Some(0.005)),
-            ("gpt-5", 1.25, 10.0, Some(0.0), Some(0.125)),
-            ("grok-4", 3.0, 15.0, Some(0.0), Some(0.75)),
-            ("grok-4.20", 1.25, 2.5, Some(0.0), Some(0.2)),
-            ("grok-3-mini", 0.25, 0.5, Some(0.0), Some(0.075)),
-            ("grok-3", 3.0, 15.0, Some(0.0), Some(0.75)),
+            (
+                "claude-opus-5",
+                dec("5.0"),
+                dec("25.0"),
+                Some(dec("6.25")),
+                Some(dec("0.5")),
+            ),
+            (
+                "claude-opus-4-5",
+                dec("5.0"),
+                dec("25.0"),
+                Some(dec("6.25")),
+                Some(dec("0.5")),
+            ),
+            (
+                "claude-opus-4",
+                dec("15.0"),
+                dec("75.0"),
+                Some(dec("18.75")),
+                Some(dec("1.5")),
+            ),
+            (
+                "claude-sonnet-4-5",
+                dec("3.0"),
+                dec("15.0"),
+                Some(dec("3.75")),
+                Some(dec("0.3")),
+            ),
+            (
+                "claude-sonnet-4",
+                dec("3.0"),
+                dec("15.0"),
+                Some(dec("3.75")),
+                Some(dec("0.3")),
+            ),
+            (
+                "deepseek-v4-flash",
+                dec("0.3"),
+                dec("1.2"),
+                Some(dec("0.006")),
+                Some(dec("0.0")),
+            ),
+            ("grok-4.5", dec("2.0"), dec("6.0"), Some(dec("0.3")), None),
+            (
+                "grok-4-1-fast",
+                dec("0.2"),
+                dec("0.5"),
+                Some(dec("0.05")),
+                None,
+            ),
+            (
+                "gpt-5.6",
+                dec("4.0"),
+                dec("20.0"),
+                Some(dec("5.0")),
+                Some(dec("0.4")),
+            ),
+            (
+                "gpt-5.6-luna",
+                dec("0.2"),
+                dec("1.2"),
+                Some(dec("0.25")),
+                Some(dec("0.02")),
+            ),
+            (
+                "gpt-5.6-terra",
+                dec("2.0"),
+                dec("12.0"),
+                Some(dec("2.5")),
+                Some(dec("0.2")),
+            ),
+            (
+                "gpt-5.5",
+                dec("5.0"),
+                dec("30.0"),
+                Some(dec("0.0")),
+                Some(dec("0.5")),
+            ),
+            (
+                "gpt-5.4-nano",
+                dec("0.2"),
+                dec("1.25"),
+                Some(dec("0.0")),
+                Some(dec("0.02")),
+            ),
+            (
+                "gpt-5.4",
+                dec("2.5"),
+                dec("15.0"),
+                Some(dec("0.0")),
+                Some(dec("0.25")),
+            ),
+            (
+                "gpt-5.3-codex",
+                dec("1.75"),
+                dec("14.0"),
+                Some(dec("0.0")),
+                Some(dec("0.175")),
+            ),
+            (
+                "gpt-5.2",
+                dec("1.75"),
+                dec("14.0"),
+                Some(dec("0.0")),
+                Some(dec("0.175")),
+            ),
+            (
+                "gpt-5.1",
+                dec("1.25"),
+                dec("10.0"),
+                Some(dec("0.0")),
+                Some(dec("0.125")),
+            ),
+            (
+                "gpt-5-mini",
+                dec("0.25"),
+                dec("2.0"),
+                Some(dec("0.0")),
+                Some(dec("0.025")),
+            ),
+            (
+                "gpt-5-nano",
+                dec("0.05"),
+                dec("0.4"),
+                Some(dec("0.0")),
+                Some(dec("0.005")),
+            ),
+            (
+                "gpt-5",
+                dec("1.25"),
+                dec("10.0"),
+                Some(dec("0.0")),
+                Some(dec("0.125")),
+            ),
+            (
+                "grok-4",
+                dec("3.0"),
+                dec("15.0"),
+                Some(dec("0.0")),
+                Some(dec("0.75")),
+            ),
+            (
+                "grok-4.20",
+                dec("1.25"),
+                dec("2.5"),
+                Some(dec("0.0")),
+                Some(dec("0.2")),
+            ),
+            (
+                "grok-3-mini",
+                dec("0.25"),
+                dec("0.5"),
+                Some(dec("0.0")),
+                Some(dec("0.075")),
+            ),
+            (
+                "grok-3",
+                dec("3.0"),
+                dec("15.0"),
+                Some(dec("0.0")),
+                Some(dec("0.75")),
+            ),
         ] {
             p.add_entry(Entry {
                 prefix: normalize_model_id(prefix),
@@ -3849,10 +3987,10 @@ mod tests {
             schedules: Vec::new(),
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(3.0),
-                output: RateSpec::Fixed(15.0),
-                cache_write: RateSpec::Fixed(3.75),
-                cache_read: RateSpec::Fixed(0.3),
+                input: RateSpec::Fixed(dec("3.0")),
+                output: RateSpec::Fixed(dec("15.0")),
+                cache_write: RateSpec::Fixed(dec("3.75")),
+                cache_read: RateSpec::Fixed(dec("0.3")),
             },
             segments: vec![
                 PriceSegment {
@@ -3861,10 +3999,10 @@ mod tests {
                     max_tokens: Some(1_000_000),
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(6.0),
-                        output: RateSpec::Fixed(22.5),
-                        cache_write: RateSpec::Fixed(7.5),
-                        cache_read: RateSpec::Fixed(0.6),
+                        input: RateSpec::Fixed(dec("6.0")),
+                        output: RateSpec::Fixed(dec("22.5")),
+                        cache_write: RateSpec::Fixed(dec("7.5")),
+                        cache_read: RateSpec::Fixed(dec("0.6")),
                     },
                 },
                 PriceSegment {
@@ -3872,10 +4010,10 @@ mod tests {
                     min_tokens: 1_000_000,
                     max_tokens: None,
                     prices: PriceRates {
-                        input: RateSpec::Fixed(9.0),
-                        output: RateSpec::Fixed(30.0),
-                        cache_write: RateSpec::Fixed(11.25),
-                        cache_read: RateSpec::Fixed(0.9),
+                        input: RateSpec::Fixed(dec("9.0")),
+                        output: RateSpec::Fixed(dec("30.0")),
+                        cache_write: RateSpec::Fixed(dec("11.25")),
+                        cache_read: RateSpec::Fixed(dec("0.9")),
                         cache_write_tiers: None,
                     },
                 },
@@ -3903,7 +4041,7 @@ mod tests {
         let plan3 = PricePlan {
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(1.0),
+                input: RateSpec::Fixed(dec("1.0")),
                 ..Default::default()
             },
             segments: vec![
@@ -3913,7 +4051,7 @@ mod tests {
                     max_tokens: Some(100_000),
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(2.0),
+                        input: RateSpec::Fixed(dec("2.0")),
                         ..Default::default()
                     },
                 },
@@ -3923,7 +4061,7 @@ mod tests {
                     max_tokens: Some(272_001),
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(4.0),
+                        input: RateSpec::Fixed(dec("4.0")),
                         ..Default::default()
                     },
                 },
@@ -3933,7 +4071,7 @@ mod tests {
                     max_tokens: None,
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(8.0),
+                        input: RateSpec::Fixed(dec("8.0")),
                         ..Default::default()
                     },
                 },
@@ -3999,11 +4137,11 @@ mod tests {
         assert!(validate_price_plan(&plan).is_err());
         // 负价格。
         let mut plan = tiered_plan();
-        plan.base.input = RateSpec::Fixed(-1.0);
+        plan.base.input = RateSpec::Fixed(dec("-1.0"));
         assert!(validate_price_plan(&plan).is_err());
         // 分段内负价格同样拒绝。
         let mut plan = tiered_plan();
-        plan.segments[0].prices.cache_read = RateSpec::Fixed(-0.5);
+        plan.segments[0].prices.cache_read = RateSpec::Fixed(dec("-0.5"));
         assert!(validate_price_plan(&plan).is_err());
         // 合法计划通过。
         assert!(validate_price_plan(&tiered_plan()).is_ok());
@@ -4017,10 +4155,10 @@ mod tests {
             application: Some(PricingApplication::WholeRequest),
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(3.0),
-                output: RateSpec::Fixed(15.0),
-                cache_write: RateSpec::Fixed(3.75),
-                cache_read: RateSpec::Fixed(0.3),
+                input: RateSpec::Fixed(dec("3.0")),
+                output: RateSpec::Fixed(dec("15.0")),
+                cache_write: RateSpec::Fixed(dec("3.75")),
+                cache_read: RateSpec::Fixed(dec("0.3")),
             },
             schedules: Vec::new(),
             segments: vec![PriceSegment {
@@ -4029,31 +4167,31 @@ mod tests {
                 max_tokens: None,
                 prices: PriceRates {
                     cache_write_tiers: None,
-                    input: RateSpec::Fixed(6.0),
-                    output: RateSpec::Unknown,         // 沿用基础 15.0
-                    cache_write: RateSpec::Fixed(0.0), // 显式免费，不回退
+                    input: RateSpec::Fixed(dec("6.0")),
+                    output: RateSpec::Unknown, // 沿用基础 15.0
+                    cache_write: RateSpec::Fixed(dec("0.0")), // 显式免费，不回退
                     cache_read: RateSpec::Unknown,
                 },
             }],
         };
         let seg = select_segment(&plan, 300_000).unwrap();
         let r = effective_rates(&plan, None, Some(seg)).rates;
-        assert_eq!(r.input, Some(6.0));
-        assert_eq!(r.output, Some(15.0), "分段缺 output → 沿用基础");
-        assert_eq!(r.cache_write, Some(0.0), "显式 0 不回退");
-        assert_eq!(r.cache_read, Some(0.3));
+        assert_eq!(r.input, Some(dec("6.0")));
+        assert_eq!(r.output, Some(dec("15.0")), "分段缺 output → 沿用基础");
+        assert_eq!(r.cache_write, Some(dec("0.0")), "显式 0 不回退");
+        assert_eq!(r.cache_read, Some(dec("0.3")));
         // 基础价也缺失的分量 → None（估算时进 unknown）。
         let plan2 = PricePlan {
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(3.0),
+                input: RateSpec::Fixed(dec("3.0")),
                 ..Default::default()
             },
             segments: vec![],
             ..Default::default()
         };
         let r2 = effective_rates(&plan2, None, None).rates;
-        assert_eq!(r2.input, Some(3.0));
+        assert_eq!(r2.input, Some(dec("3.0")));
         assert_eq!(r2.output, None, "无基础价 → unknown");
     }
 
@@ -4081,7 +4219,7 @@ mod tests {
         let e1 = p
             .estimate("tiered-model", &counts(100, 0, 0, 50), at())
             .unwrap();
-        assert!((e1.cost - (100.0 * 3.0 + 50.0 * 15.0) / 1e6).abs() < 1e-12);
+        assert_eq!(e1.cost, dec("0.00105"));
         // 恰好等于阈值 200_000 → 命中 long 段：prompt = 200_000。
         let e2 = p
             .estimate(
@@ -4090,16 +4228,12 @@ mod tests {
                 at(),
             )
             .unwrap();
-        assert!(
-            (e2.cost - (100_000.0 * 6.0 + 1_000.0 * 22.5 + 50_000.0 * 7.5 + 50_000.0 * 0.6) / 1e6)
-                .abs()
-                < 1e-9
-        );
+        assert_eq!(e2.cost, dec("1.0275"));
         // 1_000_000 → ultra 段。
         let e3 = p
             .estimate("tiered-model", &counts(1_000_000, 0, 0, 10), at())
             .unwrap();
-        assert!((e3.cost - (1_000_000.0 * 9.0 + 10.0 * 30.0) / 1e6).abs() < 1e-9);
+        assert_eq!(e3.cost, dec("9.0003"));
     }
 
     #[test]
@@ -4122,10 +4256,10 @@ mod tests {
                     max_tokens: None,
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(6.0),
-                        output: RateSpec::Fixed(22.5),
-                        cache_write: RateSpec::Fixed(7.5),
-                        cache_read: RateSpec::Fixed(0.6),
+                        input: RateSpec::Fixed(dec("6.0")),
+                        output: RateSpec::Fixed(dec("22.5")),
+                        cache_write: RateSpec::Fixed(dec("7.5")),
+                        cache_read: RateSpec::Fixed(dec("0.6")),
                     },
                 }],
             },
@@ -4137,13 +4271,13 @@ mod tests {
         assert!(!e.complete, "缺价且未命中分段 → 不完整，不得当免费");
         assert_eq!(e.unknown.input, 100);
         assert_eq!(e.unknown.output, 10);
-        assert_eq!(e.cost, 0.0);
+        assert_eq!(e.cost, dec("0.0"));
         // 命中分段后正常计价。
         let e2 = p
             .estimate("no-base-model", &counts(200_000, 0, 0, 0), at())
             .unwrap();
         assert!(e2.complete, "命中分段且有价 → 完整");
-        assert!((e2.cost - 200_000.0 * 6.0 / 1e6).abs() < 1e-12);
+        assert_eq!(e2.cost, dec("1.2"));
     }
 
     /// Task 2A fixture：同末段模型名的两个渠道候选（A 贵、B 便宜）。
@@ -4152,17 +4286,17 @@ mod tests {
         for (raw, i, o, cw, cr) in [
             (
                 "nano-gpt/qwen/qwen3.8-27b-obliterated:thinking",
-                8.0,
-                40.0,
-                10.0,
-                0.8,
+                dec("8.0"),
+                dec("40.0"),
+                dec("10.0"),
+                dec("0.8"),
             ),
             (
                 "other-channel/qwen/qwen3.8-27b-obliterated:thinking",
-                2.0,
-                10.0,
-                2.5,
-                0.2,
+                dec("2.0"),
+                dec("10.0"),
+                dec("2.5"),
+                dec("0.2"),
             ),
         ] {
             p.add_entry(Entry {
@@ -4205,7 +4339,7 @@ mod tests {
         assert_eq!(m.match_mode, MatchMode::Full);
         assert_eq!(m.reason, "highest_complete_cost");
         assert_eq!(m.matched_key, "qwen3827bobliterated:thinking");
-        assert!((est.cost - 8.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("8"));
         // 查询另一渠道：同一候选组，仍是 A 胜出。
         let est = p
             .estimate(
@@ -4229,7 +4363,7 @@ mod tests {
             plan: PricePlan {
                 base: PriceRates {
                     cache_write_tiers: None,
-                    input: RateSpec::Fixed(8.0),
+                    input: RateSpec::Fixed(dec("8.0")),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -4243,7 +4377,7 @@ mod tests {
             plan: PricePlan {
                 base: PriceRates {
                     cache_write_tiers: None,
-                    input: RateSpec::Fixed(2.0),
+                    input: RateSpec::Fixed(dec("2.0")),
                     ..Default::default()
                 },
                 segments: vec![PriceSegment {
@@ -4252,7 +4386,7 @@ mod tests {
                     max_tokens: None,
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(20.0),
+                        input: RateSpec::Fixed(dec("20.0")),
                         ..Default::default()
                     },
                 }],
@@ -4264,7 +4398,7 @@ mod tests {
             .estimate("chan-a/mix", &counts(50_000, 0, 0, 0), at())
             .unwrap();
         assert_eq!(est.matched.as_ref().unwrap().raw_key, "chan-a/mix");
-        assert!((est.cost - 50_000.0 * 8.0 / 1e6).abs() < 1e-9);
+        assert_eq!(est.cost, dec("0.4"));
         let est = p2
             .estimate("chan-a/mix", &counts(200_000, 0, 0, 0), at())
             .unwrap();
@@ -4273,7 +4407,7 @@ mod tests {
             "chan-b/mix",
             "大请求时分段渠道更贵 → 保守取 B"
         );
-        assert!((est.cost - 200_000.0 * 20.0 / 1e6).abs() < 1e-9);
+        assert_eq!(est.cost, dec("4"));
 
         // 3) 完整匹配优先于前缀匹配（分阶段：完整命中时前缀不参与）。
         let mut p3 = Pricing::empty();
@@ -4291,7 +4425,7 @@ mod tests {
                 plan: PricePlan {
                     base: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(3.0),
+                        input: RateSpec::Fixed(dec("3.0")),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -4340,14 +4474,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let snap = dir.join("pricing-modelsdev.json");
-        let seg = |min: u64, max: Option<u64>, input: f64| SnapshotSegment {
+        let seg = |min: u64, max: Option<u64>, input: Decimal| SnapshotSegment {
             label: Some(format!(">{min}")),
             min_tokens: min,
             max_tokens: max,
+            output: Some(input.checked_mul(&dec("4")).unwrap()),
+            cache_read: Some(input.checked_mul_pow10(-1).unwrap()),
+            cache_write: Some(input.checked_mul(&dec("1.25")).unwrap()),
             input: Some(input),
-            output: Some(input * 4.0),
-            cache_read: Some(input / 10.0),
-            cache_write: Some(input * 1.25),
             cache_write_5m: None,
             cache_write_1h: None,
         };
@@ -4360,26 +4494,26 @@ mod tests {
                     id: "prov/tiered".into(),
                     name: None,
                     canonical_model_id: None,
-                    input: Some(4.0),
-                    output: Some(20.0),
-                    cache_read: Some(0.4),
-                    cache_write: Some(5.0),
+                    input: Some(dec("4.0")),
+                    output: Some(dec("20.0")),
+                    cache_read: Some(dec("0.4")),
+                    cache_write: Some(dec("5.0")),
                     cache_write_5m: None,
                     cache_write_1h: None,
-                    segments: vec![seg(272_001, None, 8.0)],
+                    segments: vec![seg(272_001, None, dec("8"))],
                 },
                 // 反向区间：非法 → 仅保留基础价 + warning
                 SnapshotEntry {
                     id: "prov/bad-seg".into(),
                     name: None,
                     canonical_model_id: None,
-                    input: Some(1.0),
-                    output: Some(2.0),
+                    input: Some(dec("1.0")),
+                    output: Some(dec("2.0")),
                     cache_read: None,
                     cache_write: None,
                     cache_write_5m: None,
                     cache_write_1h: None,
-                    segments: vec![seg(100_000, Some(50_000), 9.0)],
+                    segments: vec![seg(100_000, Some(50_000), dec("9"))],
                 },
             ],
         };
@@ -4391,16 +4525,16 @@ mod tests {
         let est = p
             .estimate("prov/tiered", &counts(272_000, 0, 0, 0), at())
             .unwrap();
-        assert!((est.cost - 272_000.0 * 4.0 / 1e6).abs() < 1e-9);
+        assert_eq!(est.cost, dec("1.088"));
         let est = p
             .estimate("prov/tiered", &counts(272_001, 0, 0, 0), at())
             .unwrap();
-        assert!((est.cost - 272_001.0 * 8.0 / 1e6).abs() < 1e-9);
+        assert_eq!(est.cost, dec("2.176008"));
         // 非法分段的条目仍按基础价计价。
         let est = p
             .estimate("prov/bad-seg", &counts(100_000, 0, 0, 0), at())
             .unwrap();
-        assert!((est.cost - 100_000.0 * 1.0 / 1e6).abs() < 1e-9);
+        assert_eq!(est.cost, dec("0.1"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -4413,7 +4547,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let snap = dir.join("pricing-openrouter.json");
-        let ov = |min: u64, prompt: &str, cr: Option<f64>| SnapshotOverride {
+        let ov = |min: u64, prompt: &str, cr: Option<Decimal>| SnapshotOverride {
             min_prompt_tokens: min,
             prompt: Some(prompt.parse().unwrap()),
             completion: Some(prompt.parse().unwrap()),
@@ -4426,12 +4560,12 @@ mod tests {
             entries: vec![SnapshotEntry {
                 id: "prov/long".into(),
                 name: None,
-                prompt: Some(0.000004),
-                completion: Some(0.00002),
+                prompt: Some(dec("0.000004")),
+                completion: Some(dec("0.00002")),
                 cache_read: None,
                 cache_write: None,
                 overrides: vec![
-                    ov(272_000, "0.000006", Some(0.0000006)),
+                    ov(272_000, "0.000006", Some(dec("0.0000006"))),
                     ov(1_000_000, "0.000008", None),
                 ],
             }],
@@ -4444,23 +4578,23 @@ mod tests {
         let est = p
             .estimate("prov/long", &counts(271_999, 0, 0, 0), at())
             .unwrap();
-        assert!((est.cost - 271_999.0 * 4.0 / 1e6).abs() < 1e-9);
+        assert_eq!(est.cost, dec("1.087996"));
         // 272000 → 第一档（6 USD/Mtok，inclusive 下界）。
         let est = p
             .estimate("prov/long", &counts(272_000, 0, 0, 0), at())
             .unwrap();
-        assert!((est.cost - 272_000.0 * 6.0 / 1e6).abs() < 1e-9);
+        assert_eq!(est.cost, dec("1.632"));
         // 999_999 → 仍第一档。
         let est = p
             .estimate("prov/long", &counts(999_999, 0, 0, 0), at())
             .unwrap();
-        assert!((est.cost - 999_999.0 * 6.0 / 1e6).abs() < 1e-9);
+        assert_eq!(est.cost, dec("5.999994"));
         // 1_000_000 → 第二档（8 USD/Mtok）；cache_read 第二档缺价 →
         // token 为 0 时不影响完整性。
         let est = p
             .estimate("prov/long", &counts(1_000_000, 0, 0, 0), at())
             .unwrap();
-        assert!((est.cost - 1_000_000.0 * 8.0 / 1e6).abs() < 1e-9);
+        assert_eq!(est.cost, dec("8"));
         assert!(est.complete);
         // 第二档带 cache_write token：各档均未提供 cache_write 价（线上
         // 来源）→ T3 按 0 估算，不完整并带估算标志。
@@ -4510,8 +4644,8 @@ mod tests {
                     id: "prov/partial".into(),
                     name: None,
                     canonical_model_id: None,
-                    input: Some(1.0),
-                    output: Some(2.0),
+                    input: Some(dec("1.0")),
+                    output: Some(dec("2.0")),
                     cache_read: None,
                     cache_write: None,
                     cache_write_5m: None,
@@ -4523,10 +4657,10 @@ mod tests {
                     id: "prov/free-cache".into(),
                     name: None,
                     canonical_model_id: None,
-                    input: Some(1.0),
-                    output: Some(2.0),
-                    cache_read: Some(0.0),
-                    cache_write: Some(0.0),
+                    input: Some(dec("1.0")),
+                    output: Some(dec("2.0")),
+                    cache_read: Some(dec("0.0")),
+                    cache_write: Some(dec("0.0")),
                     cache_write_5m: None,
                     cache_write_1h: None,
                     segments: Vec::new(),
@@ -4546,7 +4680,7 @@ mod tests {
                 at(),
             )
             .unwrap();
-        assert!((est.cost - 3.0).abs() < 1e-9, "只计已知分项: {est:?}");
+        assert_eq!(est.cost, dec("3"), "只计已知分项: {est:?}");
         assert!(!est.complete);
         assert!(est.cache_price_zero_estimated);
         assert_eq!(est.unknown.total(), 0);
@@ -4561,7 +4695,7 @@ mod tests {
         let est = p
             .estimate("prov/free-cache", &counts(1_000_000, 0, 500, 700), at())
             .unwrap();
-        assert!((est.cost - 1.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("1"));
         assert!(est.complete, "显式 0 不是未知: {est:?}");
         assert!(!est.cache_price_zero_estimated);
         assert_eq!(est.unknown.total(), 0);
@@ -4630,8 +4764,8 @@ mod tests {
                 id: "prov/partial".into(),
                 name: None,
                 canonical_model_id: None,
-                input: Some(1.0),
-                output: Some(2.0),
+                input: Some(dec("1.0")),
+                output: Some(dec("2.0")),
                 cache_read: None,
                 cache_write: None,
                 cache_write_5m: None,
@@ -4658,7 +4792,7 @@ mod tests {
             .unwrap();
         assert!(est.complete, "零 token 的未知分项不影响完整性: {est:?}");
         assert_eq!(est.unknown.total(), 0);
-        assert!((est.cost - 3.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("3"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -4680,7 +4814,7 @@ mod tests {
         assert!(!est.complete, "按 0 估算必须标记不完整");
         assert!(est.cache_price_zero_estimated);
         assert_eq!(est.unknown.total(), 0);
-        assert!((est.cost - 3.0).abs() < 1e-9, "费用仅含已计价部分");
+        assert_eq!(est.cost, dec("3"), "费用仅含已计价部分");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -4772,10 +4906,10 @@ mod tests {
                 canonical_model_id: None,
                 id: "prov/legacy".into(),
                 name: None,
-                input: Some(1.0),
-                output: Some(3.0),
-                cache_read: Some(0.1),
-                cache_write: Some(0.2),
+                input: Some(dec("1.0")),
+                output: Some(dec("3.0")),
+                cache_read: Some(dec("0.1")),
+                cache_write: Some(dec("0.2")),
                 cache_write_5m: None,
                 cache_write_1h: None,
                 segments: Vec::new(),
@@ -4787,7 +4921,7 @@ mod tests {
         let est = p_legacy
             .estimate("prov/legacy", &counts(1_000_000, 0, 0, 0), at())
             .unwrap();
-        assert!((est.cost - 1.0).abs() < 1e-9, "旧快照按基础价离线计价");
+        assert_eq!(est.cost, dec("1"), "旧快照按基础价离线计价");
         assert_eq!(est.segment_label, None);
 
         // 新索引（v4）往返：segments 保留，估算命中高档。
@@ -4799,7 +4933,7 @@ mod tests {
             plan: PricePlan {
                 base: PriceRates {
                     cache_write_tiers: None,
-                    input: RateSpec::Fixed(2.0),
+                    input: RateSpec::Fixed(dec("2.0")),
                     ..Default::default()
                 },
                 segments: vec![PriceSegment {
@@ -4808,7 +4942,7 @@ mod tests {
                     max_tokens: None,
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(9.0),
+                        input: RateSpec::Fixed(dec("9.0")),
                         ..Default::default()
                     },
                 }],
@@ -4827,7 +4961,7 @@ mod tests {
             Some(">100K"),
             "新索引恢复保留分段"
         );
-        assert!((est.cost - 100_001.0 * 9.0 / 1e6).abs() < 1e-9);
+        assert_eq!(est.cost, dec("0.900009"));
 
         // 来源冲突不跨 provider 拼价：external（贵）与 models.dev（便宜）
         // 同名候选并存，命中行的 source 与四类单价必须同源。
@@ -4855,7 +4989,11 @@ cache_read = 1.0
             .iter()
             .find(|l| l.kind == CostLineKind::Input)
             .unwrap();
-        assert_eq!(ext_in.unit_price, Some(20.0), "input 单价来自 external");
+        assert_eq!(
+            ext_in.unit_price,
+            Some(dec("20.0")),
+            "input 单价来自 external"
+        );
         let ext_out = est
             .lines
             .iter()
@@ -4863,7 +5001,7 @@ cache_read = 1.0
             .unwrap();
         assert_eq!(
             ext_out.unit_price,
-            Some(40.0),
+            Some(dec("40.0")),
             "output 单价同源，不从 models.dev 拼价"
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -4897,7 +5035,7 @@ cache_read = 1.0
                 at(),
             )
             .unwrap();
-        assert!((est.cost - 18.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("18"));
         assert!(est.complete);
         let est = fixture_pricing()
             .estimate(
@@ -4906,13 +5044,13 @@ cache_read = 1.0
                 at(),
             )
             .unwrap();
-        assert!((est.cost - 4.05).abs() < 1e-9);
+        assert_eq!(est.cost, dec("4.05"));
         let est = fixture_pricing()
             .estimate("gpt-5.6-sol", &counts(800, 100, 50, 200), at())
             .unwrap();
         // 纯价格数学：桶值直接给定（不经适配器）。
         // Task 4 校正后：800*4 + 100*20 + 50*5.0(写) + 200*0.4(读)。
-        assert!((est.cost - 5530.0 / 1_000_000.0).abs() < 1e-12);
+        assert_eq!(est.cost, dec("0.00553"));
     }
 
     #[test]
@@ -4930,9 +5068,9 @@ cache_read = 1.0
                 application: Some(PricingApplication::WholeRequest),
                 base: PriceRates {
                     cache_write_tiers: None,
-                    input: RateSpec::Fixed(4.0),
-                    output: RateSpec::Fixed(20.0),
-                    cache_write: RateSpec::Fixed(0.0),
+                    input: RateSpec::Fixed(dec("4.0")),
+                    output: RateSpec::Fixed(dec("20.0")),
+                    cache_write: RateSpec::Fixed(dec("0.0")),
                     cache_read: RateSpec::Unknown,
                 },
                 segments: vec![PriceSegment {
@@ -4941,7 +5079,7 @@ cache_read = 1.0
                     max_tokens: None,
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(8.0),
+                        input: RateSpec::Fixed(dec("8.0")),
                         ..Default::default()
                     },
                 }],
@@ -4955,7 +5093,7 @@ cache_read = 1.0
                         weekdays: Some(vec!["mon".into(), "fri".into()]),
                         prices: PriceRates {
                             cache_write_tiers: None,
-                            input: RateSpec::Fixed(30.0),
+                            input: RateSpec::Fixed(dec("30.0")),
                             ..Default::default()
                         },
                     }],
@@ -4972,10 +5110,10 @@ cache_read = 1.0
             plan: PricePlan {
                 base: PriceRates {
                     cache_write_tiers: None,
-                    input: RateSpec::Fixed(1.0),
-                    output: RateSpec::Fixed(2.0),
-                    cache_write: RateSpec::Fixed(0.25),
-                    cache_read: RateSpec::Fixed(0.02),
+                    input: RateSpec::Fixed(dec("1.0")),
+                    output: RateSpec::Fixed(dec("2.0")),
+                    cache_write: RateSpec::Fixed(dec("0.25")),
+                    cache_read: RateSpec::Fixed(dec("0.02")),
                 },
                 ..Default::default()
             },
@@ -4997,7 +5135,7 @@ cache_read = 1.0
             (272_001, None)
         );
         assert_eq!(t.segments[0].label.as_deref(), Some(">272K"));
-        assert_eq!(t.segments[0].prices.input, Some(8.0));
+        assert_eq!(t.segments[0].prices.input, Some(dec("8.0")));
         assert_eq!(t.schedules.len(), 1);
         let period = &t.schedules[0].periods[0];
         assert_eq!(
@@ -5010,7 +5148,7 @@ cache_read = 1.0
             "星期限制随规则透出"
         );
         // 基础价视图：显式 0 保留为 Fixed(0)、缺失 = Unknown（不折叠成 0）。
-        assert_eq!(t.cache_write, RateSpec::Fixed(0.0));
+        assert_eq!(t.cache_write, RateSpec::Fixed(dec("0.0")));
         assert_eq!(t.cache_read, RateSpec::Unknown);
         assert!(t.base_incomplete);
         // 普通条目：保持现有布局语义（无分段/时间规则、四价齐全）。
@@ -5019,14 +5157,14 @@ cache_read = 1.0
         assert!(pl.segments.is_empty() && pl.schedules.is_empty());
         assert_eq!(pl.channel, None);
         assert_eq!(
-            (pl.input, pl.cache_read),
-            (RateSpec::Fixed(1.0), RateSpec::Fixed(0.02))
+            (&pl.input, &pl.cache_read),
+            (&RateSpec::Fixed(dec("1.0")), &RateSpec::Fixed(dec("0.02")))
         );
         // 序列化：segments/schedules 可见，未知分项为 null。
         let json = serde_json::to_string(&t).unwrap();
         assert!(json.contains("\"min_tokens\":272001"));
         assert!(json.contains("\"cache_read\":null"));
-        assert!(json.contains("\"cache_write\":0.0"));
+        assert!(json.contains("\"cache_write\":\"0\""));
         let json_pl = serde_json::to_string(&pl).unwrap();
         assert!(!json_pl.contains("segments"), "无分段条目跳过分段字段");
     }
@@ -5035,7 +5173,7 @@ cache_read = 1.0
     fn test_pricing_cost_breakdown() {
         // Task 5：统一估算器输出请求级 breakdown——四行明细与总价同源；
         // 阈值边界、部分缺价、峰谷与分段条件切换、重复估算确定性。
-        let rates = |i: f64, o: f64, cw: f64, cr: f64| PriceRates {
+        let rates = |i: Decimal, o: Decimal, cw: Decimal, cr: Decimal| PriceRates {
             cache_write_tiers: None,
             input: RateSpec::Fixed(i),
             output: RateSpec::Fixed(o),
@@ -5049,7 +5187,7 @@ cache_read = 1.0
             display: "chan-fixed/bd".into(),
             name: None,
             plan: PricePlan {
-                base: rates(8.0, 4.0, 1.0, 0.5),
+                base: rates(dec("8"), dec("4"), dec("1"), dec("0.5")),
                 ..Default::default()
             },
             tier: TIER_OPENROUTER,
@@ -5064,9 +5202,9 @@ cache_read = 1.0
                 basis: Some(PricingBasis::PromptTokens),
                 base: PriceRates {
                     cache_write_tiers: None,
-                    input: RateSpec::Fixed(2.0),
-                    output: RateSpec::Fixed(1.0),
-                    cache_write: RateSpec::Fixed(0.5),
+                    input: RateSpec::Fixed(dec("2.0")),
+                    output: RateSpec::Fixed(dec("1.0")),
+                    cache_write: RateSpec::Fixed(dec("0.5")),
                     cache_read: RateSpec::Unknown,
                 },
                 segments: vec![PriceSegment {
@@ -5075,8 +5213,8 @@ cache_read = 1.0
                     max_tokens: None,
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(10.0),
-                        output: RateSpec::Fixed(5.0),
+                        input: RateSpec::Fixed(dec("10.0")),
+                        output: RateSpec::Fixed(dec("5.0")),
                         cache_write: RateSpec::Unknown,
                         cache_read: RateSpec::Unknown,
                     },
@@ -5093,8 +5231,8 @@ cache_read = 1.0
             plan: PricePlan {
                 base: PriceRates {
                     cache_write_tiers: None,
-                    input: RateSpec::Fixed(1.0),
-                    output: RateSpec::Fixed(2.0),
+                    input: RateSpec::Fixed(dec("1.0")),
+                    output: RateSpec::Fixed(dec("2.0")),
                     cache_write: RateSpec::Unknown,
                     cache_read: RateSpec::Unknown,
                 },
@@ -5113,7 +5251,7 @@ cache_read = 1.0
                         ),
                         prices: PriceRates {
                             cache_write_tiers: None,
-                            input: RateSpec::Fixed(30.0),
+                            input: RateSpec::Fixed(dec("30.0")),
                             ..Default::default()
                         },
                     }],
@@ -5138,7 +5276,7 @@ cache_read = 1.0
         let tc = counts(100_000, 50_000, 10_000, 20_000);
         let est = p.estimate("chan-fixed/bd", &tc, noon).unwrap();
         assert_eq!(est.matched.as_ref().unwrap().raw_key, "chan-fixed/bd");
-        assert!((est.cost - 1.02).abs() < 1e-9);
+        assert_eq!(est.cost, dec("1.02"));
         assert!(est.complete, "完整候选胜出 → 全部计价");
         assert_eq!(est.unknown, TokenCounts::default());
         assert_eq!(
@@ -5153,8 +5291,11 @@ cache_read = 1.0
         assert!(warn.contains("2 个候选") && warn.contains("chan-peak/bd"));
         // 四行明细：fixed 基础价全计价。
         let li = line_of(&est, CostLineKind::Input);
-        assert_eq!((li.tokens, li.unit_price), (100_000, Some(8.0)));
-        assert!((li.subtotal - 0.8).abs() < 1e-9);
+        assert_eq!(
+            (li.tokens, li.unit_price.clone()),
+            (100_000, Some(dec("8.0")))
+        );
+        assert_eq!(li.subtotal, dec("0.8"));
         assert_eq!(est.lines.len(), 4);
 
         // 场景 1b：只有不完整候选时回退部分候选最高（peak 3.1 > tiered）。
@@ -5167,8 +5308,8 @@ cache_read = 1.0
                 plan: PricePlan {
                     base: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(1.0),
-                        output: RateSpec::Fixed(2.0),
+                        input: RateSpec::Fixed(dec("1.0")),
+                        output: RateSpec::Fixed(dec("2.0")),
                         cache_write: RateSpec::Unknown,
                         cache_read: RateSpec::Unknown,
                     },
@@ -5187,7 +5328,7 @@ cache_read = 1.0
                             ),
                             prices: PriceRates {
                                 cache_write_tiers: None,
-                                input: RateSpec::Fixed(30.0),
+                                input: RateSpec::Fixed(dec("30.0")),
                                 ..Default::default()
                             },
                         }],
@@ -5219,14 +5360,20 @@ cache_read = 1.0
         );
         // 四行明细：input 峰价 30、output 规则回退基础 2、缓存两项按 0 估算。
         let li = line_of(&est_partial, CostLineKind::Input);
-        assert_eq!((li.tokens, li.unit_price), (100_000, Some(30.0)));
-        assert!((li.subtotal - 3.0).abs() < 1e-9);
+        assert_eq!(
+            (li.tokens, li.unit_price.clone()),
+            (100_000, Some(dec("30.0")))
+        );
+        assert_eq!(li.subtotal, dec("3"));
         let lo = line_of(&est_partial, CostLineKind::Output);
-        assert_eq!((lo.tokens, lo.unit_price), (50_000, Some(2.0)));
-        assert!((lo.subtotal - 0.1).abs() < 1e-9);
+        assert_eq!(
+            (lo.tokens, lo.unit_price.clone()),
+            (50_000, Some(dec("2.0")))
+        );
+        assert_eq!(lo.subtotal, dec("0.1"));
         for kind in [CostLineKind::CacheWrite, CostLineKind::CacheRead] {
             let l = line_of(&est_partial, kind);
-            assert!(l.priced && l.unit_price == Some(0.0) && l.subtotal == 0.0);
+            assert!(l.priced && l.unit_price == Some(dec("0.0")) && l.subtotal.is_zero());
             assert_eq!(l.rate_kind, RateKind::AssumedZero);
         }
         assert_eq!(est_partial.lines.len(), 4);
@@ -5238,13 +5385,16 @@ cache_read = 1.0
         assert!(est.complete);
         assert_eq!(est.unknown, TokenCounts::default());
         let li = line_of(&est, CostLineKind::Input);
-        assert_eq!((li.tokens, li.unit_price), (100_000, Some(8.0)));
+        assert_eq!(
+            (li.tokens, li.unit_price.clone()),
+            (100_000, Some(dec("8.0")))
+        );
         let lcr = line_of(&est, CostLineKind::CacheRead);
         assert_eq!(
-            (lcr.tokens, lcr.unit_price, lcr.priced),
-            (20_000, Some(0.5), true)
+            (lcr.tokens, lcr.unit_price.clone(), lcr.priced),
+            (20_000, Some(dec("0.5")), true)
         );
-        assert!((lcr.subtotal - 20_000.0 * 0.5 / 1e6).abs() < 1e-12);
+        assert_eq!(lcr.subtotal, dec("0.01"));
 
         // 场景 3：恰好超过阈值 272001 → tiered 高档（input 10/output 5，
         // cache_write 回退 0.5，cache_read 缺价）胜过 fixed 的高价。
@@ -5253,10 +5403,10 @@ cache_read = 1.0
         // fixed = 272001*8 + 1000*4 = 2.180008；tiered = 272001*10 + 1000*5 = 2.72501。
         assert_eq!(est.matched.as_ref().unwrap().raw_key, "chan-tiered/bd");
         assert_eq!(est.segment_label.as_deref(), Some(">272K"));
-        assert!((est.cost - 2.72501).abs() < 1e-9);
+        assert_eq!(est.cost, dec("2.72501"));
         assert_eq!(est.basis_value, 272_001);
         let li = line_of(&est, CostLineKind::Input);
-        assert_eq!(li.unit_price, Some(10.0));
+        assert_eq!(li.unit_price, Some(dec("10.0")));
         // 低于阈值 272000 → tiered 基础价 2 便宜不过 fixed 8 → fixed 胜。
         let tc_edge = counts(272_000, 1_000, 0, 0);
         let est = p.estimate("chan-fixed/bd", &tc_edge, afternoon).unwrap();
@@ -5269,8 +5419,8 @@ cache_read = 1.0
         let est = p.estimate("chan-tiered/bd", &tc_cw, afternoon).unwrap();
         let l = line_of(&est, CostLineKind::CacheWrite);
         assert_eq!(
-            (l.unit_price, l.priced),
-            (Some(0.5), true),
+            (l.unit_price.clone(), l.priced),
+            (Some(dec("0.5")), true),
             "分段缺 cache → 回退基础价"
         );
 
@@ -5286,7 +5436,7 @@ cache_read = 1.0
         let est = p2
             .estimate("chan-none/bd", &counts(1_000, 2_000, 0, 0), afternoon)
             .unwrap();
-        assert_eq!(est.cost, 0.0);
+        assert_eq!(est.cost, dec("0.0"));
         assert!(!est.complete);
         assert_eq!(est.unknown.input, 1_000);
         assert_eq!(est.unknown.output, 2_000);
@@ -5315,7 +5465,7 @@ cache_read = 1.0
             plan: PricePlan {
                 base: PriceRates {
                     cache_write_tiers: None,
-                    input: RateSpec::Fixed(8.0),
+                    input: RateSpec::Fixed(dec("8.0")),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -5344,13 +5494,13 @@ cache_read = 1.0
                         ),
                         prices: PriceRates {
                             cache_write_tiers: None,
-                            input: RateSpec::Fixed(20.0),
+                            input: RateSpec::Fixed(dec("20.0")),
                             ..Default::default()
                         },
                     }],
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(2.0),
+                        input: RateSpec::Fixed(dec("2.0")),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -5364,7 +5514,7 @@ cache_read = 1.0
         let monday_noon: jiff::Timestamp = "2026-01-05T12:00:00Z".parse().unwrap();
         let est = p.estimate("chan-a/timed", &counts1m, monday_noon).unwrap();
         assert_eq!(est.matched.as_ref().unwrap().raw_key, "chan-b/timed");
-        assert!((est.cost - 20.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("20"));
         let m = est.matched.as_ref().unwrap();
         assert_eq!(m.schedule_label.as_deref(), Some("peak"));
         assert_eq!(m.schedule_timezone.as_deref(), Some("UTC"));
@@ -5373,7 +5523,7 @@ cache_read = 1.0
         let monday_night: jiff::Timestamp = "2026-01-05T23:00:00Z".parse().unwrap();
         let est = p.estimate("chan-a/timed", &counts1m, monday_night).unwrap();
         assert_eq!(est.matched.as_ref().unwrap().raw_key, "chan-a/timed");
-        assert!((est.cost - 8.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("8"));
         // 周六（2026-01-10）12:00 UTC：峰时窗有星期限制 → 不命中 → B 2.0 → A。
         let saturday: jiff::Timestamp = "2026-01-10T12:00:00Z".parse().unwrap();
         let est = p.estimate("chan-a/timed", &counts1m, saturday).unwrap();
@@ -5394,13 +5544,13 @@ cache_read = 1.0
                         weekdays: None,
                         prices: PriceRates {
                             cache_write_tiers: None,
-                            input: RateSpec::Fixed(30.0),
+                            input: RateSpec::Fixed(dec("30.0")),
                             ..Default::default()
                         },
                     }],
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(1.0),
+                        input: RateSpec::Fixed(dec("1.0")),
                         ..Default::default()
                     },
                     ..Default::default()
@@ -5415,7 +5565,7 @@ cache_read = 1.0
                 plan: PricePlan {
                     base: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(9.0),
+                        input: RateSpec::Fixed(dec("9.0")),
                         ..Default::default()
                     },
                     schedules: sched.into_iter().collect(),
@@ -5433,7 +5583,7 @@ cache_read = 1.0
             )
             .unwrap();
         assert_eq!(est.matched.as_ref().unwrap().raw_key, "chan-c/tz");
-        assert!((est.cost - 30.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("30"));
         // 周一 20:00 UTC = 上海周二 04:00（窗外）→ 规则级 1.0 < 9.0 → D。
         let est = p2
             .estimate(
@@ -5443,7 +5593,7 @@ cache_read = 1.0
             )
             .unwrap();
         assert_eq!(est.matched.as_ref().unwrap().raw_key, "chan-d/tz");
-        assert!((est.cost - 9.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("9"));
 
         // 同渠道重叠窗口：按当前条件取更贵的完整规则（不逐项拼价）。
         let mut p3 = Pricing::empty();
@@ -5464,7 +5614,7 @@ cache_read = 1.0
                             weekdays: None,
                             prices: PriceRates {
                                 cache_write_tiers: None,
-                                input: RateSpec::Fixed(5.0),
+                                input: RateSpec::Fixed(dec("5.0")),
                                 ..Default::default()
                             },
                         },
@@ -5475,7 +5625,7 @@ cache_read = 1.0
                             weekdays: None,
                             prices: PriceRates {
                                 cache_write_tiers: None,
-                                input: RateSpec::Fixed(12.0),
+                                input: RateSpec::Fixed(dec("12.0")),
                                 ..Default::default()
                             },
                         },
@@ -5489,7 +5639,7 @@ cache_read = 1.0
         });
         // 12:00 两窗同时命中 → 取更贵规则 12.0。
         let est = p3.estimate("chan-e/ov", &counts1m, monday_noon).unwrap();
-        assert!((est.cost - 12.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("12"));
         assert_eq!(
             est.matched.as_ref().unwrap().schedule_label.as_deref(),
             Some("double")
@@ -5502,7 +5652,7 @@ cache_read = 1.0
                 "2026-01-05T09:00:00Z".parse().unwrap(),
             )
             .unwrap();
-        assert!((est.cost - 5.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("5"));
     }
 
     #[test]
@@ -5627,16 +5777,16 @@ cache_read = 0.0
             .estimate("with-schedule", &counts(1_000, 0, 0, 0), at())
             .unwrap();
         assert!(est.complete, "时间规则被跳过 → 按基础价完整计价");
-        assert!((est.cost - 1_000.0 * 1.0 / 1e6).abs() < 1e-12);
+        assert_eq!(est.cost, dec("0.001"));
         // 合法条目带分段生效：272000 基础档、272001 高档。
         let est = p
             .estimate("gpt-5.6", &counts(272_000, 0, 0, 0), at())
             .unwrap();
-        assert!((est.cost - 272_000.0 * 4.0 / 1e6).abs() < 1e-9);
+        assert_eq!(est.cost, dec("1.088"));
         let est = p
             .estimate("gpt-5.6", &counts(272_001, 0, 0, 0), at())
             .unwrap();
-        assert!((est.cost - 272_001.0 * 8.0 / 1e6).abs() < 1e-9);
+        assert_eq!(est.cost, dec("2.176008"));
         let m = est.matched.as_ref().unwrap();
         assert_eq!(m.source, "external");
         std::fs::remove_dir_all(&dir).ok();
@@ -5677,11 +5827,11 @@ cache_read = 0.0
         assert_eq!(p.external_count(), 2);
         assert_eq!(
             p.lookup("claude-opus-5").unwrap().plan.base.input,
-            Some(9.0)
+            Some(dec("9.0"))
         );
         assert_eq!(
             p.lookup("my-model/zen-2").unwrap().plan.base.output,
-            Some(2.0)
+            Some(dec("2.0"))
         );
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -5733,17 +5883,17 @@ cache_read = 0.0
 
         // 外置层压过 openrouter（同前缀，层级优先）
         let hit = p.lookup("claude-sonnet-4-5-20250929").unwrap();
-        assert_eq!(hit.plan.base.input, Some(42.0));
+        assert_eq!(hit.plan.base.input, Some(dec("42.0")));
         // openrouter 层生效：点号命名归一化命中（无内置兜底，独立计价）
         assert_eq!(
             p.lookup("gpt-5.2-20260101").unwrap().plan.base.input,
-            Some(7.0)
+            Some(dec("7.0"))
         );
         // Task 1：外置/openrouter 都没有的模型 → unknown（无编译期兜底）
         assert!(p.lookup("claude-sonnet-4").is_none());
         // 免费变体经最长前缀命中 :free 条目 → 0 价（known，非 unknown）
         let free = p.lookup("tencent/hy3:free").unwrap();
-        assert_eq!(free.plan.base.input, Some(0.0));
+        assert_eq!(free.plan.base.input, Some(dec("0.0")));
         // 条目来源标识与显示名
         let entries = p.entries();
 
@@ -5761,7 +5911,7 @@ cache_read = 0.0
             .openrouter
             .as_ref()
             .expect("同前缀 openrouter 条目应挂上对照价");
-        assert_eq!(or.input, RateSpec::Fixed(3.0));
+        assert_eq!(or.input, RateSpec::Fixed(dec("3.0")));
         assert_eq!(or.name.as_deref(), Some("Claude Sonnet 4.5"));
         // Task 1：不再有"内置"来源行
         assert!(entries.iter().all(|e| e.source != "内置"));
@@ -5790,29 +5940,23 @@ cache_read = 0.0
         // 精确变体命中 0 价
         assert_eq!(
             p.lookup("tencent/hy3:free").unwrap().plan.base.input,
-            Some(0.0)
+            Some(dec("0.0"))
         );
         // 基名命中基名价格
-        assert!(
-            (p.lookup("tencent/hy3")
+        assert_eq!(
+            p.lookup("tencent/hy3")
                 .unwrap()
                 .plan
                 .base
                 .input
-                .resolve_direct()
-                .unwrap()
-                - 0.0825)
-                .abs()
-                < 1e-9
+                .resolve_direct(),
+            Some(dec("0.0825"))
         );
         // 未知变体：回退到基名价格（variant fallback 显式标记，非静默）
         let est = p
             .estimate("tencent/hy3:preview", &counts(1_000_000, 0, 0, 0), at())
             .unwrap();
-        assert!(
-            (est.cost - 0.0825).abs() < 1e-9,
-            "无同变体条目 → 按基名价格估算"
-        );
+        assert_eq!(est.cost, dec("0.0825"), "无同变体条目 → 按基名价格估算");
         let matched = est.matched.expect("命中候选必须有元数据");
         assert_eq!(matched.match_mode, MatchMode::FullVariantFallback);
         assert_eq!(matched.raw_key, "tencent/hy3");
@@ -5889,9 +6033,9 @@ output = 10.0
             .iter()
             .find(|l| l.kind == CostLineKind::CacheRead)
             .unwrap();
-        assert_eq!(cr.unit_price, Some(2.0));
+        assert_eq!(cr.unit_price, Some(dec("2.0")));
         assert_eq!(cr.rate_kind, RateKind::SameAsInput);
-        assert!((est.cost - (1_000.0 * 2.0 + 50_000.0 * 2.0) / 1e6).abs() < 1e-9);
+        assert_eq!(est.cost, dec("0.102"));
         // 显式 0：免费（known），不是未知
         let est = p.estimate("free-read", &t, at()).unwrap();
         assert!(est.complete);
@@ -5900,9 +6044,9 @@ output = 10.0
             .iter()
             .find(|l| l.kind == CostLineKind::CacheRead)
             .unwrap();
-        assert_eq!(cr.unit_price, Some(0.0));
+        assert_eq!(cr.unit_price, Some(dec("0.0")));
         assert_eq!(cr.rate_kind, RateKind::Fixed);
-        assert_eq!(cr.subtotal, 0.0);
+        assert_eq!(cr.subtotal, dec("0.0"));
         // Unknown：缺价 ≠ 免费
         let est = p.estimate("unknown-read", &t, at()).unwrap();
         assert!(!est.complete);
@@ -5958,7 +6102,7 @@ input = 30.0
             .iter()
             .find(|l| l.kind == CostLineKind::CacheRead)
             .unwrap();
-        assert_eq!(cr.unit_price, Some(8.0));
+        assert_eq!(cr.unit_price, Some(dec("8.0")));
         assert_eq!(cr.rate_kind, RateKind::SameAsInput);
         assert_eq!(est.segment_label.as_deref(), Some(">272K"));
         // 峰谷命中（无分段模型）：规则级 input=30 → cache_read 也是 30
@@ -5974,7 +6118,7 @@ input = 30.0
             .unwrap();
         assert_eq!(
             cr.unit_price,
-            Some(30.0),
+            Some(dec("30.0")),
             "峰谷档内 same_as_input 跟随该档输入价"
         );
         // 低上下文走基础价 2.0
@@ -5984,7 +6128,7 @@ input = 30.0
             .iter()
             .find(|l| l.kind == CostLineKind::CacheRead)
             .unwrap();
-        assert_eq!(cr.unit_price, Some(2.0));
+        assert_eq!(cr.unit_price, Some(dec("2.0")));
     }
 
     #[test]
@@ -6022,21 +6166,21 @@ output = 10.0
 
     #[test]
     fn test_ratespec_serde_wire_format() {
-        // 线格式：Fixed → 数字（含 0）、SameAsInput → "same_as_input"、
-        // Unknown → null；旧 v4 JSON（数字/null）可按 v5 语义解析。
+        // 线格式：Fixed → 规范十进制字符串（含 "0"）、SameAsInput →
+        // "same_as_input"、Unknown → null；仍可读取原始 JSON 数字。
         assert_eq!(
             serde_json::to_value(PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(0.0),
+                input: RateSpec::Fixed(dec("0.0")),
                 output: RateSpec::Unknown,
                 cache_write: RateSpec::SameAsInput,
-                cache_read: RateSpec::Fixed(1.5),
+                cache_read: RateSpec::Fixed(dec("1.5")),
             })
             .unwrap(),
-            serde_json::json!({"input": 0.0, "output": null, "cache_write": "same_as_input", "cache_read": 1.5})
+            serde_json::json!({"input": "0", "output": null, "cache_write": "same_as_input", "cache_read": "1.5"})
         );
         let r: PriceRates = serde_json::from_str(r#"{"input": 1.5, "cache_read": null}"#).unwrap();
-        assert_eq!(r.input, RateSpec::Fixed(1.5));
+        assert_eq!(r.input, RateSpec::Fixed(dec("1.5")));
         assert_eq!(r.cache_read, RateSpec::Unknown);
         // 缺省字段 = Unknown（旧索引缺键兼容）
         let r: PriceRates = serde_json::from_str("{}").unwrap();
@@ -6058,7 +6202,7 @@ output = 10.0
         let index: PricingIndex = serde_json::from_str(v4).unwrap();
         let p = Pricing::from_index(&index);
         let plan = p.lookup("m").unwrap().plan;
-        assert_eq!(plan.base.input, RateSpec::Fixed(2.0));
+        assert_eq!(plan.base.input, RateSpec::Fixed(dec("2.0")));
         assert_eq!(plan.base.output, RateSpec::Unknown);
         assert_eq!(plan.base.cache_read, RateSpec::Unknown);
     }
@@ -6311,7 +6455,7 @@ cache_read = "same_as_input"
             .iter()
             .find(|l| l.kind == CostLineKind::CacheRead)
             .unwrap();
-        assert_eq!(cr.unit_price, Some(4.0));
+        assert_eq!(cr.unit_price, Some(dec("4.0")));
         assert_eq!(cr.rate_kind, RateKind::SameAsInput);
         // cortecs 的显式 0.3 与 openai 的显式 0（免费）未被覆盖
         let entries = p.entries();
@@ -6319,12 +6463,12 @@ cache_read = "same_as_input"
             .iter()
             .find(|e| e.channel.as_deref() == Some("cortecs"))
             .unwrap();
-        assert_eq!(cortecs.cache_read, Some(0.3));
+        assert_eq!(cortecs.cache_read, Some(dec("0.3")));
         let openai = entries
             .iter()
             .find(|e| e.channel.as_deref() == Some("openai"))
             .unwrap();
-        assert_eq!(openai.cache_read, Some(0.0), "显式 0 不得被策略覆盖");
+        assert_eq!(openai.cache_read, Some(dec("0.0")), "显式 0 不得被策略覆盖");
         // 策略不生成新候选（外置条目数为 0）
         assert_eq!(p.external_count(), 0);
         std::fs::remove_dir_all(&dir).ok();
@@ -6403,8 +6547,8 @@ cache_read = "free"
         // token 的请求（那会制造可避免的 unknown）。
         let mut p = Pricing::empty();
         for (raw, i, o, cr) in [
-            ("zenmux/gpt-5.4", 4.0, 20.0, None), // 更贵，cache_read 缺失
-            ("cortecs/gpt-5.4", 3.0, 18.0, Some(0.3)), // 完整
+            ("zenmux/gpt-5.4", dec("4.0"), dec("20.0"), None), // 更贵，cache_read 缺失
+            ("cortecs/gpt-5.4", dec("3.0"), dec("18.0"), Some(dec("0.3"))), // 完整
         ] {
             p.add_entry(Entry {
                 prefix: match_key(raw),
@@ -6415,7 +6559,7 @@ cache_read = "free"
                         cache_write_tiers: None,
                         input: RateSpec::Fixed(i),
                         output: RateSpec::Fixed(o),
-                        cache_write: RateSpec::Fixed(0.0),
+                        cache_write: RateSpec::Fixed(dec("0.0")),
                         cache_read: RateSpec::fixed_or_unknown(cr),
                     },
                     ..Default::default()
@@ -6448,14 +6592,14 @@ cache_read = "free"
                 .is_some_and(|w| w.contains("zenmux") && w.contains("未参与主估算"))
         );
         // 费用 = cortecs 全价：1_000×3.0/1e6 + 100_000×0.3/1e6
-        assert!((est.cost - (1_000.0 * 3.0 + 100_000.0 * 0.3) / 1e6).abs() < 1e-9);
+        assert_eq!(est.cost, dec("0.033"));
     }
 
     #[test]
     fn test_candidate_selection_partial_fallback_when_no_complete() {
         // 所有候选都缺 cache_read → 回退已知费用最高者，unknown 保持非零。
         let mut p = Pricing::empty();
-        for (raw, i, o) in [("a/m", 4.0, 20.0), ("b/m", 3.0, 18.0)] {
+        for (raw, i, o) in [("a/m", dec("4"), dec("20")), ("b/m", dec("3"), dec("18"))] {
             p.add_entry(Entry {
                 prefix: match_key(raw),
                 display: raw.to_string(),
@@ -6465,7 +6609,7 @@ cache_read = "free"
                         cache_write_tiers: None,
                         input: RateSpec::Fixed(i),
                         output: RateSpec::Fixed(o),
-                        cache_write: RateSpec::Fixed(0.0),
+                        cache_write: RateSpec::Fixed(dec("0.0")),
                         cache_read: RateSpec::Unknown,
                     },
                     ..Default::default()
@@ -6481,7 +6625,7 @@ cache_read = "free"
         // T3：线上缺缓存价按 0 估算（token 已按 0 计入，不再进未知）。
         assert!(est.cache_price_zero_estimated);
         assert_eq!(est.unknown.cache_read, 0);
-        assert!((est.cost - 0.004).abs() < 1e-9, "{}", est.cost);
+        assert_eq!(est.cost, dec("0.004"), "{}", est.cost);
         // 无完整候选 → 无"排除"不确定性提示（部分候选本就参与了主估算）
         assert!(est.excluded_candidate_warning.is_none());
         assert_eq!(est.matched.as_ref().unwrap().complete_candidate_count, 0);
@@ -6498,8 +6642,8 @@ cache_read = "free"
         // 的候选按旧语义胜出），且无排除警告。
         let mut p = Pricing::empty();
         for (raw, i, o, cr) in [
-            ("zenmux/gpt-5.4", 4.0, 20.0, None),
-            ("cortecs/gpt-5.4", 3.0, 18.0, Some(0.3)),
+            ("zenmux/gpt-5.4", dec("4.0"), dec("20.0"), None),
+            ("cortecs/gpt-5.4", dec("3.0"), dec("18.0"), Some(dec("0.3"))),
         ] {
             p.add_entry(Entry {
                 prefix: match_key(raw),
@@ -6510,7 +6654,7 @@ cache_read = "free"
                         cache_write_tiers: None,
                         input: RateSpec::Fixed(i),
                         output: RateSpec::Fixed(o),
-                        cache_write: RateSpec::Fixed(0.0),
+                        cache_write: RateSpec::Fixed(dec("0.0")),
                         cache_read: RateSpec::fixed_or_unknown(cr),
                     },
                     ..Default::default()
@@ -6548,23 +6692,23 @@ cache_read = "free"
         assert!(warnings.is_empty(), "{warnings:?}");
         let plan = p.lookup("model").unwrap().plan;
         // 数值缓存价保留并 ×1e6 统一为 USD/百万 token：read 0.5/M、write 显式 0
-        assert_eq!(plan.base.input, RateSpec::Fixed(2.0));
-        assert_eq!(plan.base.output, RateSpec::Fixed(3.0));
-        assert_eq!(plan.base.cache_read, RateSpec::Fixed(0.5));
-        assert_eq!(plan.base.cache_write, RateSpec::Fixed(0.0));
+        assert_eq!(plan.base.input, RateSpec::Fixed(dec("2.0")));
+        assert_eq!(plan.base.output, RateSpec::Fixed(dec("3.0")));
+        assert_eq!(plan.base.cache_read, RateSpec::Fixed(dec("0.5")));
+        assert_eq!(plan.base.cache_write, RateSpec::Fixed(dec("0.0")));
         // 端到端：input 1M + cache_read 1M → $2.5，完整
         let est = p
             .estimate("or/model", &counts(1_000_000, 0, 0, 1_000_000), at())
             .unwrap();
         assert!(est.complete);
         assert_eq!(est.unknown.cache_read, 0);
-        assert!((est.cost - 2.5).abs() < 1e-9);
+        assert_eq!(est.cost, dec("2.5"));
         let cr = est
             .lines
             .iter()
             .find(|l| l.kind == CostLineKind::CacheRead)
             .unwrap();
-        assert_eq!(cr.unit_price, Some(0.5));
+        assert_eq!(cr.unit_price, Some(dec("0.5")));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -6589,7 +6733,7 @@ cache_read = "free"
         assert_eq!(plan.base.cache_write, RateSpec::Unknown);
         // 显式 0 → Fixed(0) 免费
         let plan = p.lookup("free").unwrap().plan;
-        assert_eq!(plan.base.cache_read, RateSpec::Fixed(0.0));
+        assert_eq!(plan.base.cache_read, RateSpec::Fixed(dec("0.0")));
         // override 未声明缓存价 → 继承同条目基础值（分段缺键回退基础）
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -6621,9 +6765,9 @@ cache_read = "free"
             .iter()
             .find(|l| l.kind == CostLineKind::CacheRead)
             .unwrap();
-        assert_eq!(cr.unit_price, Some(0.5));
+        assert_eq!(cr.unit_price, Some(dec("0.5")));
         // 段内 input 4/M、read 继承 0.5/M → 2M×4 + 1M×0.5 = 8.5
-        assert!((est.cost - 8.5).abs() < 1e-9);
+        assert_eq!(est.cost, dec("8.5"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -6652,7 +6796,7 @@ cache_read = "free"
         let a = PricePlan {
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(10.0),
+                input: RateSpec::Fixed(dec("10.0")),
                 ..Default::default()
             },
             schedules: vec![PriceSchedule {
@@ -6665,7 +6809,7 @@ cache_read = "free"
                     weekdays: None,
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(2.0),
+                        input: RateSpec::Fixed(dec("2.0")),
                         ..Default::default()
                     },
                 }],
@@ -6676,7 +6820,7 @@ cache_read = "free"
         let b = PricePlan {
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(5.0),
+                input: RateSpec::Fixed(dec("5.0")),
                 ..Default::default()
             },
             ..Default::default()
@@ -6701,12 +6845,12 @@ cache_read = "free"
         let noon: jiff::Timestamp = "2026-01-05T12:00:00Z".parse().unwrap();
         let est = p.estimate("m", &t, noon).unwrap();
         assert_eq!(est.matched.as_ref().unwrap().raw_key, "chan-b/m");
-        assert!((est.cost - 5.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("5"));
         // 21:00 UTC：规则不适用，A 回基础 $10 > B $5 → 选 A
         let night: jiff::Timestamp = "2026-01-05T21:00:00Z".parse().unwrap();
         let est = p.estimate("m", &t, night).unwrap();
         assert_eq!(est.matched.as_ref().unwrap().raw_key, "chan-a/m");
-        assert!((est.cost - 10.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("10"));
         // 开始含入：08:00 整命中谷价 → B
         let start: jiff::Timestamp = "2026-01-05T08:00:00Z".parse().unwrap();
         let est = p.estimate("m", &t, start).unwrap();
@@ -6724,7 +6868,7 @@ cache_read = "free"
         let plan = PricePlan {
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(99.0),
+                input: RateSpec::Fixed(dec("99.0")),
                 ..Default::default()
             },
             schedules: vec![
@@ -6738,7 +6882,7 @@ cache_read = "free"
                         weekdays: None,
                         prices: PriceRates {
                             cache_write_tiers: None,
-                            input: RateSpec::Fixed(10.0),
+                            input: RateSpec::Fixed(dec("10.0")),
                             ..Default::default()
                         },
                     }],
@@ -6754,8 +6898,8 @@ cache_read = "free"
                         weekdays: None,
                         prices: PriceRates {
                             cache_write_tiers: None,
-                            input: RateSpec::Fixed(2.0),
-                            cache_read: RateSpec::Fixed(1.0),
+                            input: RateSpec::Fixed(dec("2.0")),
+                            cache_read: RateSpec::Fixed(dec("1.0")),
                             ..Default::default()
                         },
                     }],
@@ -6770,11 +6914,7 @@ cache_read = "free"
             .unwrap();
         assert!(est.complete, "完整规则必须胜出");
         assert_eq!(est.unknown.cache_read, 0);
-        assert!(
-            (est.cost - 3.0).abs() < 1e-9,
-            "选 complete $3，实际 {}",
-            est.cost
-        );
+        assert_eq!(est.cost, dec("3"), "选 complete $3，实际 {}", est.cost);
         assert_eq!(
             est.matched.as_ref().unwrap().schedule_label.as_deref(),
             Some("complete-rule")
@@ -6789,7 +6929,7 @@ cache_read = "free"
         let plan = PricePlan {
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(1.0),
+                input: RateSpec::Fixed(dec("1.0")),
                 ..Default::default()
             },
             schedules: vec![
@@ -6803,7 +6943,7 @@ cache_read = "free"
                         weekdays: None,
                         prices: PriceRates {
                             cache_write_tiers: None,
-                            input: RateSpec::Fixed(8.0),
+                            input: RateSpec::Fixed(dec("8.0")),
                             cache_read: RateSpec::Unknown,
                             ..Default::default()
                         },
@@ -6820,8 +6960,8 @@ cache_read = "free"
                         weekdays: None,
                         prices: PriceRates {
                             cache_write_tiers: None,
-                            input: RateSpec::Fixed(3.0),
-                            cache_read: RateSpec::Fixed(0.2),
+                            input: RateSpec::Fixed(dec("3.0")),
+                            cache_read: RateSpec::Fixed(dec("0.2")),
                             ..Default::default()
                         },
                     }],
@@ -6837,7 +6977,7 @@ cache_read = "free"
             .estimate("p", &counts(1_000_000, 0, 0, 1_000_000), at())
             .unwrap();
         assert!(est.complete);
-        assert!((est.cost - 3.2).abs() < 1e-9);
+        assert_eq!(est.cost, dec("3.2"));
         assert_eq!(
             est.matched.as_ref().unwrap().schedule_label.as_deref(),
             Some("lower-partial")
@@ -6847,7 +6987,7 @@ cache_read = "free"
         // 两规则皆完整 → 按费用比 8 > 3.2 → higher 胜，无排除诊断
         let est = p.estimate("p", &counts(1_000_000, 0, 0, 0), at()).unwrap();
         assert!(est.complete);
-        assert!((est.cost - 8.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("8"));
         assert_eq!(
             est.matched.as_ref().unwrap().schedule_label.as_deref(),
             Some("higher-partial")
@@ -6862,7 +7002,7 @@ cache_read = "free"
         let a = PricePlan {
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(10.0),
+                input: RateSpec::Fixed(dec("10.0")),
                 ..Default::default()
             },
             schedules: vec![
@@ -6876,7 +7016,7 @@ cache_read = "free"
                         weekdays: None,
                         prices: PriceRates {
                             cache_write_tiers: None,
-                            input: RateSpec::Fixed(2.0),
+                            input: RateSpec::Fixed(dec("2.0")),
                             ..Default::default()
                         },
                     }],
@@ -6892,7 +7032,7 @@ cache_read = "free"
                         weekdays: None,
                         prices: PriceRates {
                             cache_write_tiers: None,
-                            input: RateSpec::Fixed(15.0),
+                            input: RateSpec::Fixed(dec("15.0")),
                             ..Default::default()
                         },
                     }],
@@ -6904,7 +7044,7 @@ cache_read = "free"
         let b = PricePlan {
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(5.0),
+                input: RateSpec::Fixed(dec("5.0")),
                 ..Default::default()
             },
             ..Default::default()
@@ -6942,7 +7082,7 @@ cache_read = "free"
             "chan-b/m",
             "谷命中的 A/$2 低于 B/$5，未命中的空 peak 规则不得重引基础 $10"
         );
-        assert!((est.cost - 5.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("5"));
         assert_ne!(
             est.matched.as_ref().unwrap().schedule_label.as_deref(),
             Some("peak"),
@@ -6952,7 +7092,7 @@ cache_read = "free"
         let peak_start: jiff::Timestamp = "2026-01-05T20:00:00Z".parse().unwrap();
         let est = p.estimate("m", &t, peak_start).unwrap();
         assert_eq!(est.matched.as_ref().unwrap().raw_key, "chan-a/m");
-        assert!((est.cost - 15.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("15"));
         assert_eq!(
             est.matched.as_ref().unwrap().schedule_label.as_deref(),
             Some("peak")
@@ -6961,7 +7101,7 @@ cache_read = "free"
         let after: jiff::Timestamp = "2026-01-05T23:00:00Z".parse().unwrap();
         let est = p.estimate("m", &t, after).unwrap();
         assert_eq!(est.matched.as_ref().unwrap().raw_key, "chan-a/m");
-        assert!((est.cost - 10.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("10"));
         assert_eq!(
             est.matched.as_ref().unwrap().schedule_label.as_deref(),
             None,
@@ -6973,10 +7113,10 @@ cache_read = "free"
     fn test_explicit_schedule_default_remains_applicable() {
         // 规则级**明确声明**的默认价格（Fixed 含显式 0）= 适用，即使没有
         // period 命中；不可与空规则一起被跳过。
-        let plan_with_default = |default: f64| PricePlan {
+        let plan_with_default = |default: Decimal| PricePlan {
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(10.0),
+                input: RateSpec::Fixed(dec("10.0")),
                 ..Default::default()
             },
             schedules: vec![PriceSchedule {
@@ -6990,7 +7130,7 @@ cache_read = "free"
                     weekdays: None,
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(2.0),
+                        input: RateSpec::Fixed(dec("2.0")),
                         ..Default::default()
                     },
                 }],
@@ -7008,7 +7148,7 @@ cache_read = "free"
             prefix: match_key("chan-a/m"),
             display: "chan-a/m".into(),
             name: None,
-            plan: plan_with_default(7.0),
+            plan: plan_with_default(dec("7")),
             tier: TIER_EXTERNAL,
         });
         p.add_entry(Entry {
@@ -7018,7 +7158,7 @@ cache_read = "free"
             plan: PricePlan {
                 base: PriceRates {
                     cache_write_tiers: None,
-                    input: RateSpec::Fixed(5.0),
+                    input: RateSpec::Fixed(dec("5.0")),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -7029,7 +7169,7 @@ cache_read = "free"
             prefix: match_key("chan-c/m"),
             display: "chan-c/m".into(),
             name: None,
-            plan: plan_with_default(0.0),
+            plan: plan_with_default(dec("0")),
             tier: TIER_EXTERNAL,
         });
         let ten: jiff::Timestamp = "2026-01-05T10:00:00Z".parse().unwrap();
@@ -7037,7 +7177,7 @@ cache_read = "free"
         // 显式默认 7 生效 → A/$7 完整最高（显式 0 生效 → C/$0 最低）；
         // 若声明不被承认：A/C 被跳过回基础 $10 → A 基础胜出 → 断言失败。
         assert_eq!(est.matched.as_ref().unwrap().raw_key, "chan-a/m");
-        assert!((est.cost - 7.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("7"));
         assert_eq!(
             est.matched.as_ref().unwrap().schedule_label.as_deref(),
             Some("flat-default")
@@ -7051,7 +7191,7 @@ cache_read = "free"
         let a = PricePlan {
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(10.0),
+                input: RateSpec::Fixed(dec("10.0")),
                 ..Default::default()
             },
             schedules: vec![PriceSchedule {
@@ -7064,7 +7204,7 @@ cache_read = "free"
                     weekdays: None,
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(2.0),
+                        input: RateSpec::Fixed(dec("2.0")),
                         ..Default::default()
                     },
                 }],
@@ -7080,8 +7220,8 @@ cache_read = "free"
         let b = PricePlan {
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(5.0),
-                cache_read: RateSpec::Fixed(1.0),
+                input: RateSpec::Fixed(dec("5.0")),
+                cache_read: RateSpec::Fixed(dec("1.0")),
                 ..Default::default()
             },
             ..Default::default()
@@ -7109,13 +7249,13 @@ cache_read = "free"
         // 若 SameAsInput 不算声明：A 被跳过 → read 缺价不完整 → B 胜 → 红。
         assert_eq!(est.matched.as_ref().unwrap().raw_key, "chan-a/m");
         assert!(est.complete);
-        assert!((est.cost - 20.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("20"));
         let cr = est
             .lines
             .iter()
             .find(|l| l.kind == CostLineKind::CacheRead)
             .unwrap();
-        assert_eq!(cr.unit_price, Some(10.0));
+        assert_eq!(cr.unit_price, Some(dec("10.0")));
         assert_eq!(cr.rate_kind, RateKind::SameAsInput);
     }
 
@@ -7126,7 +7266,7 @@ cache_read = "free"
         let a = PricePlan {
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(10.0),
+                input: RateSpec::Fixed(dec("10.0")),
                 ..Default::default()
             },
             schedules: vec![PriceSchedule {
@@ -7138,7 +7278,7 @@ cache_read = "free"
                     max_tokens: None,
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(8.0),
+                        input: RateSpec::Fixed(dec("8.0")),
                         ..Default::default()
                     },
                 }],
@@ -7149,7 +7289,7 @@ cache_read = "free"
         let b = PricePlan {
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(5.0),
+                input: RateSpec::Fixed(dec("5.0")),
                 ..Default::default()
             },
             ..Default::default()
@@ -7173,7 +7313,7 @@ cache_read = "free"
         // basis 350K 命中 >300K 段 → 声明成立 → A input $8 → cost 0.35M×8 = 2.8
         let est = p.estimate("m", &counts(350_000, 0, 0, 0), ten).unwrap();
         assert_eq!(est.matched.as_ref().unwrap().raw_key, "chan-a/m");
-        assert!((est.cost - 2.8).abs() < 1e-9);
+        assert_eq!(est.cost, dec("2.8"));
         assert_eq!(
             est.matched.as_ref().unwrap().schedule_label.as_deref(),
             Some("long")
@@ -7182,7 +7322,7 @@ cache_read = "free"
         // → cost 0.1M×10 = 1.0，不得贴 long 标签
         let est = p.estimate("m", &counts(100_000, 0, 0, 0), ten).unwrap();
         assert_eq!(est.matched.as_ref().unwrap().raw_key, "chan-a/m");
-        assert!((est.cost - 1.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("1"));
         assert_eq!(
             est.matched.as_ref().unwrap().schedule_label.as_deref(),
             None,
@@ -7197,7 +7337,7 @@ cache_read = "free"
         let a = PricePlan {
             base: PriceRates {
                 cache_write_tiers: None,
-                input: RateSpec::Fixed(10.0),
+                input: RateSpec::Fixed(dec("10.0")),
                 ..Default::default()
             },
             schedules: vec![PriceSchedule {
@@ -7210,7 +7350,7 @@ cache_read = "free"
                     weekdays: Some(vec!["sun".into()]),
                     prices: PriceRates {
                         cache_write_tiers: None,
-                        input: RateSpec::Fixed(2.0),
+                        input: RateSpec::Fixed(dec("2.0")),
                         ..Default::default()
                     },
                 }],
@@ -7224,7 +7364,7 @@ cache_read = "free"
         let est = p
             .estimate("w", &counts(1_000_000, 0, 0, 0), monday)
             .unwrap();
-        assert!((est.cost - 10.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("10"));
         assert_eq!(
             est.matched.as_ref().unwrap().schedule_label.as_deref(),
             None,
@@ -7235,7 +7375,7 @@ cache_read = "free"
         let est = p
             .estimate("w", &counts(1_000_000, 0, 0, 0), sunday)
             .unwrap();
-        assert!((est.cost - 2.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("2"));
         assert_eq!(
             est.matched.as_ref().unwrap().schedule_label.as_deref(),
             Some("sunday-only")
@@ -7275,7 +7415,7 @@ output = 2.0
         // 合法 0 保留
         assert_eq!(
             p.lookup("zero").unwrap().plan.base.input,
-            RateSpec::Fixed(0.0)
+            RateSpec::Fixed(dec("0.0"))
         );
         assert!(
             warnings
@@ -7317,7 +7457,7 @@ output = 2.0
         );
         // 合法候选正常择价；无合法候选时保持未计价
         let est = p.estimate("ok", &counts(1_000_000, 0, 0, 0), at()).unwrap();
-        assert!((est.cost - 1.0).abs() < 1e-9);
+        assert_eq!(est.cost, dec("1"));
         assert!(p.estimate("neg", &counts(1, 0, 0, 0), at()).is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -7403,44 +7543,43 @@ input = -3.0
 
     #[test]
     fn test_finite_rate_does_not_overflow_intermediate_cost() {
-        // 1M tokens × 1e308/M 数学结果 1e308 有限——不得因中间乘法溢出。
-        let p = pricing_with_plan(
-            "solo/big",
-            PricePlan {
-                base: PriceRates {
-                    cache_write_tiers: None,
-                    input: RateSpec::Fixed(1e308),
+        let pricing = |name: &str, rate: Decimal| {
+            pricing_with_plan(
+                name,
+                PricePlan {
+                    base: PriceRates {
+                        cache_write_tiers: None,
+                        input: RateSpec::Fixed(rate),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
-                ..Default::default()
-            },
-        );
-        let est = p
-            .estimate("big", &counts(1_000_000, 0, 0, 0), at())
-            .unwrap();
-        assert!(est.complete);
-        assert!(
-            (est.cost - 1e308).abs() < 1e308 * 1e-9,
-            "1M × 1e308/M 必须得有限 1e308，实际 {}",
-            est.cost
-        );
-        assert_eq!(est.lines[0].subtotal, 1e308);
+            )
+        };
+        let p = pricing("solo/big", dec("1e308"));
+        for (tokens, cost) in [(1_000_000, "1e308"), (2_000_000, "2e308")] {
+            let est = p.estimate("big", &counts(tokens, 0, 0, 0), at()).unwrap();
+            assert!(est.complete);
+            let expected = Decimal::parse_stored(cost).unwrap();
+            assert_eq!(est.cost, expected);
+            assert_eq!(est.lines[0].subtotal, expected);
+            assert!(!est.lines[0].overflow);
+        }
 
-        // 真正超出有限表示范围（2M × 1e308/M = 2e308 → inf）：该项不计金额、
-        // token 保留为未计价，complete=false 并带结构化溢出原因；不得夹成
-        // 0/最大值或伪装 complete=true。
+        // Exercise the actual Decimal output bound, well beyond the float limit.
+        let rate = Decimal::parse_stored("5e1000").unwrap();
+        let p = pricing("solo/big", rate.clone());
         let est = p
             .estimate("big", &counts(2_000_000, 0, 0, 0), at())
             .unwrap();
-        assert!(!est.complete, "金额溢出不得伪装完整计价");
-        assert!(!est.cost.is_finite() || est.cost == 0.0, "溢出分项不计金额");
-        assert_eq!(est.cost, 0.0);
-        assert_eq!(est.unknown.input, 2_000_000, "溢出分项 token 保留为未计价");
+        assert!(!est.complete);
+        assert_eq!(est.cost, Decimal::ZERO);
+        assert_eq!(est.unknown.input, 2_000_000);
         let line = &est.lines[0];
-        assert!(line.overflow, "溢出分项必须带结构化原因");
-        assert_eq!(line.unit_price, Some(1e308));
+        assert!(line.overflow);
+        assert_eq!(line.unit_price, Some(rate));
         assert!(!line.priced);
-        assert_eq!(line.subtotal, 0.0);
+        assert_eq!(line.subtotal, Decimal::ZERO);
     }
 
     #[test]

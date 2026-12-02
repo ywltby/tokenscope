@@ -21,6 +21,10 @@ use tokenscope::aggregate::{GroupBy, RollupContribution, aggregate_with_rollups}
 use tokenscope::model::{AgentKind, TokenCounts, UsageEvent};
 use tokenscope::pricing::Pricing;
 
+fn dec(text: &str) -> tokenscope::decimal::Decimal {
+    tokenscope::decimal::Decimal::parse_input(text).unwrap()
+}
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -115,7 +119,7 @@ fn context_segments_do_not_assume_base_rate() {
     ];
     let request_path = aggregate_with_rollups(&events, &[], GroupBy::Model, &tz, &pricing).unwrap();
     assert!(
-        (request_path.totals.cost_usd - 5.0).abs() < 1e-9,
+        request_path.totals.cost_usd == dec("5.0"),
         "对照：两个 250K 请求按高档计价 = $5.00，实际 {}",
         request_path.totals.cost_usd
     );
@@ -130,7 +134,7 @@ fn context_segments_do_not_assume_base_rate() {
     .unwrap();
     let g = daily.groups.iter().find(|g| g.key != "合计").unwrap();
     assert!(
-        g.cost_usd.abs() < 1e-9,
+        g.cost_usd.is_zero(),
         "不能把 500K 日总量当单请求、按缺失档位猜测后计出 $0.50；实际 {}",
         g.cost_usd
     );
@@ -168,7 +172,7 @@ fn unconditional_schedule_override_applies_to_rollup() {
     )
     .unwrap();
     assert!(
-        (request_path.totals.cost_usd - 99.0).abs() < 1e-9,
+        request_path.totals.cost_usd == dec("99.0"),
         "对照：请求路径应用始终生效规则 = $99.00，实际 {}",
         request_path.totals.cost_usd
     );
@@ -182,12 +186,12 @@ fn unconditional_schedule_override_applies_to_rollup() {
     .unwrap();
     let g = daily.groups.iter().find(|g| g.key != "合计").unwrap();
     assert!(
-        (g.cost_usd - 99.0).abs() < 1e-9,
+        g.cost_usd == dec("99.0"),
         "日汇总必须应用始终生效的 $99/M 覆盖规则（不是基础价 $1.00），实际 {}",
         g.cost_usd
     );
     assert_eq!(g.unknown_tokens.total(), 0);
-    assert_eq!(g.total_cost_usd, Some(99.0));
+    assert_eq!(g.total_cost_usd, Some(dec("99.0")));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -218,11 +222,11 @@ fn time_limited_schedule_keeps_only_affected_items_unknown() {
     );
     assert_eq!(g.unknown_tokens.output, 0, "output 不受时段规则影响");
     assert!(
-        (g.cost_usd - 5.0).abs() < 1e-9,
+        g.cost_usd == dec("5.0"),
         "output 平价 $5/M 照常计价 = $5.00，实际 {}",
         g.cost_usd
     );
-    assert_eq!(g.total_cost_usd, Some(5.0));
+    assert_eq!(g.total_cost_usd, Some(dec("5.0")));
     assert!(g.has_estimated_cost, "部分覆盖也构成估算依据");
     assert!(g.cost_partially_unknown, "已知小计 + 部分缺失必须保留 †");
     std::fs::remove_dir_all(&dir).ok();
@@ -249,12 +253,12 @@ fn sub_threshold_rollup_can_prove_base_rate() {
     .unwrap();
     let g = daily.groups.iter().find(|g| g.key != "合计").unwrap();
     assert!(
-        (g.cost_usd - 0.1).abs() < 1e-9,
+        g.cost_usd == dec("0.1"),
         "100K < 200K 阈值，基础价 $1/M = $0.10，实际 {}",
         g.cost_usd
     );
     assert_eq!(g.unknown_tokens.total(), 0);
-    assert_eq!(g.total_cost_usd, Some(0.1));
+    assert_eq!(g.total_cost_usd, Some(dec("0.1")));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -277,7 +281,7 @@ fn weekday_rule_impossible_on_rollup_day_is_excluded() {
     let request_path =
         aggregate_with_rollups(&[monday_event], &[], GroupBy::Model, &tz, &pricing).unwrap();
     assert!(
-        (request_path.totals.cost_usd - 1.0).abs() < 1e-9,
+        request_path.totals.cost_usd == dec("1.0"),
         "对照：周一请求按基础价 $1.00，实际 {}",
         request_path.totals.cost_usd
     );
@@ -287,12 +291,12 @@ fn weekday_rule_impossible_on_rollup_day_is_excluded() {
         aggregate_with_rollups(&[], &[monday_rollup], GroupBy::Model, &tz, &pricing).unwrap();
     let g = daily.groups.iter().find(|g| g.key != "合计").unwrap();
     assert!(
-        (g.cost_usd - 1.0).abs() < 1e-9,
+        g.cost_usd == dec("1.0"),
         "周一汇总应按基础价 $1.00，不得把仅周日的规则当可能条件，实际 {}",
         g.cost_usd
     );
     assert_eq!(g.unknown_tokens.total(), 0);
-    assert_eq!(g.total_cost_usd, Some(1.0));
+    assert_eq!(g.total_cost_usd, Some(dec("1.0")));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -317,7 +321,7 @@ fn simultaneous_unconditional_rules_select_highest_price() {
     )
     .unwrap();
     assert!(
-        (request_path.totals.cost_usd - 3.0).abs() < 1e-9,
+        request_path.totals.cost_usd == dec("3.0"),
         "对照：请求路径选最高规则 $3.00，实际 {}",
         request_path.totals.cost_usd
     );
@@ -331,12 +335,12 @@ fn simultaneous_unconditional_rules_select_highest_price() {
     .unwrap();
     let g = daily.groups.iter().find(|g| g.key != "合计").unwrap();
     assert!(
-        (g.cost_usd - 3.0).abs() < 1e-9,
+        g.cost_usd == dec("3.0"),
         "两条始终生效规则应选最高 $3.00，不得判未知，实际 {}",
         g.cost_usd
     );
     assert_eq!(g.unknown_tokens.total(), 0);
-    assert_eq!(g.total_cost_usd, Some(3.0));
+    assert_eq!(g.total_cost_usd, Some(dec("3.0")));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -360,7 +364,7 @@ fn same_as_input_keeps_provable_cache_read_rate() {
     let request_path =
         aggregate_with_rollups(&[read_event], &[], GroupBy::Model, &tz, &pricing).unwrap();
     assert!(
-        (request_path.totals.cost_usd - 1.0).abs() < 1e-9,
+        request_path.totals.cost_usd == dec("1.0"),
         "对照：请求路径缓存读取 $1.00，实际 {}",
         request_path.totals.cost_usd
     );
@@ -378,12 +382,12 @@ fn same_as_input_keeps_provable_cache_read_rate() {
     .unwrap();
     let g = daily.groups.iter().find(|g| g.key != "合计").unwrap();
     assert!(
-        (g.cost_usd - 1.0).abs() < 1e-9,
+        g.cost_usd == dec("1.0"),
         "缓存读取全天 $1/M，日汇总必须计价 $1.00，实际 {}",
         g.cost_usd
     );
     assert_eq!(g.unknown_tokens.total(), 0);
-    assert_eq!(g.total_cost_usd, Some(1.0));
+    assert_eq!(g.total_cost_usd, Some(dec("1.0")));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -406,7 +410,7 @@ fn weekday_rule_on_next_day_boundary_is_excluded() {
         aggregate_with_rollups(&[], &[sunday_rollup], GroupBy::Model, &tz, &pricing).unwrap();
     let g = daily.groups.iter().find(|g| g.key != "合计").unwrap();
     assert!(
-        (g.cost_usd - 1.0).abs() < 1e-9,
+        g.cost_usd == dec("1.0"),
         "周日汇总不应采用次日（周一）规则；按基础价 $1.00，实际 {}",
         g.cost_usd
     );
@@ -455,9 +459,9 @@ fn flat_rollup_still_estimates() {
     )
     .unwrap();
     let g = daily.groups.iter().find(|g| g.key != "合计").unwrap();
-    assert!((g.cost_usd - 2.0).abs() < 1e-9, "1M input + 0.5M output");
+    assert!(g.cost_usd == dec("2.0"), "1M input + 0.5M output");
     assert_eq!(g.unknown_tokens.total(), 0);
-    assert_eq!(g.total_cost_usd, Some(2.0));
+    assert_eq!(g.total_cost_usd, Some(dec("2.0")));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -531,7 +535,7 @@ fn zero_rate_covering_used_tokens_has_basis() {
     )
     .unwrap();
     let g = result.groups.iter().find(|g| g.key != "合计").unwrap();
-    assert_eq!(g.total_cost_usd, Some(0.0), "零元费率覆盖已知用量");
+    assert_eq!(g.total_cost_usd, Some(dec("0.0")), "零元费率覆盖已知用量");
     assert!(g.has_estimated_cost, "零元费率覆盖实际用量也是费用依据");
     assert_eq!(g.unknown_tokens.total(), 0);
     std::fs::remove_dir_all(&dir).ok();
@@ -556,11 +560,11 @@ fn zero_priced_part_plus_unknown_part_keeps_subtotal_and_mark() {
     assert_eq!(g.unknown_tokens.cache_write, 1_000_000);
     assert_eq!(g.unknown_tokens.output, 0);
     assert!(
-        (g.cost_usd - 2.0).abs() < 1e-9,
+        g.cost_usd == dec("2.0"),
         "已知 output 分项 $2.00 照常累计，实际 {}",
         g.cost_usd
     );
-    assert_eq!(g.total_cost_usd, Some(2.0));
+    assert_eq!(g.total_cost_usd, Some(dec("2.0")));
     assert!(g.has_estimated_cost);
     assert!(g.cost_partially_unknown);
     std::fs::remove_dir_all(&dir).ok();
@@ -580,7 +584,7 @@ fn zero_known_subtotal_with_unknown_part_stays_zero_plus_mark() {
     assert_eq!(g.unknown_tokens.cache_write, 1_000_000);
     assert_eq!(g.unknown_tokens.input, 0);
     assert!(
-        g.total_cost_usd == Some(0.0),
+        g.total_cost_usd == Some(dec("0.0")),
         "零元已知分项覆盖实际用量 → Some(0)，实际 {:?}",
         g.total_cost_usd
     );
@@ -599,7 +603,7 @@ fn source_zero_and_missing_stay_distinct() {
     let zero = aggregate_with_rollups(
         &[],
         &[RollupContribution {
-            source_cost_usd: Some(0.0),
+            source_cost_usd: Some(dec("0.0")),
             ..rollup("no-price-model", tok(100_000, 0), 1)
         }],
         GroupBy::Model,
@@ -608,7 +612,7 @@ fn source_zero_and_missing_stay_distinct() {
     )
     .unwrap();
     let z = zero.groups.iter().find(|g| g.key != "合计").unwrap();
-    assert_eq!(z.total_cost_usd, Some(0.0));
+    assert_eq!(z.total_cost_usd, Some(dec("0.0")));
     assert_eq!(z.unknown_tokens.total(), 0);
     assert_eq!(z.source_cost_state, Some("full"));
     assert!(!z.has_estimated_cost, "来源 0 是来源通道，不是估算依据");
@@ -663,7 +667,7 @@ fn total_basis_and_coverage_consistent_across_dimensions() {
         assert_eq!(s.1, snapshots[0].1, "未知 token 跨维度一致");
         assert_eq!(s.2, snapshots[0].2, "部分缺失标记跨维度一致");
         assert_eq!(s.3, snapshots[0].3, "估算依据状态跨维度一致");
-        assert!((s.4 - snapshots[0].4).abs() < 1e-9, "已知小计跨维度一致");
+        assert_eq!(s.4, snapshots[0].4, "已知小计跨维度一致");
     }
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -17,10 +17,10 @@ import { formatMoney } from "../lib/formatMoney";
 import { UNIT_PRICE_DENOMINATOR } from "../lib/tokenDisplay";
 import { toTokenBigInt } from "../lib/tokenUsage";
 import { t } from "../lib/translate";
-import type { EventCostBreakdown } from "../types";
+import type { EventCostBreakdown, MoneyValue } from "../types";
 
 const props = defineProps<{
-  cost: number;
+  cost: MoneyValue;
   breakdown: EventCostBreakdown;
   open: boolean;
   /** RC06：该行的浮层是否由点击**固定**（只有固定态才响应外部点击）。 */

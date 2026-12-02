@@ -23,8 +23,9 @@ import { parse as parseToml } from "smol-toml";
 import { parseTOML } from "toml-eslint-parser";
 import { nativeUiRefresh } from "./contracts/native-ui-refresh.mjs";
 import { nativeCollectionStatus } from "./contracts/native-collection-status.mjs";
-import { nativeSourcePaths } from "./contracts/native-source-paths.mjs";
+import { nativeSourcePaths, prepareSourcePathsScenario } from "./contracts/native-source-paths.mjs";
 import { nativeIdentity } from "./contracts/native-identity.mjs";
+import { isPositiveMoney } from "./lib/native-decimal.mjs";
 import { nativeCcsImport } from "./contracts/native-ccs-import.mjs";
 import { nativePricing, preparePricingScenario } from "./contracts/native-pricing.mjs";
 // N18：分档（5m/1h）的真实界面验收——合成 Claude 日志 + 隔离分档价格表。
@@ -1935,6 +1936,7 @@ const MINIMAL_INVOKER_ARGS = {
   source_status: {},
   source_config_set: { agent: "claude", enabled: false },
   source_paths_list: {},
+  source_paths_reset_default: { agent: "claude" },
   source_path_add: { agent: "claude", path: "C:/synthetic/denied-ipc" },
   source_path_remove: { agent: "claude", id: "x" },
   source_path_set_enabled: { agent: "claude", id: "x", enabled: false },
@@ -2048,7 +2050,7 @@ function strictConsentState(input, expectedRevision) {
 }
 
 function staleConsentFixtureText(text, revision) {
-  if (![2, 3, 4].includes(revision)) throw new Error(`不支持的旧同意夹具修订：${revision}`);
+  if (![2, 3, 4, 5].includes(revision)) throw new Error(`不支持的旧同意夹具修订：${revision}`);
   const privacyLine = /^[ \t]*privacy_policy_revision[ \t]*=[ \t]*\d+[ \t]*(?=\r?$)/m;
   const agreementLine = /^[ \t]*user_agreement_revision[ \t]*=[ \t]*\d+[ \t]*(?=\r?$)/m;
   if (!privacyLine.test(text) || !agreementLine.test(text))
@@ -2174,7 +2176,7 @@ function dataDirChanges(before, after) {
 
 /** 真 IPC：只记录合成子代理相关的模型、桶、行标识和估算状态。 */
 async function antigravityNativeFixtureResult(page, collect) {
-  return page.evaluate(async (collect) => {
+  const result = await page.evaluate(async (collect) => {
     const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
     const { queryId } = await invoke("query_begin", {
       by: "model",
@@ -2202,7 +2204,7 @@ async function antigravityNativeFixtureResult(page, collect) {
               cache_write: row.cache_write,
               cache_read: row.cache_read,
             },
-            priced: typeof row.cost_usd === "number" && row.cost_usd > 0,
+            costUsd: row.cost_usd,
           }
         : null,
       group: group
@@ -2216,6 +2218,11 @@ async function antigravityNativeFixtureResult(page, collect) {
       unknownGroup: summary.groups.some((g) => g.key === "unknown" || g.label === "unknown"),
     };
   }, collect);
+  if (result.row) {
+    const { costUsd, ...row } = result.row;
+    result.row = { ...row, priced: isPositiveMoney(costUsd) };
+  }
+  return result;
 }
 
 function tokenFixtureEquals(tokens, input, output, cacheWrite, cacheRead) {
@@ -2271,7 +2278,7 @@ const scenarios = {
   "ui-system": nativeUiSystem,
   // PR2：真实采集生命周期 + 读取显示期 + 失败恢复 + 翻页保护（验收注入驱动慢轮次与失败）。
   "ui-collection-status": nativeCollectionStatus,
-  // PR3（§9.6 第 2 条）：来源目录主线——UI 追加手动目录、真实下一轮统计、重启后保留。
+  // 来源目录主线：确认重置旧自定义配置，默认根下一轮采集，历史与设置在重启后核对。
   "ui-source-paths": nativeSourcePaths,
   // §4.8 第 7 条：多路重启压力验证，只在本地跑（CI 由各场景原有的重启覆盖）。
   "ui-relaunch": nativeUiRelaunch,
@@ -2508,16 +2515,24 @@ const scenarios = {
       JSON.stringify(shell),
     );
     await page.screenshot({ path: path.join(inst.opts.shots, "02-date-open.png") });
-    // 5) 长路径：设置页"当前生效目录"换行且不产生横向溢出。
+    // 5) 长路径：「用量数据 → 技术详情」中的生效目录换行且不横向溢出。
     //    窗口真实收窄到 620 DIP（CDP setWindowBounds）——不模拟、不缩 CSS。
     await page.getByRole("radio", { name: "设置" }).click();
     await page.waitForTimeout(1200);
+    await page.locator('[aria-label="设置分区"]').getByRole("button", { name: "用量数据", exact: true })
+      .or(page.locator('[aria-label="设置分区"]').getByRole("radio", { name: "用量数据", exact: true }))
+      .click();
+    const technicalDetails = page.locator('[data-section="usage"] .tech-collapse');
+    if (!(await technicalDetails.locator(".tech-line").first().isVisible())) {
+      await technicalDetails.getByText("技术详情", { exact: true }).click();
+    }
+    const sourcePathDetails = technicalDetails.locator(".tech-line").filter({ hasText: /Claude Code/ }).first();
+    await sourcePathDetails.waitFor({ state: "visible" });
     ev.windowBeforeNarrow = await inst.windowInfo();
     ev.originalBounds = await inst.setWindowSize(620, 820); // 返回改前 bounds
     ev.viewportNarrow = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
-    ev.settingsOverflow = await page.evaluate(() => {
+    ev.settingsOverflow = await sourcePathDetails.evaluate((path) => {
       const de = document.documentElement;
-      const path = document.querySelector(".effective-path");
       const cs = path ? getComputedStyle(path) : null;
       // flex 子项会被块化，getClientRects 只给一个盒子；行箱数要用 Range 取。
       let lineBoxes = 0;
@@ -4407,11 +4422,44 @@ const scenarios = {
         denied.length === 3 && denied.every((call) => call.denied),
         JSON.stringify(denied),
       );
-      await rejectAndExit(page, inst, ck, "revision4_denial");
-      if (inst.proc.exitCode !== 0) throw new Error("拒绝修订 5 后宿主未干净退出，拒绝重启");
+    }
+    if (priorRevision === 5) {
+      const commands = readProtectedCommands();
+      const calls = commands.map((command) => {
+        const args = MINIMAL_INVOKER_ARGS[command];
+        if (args === undefined) throw new Error(`缺少 ${command} 的最小合法参数`);
+        return [command, args];
+      });
+      const denied = await page.evaluate(async (entries) => {
+        const results = [];
+        for (const [command, args] of entries) {
+          try {
+            await window.__TAURI_INTERNALS__.invoke(command, args);
+            results.push({ command, denied: false });
+          } catch (error) {
+            results.push({
+              command,
+              denied: String(error?.message ?? error).includes("privacy_consent_required"),
+            });
+          }
+        }
+        return results;
+      }, calls);
+      ev.revision5DeniedIpc = denied;
+      ck.add(
+        "revision5_denied_all_protected_commands",
+        commands.includes("source_paths_reset_default") &&
+          denied.length === commands.length &&
+          denied.every((call) => call.denied),
+        JSON.stringify(denied),
+      );
+    }
+    if (priorRevision >= 4) {
+      await rejectAndExit(page, inst, ck, `revision${priorRevision}_denial`);
+      if (inst.proc.exitCode !== 0) throw new Error("拒绝重新同意后宿主未干净退出，拒绝重启");
       const rejectionChanges = dataDirChanges(prelaunch, snapshotDataDir(dataDir));
       ck.add(
-        "revision4_denial_preserves_settings_and_has_no_business_events",
+        `revision${priorRevision}_denial_preserves_settings_and_has_no_business_events`,
         rejectionChanges.length === 0 && businessTraceEvents(inst).length === 0,
         rejectionChanges.join(",") || "拒绝后设置、业务文件与追踪保持原样",
       );
@@ -4419,7 +4467,7 @@ const scenarios = {
       page = inst.page;
       await page.waitForSelector(".privacy-dialog", { timeout: 30000 });
       ck.add(
-        "restart_after_revision4_denial_stays_blocked",
+        `restart_after_revision${priorRevision}_denial_stays_blocked`,
         beforeBytes.equals(fs.readFileSync(settingsPath)) &&
           (await page.locator(".app-nav").count()) === 0 &&
           businessTraceEvents(inst).length === 0,
@@ -4430,11 +4478,14 @@ const scenarios = {
     // 真实界面点击同意 → 同一次原子保存四项当前修订。
     await page.locator(".privacy-actions button", { hasText: "同意并继续" }).first().click();
     await page.waitForSelector(".app-nav", { timeout: 60000 });
+    // 导航先于首批查询出现。等待真实业务数据后，才能验证读操作的序号，
+    // 而不是只看到 business_ready 就认定全部读取都发生在同意之后。
+    if (priorRevision === 5) await inst.waitForData(60000);
     if (priorRevision === 4) {
       const result = await antigravityNativeFixtureResult(page, true);
       ev.antigravityNativeModelAfterConsent = result;
       ck.add(
-        "revision5_consent_backfills_exact_antigravity_step",
+        "reconsent_backfills_exact_antigravity_step",
         result.row?.agent === "antigravity-cli" &&
           result.row?.model === "claude-sonnet-4-5" &&
           /^event:\d+$/.test(result.row.rowId) &&
@@ -4448,7 +4499,7 @@ const scenarios = {
         JSON.stringify(result),
       );
       ck.add(
-        "revision5_backfill_keeps_antigravity_requests_and_tokens",
+        "reconsent_backfill_keeps_antigravity_requests_and_tokens",
         result.requests === 5 &&
           result.eventTotal === 5 &&
           tokenFixtureEquals(result.tokens, 110, 38, 5, 26),
@@ -4471,7 +4522,8 @@ const scenarios = {
       traceAfterConsent.records.filter((r) => r.event === name).map((r) => r.seq);
     const consentSeqs = seqOf("consent_saved");
     const readySeqs = seqOf("business_ready");
-    const readSeqs = seqOf("source_root_read").concat(seqOf("history_open"));
+    const sourceReadSeqs = seqOf("source_root_read");
+    const historyReadSeqs = seqOf("history_open");
     ev.consentTraceOrder = { consentSeqs, readySeqs };
     ck.add(
       "business_trace_starts_after_reconsent",
@@ -4488,20 +4540,23 @@ const scenarios = {
         )
         .map((record) => record.seq);
       ck.add(
-        "revision5_consent_precedes_native_model_projection",
+        "reconsent_precedes_native_model_projection",
         readySeqs.length === 1 &&
           nativeReadSeqs.length > 0 &&
           Math.min(...nativeReadSeqs) > readySeqs[0],
         JSON.stringify({ readySeqs, nativeReadSeqs }),
       );
+    }
+    if (priorRevision >= 4) {
       ck.add(
-        "revision5_consent_precedes_sources_and_history",
+        "reconsent_precedes_sources_and_history",
         consentSeqs.length === 1 &&
           readySeqs.length === 1 &&
           consentSeqs[0] < readySeqs[0] &&
-          readSeqs.length > 0 &&
-          Math.min(...readSeqs) > readySeqs[0],
-        JSON.stringify({ consentSeqs, readySeqs, firstReadSeq: Math.min(...readSeqs) }),
+          sourceReadSeqs.length > 0 &&
+          historyReadSeqs.length > 0 &&
+          Math.min(...sourceReadSeqs, ...historyReadSeqs) > readySeqs[0],
+        JSON.stringify({ consentSeqs, readySeqs, sourceReadSeqs, historyReadSeqs }),
       );
     }
 
@@ -4543,7 +4598,7 @@ const scenarios = {
       ev.antigravityNativeModelAfterRestart = result;
       const initial = ev.antigravityNativeModelAfterConsent;
       ck.add(
-        "revision5_backfill_keeps_same_request_after_restart",
+        "reconsent_backfill_keeps_same_request_after_restart",
         !!initial?.row?.rowId &&
           result.row?.rowId === initial.row.rowId &&
           result.row.model === initial.row.model &&
@@ -4571,6 +4626,9 @@ const scenarios = {
 
   async "privacy-revision4-consent"(context) {
     await scenarios["privacy-revision2-consent"]({ ...context, priorRevision: 4 });
+  },
+  async "privacy-revision5-consent"(context) {
+    await scenarios["privacy-revision2-consent"]({ ...context, priorRevision: 5 });
   },
 };
 
@@ -4759,7 +4817,7 @@ async function main() {
     homeDir: process.env.USERPROFILE || "",
     // 关于分区：读取本次受测 EXE 的版本元数据，与运行时 getVersion() 对照。
     exePath: EXE,
-    // 身份、来源与最新修订的同意场景使用 Antigravity 合成数据，保持其他基线。
+    // 身份、来源与修订 4 的能力升级场景使用 Antigravity 合成数据。
     nativeModelFixture: SCENARIO === "privacy-revision4-consent",
     profile: ["ui-identity", "ui-source-paths", "privacy-revision4-consent"].includes(SCENARIO)
       ? "antigravity"
@@ -4777,7 +4835,9 @@ async function main() {
             : {}),
     },
     mutate:
-      SCENARIO === "ui-cache-tiers"
+      SCENARIO === "ui-source-paths"
+        ? prepareSourcePathsScenario
+        : SCENARIO === "ui-cache-tiers"
         ? prepareCacheTiersScenario
         : SCENARIO === "ui-pricing"
           ? preparePricingScenario
@@ -4805,6 +4865,7 @@ async function main() {
                 SCENARIO === "privacy-revision2-consent" ||
                 SCENARIO === "privacy-revision3-consent" ||
                 SCENARIO === "privacy-revision4-consent" ||
+                SCENARIO === "privacy-revision5-consent" ||
                 SCENARIO === "privacy-denied-ipc" ||
                 SCENARIO === "privacy-accept-order" ||
                 SCENARIO === "privacy-variants-close"
@@ -4833,6 +4894,7 @@ async function main() {
                     "privacy-revision2-consent": 2,
                     "privacy-revision3-consent": 3,
                     "privacy-revision4-consent": 4,
+                    "privacy-revision5-consent": 5,
                   }[SCENARIO];
                   if (prior !== undefined) {
                     fs.writeFileSync(p, staleConsentFixtureText(text, prior), "utf8");

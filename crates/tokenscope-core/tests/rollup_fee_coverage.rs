@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokenscope::aggregate::{GroupBy, RollupContribution, aggregate_with_rollups};
+use tokenscope::decimal::Decimal;
 use tokenscope::model::{AgentKind, TokenCounts, UsageEvent};
 use tokenscope::pricing::Pricing;
 
@@ -52,7 +53,7 @@ fn pricing_of(dir: &Path) -> Pricing {
     pricing
 }
 
-fn rollup(model: &str, day: &str, tokens: TokenCounts, fee: Option<f64>) -> RollupContribution {
+fn rollup(model: &str, day: &str, tokens: TokenCounts, fee: Option<Decimal>) -> RollupContribution {
     RollupContribution {
         day: day.into(),
         source_tz: "UTC".into(),
@@ -84,12 +85,12 @@ fn rollup_with_source_fee_is_not_unpriced() {
         "no-price-model",
         "2026-11-13",
         input_tok(2_000_000),
-        Some(7.25),
+        Some(dec("7.25")),
     )];
     let result = aggregate_with_rollups(&[], &r, GroupBy::Model, &tz, &pricing).unwrap();
     let g = result.groups.iter().find(|g| g.key != "合计").unwrap();
     assert!(
-        (g.source_cost_usd.unwrap() - 7.25).abs() < 1e-9,
+        g.source_cost_usd.as_ref().unwrap() == &dec("7.25"),
         "来源费用照常累计"
     );
     let unknown_total = g.unknown_tokens.total();
@@ -112,11 +113,11 @@ fn explicit_zero_fee_covers_rollup_tokens() {
         "no-price-model",
         "2026-11-13",
         input_tok(500_000),
-        Some(0.0),
+        Some(dec("0.0")),
     )];
     let result = aggregate_with_rollups(&[], &r, GroupBy::Model, &tz, &pricing).unwrap();
     let g = result.groups.iter().find(|g| g.key != "合计").unwrap();
-    assert_eq!(g.source_cost_usd, Some(0.0), "显式 0 是合法记录值");
+    assert_eq!(g.source_cost_usd, Some(dec("0.0")), "显式 0 是合法记录值");
     assert_eq!(g.unknown_tokens.total(), 0, "零费用也覆盖 token");
     assert!(!g.unknown_pricing);
     std::fs::remove_dir_all(&dir).ok();
@@ -134,13 +135,13 @@ fn partial_fee_coverage_counts_only_missing_tokens() {
             "no-price-model",
             "2026-11-13",
             input_tok(1_000_000),
-            Some(7.25),
+            Some(dec("7.25")),
         ),
         rollup("no-price-model", "2026-11-14", input_tok(800_000), None),
     ];
     let result = aggregate_with_rollups(&[], &r, GroupBy::Model, &tz, &pricing).unwrap();
     let g = result.groups.iter().find(|g| g.key != "合计").unwrap();
-    assert!((g.source_cost_usd.unwrap() - 7.25).abs() < 1e-9);
+    assert!(g.source_cost_usd.as_ref().unwrap() == &dec("7.25"));
     assert_eq!(
         g.unknown_tokens.input, 800_000,
         "只有缺失费用的那条汇总的 token 计未定价"
@@ -166,7 +167,7 @@ fn missing_fee_with_applicable_price_is_estimated() {
     let result = aggregate_with_rollups(&[], &r, GroupBy::Model, &tz, &pricing).unwrap();
     let g = result.groups.iter().find(|g| g.key != "合计").unwrap();
     assert!(
-        (g.cost_usd - 2.0).abs() < 1e-9,
+        g.cost_usd == dec("2.0"),
         "缺失费用 + 可适用价格 → 按估算计价，实际 {}",
         g.cost_usd
     );
@@ -190,7 +191,7 @@ fn incomplete_estimate_keeps_only_uncovered_tokens_unknown() {
     let result = aggregate_with_rollups(&[], &r, GroupBy::Model, &tz, &pricing).unwrap();
     let g = result.groups.iter().find(|g| g.key != "合计").unwrap();
     assert!(
-        (g.cost_usd - 1.0).abs() < 1e-9,
+        g.cost_usd == dec("1.0"),
         "已知分项照常计金额，实际 {}",
         g.cost_usd
     );
@@ -236,16 +237,17 @@ fn source_fee_prevents_double_estimation() {
         "full-model",
         "2026-11-13",
         input_tok(2_000_000),
-        Some(7.25),
+        Some(dec("7.25")),
     )];
     let result = aggregate_with_rollups(&[], &r, GroupBy::Model, &tz, &pricing).unwrap();
     let g = result.groups.iter().find(|g| g.key != "合计").unwrap();
     assert!(
-        (g.source_cost_usd.unwrap() - 7.25).abs() < 1e-9,
+        g.source_cost_usd.as_ref().unwrap() == &dec("7.25"),
         "来源费用保留"
     );
     assert_eq!(
-        g.cost_usd, 0.0,
+        g.cost_usd,
+        dec("0.0"),
         "有来源费用时不得叠加请求式估算（防双重计费）"
     );
     assert_eq!(g.unknown_tokens.total(), 0);
@@ -287,7 +289,7 @@ fn mixed_detail_and_rollup_keep_each_side_orthogonal() {
         "covered-model",
         "2026-11-13",
         input_tok(2_000_000),
-        Some(7.25),
+        Some(dec("7.25")),
     )];
     let result = aggregate_with_rollups(
         std::slice::from_ref(&detail),
@@ -302,7 +304,7 @@ fn mixed_detail_and_rollup_keep_each_side_orthogonal() {
     assert!(g.unknown_pricing);
     assert_eq!(g.cost_detail, Some("mixed"), "数据粒度披露不变");
     assert!(
-        (g.source_cost_usd.unwrap() - 7.25).abs() < 1e-9,
+        g.source_cost_usd.as_ref().unwrap() == &dec("7.25"),
         "汇总来源费用不丢失"
     );
     std::fs::remove_dir_all(&dir).ok();
@@ -316,7 +318,7 @@ fn requests_and_tokens_are_unchanged_by_coverage() {
     let tz = jiff::tz::TimeZone::UTC;
     let mut tokens = input_tok(1_000_000);
     tokens.output = 500_000;
-    let r = [rollup("full-model", "2026-11-13", tokens, Some(3.5))];
+    let r = [rollup("full-model", "2026-11-13", tokens, Some(dec("3.5")))];
     let result = aggregate_with_rollups(&[], &r, GroupBy::Day, &tz, &pricing).unwrap();
     let g = result
         .groups
@@ -326,7 +328,7 @@ fn requests_and_tokens_are_unchanged_by_coverage() {
     assert_eq!(g.requests, 1);
     assert_eq!(g.tokens.input, 1_000_000);
     assert_eq!(g.tokens.output, 500_000);
-    assert!((g.source_cost_usd.unwrap() - 3.5).abs() < 1e-9);
+    assert!(g.source_cost_usd.as_ref().unwrap() == &dec("3.5"));
     // 合计行同规则。
     assert_eq!(result.totals.unknown_tokens.total(), 0);
     assert!(!result.totals.unknown_pricing);
@@ -367,7 +369,7 @@ fn cross_group_totals_merge_non_overlapping_costs() {
         "fee-model",
         "2026-11-13",
         input_tok(2_000_000),
-        Some(7.25),
+        Some(dec("7.25")),
     )];
     let result = aggregate_with_rollups(
         std::slice::from_ref(&detail),
@@ -378,9 +380,9 @@ fn cross_group_totals_merge_non_overlapping_costs() {
     )
     .unwrap();
     let t = &result.totals;
-    assert!((t.cost_usd - 1.0).abs() < 1e-9, "明细估算入 cost");
+    assert!(t.cost_usd == dec("1.0"), "明细估算入 cost");
     assert!(
-        (t.source_cost_usd.unwrap() - 7.25).abs() < 1e-9,
+        t.source_cost_usd.as_ref().unwrap() == &dec("7.25"),
         "来源费用入 source"
     );
     assert_eq!(
@@ -422,17 +424,17 @@ fn zero_priced_estimate_shows_zero_not_unknown() {
     assert_eq!(g.cost_detail, Some("rollup_only"), "数据粒度披露不变");
     assert_eq!(g.unknown_tokens.total(), 0, "免费价也覆盖 token");
     assert!(!g.unknown_pricing);
-    assert!((g.cost_usd - 0.0).abs() < 1e-12, "估算金额为 0（免费）");
-    // 关键断言：total_cost_usd = Some(0.0)（有依据），不是 None（无依据）。
+    assert!(g.cost_usd == dec("0.0"), "估算金额为 0（免费）");
+    // 关键断言：total_cost_usd = Some(dec("0.0"))（有依据），不是 None（无依据）。
     assert_eq!(
         g.total_cost_usd,
-        Some(0.0),
+        Some(dec("0.0")),
         "零元价格必须显示 $0.00——total_cost_usd 不得为 None"
     );
     assert!(!g.cost_partially_unknown);
     assert!(g.has_estimated_cost, "零元费率覆盖实际用量是费用依据");
     // 合计行同规则。
-    assert_eq!(result.totals.total_cost_usd, Some(0.0));
+    assert_eq!(result.totals.total_cost_usd, Some(dec("0.0")));
     assert!(result.totals.has_estimated_cost);
     assert!(!result.totals.unknown_pricing);
     std::fs::remove_dir_all(&dir).ok();
@@ -470,7 +472,7 @@ fn rollup_segment_pricing_not_guessed_from_day_total() {
     let result = aggregate_with_rollups(&[], &r, GroupBy::Model, &tz, &pricing).unwrap();
     let g = result.groups.iter().find(|g| g.key != "合计").unwrap();
     assert!(
-        g.cost_usd.abs() < 1e-9,
+        g.cost_usd == Decimal::default(),
         "不能按日总量选档（$16）或默认基础档（$2.0）；input 无可证明费率，实际 {}",
         g.cost_usd
     );
@@ -487,7 +489,7 @@ fn rollup_segment_pricing_not_guessed_from_day_total() {
     let midnight: jiff::Timestamp = "2026-11-13T00:00:00Z".parse().unwrap();
     let old_midnight = pricing.estimate("peak-model", &tokens, midnight).unwrap();
     assert!(
-        (old_midnight.cost - 16.0).abs() < 1e-9,
+        old_midnight.cost == dec("16.0"),
         "对照：旧路径按日总量切高档段 → $16，实际 {}",
         old_midnight.cost
     );
@@ -514,7 +516,7 @@ fn time_limited_rule_does_not_guess_day_time() {
     let at = "2026-11-13T08:00:00Z".parse().unwrap();
     let est_request = pricing.estimate("peak-model", &tokens, at).unwrap();
     assert!(
-        (est_request.cost - 99.0).abs() < 1e-9,
+        est_request.cost == dec("99.0"),
         "对照：请求级估算按时间规则命中峰价，实际 {}",
         est_request.cost
     );
@@ -523,7 +525,7 @@ fn time_limited_rule_does_not_guess_day_time() {
         .estimate_rollup("peak-model", &tokens, None, None)
         .unwrap();
     assert!(
-        est_rollup.cost.abs() < 1e-9,
+        est_rollup.cost == Decimal::default(),
         "时段依赖缺失 → 不计任意一侧价格，实际 {}",
         est_rollup.cost
     );
@@ -538,4 +540,8 @@ fn time_limited_rule_does_not_guess_day_time() {
             .is_none()
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+fn dec(value: &str) -> Decimal {
+    Decimal::parse_input(value).unwrap()
 }

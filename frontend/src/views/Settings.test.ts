@@ -4,6 +4,7 @@
 // IPC 全 mock；Naive UI 布局组件打桩，只验证行为与事件。
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount, shallowMount, type VueWrapper } from "@vue/test-utils";
+import { defineComponent, h, KeepAlive, nextTick, ref } from "vue";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
@@ -41,15 +42,32 @@ vi.mock("naive-ui", async (importOriginal) => {
 const msgSpy = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }));
 vi.mock("naive-ui", async (importOriginal) => {
   const actual = await importOriginal<typeof import("naive-ui")>();
+  const { defineComponent, h } = await import("vue");
   return {
     ...actual,
     useMessage: () => msgSpy,
+    NModal: defineComponent({
+      name: "NModal",
+      props: { show: Boolean },
+      setup:
+        (props, { slots }) =>
+        () =>
+          props.show ? h("div", slots.default?.()) : null,
+    }),
   };
 });
 
 import Settings from "./Settings.vue";
-import { applyLocale, localeRef, t, type AppLocale } from "../lib/translate";
+import { applyLocale, localeRef } from "../lib/translate";
+import type { PricingEntry, SourceStatus } from "../types";
 import { createSettingsPreload, SETTINGS_PRELOAD } from "../lib/settingsPreload";
+import {
+  fmtPriceOrUnknown,
+  formatRates,
+  formatSchedule,
+  formatSegmentRange,
+  formatTieredPricing,
+} from "../lib/tieredPrice";
 import {
   COLLECT_INTERVAL_OPTIONS,
   resetCollectIntervalForTests,
@@ -177,8 +195,6 @@ type SettingsVm = {
   closeActionKnown: boolean;
   autoSync: boolean | null;
   agentEnabled: Record<string, boolean>;
-  agentAuto: Record<string, boolean>;
-  addDrafts: Record<string, string>;
   pricing: { modelsdev_count: number; entries: unknown[] } | null;
   setCloseAction: (v: string) => Promise<void>;
   setAutoSync: (v: boolean) => Promise<void>;
@@ -269,6 +285,7 @@ beforeEach(() => {
 });
 
 function settingsImpl(cmd: string): unknown {
+  if (cmd === "settings_get") return Promise.resolve({ price_auto_sync: true, sources: {} });
   if (cmd === "source_paths_list") return Promise.resolve(sourceRowsFixture);
   if (cmd === "pricing_entries") return Promise.resolve(pricingView);
   if (cmd === "cache_stats") return Promise.resolve({ path: "p", files: 1, events: 2 });
@@ -367,89 +384,35 @@ describe("Settings 同步状态传播（Task 4）", () => {
   });
 });
 
-describe("Settings 来源管理展示与说明", () => {
-  const agents = [
-    { id: "claude", label: "Claude Code", path: "D:/fixtures/claude" },
-    { id: "codex", label: "Codex", path: "D:/fixtures/codex" },
-    { id: "workbuddy", label: "WorkBuddy", path: "D:/fixtures/workbuddy" },
-    { id: "workbuddy-ai", label: "WorkBuddy AI", path: "D:/fixtures/workbuddy-ai" },
-    { id: "antigravity-cli", label: "Antigravity CLI", path: "D:/fixtures/antigravity-cli" },
-  ] as const;
+describe("Settings 精简数据源", () => {
+  function mountSources() {
+    return mount(Settings, { props: { refreshKey: 0 } });
+  }
 
-  const locales: { locale: AppLocale; placeholder: string }[] = [
-    { locale: "zh-CN", placeholder: String.raw`绝对路径（如 D:\history\logs）` },
-    { locale: "en-US", placeholder: String.raw`Absolute path (e.g. D:\history\logs)` },
-  ];
-
-  it.each(locales)(
-    "$locale 五个来源各自在正确区块显示目录，并使用通用路径示例",
-    async ({ locale, placeholder }) => {
+  it.each(["zh-CN", "en-US"] as const)(
+    "%s 默认只有置顶读取间隔和五个应用总开关",
+    async (locale) => {
       const previousLocale = localeRef.value;
       applyLocale(locale);
-      invokeMock.mockImplementation((cmd: string) => {
-        if (cmd === "source_paths_list") {
-          return Promise.resolve(
-            agents.map(({ id, path }) => ({
-              ...sourceRowsFixture[0],
-              id: path.toLowerCase(),
-              agent: id,
-              path,
-              canonical_identity: path.toLowerCase(),
-              origins: ["手动"],
-            })),
-          );
-        }
-        return settingsImpl(cmd);
-      });
-      const w = mount(Settings);
+      const w = mountSources();
       try {
-        await flushPromises();
-        await openSection(w, "sources");
-        const blocks = w.findAll("[data-section='sources'] .source-block");
-        expect(blocks).toHaveLength(agents.length);
-        agents.forEach(({ id, label, path }, index) => {
-          const block = blocks[index]!;
-          expect(block.get(".source-head strong").text()).toBe(label);
-          expect(block.findAll(".source-row .effective-path").map((row) => row.text())).toEqual([
-            path,
-          ]);
-          expect(block.get(`input#source-add-${id}`).attributes("placeholder")).toBe(placeholder);
-          expect(placeholder).not.toMatch(/claude|codex|workbuddy|antigravity/i);
-        });
-      } finally {
-        w.unmount();
-        applyLocale(previousLocale);
-      }
-    },
-  );
-
-  it.each(locales)(
-    "$locale 数据源说明只显示一次，位于五块之后和读取间隔之前",
-    async ({ locale }) => {
-      const previousLocale = localeRef.value;
-      applyLocale(locale);
-      const w = mount(Settings);
-      try {
-        await flushPromises();
         await openSection(w, "sources");
         const panel = w.get("[data-section='sources']");
+        const cardRows = panel.get(".settings-card").element.children;
+        expect(cardRows[0]?.classList.contains("interval-row")).toBe(true);
         const blocks = panel.findAll(".source-block");
-        expect(blocks).toHaveLength(agents.length);
-        const help = panel
-          .findAll(".setting-help")
-          .filter((node) => node.text() === t("settings.sourcesHelp"));
-        expect(help).toHaveLength(1);
-        const helpElement = help[0]!.element;
-        expect(helpElement.closest(".source-block")).toBeNull();
-        for (const block of blocks) {
-          expect(
-            block.element.compareDocumentPosition(helpElement) & Node.DOCUMENT_POSITION_FOLLOWING,
-          ).toBeTruthy();
-        }
-        const interval = panel.get(".interval-row").element;
-        expect(
-          helpElement.compareDocumentPosition(interval) & Node.DOCUMENT_POSITION_FOLLOWING,
-        ).toBeTruthy();
+        expect(blocks.map((block) => block.find(".setting-label").text())).toEqual([
+          "Claude Code",
+          "Codex",
+          "WorkBuddy",
+          "WorkBuddy AI",
+          "Antigravity CLI",
+        ]);
+        for (const block of blocks) expect(block.findAll('[role="switch"]')).toHaveLength(1);
+        expect(panel.find("input[id^='source-add-']").exists()).toBe(false);
+        expect(panel.text()).not.toMatch(
+          /自动发现|追加日志目录|重置为默认|Auto-discover|Additional directory|Reset to defaults|C:\/claude-logs/,
+        );
       } finally {
         w.unmount();
         applyLocale(previousLocale);
@@ -457,316 +420,290 @@ describe("Settings 来源管理展示与说明", () => {
     },
   );
 
-  it("来源行与诊断使用可换行布局和语义主题色", () => {
-    const styles = /<style scoped>([\s\S]*?)<\/style>/.exec(settingsSource)?.[1] ?? "";
-    const rule = (selector: string): string => {
-      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const body = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(styles)?.[1];
-      expect(body, `${selector} 必须有样式规则`).toBeDefined();
-      return body ?? "";
-    };
-    const row = rule(".source-row");
-    expect(row).toMatch(/padding\s*:/);
-    expect(row).toMatch(/background(?:-color)?\s*:[^;]*var\(--ts-/);
-    expect(row).toMatch(/border(?:-color)?\s*:[^;]*var\(--ts-/);
-    rule(".source-row.is-disabled");
-    const head = rule(".source-row-head");
-    expect(head).toMatch(/display\s*:\s*flex/);
-    expect(head).toMatch(/align-items\s*:\s*center/);
-    expect(head).toMatch(/flex-wrap\s*:\s*wrap/);
-    expect(head).toMatch(/gap\s*:\s*var\(--ts-space-2\)/);
-    const tag = rule(".origin-tag");
-    expect(tag).toMatch(/background(?:-color)?\s*:[^;]*var\(--ts-fill\)/);
-    expect(tag).toMatch(/border(?:-color)?\s*:[^;]*var\(--ts-separator\)/);
-    expect(tag).toMatch(/border-radius\s*:\s*var\(--ts-radius-pill\)/);
-    const add = rule(".add-row");
-    expect(add).toMatch(/display\s*:\s*flex/);
-    expect(add).toMatch(/align-items\s*:\s*center/);
-    expect(add).toMatch(/gap\s*:\s*var\(--ts-/);
-    rule(".row-diagnostics");
-    expect(rule(".diag-line")).toMatch(
-      /color\s*:\s*var\(--ts-(?:text-secondary|text-muted|warning)\)/,
-    );
-    expect(rule(".row-error")).toMatch(/color\s*:\s*var\(--ts-error\)/);
-  });
-});
-
-describe("Settings 来源目录管理（PR3）", () => {
-  const mountWith = () => {
-    invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === "source_paths_list") return Promise.resolve(sourceRowsFixture);
-      if (cmd === "pricing_entries") return Promise.resolve(pricingView);
-      if (cmd === "cache_stats") return Promise.resolve({ path: "p", files: 1, events: 2 });
-      if (cmd === "settings_get") return Promise.resolve({ price_auto_sync: true, sources: {} });
-      if (cmd === "autostart_status") return Promise.resolve(false);
-      return Promise.resolve(null);
-    });
-    return mount(Settings);
-  };
-
-  it("Antigravity CLI 独立显示来源与说明，从设置恢复停用并按自身 ID 保存", async () => {
-    const path = "C:/fixture/antigravity-cli";
-    invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === "source_paths_list")
-        return Promise.resolve([
-          ...sourceRowsFixture,
-          {
-            id: path,
-            agent: "antigravity-cli",
-            path,
-            canonical_identity: path.toLowerCase(),
-            identity_confirmed: true,
-            origins: ["手动"],
-            mapping_path: null,
-            row_enabled: true,
-            enabled: false,
-            state: "ready",
-            diagnostics: [],
-          },
+  it.each(["claude", "codex", "workbuddy", "workbuddy-ai", "antigravity-cli"])(
+    "为 %s 从设置读取并仅保存该应用的总开关",
+    async (agent) => {
+      invokeMock.mockImplementation((cmd: string) =>
+        cmd === "settings_get"
+          ? Promise.resolve({ sources: { [agent.replaceAll("-", "_")]: { enabled: false } } })
+          : settingsImpl(cmd),
+      );
+      const w = mountSources();
+      try {
+        await openSection(w, "sources");
+        const toggle = w.get(`[data-agent="${agent}"] [role="switch"]`);
+        expect(toggle.attributes("aria-checked")).toBe("false");
+        expect(w.findAll('.source-block [role="switch"][aria-checked="false"]')).toHaveLength(1);
+        await toggle.trigger("click");
+        await flushPromises();
+        expect(toggle.attributes("aria-checked")).toBe("true");
+        expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "source_config_set")).toEqual([
+          ["source_config_set", { agent, enabled: true, dir: null }],
         ]);
+        expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "settings_get")).toHaveLength(1);
+      } finally {
+        w.unmount();
+      }
+    },
+  );
+
+  it.each([
+    { auto_discover: false },
+    { excluded_auto_paths: ["C:/excluded"] },
+    { additional_paths: [{ path: "C:/paused", enabled: false }] },
+    { dir: " C:/legacy " },
+  ])("按需确认重置当前应用，清除旧配置但保留总开关 (%j)", async (legacy) => {
+    let committed = false;
+    invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "settings_get")
         return Promise.resolve({
-          price_auto_sync: true,
-          sources: {
-            antigravity_cli: { enabled: false, auto_discover: false },
-            workbuddy: { enabled: false },
-            workbuddy_ai: { auto_discover: false },
-          },
+          sources: { workbuddy_ai: { enabled: false, ...(committed ? {} : legacy) } },
         });
+      if (cmd === "source_paths_reset_default") {
+        committed = true;
+        return Promise.resolve(null);
+      }
       return settingsImpl(cmd);
     });
-    const w = mount(Settings, { props: { refreshKey: 0 } });
+    const w = mountSources();
     try {
-      await flushPromises();
       await openSection(w, "sources");
-      expect(w.findAll(".source-block .source-head strong").map((node) => node.text())).toEqual([
-        "Claude Code",
-        "Codex",
-        "WorkBuddy",
-        "WorkBuddy AI",
-        "Antigravity CLI",
-      ]);
-      expect(w.get('[aria-label="WorkBuddy 启用"]').attributes("aria-checked")).toBe("false");
-      expect(w.get('[aria-label="WorkBuddy AI 自动发现"]').attributes("aria-checked")).toBe(
-        "false",
+      const blocks = w.findAll(".source-block");
+      expect(w.findAll(".source-legacy-row")).toHaveLength(1);
+      expect(blocks[3]!.text()).toContain("WorkBuddy AI");
+      const reset = blocks[3]!.get(".source-legacy-row button");
+      await reset.trigger("click");
+      const dialog = () => w.get('[role="dialog"][aria-modal="true"]');
+      expect(dialog().text()).toContain("历史用量会保留");
+      await dialog()
+        .findAll("button")
+        .find((button) => button.text() === "取消")!
+        .trigger("click");
+      expect(w.find('[role="dialog"]').exists()).toBe(false);
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === "source_paths_reset_default")).toBe(
+        false,
       );
-      const enabled = w.get('[aria-label="Antigravity CLI 启用"]');
-      const auto = w.get('[aria-label="Antigravity CLI 自动发现"]');
-      const block = enabled.element.closest(".source-block")!;
-      expect(block.querySelector(".source-note")?.textContent).toMatch(
-        /本地会话.*桌面版.*IDE.*未知/,
-      );
-      expect(block.querySelector(".effective-path")?.textContent).toContain(path);
-      expect(enabled.attributes("aria-checked")).toBe("false");
-      expect(auto.attributes("aria-checked")).toBe("false");
-      await enabled.trigger("click");
+      await reset.trigger("click");
+      await dialog()
+        .findAll("button")
+        .find((button) => button.text() === "确认重置")!
+        .trigger("click");
       await flushPromises();
-      await auto.trigger("click");
-      await flushPromises();
-      expect(invokeMock).toHaveBeenCalledWith("source_config_set", {
-        agent: "antigravity-cli",
-        enabled: true,
-        dir: null,
+      expect(invokeMock).toHaveBeenCalledWith("source_paths_reset_default", {
+        agent: "workbuddy-ai",
       });
-      expect(invokeMock).toHaveBeenCalledWith("source_auto_set", {
-        agent: "antigravity-cli",
-        enabled: true,
-      });
+      expect(w.find('[role="dialog"]').exists()).toBe(false);
+      expect(w.find(".source-legacy-row").exists()).toBe(false);
+      expect(blocks[3]!.get('[role="switch"]').attributes("aria-checked")).toBe("false");
+      expect(w.emitted("data-changed")).toHaveLength(1);
+      for (const cmd of ["settings_get", "source_status", "source_paths_list"]) {
+        expect(invokeMock.mock.calls.filter(([name]) => name === cmd)).toHaveLength(2);
+      }
     } finally {
       w.unmount();
     }
   });
 
-  it("来源列表渲染多标签行与状态（默认自动/手动；前端不重算身份）", async () => {
-    const w = await mountWith();
-    await flushPromises();
-    // 合并行/多标签：手动行展示「手动」标签与完整路径
-    expect(w.text()).toContain("默认自动");
-    expect(w.text()).toContain("手动");
-    expect(w.text()).toContain("C:/history/claude/projects");
-    // 停用行显示"已停用 · 缺失"
-    expect(w.text()).toContain("已停用 · 缺失");
-    // 无重新发现按钮
-    expect(w.text()).not.toContain("重新发现");
-    // 环境重启提示
-    expect(w.text()).toContain("修改后需重启");
-    w.unmount();
+  it("首份设置返回前不接受来源写入，保留另一应用的停用和旧配置", async () => {
+    const [pending, finish] = deferred<unknown>();
+    invokeMock.mockImplementation((cmd: string) =>
+      cmd === "settings_get" ? pending : settingsImpl(cmd),
+    );
+    const w = mountSources();
+    try {
+      await openSection(w, "sources");
+      await w.get('[data-agent="claude"] [role="switch"]').trigger("click");
+      expect(invokeMock.mock.calls.some(([cmd]) => cmd === "source_config_set")).toBe(false);
+      finish({ sources: { codex: { enabled: false, additional_paths: [{ path: "C:/old" }] } } });
+      await flushPromises();
+      const codex = w.get('[data-agent="codex"]');
+      expect(codex.get('[role="switch"]').attributes("aria-checked")).toBe("false");
+      expect(codex.get(".source-legacy-row").text()).toContain("重置为默认");
+    } finally {
+      w.unmount();
+    }
   });
 
-  // 审阅 §23.2 补修：跨应用冲突行显示「冲突」状态，诊断写明对方路径与处置。
-  it("冲突行显示「冲突」状态与诊断明细（前端只渲染后端行）", async () => {
+  it("英文设置页翻译来源故障，不从可读路径行推断", async () => {
+    const previousLocale = localeRef.value;
+    applyLocale("en-US");
     invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === "source_paths_list")
+      if (cmd === "settings_get") return Promise.resolve({ sources: {} });
+      if (cmd === "source_status")
         return Promise.resolve([
           {
-            id: "c:/shared",
-            agent: "claude",
-            path: "C:/shared",
-            canonical_identity: "c:/shared",
-            identity_confirmed: true,
-            origins: ["手动"],
-            mapping_path: null,
-            row_enabled: true,
-            enabled: true,
-            state: "conflicted",
-            diagnostics: ["与 codex 的 C:/shared 冲突（相同或互为父子）：本轮双方都不读取"],
+            agent: "claude-code",
+            dir: "C:/old",
+            state: "missing",
+            diagnostics: [{ kind: "missing", path: "C:/old" }],
           },
-          ...sourceRowsFixture,
+          { agent: "codex", dir: "C:/codex/sessions", state: "ready", diagnostics: [] },
+          { agent: "workbuddy", dir: "C:/uninstalled", state: "not_installed" },
+          { agent: "workbuddy-ai", dir: "C:/empty", state: "empty" },
+          {
+            agent: "antigravity-cli",
+            dir: "C:/ag",
+            state: "ready",
+            diagnostics: [{ kind: "file_conflict", path: "C:/ag" }],
+          },
         ]);
-      if (cmd === "pricing_entries") return Promise.resolve(pricingView);
-      if (cmd === "cache_stats") return Promise.resolve({ path: "p", files: 1, events: 2 });
-      if (cmd === "settings_get") return Promise.resolve({ price_auto_sync: true, sources: {} });
-      if (cmd === "autostart_status") return Promise.resolve(false);
-      return Promise.resolve(null);
+      return settingsImpl(cmd);
     });
-    const w = mount(Settings);
-    await flushPromises();
-    expect(w.text()).toContain("冲突");
-    expect(w.text()).toContain("与 codex 的 C:/shared 冲突");
-    w.unmount();
-  });
-
-  it("添加成功：草稿清空、列表重读（source_paths_list 再次调用）", async () => {
-    const w = await mountWith();
-    await flushPromises();
-    const callsBefore = invokeMock.mock.calls.filter((c) => c[0] === "source_paths_list").length;
-    const addInput = w.find("input#source-add-claude");
-    await addInput.setValue("D:/history/claude/projects");
-    const addBtn = w
-      .findAll("button")
-      .find((b) => b.attributes("aria-label") === "Claude Code 添加目录");
-    await addBtn!.trigger("click");
-    await flushPromises();
-    expect(invokeMock).toHaveBeenCalledWith("source_path_add", {
-      agent: "claude",
-      path: "D:/history/claude/projects",
-    });
-    const callsAfter = invokeMock.mock.calls.filter((c) => c[0] === "source_paths_list").length;
-    expect(callsAfter).toBeGreaterThan(callsBefore);
-    const vm = w.vm as unknown as { addDrafts: Record<string, string> };
-    expect(vm.addDrafts.claude, "成功后草稿清空").toBe("");
-    w.unmount();
-  });
-
-  it("添加被拒绝（父/子冲突）：错误可见且草稿保留", async () => {
-    invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === "source_paths_list") return Promise.resolve(sourceRowsFixture);
-      if (cmd === "pricing_entries") return Promise.resolve(pricingView);
-      if (cmd === "cache_stats") return Promise.resolve({ path: "p", files: 1, events: 2 });
-      if (cmd === "settings_get") return Promise.resolve({ price_auto_sync: true, sources: {} });
-      if (cmd === "source_path_add") return Promise.reject(new Error("目录与已有来源存在嵌套关系"));
-      if (cmd === "autostart_status") return Promise.resolve(false);
-      return Promise.resolve(null);
-    });
-    const w = mount(Settings);
-    await flushPromises();
-    const addInput = w.find("input#source-add-claude");
-    await addInput.setValue("C:/claude-logs/sub");
-    const addBtn = w
-      .findAll("button")
-      .find((b) => b.attributes("aria-label") === "Claude Code 添加目录");
-    await addBtn!.trigger("click");
-    await flushPromises();
-    const errText = "目录与已有来源存在嵌套关系";
-    expect(w.text().split(errText).length - 1).toBe(1);
-    const vm = w.vm as unknown as { addDrafts: Record<string, string> };
-    expect(vm.addDrafts.claude, "失败保留草稿").toBe("C:/claude-logs/sub");
-    w.unmount();
-  });
-
-  it("移除只对手动行可用；default 行无移除按钮", async () => {
-    const w = await mountWith();
-    await flushPromises();
-    const removeButtons = w
-      .findAll("button")
-      .filter((b) => b.attributes("aria-label")?.startsWith("移除 "));
-    expect(removeButtons.length, "只有手动行可移除").toBe(1);
-    expect(removeButtons[0].attributes("aria-label")).toContain("C:/history/claude/projects");
-    w.unmount();
-  });
-
-  function agentBlock(w: ReturnType<typeof mount>, agent: string) {
-    const strong = w
-      .findAll("strong")
-      .find((x) => x.text() === (agent === "claude" ? "Claude Code" : "Codex"));
-    expect(strong, `${agent} 块应存在`).toBeDefined();
-    return strong!.element.parentElement!.parentElement!;
-  }
-
-  it("行启停：invoke source_path_set_enabled；失败回滚显示值", async () => {
-    invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === "source_paths_list") return Promise.resolve(sourceRowsFixture);
-      if (cmd === "pricing_entries") return Promise.resolve(pricingView);
-      if (cmd === "cache_stats") return Promise.resolve({ path: "p", files: 1, events: 2 });
-      if (cmd === "settings_get") return Promise.resolve({ price_auto_sync: true, sources: {} });
-      if (cmd === "source_path_set_enabled") return Promise.reject(new Error("来源已变化，请重试"));
-      if (cmd === "autostart_status") return Promise.resolve(false);
-      return Promise.resolve(null);
-    });
-    const w = mount(Settings);
-    await flushPromises();
-    const vm = w.vm as unknown as {
-      sourceRows: { id: string; row_enabled: boolean }[];
-    };
-    const disabledRow = vm.sourceRows.find((r) => !r.row_enabled)!;
-    disabledRow.row_enabled = false;
-    // 通过组件方法触发：直接找停用行的 switch（stub 后为 div[role=switch]）
-    // 作用域限定在 claude 块：块内第 3 个 role=switch 是手动行开关
-    const block = agentBlock(w, "claude");
-    const switches = Array.from(block.querySelectorAll('[role="switch"]'));
-    expect(switches.length, "claude 块：总开关 + 自动开关 + 行开关（每行一个）").toBe(
-      2 + rowsOfLength(w, "claude"),
-    );
-
-    function rowsOfLength(w: ReturnType<typeof mount>, agent: string): number {
-      const vm = w.vm as unknown as { sourceRows: { agent: string }[] };
-      return vm.sourceRows.filter((r) => r.agent === agent).length;
+    const w = mountSources();
+    try {
+      await openSection(w, "sources");
+      const blocks = w.findAll(".source-block");
+      expect(blocks[0]!.get(".source-diagnostics").text()).toBe(
+        "Claude Code data directory does not exist (C:/old).",
+      );
+      expect(blocks[4]!.get(".source-diagnostics").text()).toContain("Antigravity CLI");
+      expect(blocks[4]!.get(".source-diagnostics").text()).toContain("claimed by multiple apps");
+      expect(w.findAll(".source-diagnostics")).toHaveLength(2);
+      expect(w.findAll(".source-legacy-row")).toHaveLength(0);
+    } finally {
+      w.unmount();
+      applyLocale(previousLocale);
     }
-    switches[switches.length - 1]!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    await flushPromises();
-    expect(
-      invokeMock.mock.calls.some(
-        (c) => c[0] === "source_path_set_enabled" && c[1].enabled === true,
-      ),
-      "停用行的开关点击 = 启用",
-    ).toBe(true);
-    expect(vm.sourceRows.find((r) => r.id === "c:/claude-manual")!.row_enabled, "失败回滚").toBe(
-      false,
-    );
-    w.unmount();
   });
 
-  it("总开关与自动开关即改即存（source_config_set / source_auto_set）", async () => {
-    const w = await mountWith();
-    await flushPromises();
-    const block = agentBlock(w, "claude");
-    const switches = Array.from(block.querySelectorAll('[role="switch"]'));
-    const click = (el: Element) => el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    click(switches[0]!); // claude 总开关 → false
-    await flushPromises();
-    expect(invokeMock).toHaveBeenCalledWith("source_config_set", {
-      agent: "claude",
-      enabled: false,
-      dir: null,
+  it("停留在数据源页切换总开关或重置，冲突双方的诊断均随全量状态重查更新", async () => {
+    const dir = "C:/synthetic/shared-log-root";
+    let legacyConfig = true;
+    let enabled = true;
+    const statuses = (): SourceStatus[] => {
+      const conflict = enabled && legacyConfig;
+      return [
+        {
+          agent: "claude-code",
+          dir: legacyConfig ? dir : "C:/synthetic/default-claude",
+          enabled,
+          exists: true,
+          files: enabled && !conflict ? 1 : 0,
+          state: !enabled ? "disabled" : conflict ? "conflict" : "ready",
+          diagnostics: conflict ? [{ kind: "root_conflict", path: dir, peer: dir }] : [],
+        },
+        {
+          agent: "antigravity-cli",
+          dir,
+          enabled: true,
+          exists: true,
+          files: conflict ? 0 : 1,
+          state: conflict ? "conflict" : "ready",
+          diagnostics: conflict ? [{ kind: "root_conflict", path: dir, peer: dir }] : [],
+        },
+      ];
+    };
+    let holdNextStatus = false;
+    const [pendingStatus, releaseStatus] = deferred<SourceStatus[]>();
+    invokeMock.mockImplementation((cmd: string, args?: { enabled?: boolean }) => {
+      if (cmd === "settings_get")
+        return Promise.resolve({ sources: { claude: { enabled, auto_discover: !legacyConfig } } });
+      if (cmd === "source_config_set") {
+        enabled = args!.enabled!;
+        return Promise.resolve(null);
+      }
+      if (cmd === "source_status") {
+        if (!holdNextStatus) return Promise.resolve(statuses());
+        holdNextStatus = false;
+        return pendingStatus;
+      }
+      if (cmd === "source_paths_reset_default") {
+        legacyConfig = false;
+        return Promise.resolve(null);
+      }
+      return settingsImpl(cmd);
     });
-    click(switches[1]!); // claude 自动开关 → false
-    await flushPromises();
-    expect(invokeMock).toHaveBeenCalledWith("source_auto_set", {
-      agent: "claude",
-      enabled: false,
+    const countStatusReads = () =>
+      invokeMock.mock.calls.filter(([cmd]) => cmd === "source_status").length;
+    const w = mountSources();
+    try {
+      await openSection(w, "sources");
+      const claude = w.get('[data-agent="claude"]');
+      const antigravity = w.get('[data-agent="antigravity-cli"]');
+      const toggle = claude.get('[role="switch"]');
+      const assertBothConflicts = () => {
+        expect(claude.get(".source-diagnostics").text()).toMatch(/^Claude Code .*重叠/);
+        expect(antigravity.get(".source-diagnostics").text()).toMatch(/^Antigravity CLI .*重叠/);
+      };
+      assertBothConflicts();
+      const afterInitial = countStatusReads();
+
+      // 不改 refreshKey，成功停用后应主动请求整组状态。模拟异步状态读取。
+      holdNextStatus = true;
+      await toggle.trigger("click");
+      await flushPromises();
+      expect(countStatusReads()).toBe(afterInitial + 1);
+      expect(toggle.attributes("aria-checked")).toBe("false");
+      releaseStatus(statuses());
+      await flushPromises();
+      expect(claude.find(".source-diagnostics").exists()).toBe(false);
+      expect(antigravity.find(".source-diagnostics").exists()).toBe(false);
+
+      // 不换页、不手动刷新。重新开启重现老配置留下的冲突，另一应用仍未改开关。
+      await toggle.trigger("click");
+      await flushPromises();
+      expect(countStatusReads()).toBe(afterInitial + 2);
+      expect(toggle.attributes("aria-checked")).toBe("true");
+      expect(antigravity.get('[role="switch"]').attributes("aria-checked")).toBe("true");
+      assertBothConflicts();
+      expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "source_config_set")).toEqual([
+        ["source_config_set", { agent: "claude", enabled: false, dir: null }],
+        ["source_config_set", { agent: "claude", enabled: true, dir: null }],
+      ]);
+
+      // 重置只清除 Claude 的旧配置，保留两个开关；双方同样使用后端的最新诊断。
+      await claude.get(".source-legacy-row button").trigger("click");
+      await w
+        .get('[role="dialog"]')
+        .findAll("button")
+        .find((button) => button.text() === "确认重置")!
+        .trigger("click");
+      await flushPromises();
+      expect(countStatusReads()).toBe(afterInitial + 3);
+      expect(invokeMock).toHaveBeenCalledWith("source_paths_reset_default", { agent: "claude" });
+      expect(claude.find(".source-diagnostics").exists()).toBe(false);
+      expect(antigravity.find(".source-diagnostics").exists()).toBe(false);
+      expect(toggle.attributes("aria-checked")).toBe("true");
+      expect(antigravity.get('[role="switch"]').attributes("aria-checked")).toBe("true");
+    } finally {
+      w.unmount();
+    }
+  });
+
+  it("重置失败只通知目标应用，不关闭确认或移除提示，可以重试", async () => {
+    let writes = 0;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "settings_get")
+        return Promise.resolve({ sources: writes < 2 ? { claude: { auto_discover: false } } : {} });
+      if (cmd === "source_paths_reset_default") {
+        writes++;
+        return writes === 1 ? Promise.reject(new Error("磁盘不可写")) : Promise.resolve(null);
+      }
+      return settingsImpl(cmd);
     });
-    w.unmount();
+    const w = mountSources();
+    try {
+      await openSection(w, "sources");
+      await w.get(".source-legacy-row button").trigger("click");
+      const confirm = w
+        .get('[role="dialog"]')
+        .findAll("button")
+        .find((button) => button.text() === "确认重置")!;
+      await confirm.trigger("click");
+      await flushPromises();
+      expect(w.get('[role="dialog"] [role="alert"]').text()).toContain("磁盘不可写");
+      expect(w.findAll(".source-legacy-row")).toHaveLength(1);
+      expect(w.emitted("data-changed")).toBeUndefined();
+      await confirm.trigger("click");
+      await flushPromises();
+      expect(w.find('[role="dialog"]').exists()).toBe(false);
+      expect(w.find(".source-legacy-row").exists()).toBe(false);
+      expect(w.emitted("data-changed")).toHaveLength(1);
+    } finally {
+      w.unmount();
+    }
   });
 });
-
-import type { PricingEntry } from "../types";
-import {
-  fmtPriceOrUnknown,
-  formatRates,
-  formatSchedule,
-  formatSegmentRange,
-  formatTieredPricing,
-} from "../lib/tieredPrice";
 
 describe("Settings 分段价格展示（Task 8）", () => {
   const tiered: PricingEntry = {
@@ -1025,10 +962,168 @@ describe("Settings 关闭行为与高级配置（关闭确认与配置文件计�
 // 各读取区块独立失败 + 局部重试；重试不覆盖已编辑草稿；晚到响应不覆盖
 // 已保存值；保存成功后状态刷新失败与保存失败区分。
 describe("Settings 首载错误恢复（UX06）", () => {
+  it.each([
+    { writeFirst: false, readFinishesFirst: true },
+    { writeFirst: false, readFinishesFirst: false },
+    { writeFirst: true, readFinishesFirst: true },
+    { writeFirst: true, readFinishesFirst: false },
+  ])(
+    "重进设置时更新所有未被写入的配置（写入已在途=$writeFirst，先读完=$readFinishesFirst）",
+    async ({ writeFirst, readFinishesFirst }) => {
+      const initial = {
+        close_action: "ask",
+        price_auto_sync: true,
+        sources: { claude: { enabled: true }, codex: { enabled: true } },
+      };
+      const reentry = {
+        close_action: "minimize",
+        price_auto_sync: false,
+        collect_interval_secs: 60,
+        sources: {
+          claude: { enabled: true, auto_discover: false },
+          codex: { enabled: false, additional_paths: [{ path: "C:/synthetic/codex-legacy" }] },
+        },
+      };
+      const [pendingRead, releaseRead] = deferred<typeof reentry>();
+      const [pendingWrite, releaseWrite] = deferred<null>();
+      let reads = 0;
+      invokeMock.mockImplementation((cmd: string) => {
+        if (cmd === "settings_get") {
+          reads++;
+          if (reads === 1) return Promise.resolve(initial);
+          return pendingRead;
+        }
+        if (cmd === "source_config_set") return pendingWrite;
+        return settingsImpl(cmd);
+      });
+      const showSettings = ref(true);
+      const DashboardStub = defineComponent(() => () => h("div", { "data-test": "dashboard" }));
+      const app = mount(
+        defineComponent(
+          () => () =>
+            h(KeepAlive, null, {
+              default: () =>
+                showSettings.value ? h(Settings, { refreshKey: 0 }) : h(DashboardStub),
+            }),
+        ),
+      );
+      try {
+        const settings = app.findComponent(Settings);
+        expect(settings.exists()).toBe(true);
+        await openSection(settings, "sources");
+        const claude = settings.get('[data-agent="claude"]');
+        const codex = settings.get('[data-agent="codex"]');
+        const claudeToggle = claude.get('[role="switch"]');
+        const codexToggle = codex.get('[role="switch"]');
+        expect(claude.find(".source-legacy-row").exists()).toBe(false);
+        expect(codexToggle.attributes("aria-checked")).toBe("true");
+        expect(codex.find(".source-legacy-row").exists()).toBe(false);
+        expect(reads).toBe(1);
+
+        if (writeFirst) await claudeToggle.trigger("click");
+        showSettings.value = false;
+        await nextTick();
+        expect(app.find('[data-test="dashboard"]').exists()).toBe(true);
+        showSettings.value = true;
+        await flushPromises();
+        expect(app.getComponent(Settings).element === settings.element).toBe(true);
+        expect(reads).toBe(2);
+        if (!writeFirst) await claudeToggle.trigger("click");
+        expect(invokeMock).toHaveBeenCalledWith("source_config_set", {
+          agent: "claude",
+          enabled: false,
+          dir: null,
+        });
+        if (!readFinishesFirst) {
+          releaseWrite(null);
+          await flushPromises();
+        }
+        releaseRead(reentry);
+        await flushPromises();
+
+        expect(claudeToggle.attributes("aria-checked")).toBe("false");
+        expect.soft(claude.find(".source-legacy-row").exists()).toBe(true);
+        expect(codexToggle.attributes("aria-checked")).toBe("false");
+        expect(codex.get(".source-legacy-row").text()).toContain("重置为默认");
+        expect.soft(vmOfSettings(settings).closeAction).toBe("minimize");
+        expect.soft(vmOfSettings(settings).autoSync).toBe(false);
+        expect.soft(useCollectInterval().intervalSecs.value).toBe(60);
+
+        if (readFinishesFirst) {
+          releaseWrite(null);
+          await flushPromises();
+        }
+        expect(claudeToggle.attributes("aria-checked")).toBe("false");
+        expect(claude.find(".source-legacy-row").exists()).toBe(true);
+        expect(claude.get(".source-legacy-row").text()).toContain("重置为默认");
+        expect(reads).toBe(2);
+      } finally {
+        app.unmount();
+      }
+    },
+  );
+
+  it("重置等待读回时，旧响应不恢复本应用的旧配置，另一应用仍及时更新", async () => {
+    const initial = { sources: { claude: { enabled: true, auto_discover: false } } };
+    const stale = {
+      sources: {
+        ...initial.sources,
+        codex: { enabled: false, additional_paths: [{ path: "C:/synthetic/codex-legacy" }] },
+      },
+    };
+    const [inflightRead, releaseRead] = deferred<typeof stale>();
+    const [readBack, releaseReadBack] = deferred<{
+      sources: { claude: { enabled: boolean }; codex: (typeof stale.sources)["codex"] };
+    }>();
+    let reads = 0;
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "settings_get") {
+        reads++;
+        if (reads === 1) return Promise.resolve(initial);
+        return reads === 2 ? inflightRead : readBack;
+      }
+      if (cmd === "source_paths_reset_default") return Promise.resolve(null);
+      return settingsImpl(cmd);
+    });
+    const w = mount(Settings, { props: { refreshKey: 0 } });
+    try {
+      await openSection(w, "sources");
+      const claude = w.get('[data-agent="claude"]');
+      const codex = w.get('[data-agent="codex"]');
+      await w.setProps({ refreshKey: 1 });
+      await flushPromises();
+      expect(reads).toBe(2);
+      await claude.get(".source-legacy-row button").trigger("click");
+      await w
+        .get('[role="dialog"]')
+        .findAll("button")
+        .find((button) => button.text() === "确认重置")!
+        .trigger("click");
+      await flushPromises();
+      expect(invokeMock).toHaveBeenCalledWith("source_paths_reset_default", { agent: "claude" });
+      expect(claude.find(".source-legacy-row").exists()).toBe(false);
+
+      releaseRead(stale);
+      await flushPromises();
+      expect(reads).toBe(3);
+      expect(claude.find(".source-legacy-row").exists()).toBe(false);
+      expect(codex.get('[role="switch"]').attributes("aria-checked")).toBe("false");
+      expect(codex.get(".source-legacy-row").text()).toContain("重置为默认");
+      expect(w.emitted("data-changed")).toBeUndefined();
+
+      releaseReadBack({ sources: { ...stale.sources, claude: { enabled: true } } });
+      await flushPromises();
+      expect(claude.get('[role="switch"]').attributes("aria-checked")).toBe("true");
+      expect(w.emitted("data-changed")).toHaveLength(1);
+    } finally {
+      w.unmount();
+    }
+  });
+
   it("settings_initial_failures_are_independent_and_retryable：单区块失败不影响其他区块，错误可见可重试", async () => {
     // source_status 拒绝，其余成功。
     invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === "source_paths_list") return Promise.reject(new Error("boom-status"));
+      if (cmd === "source_status") return Promise.reject(new Error("boom-status"));
       if (cmd === "pricing_entries") return Promise.resolve(pricingView);
       if (cmd === "cache_stats") return Promise.resolve({ path: "p", files: 1, events: 2 });
       if (cmd === "settings_get") return Promise.resolve({ price_auto_sync: true, sources: {} });
@@ -1079,7 +1174,7 @@ describe("Settings 首载错误恢复（UX06）", () => {
     expect(w.text()).toContain("设置读取失败");
     const vm = w.vm as unknown as { agentEnabled: Record<string, boolean> };
     expect(vm.agentEnabled.claude).toBe(true);
-    expect(w.text()).toContain("C:/claude-logs");
+    expect(w.findAll(".source-block")).toHaveLength(5);
     // 恢复后重试：开关采用落盘值。
     settingsFail = false;
     const retry = w.findAll("button").find((b) => b.text() === "重试");
@@ -1089,48 +1184,16 @@ describe("Settings 首载错误恢复（UX06）", () => {
     w.unmount();
   });
 
-  it("retry_preserves_add_draft：区块重试不清空未提交的追加草稿", async () => {
-    invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === "source_paths_list") return Promise.resolve(sourceRowsFixture);
-      if (cmd === "pricing_entries") return Promise.resolve(pricingView);
-      if (cmd === "cache_stats") return Promise.resolve({ path: "p", files: 1, events: 2 });
-      if (cmd === "settings_get") {
-        return Promise.resolve({
-          price_auto_sync: true,
-          sources: { claude: { enabled: false, auto_discover: false } },
-        });
-      }
-      if (cmd === "autostart_status") return Promise.resolve(false);
-      return Promise.resolve(null);
-    });
-    const w = mount(Settings);
-    await flushPromises();
-    const vm = w.vm as unknown as {
-      addDrafts: Record<string, string>;
-      agentEnabled: Record<string, boolean>;
-    };
-    // 用户输入了未提交的追加草稿
-    vm.addDrafts.claude = "D:/user-typing";
-    // 区块重试（loadSettings + loadSources）
-    await (w.vm as unknown as { loadSettings: () => Promise<void> }).loadSettings();
-    await (w.vm as unknown as { loadSources: () => Promise<void> }).loadSources();
-    await flushPromises();
-    // 草稿保留；开关取落盘值
-    expect(vm.addDrafts.claude).toBe("D:/user-typing");
-    expect(vm.agentEnabled.claude).toBe(false);
-    w.unmount();
-  });
-
   it("late_settings_response_does_not_overwrite_saved_agent_enabled：晚到读取不覆盖已保存开关", async () => {
     let release!: (v: unknown) => void;
     const gate = new Promise((r) => {
       release = r;
     });
+    let reads = 0;
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "settings_get") {
-        return cmd === "settings_get" && gate
-          ? gate.then(() => ({ price_auto_sync: true, sources: {} }))
-          : Promise.resolve({ price_auto_sync: true, sources: {} });
+        const settings = { price_auto_sync: true, sources: {} };
+        return ++reads === 1 ? Promise.resolve(settings) : gate.then(() => settings);
       }
       if (cmd === "source_paths_list") return Promise.resolve(sourceRowsFixture);
       if (cmd === "source_config_set") return Promise.resolve(null);
@@ -1139,8 +1202,10 @@ describe("Settings 首载错误恢复（UX06）", () => {
       if (cmd === "autostart_status") return Promise.resolve(false);
       return Promise.resolve(null);
     });
-    const w = mount(Settings);
+    const w = mount(Settings, { props: { refreshKey: 0 } });
     await flushPromises();
+    await w.setProps({ refreshKey: 1 });
+    expect(reads).toBe(2);
     // 用户切换总开关（保存完成）；随后晚到的旧设置读取不得覆盖。
     const vm = w.vm as unknown as {
       agentEnabled: Record<string, boolean>;
@@ -1157,40 +1222,6 @@ describe("Settings 首载错误恢复（UX06）", () => {
     release(null);
     await flushPromises();
     expect(vm.agentEnabled.claude, "晚到读取不得覆盖保存值").toBe(false);
-    w.unmount();
-  });
-
-  it("追加保存成功但列表刷新失败：区分提示（不误导重复保存）", async () => {
-    let addedOnce = false;
-    invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === "source_path_add") {
-        addedOnce = true;
-        return Promise.resolve("added:new-id");
-      }
-      if (cmd === "source_paths_list") {
-        return addedOnce
-          ? Promise.reject(new Error("refresh down"))
-          : Promise.resolve(sourceRowsFixture);
-      }
-      if (cmd === "settings_get") return Promise.resolve({ price_auto_sync: true, sources: {} });
-      if (cmd === "pricing_entries") return Promise.resolve(pricingView);
-      if (cmd === "cache_stats") return Promise.resolve({ path: "p", files: 1, events: 2 });
-      return Promise.resolve(null);
-    });
-    const w = mount(Settings);
-    await flushPromises();
-    const addInput = w.find("input#source-add-claude");
-    expect(addInput.exists(), "claude 追加输入应存在").toBe(true);
-    await addInput.setValue("D:/history/claude/projects");
-    const addBtn = w
-      .findAll("button")
-      .find((b) => b.attributes("aria-label") === "Claude Code 添加目录");
-    await addBtn!.trigger("click");
-    await flushPromises();
-    // RC03：提示必须保留真实失败原因，不能只说"可重试"。
-    expect(w.text()).toContain("已保存，列表刷新失败");
-    expect(w.text()).toContain("refresh down");
-    expect(w.text()).toContain("可重试");
     w.unmount();
   });
 
@@ -1226,19 +1257,11 @@ describe("Settings 首载错误恢复（UX06）", () => {
 
 // UX08：设置页层次、目录信息与有限清理。
 describe("Settings 目录信息与重建（UX08）", () => {
-  it("source_directory_input_has_stable_name：追加输入有稳定可访问名称且与 label 关联", async () => {
+  it("来源库路径输入保留稳定可访问名称且与 label 关联", async () => {
     const w = mount(Settings);
     await flushPromises();
     const inputs = w.findAll(".n-input__input-el");
-    expect(inputs.map((i) => i.attributes("aria-label"))).toEqual([
-      "Claude Code 追加日志目录",
-      "Codex 追加日志目录",
-      "WorkBuddy 追加日志目录",
-      "WorkBuddy AI 追加日志目录",
-      "Antigravity CLI 追加日志目录",
-      // H05：CCS 导入的来源库路径同样给稳定可访问名称
-      "来源库路径",
-    ]);
+    expect(inputs.map((i) => i.attributes("aria-label"))).toEqual(["来源库路径"]);
     // label[for] 指向真实 input 的 id（名称不靠 placeholder 兜底）
     for (const input of inputs) {
       const id = input.attributes("id");
@@ -1248,18 +1271,26 @@ describe("Settings 目录信息与重建（UX08）", () => {
       expect(label.text()).toBe(input.attributes("aria-label"));
     }
   });
-  it("row_paths_are_available_in_full：来源行完整路径可读、可复制、长路径换行", async () => {
+  it("技术详情仍提供完整来源路径，可选中复制且长路径换行", async () => {
     const w = mount(Settings);
     await flushPromises();
-    const paths = w.findAll(".source-effective .effective-path");
-    expect(paths.map((p) => p.text())).toEqual([
-      "C:/claude-logs",
-      "C:/history/claude/projects",
-      "C:/codex",
-    ]);
-    // 长路径换行不省略（word-break 断词；源文本契约锁定类与内容来源）
-    const styles = /\.effective-path\s*\{([^}]*)\}/.exec(settingsSource);
+    await openSection(w, "usage");
+    const tech = w.get(".tech-collapse");
+    const header = tech.find(".n-collapse-item__header-main");
+    if (header.exists()) {
+      await header.trigger("click");
+      await flushPromises();
+    }
+    expect(tech.findAll(".tech-line").map((p) => p.text())).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("C:/claude-logs"),
+        expect.stringContaining("C:/history/claude/projects"),
+        expect.stringContaining("C:/codex"),
+      ]),
+    );
+    const styles = /\.tech-line\s*\{([^}]*)\}/.exec(settingsSource);
     expect(styles?.[1] ?? "").toContain("word-break");
+    expect(styles?.[1] ?? "").toContain("user-select: text");
     w.unmount();
   });
 
@@ -1303,51 +1334,6 @@ describe("Settings 目录信息与重建（UX08）", () => {
     expect(btn.classes()).not.toContain("n-button--loading");
   });
 
-  it("save_preserves_existing_error_states：追加失败不丢失其他已有错误", async () => {
-    invokeMock.mockImplementation((cmd: string, args?: { path?: string }) => {
-      if (cmd === "pricing_entries") return Promise.reject(new Error("价格读取失败"));
-      if (cmd === "source_paths_list") return Promise.resolve(sourceRowsFixture);
-      if (cmd === "cache_stats") return Promise.resolve({ path: "p", files: 1, events: 2 });
-      if (cmd === "settings_get") return Promise.resolve({ price_auto_sync: true, sources: {} });
-      if (cmd === "autostart_status") return Promise.resolve(false);
-      // codex 追加失败 → 该来源错误；claude 追加成功
-      if (cmd === "source_path_add") {
-        return args?.path === "C:/dup"
-          ? Promise.reject(new Error("来源目录与 Claude Code 重叠"))
-          : Promise.resolve("added:ok");
-      }
-      return Promise.resolve(null);
-    });
-    msgSpy.success.mockClear();
-    const w = mount(Settings);
-    await flushPromises();
-    // 先制造价格区块错误（U05：需先进入分区）
-    await openSection(w, "pricing");
-    expect(w.text()).toContain("价格列表读取失败");
-    // codex 追加失败 → 该来源错误
-    const codexInput = w.find("input#source-add-codex");
-    await codexInput.setValue("C:/dup");
-    const codexAdd = w
-      .findAll("button")
-      .find((b) => b.attributes("aria-label") === "Codex 添加目录")!;
-    await codexAdd.trigger("click");
-    await flushPromises();
-    expect(w.text()).toContain("来源目录与 Claude Code 重叠");
-
-    // claude 追加成功（价格失败保留、codex 错误清除）
-    const claudeInput = w.find("input#source-add-claude");
-    await claudeInput.setValue("D:/new");
-    const claudeAdd = w
-      .findAll("button")
-      .find((b) => b.attributes("aria-label") === "Claude Code 添加目录")!;
-    await claudeAdd.trigger("click");
-    await flushPromises();
-    expect(msgSpy.success).not.toHaveBeenCalled(); // 添加不弹全局通知
-    expect(w.text()).toContain("价格列表读取失败");
-    // codex 自己的错误保留（claude 的成功不清别人的错误）
-    expect(w.text()).toContain("来源目录与 Claude Code 重叠");
-    w.unmount();
-  });
   it("settings_initial_load_reads_once：进入设置页只读一次设置", async () => {
     let settingsCalls = 0;
     invokeMock.mockImplementation((cmd: string) => {
@@ -1391,7 +1377,7 @@ describe("Settings 目录信息与重建（UX08）", () => {
 
     const cases: [string, string][] = [
       ["settings_get", "设置读取失败，来源配置暂不可保存"],
-      ["source_paths_list", "来源状态读取失败"],
+      ["source_status", "来源状态读取失败"],
       ["cache_stats", "用量数据统计读取失败"],
       ["pricing_entries", "价格列表读取失败"],
       ["autostart_status", "自启状态读取失败"],
@@ -1422,7 +1408,7 @@ describe("Settings 目录信息与重建（UX08）", () => {
     let fail = true;
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "settings_get" && fail) return Promise.reject(new Error("设置读取失败"));
-      if (cmd === "source_paths_list" && fail) return Promise.reject(new Error("来源状态读取失败"));
+      if (cmd === "source_status" && fail) return Promise.reject(new Error("来源状态读取失败"));
       if (cmd === "cache_stats" && fail) return Promise.reject(new Error("用量数据统计读取失败"));
       if (cmd === "pricing_entries" && fail) return Promise.reject(new Error("价格列表读取失败"));
       if (cmd === "autostart_status" && fail) return Promise.reject(new Error("自启状态读取失败"));
@@ -1518,7 +1504,7 @@ describe("Settings 目录信息与重建（UX08）", () => {
     expect(invokeMock.mock.calls.some((c) => c[0] === "settings_set_price_auto_sync")).toBe(false);
     // 开关显示缺省值（读取失败 = 未知），但行列表（独立区块）照常渲染
     expect(vm.agentEnabled.claude).toBe(true);
-    expect(w.text()).toContain("C:/claude-logs");
+    expect(w.findAll(".source-block")).toHaveLength(5);
 
     // 重试：三处状态全部恢复
     fail = false;
@@ -1534,26 +1520,7 @@ describe("Settings 目录信息与重建（UX08）", () => {
     expect(w.text()).not.toContain("设置读取失败");
     expect(w.text()).not.toContain("关闭动作未知");
     // 恢复后：行列表照常渲染
-    expect(w.text()).toContain("C:/claude-logs");
-    w.unmount();
-  });
-
-  it("add_draft_survives_settings_rereads：设置重读不清空追加草稿", async () => {
-    invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === "source_paths_list") return Promise.resolve(sourceRowsFixture);
-      if (cmd === "pricing_entries") return Promise.resolve(pricingView);
-      if (cmd === "cache_stats") return Promise.resolve({ path: "p", files: 1, events: 2 });
-      if (cmd === "settings_get") return Promise.resolve({ price_auto_sync: true, sources: {} });
-      if (cmd === "autostart_status") return Promise.resolve(false);
-      return Promise.resolve(null);
-    });
-    const w = mount(Settings);
-    await flushPromises();
-    const vm = w.vm as unknown as { addDrafts: Record<string, string> };
-    vm.addDrafts.codex = "D:/pending";
-    await (w.vm as unknown as { loadSettings: () => Promise<void> }).loadSettings();
-    await flushPromises();
-    expect(vm.addDrafts.codex, "重读不得清空草稿").toBe("D:/pending");
+    expect(w.findAll(".source-block")).toHaveLength(5);
     w.unmount();
   });
 
@@ -1582,7 +1549,6 @@ describe("Settings 目录信息与重建（UX08）", () => {
     });
     await flushPromises();
     expect(vm.closeActionKnown, "卸载后的晚到读取不得写状态").toBe(false);
-    expect(vm.addDrafts?.claude ?? "").toBe("");
   });
 
   it("late_settings_response_does_not_overwrite_saved_close_action：晚到读取不覆盖已保存关闭动作", async () => {
@@ -1590,8 +1556,8 @@ describe("Settings 目录信息与重建（UX08）", () => {
     // 挂起 → 用户改关闭动作并写盘成功 → 释放旧读取（最小化）→ 仍是退出。
     const [pendingRead, resolvePendingRead] = deferred<unknown>();
     let settingsCalls = 0;
-    const settingsOf = (close: string) => ({
-      price_auto_sync: true,
+    const settingsOf = (close: string, autoSync = true) => ({
+      price_auto_sync: autoSync,
       close_action: close,
       sources: {},
     });
@@ -1603,7 +1569,7 @@ describe("Settings 目录信息与重建（UX08）", () => {
       if (cmd === "settings_set_close_action") return Promise.resolve("quit");
       return settingsImpl(cmd);
     });
-    const w = mount(Settings);
+    const w = mount(Settings, { props: { refreshKey: 0 } });
     await flushPromises();
     const vm = vmOfSettings(w);
     expect(vm.closeAction).toBe("ask");
@@ -1619,9 +1585,10 @@ describe("Settings 目录信息与重建（UX08）", () => {
     expect(vm.closeAction).toBe("quit");
     expect(w.text()).toContain("直接退出");
     // 释放旧读取
-    resolvePendingRead(settingsOf("minimize"));
+    resolvePendingRead(settingsOf("minimize", false));
     await flushPromises();
     expect(vm.closeAction, "晚到读取不得把已保存的退出改回最小化").toBe("quit");
+    expect(vm.autoSync, "关闭动作写入不应丢掉更新的自动同步设置").toBe(false);
     expect(w.text()).toContain("直接退出");
     expect(w.text()).not.toContain("最小化到托盘");
     w.unmount();
@@ -1629,8 +1596,9 @@ describe("Settings 目录信息与重建（UX08）", () => {
 
   it("late_settings_response_does_not_overwrite_saved_auto_sync：晚到读取不覆盖已保存自动同步", async () => {
     // RC03：自动同步同样覆盖——保存 false 后释放"true"的旧读取，界面与状态
-    // 都必须停在 false。
+    // 都必须停在 false，即使读取开始时保存已在途。
     const [pendingRead, resolvePendingRead] = deferred<unknown>();
+    const [pendingWrite, resolvePendingWrite] = deferred<boolean>();
     let settingsCalls = 0;
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "settings_get") {
@@ -1639,69 +1607,35 @@ describe("Settings 目录信息与重建（UX08）", () => {
           ? pendingRead
           : Promise.resolve({ price_auto_sync: true, close_action: null, sources: {} });
       }
-      if (cmd === "settings_set_price_auto_sync") return Promise.resolve(false);
+      if (cmd === "settings_set_price_auto_sync") return pendingWrite;
       return settingsImpl(cmd);
     });
-    const w = mount(Settings);
+    const w = mount(Settings, { props: { refreshKey: 0 } });
     await flushPromises();
     const vm = vmOfSettings(w);
     expect(vm.autoSync).toBe(true);
 
+    const write = vm.setAutoSync(false);
     await w.setProps({ refreshKey: 1 });
     await flushPromises();
     expect(settingsCalls).toBe(2);
-    await vm.setAutoSync(false);
     expect(invokeMock).toHaveBeenCalledWith("settings_set_price_auto_sync", { enabled: false });
+    resolvePendingWrite(false);
+    await write;
+    await flushPromises();
     expect(vm.autoSync).toBe(false);
     const sw = w.find('[role="switch"][aria-label="自动同步价格"]');
     expect(sw.exists(), "自动同步开关必须可定位").toBe(true);
     expect(sw.attributes("aria-checked"), "界面开关显示已关闭").toBe("false");
 
-    resolvePendingRead({ price_auto_sync: true, close_action: null, sources: {} });
+    resolvePendingRead({ price_auto_sync: true, close_action: "quit", sources: {} });
     await flushPromises();
     expect(vm.autoSync, "晚到读取不得把已保存的关闭改回开启").toBe(false);
+    expect(vm.closeAction, "自动同步写入不应丢掉更新的关闭动作").toBe("quit");
     expect(
       w.find('[role="switch"][aria-label="自动同步价格"]').attributes("aria-checked"),
       "界面开关不得被旧读取翻回 true",
     ).toBe("false");
-    w.unmount();
-  });
-
-  it("add_requests_serialize_per_agent：同一来源的追加请求串行", async () => {
-    let inFlight = 0;
-    let maxConcurrent = 0;
-    invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === "source_path_add") {
-        inFlight += 1;
-        maxConcurrent = Math.max(maxConcurrent, inFlight);
-        return new Promise((r) => {
-          setTimeout(() => {
-            inFlight -= 1;
-            r("added:id");
-          }, 5);
-        });
-      }
-      if (cmd === "source_paths_list") return Promise.resolve(sourceRowsFixture);
-      if (cmd === "pricing_entries") return Promise.resolve(pricingView);
-      if (cmd === "cache_stats") return Promise.resolve({ path: "p", files: 1, events: 2 });
-      if (cmd === "settings_get") return Promise.resolve({ price_auto_sync: true, sources: {} });
-      if (cmd === "autostart_status") return Promise.resolve(false);
-      return Promise.resolve(null);
-    });
-    const w = mount(Settings);
-    await flushPromises();
-    // 快速两次提交（输入同值模拟连点）；防重复提交挡掉第二次
-    const addInput = w.find("input#source-add-claude");
-    await addInput.setValue("D:/a");
-    const addBtn = w
-      .findAll("button")
-      .find((b) => b.attributes("aria-label") === "Claude Code 添加目录");
-    await addBtn!.trigger("click");
-    await addBtn!.trigger("click");
-    await flushPromises();
-    const calls = invokeMock.mock.calls.filter((c) => c[0] === "source_path_add").length;
-    expect(calls).toBeLessThanOrEqual(2);
-    expect(maxConcurrent, "同键追加必须串行").toBe(1);
     w.unmount();
   });
 
@@ -1811,7 +1745,6 @@ describe("Settings 写入生命周期与晚到失败（AP04）", () => {
   type Vm = SettingsVm & {
     agentEnabled: Record<string, boolean>;
     setAgentEnabled: (agent: "claude", v: boolean) => void;
-    setAgentAuto: (agent: "claude", v: boolean) => void;
     syncPricing: () => Promise<void>;
     rebuild: () => Promise<void>;
   };
@@ -2059,27 +1992,6 @@ describe("Settings 分区导航与文案（U05）", () => {
     expect(w.findAll(".ts-strong").map((el) => el.text())).toContain("这个时区");
     w.unmount();
   });
-
-  it("switching_sections_keeps_unsaved_add_draft_without_saving", async () => {
-    const w = mount(Settings);
-    await flushPromises();
-    await openSection(w, "sources");
-    const addInput = () =>
-      w.findAll("input").find((i) => i.attributes("aria-label") === "Claude Code 追加日志目录")!;
-    await addInput().setValue("D:/draft-kept");
-    await openSection(w, "pricing");
-    // v-show 保留挂载：切走的分区节点仍在 DOM 中，组件状态（草稿）不销毁
-    expect(w.find("[data-section='sources']").exists()).toBe(true);
-    await openSection(w, "sources");
-    expect((addInput().element as HTMLInputElement).value, "切分区不得清空未保存草稿").toBe(
-      "D:/draft-kept",
-    );
-    expect(
-      invokeMock.mock.calls.some((c) => c[0] === "source_path_add"),
-      "切分区不得触发添加",
-    ).toBe(false);
-    w.unmount();
-  });
 });
 
 // ── U06：数据源分区的自动读取间隔（唯一来源 settings.toml + 串行保存） ──
@@ -2209,17 +2121,15 @@ describe("Settings 关于分区（2026-11-12 计划）", () => {
     w.unmount();
   });
 
-  it("进入关于不派发 data-changed；返回原分区保留未保存草稿", async () => {
+  it("进入关于或返回数据源不派发 data-changed", async () => {
     const w = mount(Settings);
     await flushPromises();
-    const vm = w.vm as unknown as { addDrafts: Record<string, string> };
-    vm.addDrafts.codex = "D:/pending";
     await openAbout(w);
     expect(w.emitted("data-changed"), "关于是只读分区，不得通知数据变化").toBeUndefined();
     const sources = w.findAll(".settings-nav-item").find((b) => b.text() === "数据源");
     await sources!.trigger("click");
     await flushPromises();
-    expect(vm.addDrafts.codex, "切分区不得清空未保存草稿").toBe("D:/pending");
+    expect(w.emitted("data-changed")).toBeUndefined();
     w.unmount();
   });
 

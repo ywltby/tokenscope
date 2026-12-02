@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokenscope::aggregate::{GroupBy, RollupContribution, aggregate_with_rollups};
+use tokenscope::decimal::Decimal;
 use tokenscope::history::{HistoryDb, RollupConflictPolicy};
 use tokenscope::import::ccs::{self, CcsSource};
 use tokenscope::model::{AgentKind, TokenCounts, UsageEvent};
@@ -208,24 +209,24 @@ fn rollup_source_costs_sum_per_group_and_total() {
         .find(|g| g.key == "2026-09-21")
         .unwrap();
     assert!(
-        (d1.source_cost_usd.unwrap() - 7.25).abs() < 1e-9,
+        d1.source_cost_usd.as_ref().unwrap() == &dec("7.25"),
         "day1 来源费用 7.25，实际 {:?}",
         d1.source_cost_usd
     );
     assert!(
-        (d2.source_cost_usd.unwrap() - 1.75).abs() < 1e-9,
+        d2.source_cost_usd.as_ref().unwrap() == &dec("1.75"),
         "day2 来源费用 1.75，实际 {:?}",
         d2.source_cost_usd
     );
     assert!(
-        (report.totals.source_cost_usd.unwrap() - 9.0).abs() < 1e-9,
+        report.totals.source_cost_usd.as_ref().unwrap() == &dec("9.0"),
         "总计来源费用 9.00，实际 {:?}",
         report.totals.source_cost_usd
     );
     // 主估算不变：日汇总不按当前价格重估，费用走来源通道。
     // v0.9.2 费用覆盖判定：来源费用已提供 → token 不再计入未定价
     // （旧规则「汇总 token 全部计未知」已撤销）。
-    assert_eq!(d1.cost_usd, 0.0);
+    assert_eq!(d1.cost_usd, dec("0.0"));
     assert!(
         !d1.unknown_pricing,
         "有来源费用的汇总不是未计价组（旧规则已撤销）"
@@ -259,7 +260,7 @@ fn explicit_zero_source_cost_is_kept_as_zero() {
     let report = summary(&o).unwrap();
     assert_eq!(
         report.totals.source_cost_usd,
-        Some(0.0),
+        Some(dec("0.0")),
         "显式 0 是合法记录值"
     );
     std::fs::remove_dir_all(&dir).ok();
@@ -352,7 +353,7 @@ fn class_b_rollup_supplements_keeps_single_source_cost() {
         "1000（汇总）+ 200（快照后新增）"
     );
     assert!(
-        (report.totals.source_cost_usd.unwrap() - 7.25).abs() < 1e-9,
+        report.totals.source_cost_usd.as_ref().unwrap() == &dec("7.25"),
         "来源费用只来自被采用的汇总，恰一次"
     );
     std::fs::remove_dir_all(&dir).ok();
@@ -413,7 +414,7 @@ fn identical_reimport_does_not_double_source_cost() {
     let o = opts(&dir, GroupBy::Day);
     let report = summary(&o).unwrap();
     assert!(
-        (report.totals.source_cost_usd.unwrap() - 7.25).abs() < 1e-9,
+        report.totals.source_cost_usd.as_ref().unwrap() == &dec("7.25"),
         "重导零增量：来源费用仍 7.25，实际 {:?}",
         report.totals.source_cost_usd
     );
@@ -454,7 +455,7 @@ fn date_filter_scopes_source_cost() {
     o.to = Some("2026-09-21".to_string());
     let report = summary(&o).unwrap();
     assert!(
-        (report.totals.source_cost_usd.unwrap() - 1.75).abs() < 1e-9,
+        report.totals.source_cost_usd.as_ref().unwrap() == &dec("1.75"),
         "筛选后只含范围内的来源费用，实际 {:?}",
         report.totals.source_cost_usd
     );
@@ -500,11 +501,11 @@ fn source_cost_groups_by_model_identity() {
         .find(|g| g.key != "合计")
         .expect("只有一个数据组");
     assert!(
-        (g.source_cost_usd.unwrap() - 9.0).abs() < 1e-9,
+        g.source_cost_usd.as_ref().unwrap() == &dec("9.0"),
         "等价写法合并后来源费用 9.00，实际 {:?}",
         g.source_cost_usd
     );
-    assert!((report.totals.source_cost_usd.unwrap() - 9.0).abs() < 1e-9);
+    assert!(report.totals.source_cost_usd.as_ref().unwrap() == &dec("9.0"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -533,7 +534,7 @@ fn source_cost_survives_restart() {
     let o = opts(&dir, GroupBy::Day);
     let report = summary(&o).unwrap();
     assert!(
-        (report.totals.source_cost_usd.unwrap() - 7.25).abs() < 1e-9,
+        report.totals.source_cost_usd.as_ref().unwrap() == &dec("7.25"),
         "重启后来源费用保持一致，实际 {:?}",
         report.totals.source_cost_usd
     );
@@ -808,7 +809,7 @@ fn review_event(model: &str, ts: &str, input: u64) -> UsageEvent {
     }
 }
 
-fn review_rollup(model: &str, day: &str, input: u64, fee: Option<f64>) -> RollupContribution {
+fn review_rollup(model: &str, day: &str, input: u64, fee: Option<Decimal>) -> RollupContribution {
     RollupContribution {
         day: day.into(),
         source_tz: "UTC".into(),
@@ -854,7 +855,7 @@ fn cross_group_totals_are_mixed_when_detail_and_rollup_coexist() {
         "review-rollup",
         "2026-11-13",
         2_000_000,
-        Some(7.25),
+        Some(dec("7.25")),
     )];
     for by in [GroupBy::Model, GroupBy::Day, GroupBy::Agent] {
         let result = aggregate_with_rollups(&events, &rollups, by, &tz, &pricing).unwrap();
@@ -865,8 +866,12 @@ fn cross_group_totals_are_mixed_when_detail_and_rollup_coexist() {
             "{by:?}: 明细与汇总并存（跨组）→ totals mixed，实际 {:?}",
             t.cost_detail
         );
-        assert_eq!(t.cost_usd, 1.0, "{by:?}: 请求估算金额不丢失");
-        assert_eq!(t.source_cost_usd, Some(7.25), "{by:?}: 来源费用不丢失");
+        assert_eq!(t.cost_usd, dec("1.0"), "{by:?}: 请求估算金额不丢失");
+        assert_eq!(
+            t.source_cost_usd,
+            Some(dec("7.25")),
+            "{by:?}: 来源费用不丢失"
+        );
     }
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -884,7 +889,7 @@ fn totals_composition_is_dimension_independent() {
         "review-m",
         "2026-11-13",
         2_000_000,
-        Some(7.25),
+        Some(dec("7.25")),
     )];
     let same_group =
         aggregate_with_rollups(&events, &rollups, GroupBy::Agent, &tz, &pricing).unwrap();
@@ -899,7 +904,7 @@ fn totals_composition_is_dimension_independent() {
         "review-b",
         "2026-11-13",
         2_000_000,
-        Some(7.25),
+        Some(dec("7.25")),
     )];
     let cross_group =
         aggregate_with_rollups(&events2, &rollups2, GroupBy::Model, &tz, &pricing).unwrap();
@@ -908,8 +913,8 @@ fn totals_composition_is_dimension_independent() {
         cross_group.totals.cost_detail, same_group.totals.cost_detail,
         "相同贡献集合在不同分组维度下合计构成一致"
     );
-    assert!((cross_group.totals.cost_usd - 1.0).abs() < 1e-9);
-    assert!((cross_group.totals.source_cost_usd.unwrap() - 7.25).abs() < 1e-9);
+    assert!(cross_group.totals.cost_usd == dec("1.0"));
+    assert!(cross_group.totals.source_cost_usd.as_ref().unwrap() == &dec("7.25"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -975,7 +980,7 @@ fn partial_source_fee_coverage_is_disclosed() {
     let report = summary(&o).unwrap();
     let g = report.groups.iter().find(|g| g.key != "合计").unwrap();
     assert!(
-        (g.source_cost_usd.unwrap() - 7.25).abs() < 1e-9,
+        g.source_cost_usd.as_ref().unwrap() == &dec("7.25"),
         "已知费用照常累计"
     );
     assert_eq!(
@@ -1024,7 +1029,7 @@ fn explicit_zero_is_provided_full_when_complete() {
     let report = summary(&o).unwrap();
     let g = report.groups.iter().find(|g| g.key != "合计").unwrap();
     assert_eq!(g.source_cost_state, Some("full"));
-    assert_eq!(g.source_cost_usd, Some(0.0));
+    assert_eq!(g.source_cost_usd, Some(dec("0.0")));
     std::fs::remove_dir_all(&dir).ok();
 
     // 一条 0 一条 NULL → partial（0 是已提供，NULL 是缺失）。
@@ -1050,7 +1055,11 @@ fn explicit_zero_is_provided_full_when_complete() {
     let report2 = summary(&o2).unwrap();
     let g2 = report2.groups.iter().find(|g| g.key != "合计").unwrap();
     assert_eq!(g2.source_cost_state, Some("partial"));
-    assert_eq!(g2.source_cost_usd, Some(0.0), "已知部分（0）照常累计");
+    assert_eq!(
+        g2.source_cost_usd,
+        Some(dec("0.0")),
+        "已知部分（0）照常累计"
+    );
     std::fs::remove_dir_all(&dir2).ok();
 }
 
@@ -1100,4 +1109,8 @@ fn absent_and_full_states_and_json_compatibility() {
         "纯明细组 JSON 不得出现 source_cost_state 键"
     );
     std::fs::remove_dir_all(&dir2).ok();
+}
+
+fn dec(value: &str) -> Decimal {
+    Decimal::parse_input(value).unwrap()
 }

@@ -16,6 +16,10 @@ use tokenscope::aggregate::{Group, GroupBy, RollupContribution, aggregate_with_r
 use tokenscope::model::{AgentKind, TokenCounts};
 use tokenscope::pricing::{CostLineKind, Pricing};
 
+fn dec(text: &str) -> tokenscope::decimal::Decimal {
+    tokenscope::decimal::Decimal::parse_input(text).unwrap()
+}
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -115,8 +119,8 @@ fn request_decompositions_have_same_totals_but_different_input_fee() {
         )
         .unwrap();
     assert!(p.complete);
-    let mut balanced_total = 0.0;
-    let mut balanced_input = 0.0;
+    let mut balanced_total = dec("0");
+    let mut balanced_input = dec("0");
     for _ in 0..2 {
         let est = pricing
             .estimate(
@@ -129,16 +133,19 @@ fn request_decompositions_have_same_totals_but_different_input_fee() {
                 at,
             )
             .unwrap();
-        balanced_total += est.cost;
-        balanced_input += est
-            .lines
-            .iter()
-            .find(|l| l.kind == CostLineKind::Input)
-            .unwrap()
-            .subtotal;
+        balanced_total = balanced_total.checked_add(&est.cost).unwrap();
+        balanced_input = balanced_input
+            .checked_add(
+                &est.lines
+                    .iter()
+                    .find(|l| l.kind == CostLineKind::Input)
+                    .unwrap()
+                    .subtotal,
+            )
+            .unwrap();
     }
-    let mut skewed_total = 0.0;
-    let mut skewed_input = 0.0;
+    let mut skewed_total = dec("0");
+    let mut skewed_input = dec("0");
     for (i, o) in [(900_000, 0), (100_000, 1_000_000)] {
         let est = pricing
             .estimate(
@@ -152,30 +159,27 @@ fn request_decompositions_have_same_totals_but_different_input_fee() {
             )
             .unwrap();
         assert!(est.complete);
-        skewed_total += est.cost;
-        skewed_input += est
-            .lines
-            .iter()
-            .find(|l| l.kind == CostLineKind::Input)
-            .unwrap()
-            .subtotal;
+        skewed_total = skewed_total.checked_add(&est.cost).unwrap();
+        skewed_input = skewed_input
+            .checked_add(
+                &est.lines
+                    .iter()
+                    .find(|l| l.kind == CostLineKind::Input)
+                    .unwrap()
+                    .subtotal,
+            )
+            .unwrap();
     }
     assert!(
-        (balanced_total - 4.0).abs() < 1e-9,
+        balanced_total == dec("4.0"),
         "balanced 合计 {balanced_total}"
     );
     assert!(
-        (balanced_input - 3.0).abs() < 1e-9,
+        balanced_input == dec("3.0"),
         "balanced 输入费 {balanced_input}"
     );
-    assert!(
-        (skewed_total - 4.4).abs() < 1e-9,
-        "skewed 合计 {skewed_total}"
-    );
-    assert!(
-        (skewed_input - 2.9).abs() < 1e-9,
-        "skewed 输入费 {skewed_input}"
-    );
+    assert!(skewed_total == dec("4.4"), "skewed 合计 {skewed_total}");
+    assert!(skewed_input == dec("2.9"), "skewed 输入费 {skewed_input}");
     let _ = p;
 }
 
@@ -228,7 +232,7 @@ output = 0.5
     // input 3/M + output 1/M = $4
     assert_eq!(
         t.total_cost_usd,
-        Some(4.0),
+        Some(dec("4.0")),
         "支配规则固定胜出，实际 {:?}",
         t.total_cost_usd
     );
@@ -282,7 +286,12 @@ output = 3.0
     assert_eq!(t.unknown_tokens.input, 1_000_000, "input 费率相互竞争");
     assert_eq!(t.unknown_tokens.output, 1_000_000, "output 费率相互竞争");
     // 只有 cache_read $1 可证明：input 3/1 与 output 1/3 都随配比变化。
-    assert_eq!(t.total_cost_usd, Some(1.0), "实际 {:?}", t.total_cost_usd);
+    assert_eq!(
+        t.total_cost_usd,
+        Some(dec("1.0")),
+        "实际 {:?}",
+        t.total_cost_usd
+    );
 }
 
 /// 对照：没有完整候选时，部分候选的已知输入费用不被整体丢弃。
@@ -324,7 +333,12 @@ input = 1.0
     .totals;
     assert_eq!(t.unknown_tokens.input, 0, "单条部分规则已知 input 必须保留");
     assert_eq!(t.unknown_tokens.output, 1_000_000, "output 真缺价");
-    assert_eq!(t.total_cost_usd, Some(1.0), "实际 {:?}", t.total_cost_usd);
+    assert_eq!(
+        t.total_cost_usd,
+        Some(dec("1.0")),
+        "实际 {:?}",
+        t.total_cost_usd
+    );
 }
 
 /// 两条各只定价一个分项的规则：合并请求没有完整候选，请求级回退到
@@ -361,7 +375,7 @@ output = 2.0
         .unwrap();
     assert!(!combined.complete, "合并请求没有完整候选");
     assert!(
-        (combined.cost - 2.0).abs() < 1e-9,
+        combined.cost == dec("2.0"),
         "回退到部分候选的已知最高费用，实际 {}",
         combined.cost
     );
@@ -396,5 +410,10 @@ input = 1.0
     let t = rollup(&pricing, "base-cache-only");
     assert_eq!(t.unknown_tokens.input, 0, "input 唯一价 $1，可证明");
     assert_eq!(t.unknown_tokens.output, 1_000_000, "output 无任何候选定价");
-    assert_eq!(t.total_cost_usd, Some(1.0), "实际 {:?}", t.total_cost_usd);
+    assert_eq!(
+        t.total_cost_usd,
+        Some(dec("1.0")),
+        "实际 {:?}",
+        t.total_cost_usd
+    );
 }

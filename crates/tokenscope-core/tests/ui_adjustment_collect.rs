@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokenscope::aggregate::GroupBy;
+use tokenscope::decimal::Decimal;
 use tokenscope::model::AgentKind;
 use tokenscope::query;
 use tokenscope::report::{self, SummaryOptions, Trigger};
@@ -489,7 +490,7 @@ fn automatic_query_keeps_prices_loaded_by_manual_refresh() {
     let old = query::begin_query_with(&opts, false).unwrap();
     assert_eq!(
         query::query_summary(&old.query_id).unwrap().totals.cost_usd,
-        1.0
+        Decimal::from(1)
     );
     write_price(9);
     let manual = query::begin_query_with(&opts, true).unwrap();
@@ -498,7 +499,7 @@ fn automatic_query_keeps_prices_loaded_by_manual_refresh() {
             .unwrap()
             .totals
             .cost_usd,
-        9.0
+        Decimal::from(9)
     );
     let automatic = query::begin_query_with(&opts, false).unwrap();
     assert_eq!(
@@ -506,12 +507,12 @@ fn automatic_query_keeps_prices_loaded_by_manual_refresh() {
             .unwrap()
             .totals
             .cost_usd,
-        9.0
+        Decimal::from(9)
     );
     assert_eq!(automatic.pricing_revision, manual.pricing_revision);
     assert_eq!(
         query::query_summary(&old.query_id).unwrap().totals.cost_usd,
-        1.0,
+        Decimal::from(1),
         "already published query remains frozen"
     );
     std::fs::remove_dir_all(dir).ok();

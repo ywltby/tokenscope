@@ -63,6 +63,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use tokenscope::aggregate::GroupBy;
+use tokenscope::decimal::Decimal;
 use tokenscope::model::AgentKind;
 use tokenscope::query;
 use tokenscope::report::{EventFilter, SourcePlan, SummaryOptions};
@@ -605,11 +606,10 @@ fn assert_totals_equal(
         a.tokens.cache_read, b.tokens.cache_read,
         "{label}：cache_read 不一致"
     );
-    assert!(
-        (a.cost_usd - b.cost_usd).abs() < 1e-9,
+    assert_eq!(
+        a.cost_usd, b.cost_usd,
         "{label}：费用不一致 {} vs {}",
-        a.cost_usd,
-        b.cost_usd
+        a.cost_usd, b.cost_usd
     );
 }
 
@@ -727,7 +727,10 @@ fn ac09_synthetic_cold_warm_pipeline() {
         cold.totals.tokens.cache_read, ecr,
         "cache_read 合计应等于 fixture 期望"
     );
-    assert!(cold.totals.cost_usd > 0.0, "两个模型都有价格，费用应为正");
+    assert!(
+        cold.totals.cost_usd > Decimal::ZERO,
+        "两个模型都有价格，费用应为正"
+    );
 
     // ── 来源统计（事件与文件数量；events 为历史库内该应用事件总数）
     let mut source_rows = Vec::new();
@@ -1169,7 +1172,7 @@ struct RealRound {
     output: u64,
     cache_write: u64,
     cache_read: u64,
-    cost_usd: f64,
+    cost_usd: Decimal,
     page1_rows: usize,
     page2_rows: usize,
     page1_total: u64,

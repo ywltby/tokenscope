@@ -48,6 +48,7 @@ import { invoke } from "@tauri-apps/api/core";
  * v13 = 日汇总费用覆盖判定（v0.9.2）——unknown_tokens/
  * unknown_pricing 的语义从「汇总 token 全部未定价」改为「实际未获费用
  * 覆盖」；旧快照的费用状态列与未知读数不再可信，读取时忽略重建；
+ * v27 = 金额改用精确十进制 IPC，旧快照的数字金额可能已丢失精度，读取时忽略重建。
  * v26 = 「跨刷新稳定明细行标识」：明细行携带独立于 query_id 的 `row_id`
  * （原生请求 `event:<id>`、CCS 日汇总四元组），v25 及更早快照缺少该字段会导致
  * 缓存首帧切换到首批新数据时锚点失配，读取时忽略并由首次成功查询自动重建；
@@ -65,7 +66,7 @@ import { invoke } from "@tauri-apps/api/core";
  * session/project，v9 及更早快照的分组与下钻 key 不再可信；
  * v9 = 模型匹配规则（等价键）；v8 = 项目根归并；v7 = 统一项目身份；
  * v6 = 查询会话契约（SF04）；v5 及更早版本不含会话身份且游标为旧格式。 */
-export const SNAPSHOT_VERSION = 26;
+export const SNAPSHOT_VERSION = 27;
 
 export type SnapshotDispatch = (payload: unknown) => Promise<void>;
 

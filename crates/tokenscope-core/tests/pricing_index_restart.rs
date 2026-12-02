@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+use tokenscope::decimal::Decimal;
 use tokenscope::pricing::{
     INDEX_VERSION, IndexEntry, PricePlan, PriceRates, Pricing, PricingIndex, RateSpec, load_index,
     save_index,
@@ -28,6 +29,10 @@ const OR_SNAPSHOT: &str = r#"{"v":2,"synced_at":"t","entries":[
 ]}"#;
 
 const EXTERNAL_TOML: &str = "[[model]]\nprefix = \"m\"\ninput = 2.0\noutput = 1.0\n";
+
+fn dec(value: &str) -> Decimal {
+    Decimal::parse_input(value).unwrap()
+}
 
 fn fresh_dir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!(
@@ -97,16 +102,16 @@ fn test_pricing_index_rebuilds_stale_cache_rates() {
             for e in &mut stale.entries {
                 e.plan = Some(PricePlan {
                     base: PriceRates {
-                        input: RateSpec::Fixed(2.0),
-                        output: RateSpec::Fixed(3.0),
+                        input: RateSpec::Fixed(dec("2.0")),
+                        output: RateSpec::Fixed(dec("3.0")),
                         cache_write: RateSpec::Unknown,
                         cache_read: RateSpec::Unknown,
                         cache_write_tiers: None,
                     },
                     ..Default::default()
                 });
-                e.input = Some(2.0);
-                e.output = Some(3.0);
+                e.input = Some(dec("2.0"));
+                e.output = Some(dec("3.0"));
                 e.cache_write = None;
                 e.cache_read = None;
             }
@@ -126,7 +131,7 @@ fn test_pricing_index_rebuilds_stale_cache_rates() {
             assert!(!hit, "首次加载必须从来源重建");
             assert_eq!(
                 p.lookup("model").unwrap().plan.base.cache_read,
-                RateSpec::Fixed(0.5),
+                RateSpec::Fixed(dec("0.5")),
                 "OR 数值缓存价必须保留（0.0000005 USD/token → 0.5 USD/M）"
             );
             assert!(index.exists(), "load_cached 必须写出索引文件");
@@ -139,7 +144,7 @@ fn test_pricing_index_rebuilds_stale_cache_rates() {
             assert!(!hit, "旧 v6 语义索引必须失效重建（真实磁盘读取路径）");
             assert_eq!(
                 p.lookup("model").unwrap().plan.base.cache_read,
-                RateSpec::Fixed(0.5),
+                RateSpec::Fixed(dec("0.5")),
                 "重建后必须从快照恢复数值缓存价"
             );
         }
@@ -151,7 +156,7 @@ fn test_pricing_index_rebuilds_stale_cache_rates() {
             assert!(hit, "重建出的当前版索引在新进程中应命中");
             assert_eq!(
                 p.lookup("model").unwrap().plan.base.cache_read,
-                RateSpec::Fixed(0.5)
+                RateSpec::Fixed(dec("0.5"))
             );
         }
         other => panic!("未知阶段 {other:?}"),
@@ -177,7 +182,7 @@ fn test_invalid_price_cannot_survive_index_load() {
                 "fixture 依赖当前索引版本，版本变更时需同步更新本测试"
             );
             for e in &mut bad.entries {
-                e.plan.as_mut().unwrap().base.input = RateSpec::Fixed(-5.0);
+                e.plan.as_mut().unwrap().base.input = RateSpec::Fixed(dec("-5.0"));
             }
             save_index(&index, &bad).unwrap();
             run_stage(name, "cold_rebuild", &dir);
@@ -191,7 +196,10 @@ fn test_invalid_price_cannot_survive_index_load() {
             let (p, warnings, hit) = Pricing::load_cached(Some(&toml), None, None, &index);
             assert!(warnings.is_empty(), "{warnings:?}");
             assert!(!hit, "首次加载必须从来源重建");
-            assert_eq!(p.lookup("m").unwrap().plan.base.input, RateSpec::Fixed(2.0));
+            assert_eq!(
+                p.lookup("m").unwrap().plan.base.input,
+                RateSpec::Fixed(dec("2.0"))
+            );
         }
         Some("cold_rebuild") => {
             let dir = child_dir();
@@ -201,7 +209,7 @@ fn test_invalid_price_cannot_survive_index_load() {
             assert!(!hit, "含非法数值的当前版索引必须触发重建（真实磁盘路径）");
             assert_eq!(
                 p.lookup("m").unwrap().plan.base.input,
-                RateSpec::Fixed(2.0),
+                RateSpec::Fixed(dec("2.0")),
                 "重建后从来源恢复合法价"
             );
         }
@@ -211,7 +219,10 @@ fn test_invalid_price_cannot_survive_index_load() {
             let index = dir.join("pricing-index.json");
             let (p, _, hit) = Pricing::load_cached(Some(&toml), None, None, &index);
             assert!(hit, "重建出的干净索引在新进程中应命中");
-            assert_eq!(p.lookup("m").unwrap().plan.base.input, RateSpec::Fixed(2.0));
+            assert_eq!(
+                p.lookup("m").unwrap().plan.base.input,
+                RateSpec::Fixed(dec("2.0"))
+            );
         }
         other => panic!("未知阶段 {other:?}"),
     }
@@ -240,14 +251,14 @@ fn restart_rejects_legacy_degraded_index() {
                     tier: 0,
                     plan: Some(PricePlan {
                         base: PriceRates {
-                            input: RateSpec::Fixed(99.0),
-                            output: RateSpec::Fixed(99.0),
+                            input: RateSpec::Fixed(dec("99.0")),
+                            output: RateSpec::Fixed(dec("99.0")),
                             ..Default::default()
                         },
                         ..Default::default()
                     }),
-                    input: Some(99.0),
-                    output: Some(99.0),
+                    input: Some(dec("99.0")),
+                    output: Some(dec("99.0")),
                     cache_write: None,
                     cache_read: None,
                 }],
@@ -271,7 +282,7 @@ fn restart_rejects_legacy_degraded_index() {
             );
             assert_eq!(
                 p.lookup("m").unwrap().plan.base.input,
-                RateSpec::Fixed(2.0),
+                RateSpec::Fixed(dec("2.0")),
                 "内容必须来自来源而非旧索引的错误条目"
             );
             let reloaded = load_index(&index).unwrap().unwrap();
@@ -283,7 +294,10 @@ fn restart_rejects_legacy_degraded_index() {
             let index = dir.join("pricing-index.json");
             let (p, _, hit) = Pricing::load_cached(Some(&toml), None, None, &index);
             assert!(hit, "重建出的当前版索引在新进程中应命中");
-            assert_eq!(p.lookup("m").unwrap().plan.base.input, RateSpec::Fixed(2.0));
+            assert_eq!(
+                p.lookup("m").unwrap().plan.base.input,
+                RateSpec::Fixed(dec("2.0"))
+            );
         }
         other => panic!("未知阶段 {other:?}"),
     }
@@ -302,7 +316,7 @@ fn test_same_process_repeated_load_hits_memory() {
     assert!(hit2, "同进程同签名重复加载必须命中进程内缓存");
     assert_eq!(
         p2.lookup("model").unwrap().plan.base.cache_read,
-        RateSpec::Fixed(0.5)
+        RateSpec::Fixed(dec("0.5"))
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -335,18 +349,18 @@ fn restart_rejects_v10_index_and_rebuilds_consistent_prices() {
                     tier: 0,
                     plan: Some(PricePlan {
                         base: PriceRates {
-                            input: RateSpec::Fixed(2.0),
-                            output: RateSpec::Fixed(3.0),
-                            cache_write: RateSpec::Fixed(0.0),
-                            cache_read: RateSpec::Fixed(0.5),
+                            input: RateSpec::Fixed(dec("2.0")),
+                            output: RateSpec::Fixed(dec("3.0")),
+                            cache_write: RateSpec::Fixed(dec("0.0")),
+                            cache_read: RateSpec::Fixed(dec("0.5")),
                             cache_write_tiers: None,
                         },
                         ..Default::default()
                     }),
-                    input: Some(2.0),
-                    output: Some(3.0),
-                    cache_write: Some(0.0),
-                    cache_read: Some(0.5),
+                    input: Some(dec("2.0")),
+                    output: Some(dec("3.0")),
+                    cache_write: Some(dec("0.0")),
+                    cache_read: Some(dec("0.5")),
                 }],
             };
             save_index(&index, &v10).unwrap();
@@ -370,12 +384,12 @@ fn restart_rejects_v10_index_and_rebuilds_consistent_prices() {
             // 价格来自来源快照（OR_SNAPSHOT），不是 v10 索引里的旧条目。
             assert_eq!(
                 p.lookup("model").unwrap().plan.base.cache_read,
-                RateSpec::Fixed(0.5),
+                RateSpec::Fixed(dec("0.5")),
                 "重建后缓存读必须与来源一致（0.5 USD/M）"
             );
             assert_eq!(
                 p.lookup("model").unwrap().plan.base.cache_write,
-                RateSpec::Fixed(0.0),
+                RateSpec::Fixed(dec("0.0")),
                 "重建后缓存写必须与来源一致（显式 0）"
             );
             let reloaded = load_index(&index).unwrap().unwrap();
@@ -390,11 +404,11 @@ fn restart_rejects_v10_index_and_rebuilds_consistent_prices() {
             // 重启后价格与重建时一致——升级路径不改变价格读数。
             assert_eq!(
                 p.lookup("model").unwrap().plan.base.cache_read,
-                RateSpec::Fixed(0.5)
+                RateSpec::Fixed(dec("0.5"))
             );
             assert_eq!(
                 p.lookup("model").unwrap().plan.base.cache_write,
-                RateSpec::Fixed(0.0)
+                RateSpec::Fixed(dec("0.0"))
             );
         }
         other => panic!("未知阶段 {other:?}"),
@@ -426,8 +440,8 @@ fn test_invalid_flat_rate_in_current_index_forces_rebuild() {
                 .find(|e| e.prefix == "m")
                 .expect("seed 索引必含 m 条目");
             e.plan = None;
-            e.input = Some(-5.0);
-            e.output = Some(1.0);
+            e.input = Some(dec("-5.0"));
+            e.output = Some(dec("1.0"));
             e.cache_write = None;
             e.cache_read = None;
             save_index(&index, &bad).unwrap();
@@ -442,9 +456,9 @@ fn test_invalid_flat_rate_in_current_index_forces_rebuild() {
                 .find(|e| e.prefix == "m0")
                 .expect("seed 索引必含 m0 条目");
             e.plan = None;
-            e.input = Some(2.0);
-            e.output = Some(1.0);
-            e.cache_write = Some(0.0);
+            e.input = Some(dec("2.0"));
+            e.output = Some(dec("1.0"));
+            e.cache_write = Some(dec("0.0"));
             e.cache_read = None;
             save_index(&index, &zero).unwrap();
             run_stage(name, "flat_zero_ok", &dir);
@@ -457,10 +471,13 @@ fn test_invalid_flat_rate_in_current_index_forces_rebuild() {
             let (p, warnings, hit) = Pricing::load_cached(Some(&toml), None, None, &index);
             assert!(warnings.is_empty(), "{warnings:?}");
             assert!(!hit);
-            assert_eq!(p.lookup("m").unwrap().plan.base.input, RateSpec::Fixed(2.0));
+            assert_eq!(
+                p.lookup("m").unwrap().plan.base.input,
+                RateSpec::Fixed(dec("2.0"))
+            );
             assert_eq!(
                 p.lookup("m0").unwrap().plan.base.cache_write,
-                RateSpec::Fixed(0.0)
+                RateSpec::Fixed(dec("0.0"))
             );
         }
         Some("cold_rebuild") => {
@@ -471,12 +488,12 @@ fn test_invalid_flat_rate_in_current_index_forces_rebuild() {
             assert!(!hit, "扁平字段非法的当前版索引必须触发整份重建");
             assert_eq!(
                 p.lookup("m").unwrap().plan.base.input,
-                RateSpec::Fixed(2.0),
+                RateSpec::Fixed(dec("2.0")),
                 "重建后从来源恢复合法价"
             );
             assert_eq!(
                 p.lookup("m0").unwrap().plan.base.cache_write,
-                RateSpec::Fixed(0.0)
+                RateSpec::Fixed(dec("0.0"))
             );
         }
         Some("flat_zero_ok") => {
@@ -487,7 +504,7 @@ fn test_invalid_flat_rate_in_current_index_forces_rebuild() {
             assert!(hit, "扁平显式 0 是合法条目，不得触发重建");
             assert_eq!(
                 p.lookup("m0").unwrap().plan.base.cache_write,
-                RateSpec::Fixed(0.0),
+                RateSpec::Fixed(dec("0.0")),
                 "显式 0（免费）经扁平恢复后仍须保留"
             );
         }

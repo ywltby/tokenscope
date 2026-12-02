@@ -80,6 +80,11 @@ jobs:
         run: |
           node frontend/scripts/native-acceptance.mjs --scenario ui-pricing --events 8 --port 9520 --out qa-artifacts/ui-adjustment/native-e2e/pricing
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native cache-write tiers and exact cost disclosure
+        shell: pwsh
+        run: |
+          node frontend/scripts/native-acceptance.mjs --scenario ui-cache-tiers --events 8 --port 9525 --out qa-artifacts/ui-adjustment/native-e2e/cache-tiers
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # AC06：隐私原生取证五场景（确定性；本地三连跑实测合计 112 秒）。
       # 预置业务文件未同意观察（1 次启动，起始端口 9530）。
       - name: Native privacy preseeded files untouched
@@ -123,11 +128,17 @@ jobs:
         run: |
           node frontend/scripts/native-acceptance.mjs --scenario privacy-revision3-consent --events 8 --port 9570 --out qa-artifacts/ui-adjustment/native-e2e/privacy-revision3-consent
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      # 修订 4 的两份旧同意不能授权修订 5。拒绝、不接触业务、再次启动、同意后重启。
+      # 修订 4 的两份旧同意继续验证重签前不读 Antigravity 模型库。
       - name: Native revision4 old user reconsents through UI
         shell: pwsh
         run: |
           node frontend/scripts/native-acceptance.mjs --scenario privacy-revision4-consent --events 8 --port 9573 --out qa-artifacts/ui-adjustment/native-e2e/privacy-revision4-consent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # 修订 5 的两份旧同意下，每个受保护命令都被拒绝，重签修订 6 后才放行。
+      - name: Native revision5 old user reconsents through UI
+        shell: pwsh
+        run: |
+          node frontend/scripts/native-acceptance.mjs --scenario privacy-revision5-consent --events 8 --port 9577 --out qa-artifacts/ui-adjustment/native-e2e/privacy-revision5-consent
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # AC10（N12）：同一隔离根启动第二个实例——第二实例限时退出、第一窗口恢复、
       # 托盘归属按 PID 的 (hwnd, uID) 观察。Runner 上托盘可能无法观察：该层记

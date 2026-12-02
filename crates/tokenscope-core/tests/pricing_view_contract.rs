@@ -20,6 +20,10 @@ use std::path::PathBuf;
 use tokenscope::model::TokenCounts;
 use tokenscope::pricing::{Pricing, RateKind, RateSpec};
 
+fn dec(text: &str) -> tokenscope::decimal::Decimal {
+    tokenscope::decimal::Decimal::parse_input(text).unwrap()
+}
+
 fn fresh_dir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!(
         "tokenscope-price-view-{tag}-{}-{}",
@@ -52,9 +56,13 @@ fn pricing_view_preserves_unknown_zero_and_same_as_input() {
     let entries = p.entries();
 
     let full = entries.iter().find(|e| e.prefix == "full").unwrap();
-    assert_eq!(full.input, RateSpec::Fixed(2.0));
-    assert_eq!(full.output, RateSpec::Fixed(1.0));
-    assert_eq!(full.cache_write, RateSpec::Fixed(0.0), "显式 0 = 免费");
+    assert_eq!(full.input, RateSpec::Fixed(dec("2.0")));
+    assert_eq!(full.output, RateSpec::Fixed(dec("1.0")));
+    assert_eq!(
+        full.cache_write,
+        RateSpec::Fixed(dec("0.0")),
+        "显式 0 = 免费"
+    );
     assert_eq!(
         full.cache_read,
         RateSpec::SameAsInput,
@@ -66,7 +74,7 @@ fn pricing_view_preserves_unknown_zero_and_same_as_input() {
     );
 
     let partial = entries.iter().find(|e| e.prefix == "partial").unwrap();
-    assert_eq!(partial.input, RateSpec::Fixed(2.0));
+    assert_eq!(partial.input, RateSpec::Fixed(dec("2.0")));
     assert_eq!(partial.output, RateSpec::Unknown);
     assert_eq!(partial.cache_write, RateSpec::Unknown);
     assert_eq!(partial.cache_read, RateSpec::Unknown);
@@ -75,7 +83,7 @@ fn pricing_view_preserves_unknown_zero_and_same_as_input() {
     // serde 线格式：数字 | "same_as_input" | null。
     let json = serde_json::to_string(&full).unwrap();
     assert!(json.contains("\"cache_read\":\"same_as_input\""), "{json}");
-    assert!(json.contains("\"cache_write\":0.0"), "{json}");
+    assert!(json.contains("\"cache_write\":\"0\""), "{json}");
     let pjson = serde_json::to_string(&partial).unwrap();
     assert!(pjson.contains("\"output\":null"), "{pjson}");
     // 更名后的字段名随 DTO 透出。
@@ -134,8 +142,12 @@ fn comparison_price_does_not_turn_missing_into_free() {
     let entries = p.entries();
     let main = entries.iter().find(|e| e.source == "models.dev").unwrap();
     let cmp = main.openrouter.as_ref().expect("同前缀对照价应存在");
-    assert_eq!(cmp.input, RateSpec::Fixed(3.0), "3e-6 USD/token → 3 USD/M");
-    assert_eq!(cmp.output, RateSpec::Fixed(6.0));
+    assert_eq!(
+        cmp.input,
+        RateSpec::Fixed(dec("3.0")),
+        "3e-6 USD/token → 3 USD/M"
+    );
+    assert_eq!(cmp.output, RateSpec::Fixed(dec("6.0")));
     assert_eq!(
         cmp.cache_read,
         RateSpec::Unknown,
@@ -207,13 +219,13 @@ fn same_as_input_tracks_resolved_tier_input_in_breakdown() {
         .iter()
         .find(|l| l.kind == tokenscope::pricing::CostLineKind::CacheRead)
         .unwrap();
-    assert_eq!(cr.unit_price, Some(1.0), "基础层输入价");
+    assert_eq!(cr.unit_price, Some(dec("1.0")), "基础层输入价");
     assert!(
         matches!(cr.rate_kind, RateKind::SameAsInput),
         "rate_kind 必须标注 same_as_input: {:?}",
         cr.rate_kind
     );
-    assert!((small.cost - (0.5 + 0.25)).abs() < 1e-12, "原估算结果不变");
+    assert!(small.cost == dec("0.75"), "原估算结果不变");
 
     // 大请求：命中分段 input=3 → cache_read 单价 = 3（随分段解析）。
     let big = p
@@ -236,9 +248,9 @@ fn same_as_input_tracks_resolved_tier_input_in_breakdown() {
         .iter()
         .find(|l| l.kind == tokenscope::pricing::CostLineKind::CacheRead)
         .unwrap();
-    assert_eq!(cr_big.unit_price, Some(3.0), "随分段解析的输入价");
+    assert_eq!(cr_big.unit_price, Some(dec("3.0")), "随分段解析的输入价");
     assert!(matches!(cr_big.rate_kind, RateKind::SameAsInput));
-    assert!((big.cost - (6.0 + 3.0)).abs() < 1e-12, "原估算结果不变");
+    assert!(big.cost == dec("9.0"), "原估算结果不变");
 
     // 输入价未知 + SameAsInput → cache_read 未知（complete=false）。
     let toml2 = dir.join("policy.toml");
@@ -266,7 +278,7 @@ fn same_as_input_tracks_resolved_tier_input_in_breakdown() {
         .unwrap();
     assert!(!est.complete, "输入价未知 → cache_read 依赖未定");
     assert_eq!(est.unknown.cache_read, 50, "cache_read token 保持未计价");
-    assert_eq!(est.cost, 0.0, "没有任何可计价分项");
+    assert_eq!(est.cost, dec("0.0"), "没有任何可计价分项");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -292,7 +304,7 @@ fn nested_schedule_views_keep_rate_specs() {
     let sched = &e.schedules[0];
     // 规则级：input/output 显式，cache 两项 Unknown（null，继承 = 无声明）。
     let sched_json = serde_json::to_string(sched).unwrap();
-    assert!(sched_json.contains("\"input\":0.5"), "{sched_json}");
+    assert!(sched_json.contains("\"input\":\"0.5\""), "{sched_json}");
     assert!(sched_json.contains("\"cache_read\":null"), "{sched_json}");
     assert!(
         !sched_json.contains("\"cache_read\":0"),
@@ -301,7 +313,7 @@ fn nested_schedule_views_keep_rate_specs() {
     // period 级：仅声明 input/output，cache 分项保持 null。
     assert_eq!(sched.periods.len(), 1);
     let period_json = serde_json::to_string(&sched.periods[0]).unwrap();
-    assert!(period_json.contains("\"input\":0.2"), "{period_json}");
+    assert!(period_json.contains("\"input\":\"0.2\""), "{period_json}");
     assert!(
         period_json.contains("\"cache_write\":null"),
         "{period_json}"
@@ -319,7 +331,7 @@ fn nested_schedule_views_keep_rate_specs() {
     let entries2 = p2.entries();
     let e2 = entries2.iter().find(|e| e.prefix == "segv").unwrap();
     let seg_json = serde_json::to_string(&e2.segments[0]).unwrap();
-    assert!(seg_json.contains("\"input\":3.0"), "{seg_json}");
+    assert!(seg_json.contains("\"input\":\"3\""), "{seg_json}");
     assert!(seg_json.contains("\"cache_read\":null"), "{seg_json}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -376,17 +388,17 @@ fn openrouter_numeric_prices_survive_sync_and_view() {
     let tiny = main_of("vendor/tiny-n");
     let cmp = tiny.openrouter.as_ref().expect("同前缀对照价应存在");
     assert!(
-        matches!(cmp.input, RateSpec::Fixed(v) if (v - 0.3).abs() < 1e-9),
+        matches!(&cmp.input, RateSpec::Fixed(v) if *v == dec("0.3")),
         "3e-7 USD/token → 0.3 USD/M，不得舍成 0：{:?}",
         cmp.input
     );
     assert!(
-        matches!(cmp.output, RateSpec::Fixed(v) if (v - 1.5).abs() < 1e-9),
+        matches!(&cmp.output, RateSpec::Fixed(v) if *v == dec("1.5")),
         "输出价精度保留：{:?}",
         cmp.output
     );
     assert!(
-        matches!(cmp.cache_read, RateSpec::Fixed(v) if (v - 0.03).abs() < 1e-9),
+        matches!(&cmp.cache_read, RateSpec::Fixed(v) if *v == dec("0.03")),
         "更小的 3e-8 同样保留：{:?}",
         cmp.cache_read
     );
@@ -408,12 +420,12 @@ fn openrouter_numeric_prices_survive_sync_and_view() {
         "分段阈值来自数字 min_prompt_tokens"
     );
     assert!(
-        matches!(seg.prices.input, RateSpec::Fixed(v) if (v - 0.6).abs() < 1e-9),
+        matches!(&seg.prices.input, RateSpec::Fixed(v) if *v == dec("0.6")),
         "6e-7 USD/token → 0.6 USD/M：{:?}",
         seg.prices.input
     );
     assert!(
-        matches!(seg.prices.output, RateSpec::Fixed(v) if (v - 3.0).abs() < 1e-9),
+        matches!(&seg.prices.output, RateSpec::Fixed(v) if *v == dec("3.0")),
         "3e-6 → 3.0 USD/M：{:?}",
         seg.prices.output
     );
@@ -422,8 +434,12 @@ fn openrouter_numeric_prices_survive_sync_and_view() {
     // (b) 显式 0 = 免费（与未知区分）
     let zero = main_of("vendor/zero-n");
     let zcmp = zero.openrouter.as_ref().expect("同前缀对照价应存在");
-    assert_eq!(zcmp.input, RateSpec::Fixed(0.0), "数字 0 = 免费 ≠ 未知");
-    assert_eq!(zcmp.cache_write, RateSpec::Fixed(0.0));
+    assert_eq!(
+        zcmp.input,
+        RateSpec::Fixed(dec("0.0")),
+        "数字 0 = 免费 ≠ 未知"
+    );
+    assert_eq!(zcmp.cache_write, RateSpec::Fixed(dec("0.0")));
 
     // (c) 缺失分项 = Unknown，不冒充免费
     let miss = main_of("vendor/miss-n");

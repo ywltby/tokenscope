@@ -109,6 +109,7 @@ pub fn run() {
             commands::source_status,
             commands::source_config_set,
             commands::source_paths_list,
+            commands::source_paths_reset_default,
             commands::source_path_add,
             commands::source_path_remove,
             commands::source_path_set_enabled,

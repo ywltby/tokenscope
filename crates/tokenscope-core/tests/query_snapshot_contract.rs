@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use tokenscope::aggregate::GroupBy;
+use tokenscope::decimal::Decimal;
 use tokenscope::query;
 use tokenscope::report::{EventFilter, SummaryOptions};
 
@@ -191,8 +192,13 @@ fn paging_keeps_price_revision_until_refresh() {
 
     let snap = query::begin_query(&o).unwrap();
     let page1 = query::query_events(&snap.query_id, &EventFilter::default()).unwrap();
-    assert!(page1.rows[0].cost_usd.unwrap() > 0.0, "外置价应计费");
-    let cost1 = page1.rows.iter().map(|r| r.cost_usd.unwrap()).sum::<f64>();
+    assert!(
+        page1.rows[0].cost_usd.as_ref().unwrap() > &Decimal::ZERO,
+        "外置价应计费"
+    );
+    let cost1 = page1.rows.iter().fold(Decimal::ZERO, |total, row| {
+        total.checked_add(row.cost_usd.as_ref().unwrap()).unwrap()
+    });
     let rev1 = page1.pricing_revision.clone();
 
     // 价格翻倍：旧 query 不变，新 query 费用翻倍。
@@ -203,15 +209,23 @@ fn paging_keeps_price_revision_until_refresh() {
     .unwrap();
 
     let page1_again = query::query_events(&snap.query_id, &EventFilter::default()).unwrap();
-    let cost1_again: f64 = page1_again.rows.iter().map(|r| r.cost_usd.unwrap()).sum();
+    let cost1_again = page1_again.rows.iter().fold(Decimal::ZERO, |total, row| {
+        total.checked_add(row.cost_usd.as_ref().unwrap()).unwrap()
+    });
     assert_eq!(cost1_again, cost1, "旧会话分页不偷偷重算价格");
     assert_eq!(page1_again.pricing_revision, rev1, "价格修订冻结");
 
     let snap2 = query::begin_query(&o).unwrap();
     assert_ne!(snap2.pricing_revision, rev1, "新会话必须使用新价格修订");
     let page2 = query::query_events(&snap2.query_id, &EventFilter::default()).unwrap();
-    let cost2: f64 = page2.rows.iter().map(|r| r.cost_usd.unwrap()).sum();
-    assert!((cost2 - 2.0 * cost1).abs() < 1e-12, "价格翻倍 → 费用翻倍");
+    let cost2 = page2.rows.iter().fold(Decimal::ZERO, |total, row| {
+        total.checked_add(row.cost_usd.as_ref().unwrap()).unwrap()
+    });
+    assert_eq!(
+        cost2,
+        cost1.checked_mul(&Decimal::from(2)).unwrap(),
+        "价格翻倍 → 费用翻倍"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -28,6 +28,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::Serialize;
 
 use crate::bigint::BigUint;
+use crate::decimal::Decimal;
 use crate::model::{AgentKind, BigTokenCounts, TokenCounts, UNKNOWN_MODEL};
 use crate::retry::HISTORY_BUSY_TIMEOUT;
 use crate::source::antigravity_cli::{ModelEvidence, classify_model};
@@ -488,7 +489,7 @@ pub struct EventOrigin {
     /// CCS 侧计价模型名。
     pub pricing_model: Option<String>,
     /// CCS 来源费用（与 TokenScope 当前费率估算分开保存）。
-    pub source_cost_usd: Option<f64>,
+    pub source_cost_usd: Option<Decimal>,
     /// true = 来源时间只有秒级精度（CCS 请求），不伪造纳秒。
     pub ts_precision_seconds: bool,
 }
@@ -607,7 +608,7 @@ pub struct DailyRollupWrite {
     pub tokens: TokenCounts,
     /// 归一化后的输入口径版本（`2` = fresh，与 CCS rollup 写入口径一致）。
     pub input_semantics: i64,
-    pub source_cost_usd: Option<f64>,
+    pub source_cost_usd: Option<Decimal>,
     /// 来源可验证修订；CCS 不提供 → 0（内容不同的同键快照一律计冲突，
     /// 不自动认定"后导入的就是更新版本"）。
     pub revision: i64,
@@ -1233,7 +1234,7 @@ pub struct StoredRollup {
     pub request_count: u64,
     pub tokens: TokenCounts,
     pub input_semantics: i64,
-    pub source_cost_usd: Option<f64>,
+    pub source_cost_usd: Option<Decimal>,
     /// 该快照的**来源建立时刻**：`import_runs.started_utc`，即打开来源库、
     /// 建立一致读快照**之前**捕获的时刻（`CcsSource::open`）；缺该值时回退
     /// 提交时刻。`None` = 旧数据未关联导入批次。
@@ -2077,45 +2078,13 @@ impl HistoryDb {
     /// 变成两条、重复累计）。内容比较同样不含时区：仅时区不同 = 同一份
     /// 用量快照，按未变化计（提交时仅修订时区元数据）。
     pub fn classify_rollup(&self, r: &DailyRollupWrite) -> Result<RollupClass> {
-        let existing: Option<(i64, String, String, String, String, Option<String>)> = self
-            .conn
-            .query_row(
-                "SELECT request_count, input_tokens, output_tokens, cache_write_tokens,
-                        cache_read_tokens, source_cost_usd
-                 FROM ccs_daily_usage
-                 WHERE logical_source = ?1 AND day = ?2 AND app = ?3
-                   AND provider_id = ?4 AND model = ?5 AND request_model = ?6 AND pricing_model = ?7",
-                params![
-                    r.logical_source,
-                    r.day,
-                    r.app.as_str(),
-                    r.provider_id,
-                    r.model,
-                    r.request_model,
-                    r.pricing_model
-                ],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                    ))
-                },
-            )
-            .optional()?;
-        Ok(match existing {
+        Ok(match lookup_rollup_snapshot(&self.conn, r)? {
             None => RollupClass::New,
-            Some((count, i, o, cw, cr, cost)) => {
-                let same = count == r.request_count as i64
-                    && i == r.tokens.input.to_string()
-                    && o == r.tokens.output.to_string()
-                    && cw == r.tokens.cache_write.to_string()
-                    && cr == r.tokens.cache_read.to_string()
-                    && cost == r.source_cost_usd.map(|v| v.to_string());
-                if same {
+            Some(existing) => {
+                let marker = existing.legacy_cost_marker(&self.conn, r)?;
+                if existing.same_usage(r)
+                    && existing.compare_cost(r, marker.as_ref()) != RollupCostMatch::Different
+                {
                     RollupClass::Unchanged
                 } else {
                     RollupClass::Conflicting
@@ -3056,7 +3025,7 @@ fn write_events_in_tx(
                             origin.parser_revision,
                             origin.source_model_raw,
                             origin.pricing_model,
-                            origin.source_cost_usd.map(|v| v.to_string()),
+                            origin.source_cost_usd.as_ref().map(ToString::to_string),
                             if origin.ts_precision_seconds { 1 } else { 0 },
                         ],
                     )?;
@@ -3203,21 +3172,140 @@ fn same_instant_challenger_wins(existing: &StoredEvent, w: &EventWrite) -> bool 
 
 /// 库内同键日汇总快照的读取形态（含来源时区，供元数据修订）。
 ///
-/// 批次归属不在此读取：内容未变的分支必须**原样保留**该行的 `import_run_id`，
-/// 没有批次关联的旧行也不会被补写（见 `write_rollups_in_tx`）。
-type RollupSnapshotRow = (
-    i64,
-    i64,
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    String,
-);
+/// 只有已知的旧导入语义才可以核对浮点舍入，精度确认不改原有批次与覆盖边界。
+struct RollupSnapshotRow {
+    id: i64,
+    request_count: i64,
+    tokens: [String; 4],
+    cost: Option<String>,
+    source_tz: String,
+    revision: i64,
+    import_run_id: Option<i64>,
+    import_revision: Option<i64>,
+}
+
+const ROLLUP_SNAPSHOT_LOOKUP: &str = "SELECT c.id, c.request_count, c.input_tokens,
+    c.output_tokens, c.cache_write_tokens, c.cache_read_tokens, c.source_cost_usd,
+    c.source_tz, c.revision, i.id, i.import_revision
+    FROM ccs_daily_usage c LEFT JOIN import_runs i ON i.id = c.import_run_id
+    WHERE c.logical_source = ?1 AND c.day = ?2 AND c.app = ?3
+      AND c.provider_id = ?4 AND c.model = ?5 AND c.request_model = ?6 AND c.pricing_model = ?7";
+
+fn lookup_rollup_snapshot(
+    conn: &Connection,
+    r: &DailyRollupWrite,
+) -> rusqlite::Result<Option<RollupSnapshotRow>> {
+    conn.prepare_cached(ROLLUP_SNAPSHOT_LOOKUP)?
+        .query_row(
+            params![
+                r.logical_source,
+                r.day,
+                r.app.as_str(),
+                r.provider_id,
+                r.model,
+                r.request_model,
+                r.pricing_model,
+            ],
+            |row| {
+                Ok(RollupSnapshotRow {
+                    id: row.get(0)?,
+                    request_count: row.get(1)?,
+                    tokens: [row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?],
+                    cost: row.get(6)?,
+                    source_tz: row.get(7)?,
+                    revision: row.get(8)?,
+                    import_run_id: row.get(9)?,
+                    import_revision: row.get(10)?,
+                })
+            },
+        )
+        .optional()
+}
+
+#[derive(PartialEq, Eq)]
+enum RollupCostMatch {
+    Same,
+    RestoreLegacyPrecision,
+    Different,
+}
+
+/// 不增加历史库结构。标记由原快照的行、批次、逻辑键和修订共同限定，
+/// SQLite 复用数字主键也不会把精度确认移给无关快照。
+struct LegacyRollupCostMarker {
+    key: String,
+    scope: String,
+    confirmed: bool,
+}
+
+impl RollupSnapshotRow {
+    fn same_usage(&self, r: &DailyRollupWrite) -> bool {
+        self.request_count == r.request_count as i64
+            && self.tokens[0] == r.tokens.input.to_string()
+            && self.tokens[1] == r.tokens.output.to_string()
+            && self.tokens[2] == r.tokens.cache_write.to_string()
+            && self.tokens[3] == r.tokens.cache_read.to_string()
+    }
+
+    fn legacy_cost_marker(
+        &self,
+        conn: &Connection,
+        r: &DailyRollupWrite,
+    ) -> rusqlite::Result<Option<LegacyRollupCostMarker>> {
+        let (Some(run_id), Some(revision)) = (self.import_run_id, self.import_revision) else {
+            return Ok(None);
+        };
+        if !(1..crate::import::ccs::IMPORT_RUN_REVISION_DECIMAL_COST).contains(&revision) {
+            return Ok(None);
+        }
+        let key = format!("ccs_rollup_cost_exact:{}:{run_id}", self.id);
+        let scope = serde_json::json!([
+            r.logical_source,
+            r.day,
+            r.app.as_str(),
+            r.provider_id,
+            r.model,
+            r.request_model,
+            r.pricing_model,
+            self.revision
+        ])
+        .to_string();
+        let confirmed = conn
+            .prepare_cached("SELECT value = ?2 FROM history_meta WHERE key = ?1")?
+            .query_row(params![key, scope], |row| row.get::<_, bool>(0))
+            .optional()?
+            .unwrap_or(false);
+        Ok(Some(LegacyRollupCostMarker {
+            key,
+            scope,
+            confirmed,
+        }))
+    }
+
+    fn compare_cost(
+        &self,
+        incoming: &DailyRollupWrite,
+        marker: Option<&LegacyRollupCostMarker>,
+    ) -> RollupCostMatch {
+        match (self.cost.as_deref(), incoming.source_cost_usd.as_ref()) {
+            (None, None) => RollupCostMatch::Same,
+            (Some(raw), Some(amount)) => {
+                if Decimal::parse_stored(raw.trim()).as_ref() == Ok(amount) {
+                    RollupCostMatch::Same
+                } else if marker.is_some_and(|entry| !entry.confirmed)
+                    && amount.to_legacy_f64_string().as_deref() == Some(raw)
+                {
+                    RollupCostMatch::RestoreLegacyPrecision
+                } else {
+                    RollupCostMatch::Different
+                }
+            }
+            _ => RollupCostMatch::Different,
+        }
+    }
+}
 
 /// 日汇总快照写入：同键内容相同 → 跳过（仅来源时区假设不同时修订该元数据，
-/// 用量未变仍计未变化；批次归属一律不动，旧行没有关联也不会被补写）；内容
+/// 或还原旧批次浮点舍入前的来源金额；仍计未变化，批次归属一律不动）；内容
 /// 不同 → 按策略保留或替换（替换时同一事务内重绑到本次批次；来源无可验证
 /// 修订时默认保留已存值并计冲突）。同键身份 = CCS 完整主键，**不含** `source_tz`。
 fn write_rollups_in_tx(
@@ -3233,37 +3321,7 @@ fn write_rollups_in_tx(
             // 空快照没有统计意义，不写入（避免用 0 覆盖已有历史）。
             continue;
         }
-        let existing: Option<RollupSnapshotRow> = tx
-            .query_row(
-                "SELECT id, request_count, input_tokens, output_tokens, cache_write_tokens,
-                        cache_read_tokens, source_cost_usd, source_tz
-                 FROM ccs_daily_usage
-                 WHERE logical_source = ?1 AND day = ?2 AND app = ?3
-                   AND provider_id = ?4 AND model = ?5 AND request_model = ?6 AND pricing_model = ?7",
-                params![
-                    r.logical_source,
-                    r.day,
-                    r.app.as_str(),
-                    r.provider_id,
-                    r.model,
-                    r.request_model,
-                    r.pricing_model
-                ],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                        row.get(7)?,
-                    ))
-                },
-            )
-            .optional()?;
-        match existing {
+        match lookup_rollup_snapshot(tx, r)? {
             None => {
                 tx.execute(
                     "INSERT INTO ccs_daily_usage(logical_source, day, source_tz, app, provider_id,
@@ -3287,7 +3345,7 @@ fn write_rollups_in_tx(
                         r.tokens.cache_write.to_string(),
                         r.tokens.cache_read.to_string(),
                         r.input_semantics,
-                        r.source_cost_usd.map(|v| v.to_string()),
+                        r.source_cost_usd.as_ref().map(ToString::to_string),
                         run_id,
                         r.revision,
                     ],
@@ -3295,21 +3353,32 @@ fn write_rollups_in_tx(
                 summary.inserted += 1;
                 changed = true;
             }
-            Some((id, count, i, o, cw, cr, cost, existing_tz)) => {
-                let same = count == r.request_count as i64
-                    && i == r.tokens.input.to_string()
-                    && o == r.tokens.output.to_string()
-                    && cw == r.tokens.cache_write.to_string()
-                    && cr == r.tokens.cache_read.to_string()
-                    && cost == r.source_cost_usd.map(|v| v.to_string());
-                if same {
-                    if existing_tz != r.source_tz {
+            Some(existing) => {
+                let id = existing.id;
+                let marker = existing.legacy_cost_marker(tx, r)?;
+                let cost_match = existing.compare_cost(r, marker.as_ref());
+                if existing.same_usage(r) && cost_match != RollupCostMatch::Different {
+                    if cost_match == RollupCostMatch::RestoreLegacyPrecision {
+                        tx.execute(
+                            "UPDATE ccs_daily_usage SET source_cost_usd = ?2, source_tz = ?3 WHERE id = ?1",
+                            params![id, r.source_cost_usd.as_ref().map(ToString::to_string), r.source_tz],
+                        )?;
+                        changed = true;
+                    } else if existing.source_tz != r.source_tz {
                         // 同一份快照、来源时区假设变了：修订元数据（查询侧的
                         // 日时区不匹配提示据此更准），用量与请求数不动。
                         tx.execute(
                             "UPDATE ccs_daily_usage SET source_tz = ?2 WHERE id = ?1",
                             params![id, r.source_tz],
                         )?;
+                        changed = true;
+                    }
+                    if let Some(entry) = marker.filter(|entry| !entry.confirmed)
+                        && r.source_cost_usd.is_some()
+                    {
+                        // 等值的精确重读同样确认一次；之后金额低位改变也是冲突。
+                        // 此处推进 generation 使采用旧判定的在途预览必须重建。
+                        set_meta_in_tx(tx, &entry.key, &entry.scope)?;
                         changed = true;
                     }
                     // 2026-11-07：内容未变时**不**补写 `import_run_id`，即使该行
@@ -3320,6 +3389,9 @@ fn write_rollups_in_tx(
                     // 不确定性的披露同时消失）。内容真的变了才会走下面的重绑。
                     summary.unchanged += 1;
                 } else if r.revision > 0 || policy == RollupConflictPolicy::TakeSource {
+                    if let Some(entry) = marker {
+                        tx.execute("DELETE FROM history_meta WHERE key = ?1", [entry.key])?;
+                    }
                     // 2026-11-05（第四轮）：内容被替换 = 本批次读到的是**新快照**，
                     // 必须在同一事务里把该行重新绑定到本次批次——否则它仍指向第一次
                     // 导入的时刻，覆盖边界停留在旧快照，已含于新汇总的请求会被再算
@@ -3339,7 +3411,7 @@ fn write_rollups_in_tx(
                             r.tokens.cache_write.to_string(),
                             r.tokens.cache_read.to_string(),
                             r.input_semantics,
-                            r.source_cost_usd.map(|v| v.to_string()),
+                            r.source_cost_usd.as_ref().map(ToString::to_string),
                             r.revision,
                             r.source_tz,
                             run_id,
@@ -4076,8 +4148,7 @@ fn row_to_stored_rollup(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredRollup>
         input_semantics: r.get(13)?,
         source_cost_usd: r
             .get::<_, Option<String>>(14)?
-            .and_then(|s| s.trim().parse::<f64>().ok())
-            .filter(|v| v.is_finite()),
+            .and_then(|s| Decimal::parse_stored(s.trim()).ok()),
         // 2026-11-05（第四轮）：批次修订 >= 2 才代表"快照建立时刻"语义。
         boundary_known: r
             .get::<_, Option<i64>>(16)?

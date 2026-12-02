@@ -63,6 +63,7 @@ pub const PROTECTED_COMMANDS: &[&str] = &[
     "source_status",
     "source_config_set",
     "source_paths_list",
+    "source_paths_reset_default",
     "source_path_add",
     "source_path_remove",
     "source_path_set_enabled",
@@ -1067,7 +1068,7 @@ mod tests {
     }
 
     #[test]
-    fn historical_disk_consents_cannot_read_usage_until_revision_five_is_saved() {
+    fn historical_disk_consents_cannot_read_usage_until_revision_six_is_saved() {
         struct DiskGate {
             settings: std::path::PathBuf,
             started: AtomicUsize,
@@ -1084,8 +1085,8 @@ mod tests {
             fn init_runtime(&self) -> Result<Vec<String>, String> {
                 let saved = std::fs::read_to_string(&self.settings).unwrap();
                 let parsed: toml::Value = toml::from_str(&saved).unwrap();
-                assert_eq!(parsed["privacy_policy_revision"].as_integer(), Some(5));
-                assert_eq!(parsed["user_agreement_revision"].as_integer(), Some(5));
+                assert_eq!(parsed["privacy_policy_revision"].as_integer(), Some(6));
+                assert_eq!(parsed["user_agreement_revision"].as_integer(), Some(6));
                 assert_eq!(self.read_consent(), ConsentRead::Granted);
                 self.started.fetch_add(1, Ordering::SeqCst);
                 Ok(Vec::new())
@@ -1099,9 +1100,10 @@ mod tests {
             (4, Some(4)),
             (4, Some(5)),
             (5, Some(4)),
+            (5, Some(5)),
         ] {
             let root = std::env::temp_dir().join(format!(
-                "tokenscope-reconsent-five-{privacy}-{agreement:?}-{}",
+                "tokenscope-reconsent-six-{privacy}-{agreement:?}-{}",
                 std::process::id()
             ));
             std::fs::create_dir(&root).unwrap();
@@ -1120,7 +1122,7 @@ mod tests {
 
             let state = PrivacyState::new();
             let business_calls = AtomicUsize::new(0);
-            let read_usage = || {
+            let protected_work = || {
                 business_calls.fetch_add(1, Ordering::SeqCst);
                 Ok::<_, String>(())
             };
@@ -1128,13 +1130,14 @@ mod tests {
                 run_bootstrap(&state, &gate).phase,
                 Phase::NeedsConsent.as_str()
             );
-            assert!(guarded(&state, read_usage).is_err());
+            assert!(guarded(&state, protected_work).is_err());
+            assert!(require_ready(&state).is_err(), "来源重置命令的入口仍封闭");
             assert_eq!(business_calls.load(Ordering::SeqCst), 0);
             assert_eq!(gate.started.load(Ordering::SeqCst), 0);
             assert_eq!(std::fs::read_to_string(&gate.settings).unwrap(), old);
 
             assert!(state.begin_exit());
-            assert!(guarded(&state, read_usage).is_err());
+            assert!(guarded(&state, protected_work).is_err());
             assert_eq!(business_calls.load(Ordering::SeqCst), 0);
             assert_eq!(gate.started.load(Ordering::SeqCst), 0);
             assert_eq!(std::fs::read_to_string(&gate.settings).unwrap(), old);
@@ -1148,7 +1151,7 @@ mod tests {
                 run_accept(&state, &gate).unwrap().phase,
                 Phase::Ready.as_str()
             );
-            guarded(&state, read_usage).unwrap();
+            guarded(&state, protected_work).unwrap();
             assert_eq!(gate.started.load(Ordering::SeqCst), 1);
             assert_eq!(business_calls.load(Ordering::SeqCst), 1);
 
@@ -1473,6 +1476,11 @@ mod tests {
     #[test]
     fn privacy_all_business_commands_reject_before_ready() {
         let registered = registered_commands();
+        assert!(
+            registered
+                .iter()
+                .any(|name| name == "source_paths_reset_default")
+        );
         assert!(
             registered.len() >= 20,
             "命令注册表解析异常（{} 条）",

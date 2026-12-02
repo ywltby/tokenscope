@@ -1,6 +1,6 @@
 [package]
 name = "tokenscope"
-version = "0.10.2"
+version = "0.11.0"
 edition = "2024"
 description = "本地 AI agent 使用量统计工具（对标 cc-switch Usage Statistics 的独立实现）"
 license = "MIT"
@@ -26,7 +26,7 @@ rusqlite = { version = "0.40.2", features = ["bundled", "serialize"] }
 # 工作区快照与转写内容指纹，共用依赖图中已锁定的 SHA-256。
 sha2 = "0.10"
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 toml = "1.1.6"
 # A01：`file://` 项目路径按 URI 语义解析（锁定版本，已在依赖图中）。
 url = "2.5.8"

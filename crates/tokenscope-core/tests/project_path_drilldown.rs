@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use tokenscope::aggregate::GroupBy;
+use tokenscope::decimal::Decimal;
 use tokenscope::model::AgentKind;
 use tokenscope::query;
 use tokenscope::report::{EventFilter, SummaryOptions, summary};
@@ -218,7 +219,7 @@ fn totals(
 ) -> (
     u64,
     tokenscope::model::BigTokenCounts,
-    f64,
+    Decimal,
     bool,
     tokenscope::model::BigTokenCounts,
 ) {
@@ -250,13 +251,12 @@ fn project_merge_preserves_totals() {
         accumulate(only_claude.1, only_codex.1),
         "四类 token 守恒"
     );
-    assert!(
-        (merged.2 - (only_claude.2 + only_codex.2)).abs() < 1e-9,
-        "费用守恒：{} vs {}",
+    assert_eq!(
         merged.2,
-        only_claude.2 + only_codex.2
+        only_claude.2.checked_add(&only_codex.2).unwrap(),
+        "费用守恒"
     );
-    assert!(merged.2 > 0.0, "价格表命中，费用必须非零");
+    assert!(merged.2 > Decimal::ZERO, "价格表命中，费用必须非零");
     assert_eq!(merged.3, only_claude.3 || only_codex.3, "未知价格状态守恒");
     assert_eq!(
         merged.4,
@@ -272,7 +272,7 @@ fn project_merge_preserves_totals() {
     let split = totals(&opts(&split_dir, &split_claude, &split_codex, None));
     assert_eq!(split.0, merged.0, "分裂分组不得改变请求数");
     assert_eq!(split.1, merged.1);
-    assert!((split.2 - merged.2).abs() < 1e-9);
+    assert_eq!(split.2, merged.2);
     assert_eq!(split.3, merged.3);
     assert_eq!(split.4, merged.4);
 }
@@ -288,7 +288,13 @@ fn accumulate(
 /// 分组快照（逐字段比较冷/热/强制刷新三条路径）。
 fn groups_snapshot(
     r: &tokenscope::report::SummaryReport,
-) -> Vec<(String, u64, tokenscope::model::BigTokenCounts, f64, bool)> {
+) -> Vec<(
+    String,
+    u64,
+    tokenscope::model::BigTokenCounts,
+    Decimal,
+    bool,
+)> {
     r.groups
         .iter()
         .map(|g| {
@@ -296,7 +302,7 @@ fn groups_snapshot(
                 g.key.clone(),
                 g.requests,
                 g.tokens.clone(),
-                g.cost_usd,
+                g.cost_usd.clone(),
                 g.unknown_pricing,
             )
         })
@@ -354,7 +360,7 @@ fn switch_groups_drilldown_pages_cache_and_cost_are_consistent() {
     let a = pick("C:/test");
     let b = pick("C:/bee");
     assert_eq!((a.requests, b.requests), (3, 2), "切换后的请求分别归两组");
-    assert!(a.cost_usd > 0.0, "价格表命中，费用不应为 0");
+    assert!(a.cost_usd > Decimal::ZERO, "价格表命中，费用不应为 0");
 
     // 2) 冷/热缓存：第二次查询（命中磁盘缓存）必须与冷跑逐字段一致。
     let hot = summary(&opts).unwrap();
@@ -365,8 +371,9 @@ fn switch_groups_drilldown_pages_cache_and_cost_are_consistent() {
     );
 
     // 3) 费用守恒：两组之和 = 合计，且各自等于明细逐条费用之和。
-    assert!(
-        (a.cost_usd + b.cost_usd - cold.totals.cost_usd).abs() < 1e-12,
+    assert_eq!(
+        a.cost_usd.checked_add(&b.cost_usd).unwrap(),
+        cold.totals.cost_usd,
         "{} + {} != {}",
         a.cost_usd,
         b.cost_usd,
@@ -385,15 +392,17 @@ fn switch_groups_drilldown_pages_cache_and_cost_are_consistent() {
         )
         .unwrap()
     };
-    let sum_cost = |project: &str| -> f64 {
+    let sum_cost = |project: &str| -> Decimal {
         detail(project, None, 200)
             .rows
             .iter()
-            .filter_map(|r| r.cost_usd)
-            .sum()
+            .filter_map(|r| r.cost_usd.as_ref())
+            .fold(Decimal::ZERO, |total, cost| {
+                total.checked_add(cost).unwrap()
+            })
     };
-    assert!((sum_cost("C:/test") - a.cost_usd).abs() < 1e-12);
-    assert!((sum_cost("C:/bee") - b.cost_usd).abs() < 1e-12);
+    assert_eq!(sum_cost("C:/test"), a.cost_usd);
+    assert_eq!(sum_cost("C:/bee"), b.cost_usd);
 
     // 4) 下钻分页：切换后的分组各自翻页完整、不重不漏。
     let p1 = detail("C:/test", None, 2);
@@ -501,8 +510,9 @@ fn codex_switch_groups_and_no_cache_path_are_consistent() {
     );
 
     // 费用守恒：两组之和 = 合计，且各自 = 明细逐条之和。
-    assert!(
-        (a.cost_usd + b.cost_usd - cold.totals.cost_usd).abs() < 1e-12,
+    assert_eq!(
+        a.cost_usd.checked_add(&b.cost_usd).unwrap(),
+        cold.totals.cost_usd,
         "{} + {} != {}",
         a.cost_usd,
         b.cost_usd,
@@ -519,10 +529,17 @@ fn codex_switch_groups_and_no_cache_path_are_consistent() {
         )
         .unwrap()
     };
-    let sum_cost =
-        |project: &str| -> f64 { detail(project).rows.iter().filter_map(|r| r.cost_usd).sum() };
-    assert!((sum_cost("C:/test") - a.cost_usd).abs() < 1e-12);
-    assert!((sum_cost("C:/bee") - b.cost_usd).abs() < 1e-12);
+    let sum_cost = |project: &str| -> Decimal {
+        detail(project)
+            .rows
+            .iter()
+            .filter_map(|r| r.cost_usd.as_ref())
+            .fold(Decimal::ZERO, |total, cost| {
+                total.checked_add(cost).unwrap()
+            })
+    };
+    assert_eq!(sum_cost("C:/test"), a.cost_usd);
+    assert_eq!(sum_cost("C:/bee"), b.cost_usd);
     assert_eq!(detail("C:/test").total, 3);
     assert_eq!(detail("C:/bee").total, 2);
     assert!(detail("C:/bee").rows.iter().all(|r| r.project == "C:/bee"));

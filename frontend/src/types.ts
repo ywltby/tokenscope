@@ -9,6 +9,9 @@
  */
 export type TokenCountValue = number | string;
 
+/** IPC 十进制精确金额。number 仅兼容旧夹具；不能用于金额运算。 */
+export type MoneyValue = string | number;
+
 export interface TokenCounts {
   input: TokenCountValue;
   output: TokenCountValue;
@@ -29,7 +32,7 @@ export interface Group {
   label?: string | null;
   requests: number;
   tokens: TokenCounts;
-  cost_usd: number;
+  cost_usd: MoneyValue;
   unknown_pricing: boolean;
   /** N18：含「事件缺写入分档、按合并价估算」的请求（独立于 unknown_pricing） */
   cache_write_split_estimated?: boolean;
@@ -42,7 +45,7 @@ export interface Group {
    * T2：本组含被统计采用的日汇总时，这些汇总携带的 CCS「来源记录费用」之和
    * （来源工具记录值，非 TokenScope 请求级估算；null/缺省 = 未提供费用）。
    */
-  source_cost_usd?: number | null;
+  source_cost_usd?: MoneyValue | null;
   /**
    * v0.9.1 缺陷 C：本组费用的构成——`"rollup_only"` = 全部用量来自最终采用
    * 的日汇总（有来源费用时前端以来源值作为费用读数）；`"mixed"` = 请求明细
@@ -61,7 +64,7 @@ export interface Group {
    * （请求估算 + 可估算日汇总 + 采用汇总来源费用），未舍入相加；构成进
    * 悬浮详情，不再常驻展示。`null` = 完全没有费用依据（显示未知）。
    */
-  total_cost_usd?: number | null;
+  total_cost_usd?: MoneyValue | null;
   /**
    * v0.9.2（第四轮复核）：本组有**实际使用中的 token 获得估算覆盖**（零元
    * 费率覆盖也算 true；找到候选但全部实际用量缺价为 false）。悬浮详情用它
@@ -232,7 +235,13 @@ export interface SourceStatus {
   files: number;
   /** conflict 表示该来源目录因跨应用冲突未纳入本轮采集。 */
   state: "disabled" | "not_installed" | "missing" | "inaccessible" | "empty" | "ready" | "conflict";
+  /** 后端汇总的应用级故障；有可读文件时仍可能包含独立路径故障。 */
+  diagnostics?: SourceFault[];
 }
+
+export type SourceFault =
+  | { kind: "missing" | "unreadable" | "not_directory" | "file_conflict"; path: string }
+  | { kind: "root_conflict"; path: string; peer: string };
 
 /** Task 2：定价可用性状态（结构化 DTO，横幅据 needs_sync 渲染） */
 export interface PricingStatus {
@@ -268,7 +277,7 @@ export interface CacheInfo {
 
 /** SF07：三态单价线格式（与后端 RateSpec serde 对齐）——数字 = USD/百万
  * token；"same_as_input" = 沿用输入价（随分段/时间规则解析）；null = 未知。 */
-export type RateSpecView = number | "same_as_input" | null;
+export type RateSpecView = MoneyValue | "same_as_input" | null;
 
 export interface OpenRouterPrice {
   input: RateSpecView;
@@ -365,12 +374,12 @@ export interface CostLine {
   kind: CostLineKind;
   tokens: TokenCountValue;
   /** USD / 百万 token；null = 该分项缺价（未计价，≠ 0） */
-  unit_price: number | null;
-  subtotal: number;
+  unit_price: MoneyValue | null;
+  subtotal: MoneyValue;
   priced: boolean;
   /** 单价来源；same_as_input 时 unit_price 已是解析后的实际数值 */
   rate_kind?: RateKind;
-  /** F04：单价合法但 token × 单价超出 f64 表示范围——分项不计金额，
+  /** F04：单价合法但 token × 单价超出十进制金额上限——分项不计金额，
    *  token 计入未计价；展示为"金额超出可表示范围"，不得显示为免费 */
   overflow?: boolean;
 }
@@ -408,7 +417,7 @@ export interface EventCostBreakdown {
   /** 命中分段标签；null = 基础价档 */
   segment_label: string | null;
   lines: CostLine[];
-  cost_usd: number;
+  cost_usd: MoneyValue;
   unknown: TokenCounts;
   complete: boolean;
   /** 有不完整候选被排除时的提示（非本公式 unknown） */
@@ -445,7 +454,7 @@ export interface EventRow {
   /** N18：5m/1h 缓存写分项（分项未知时缺省/null，不得当 0） */
   cache_write_5m?: TokenCountValue | null;
   cache_write_1h?: TokenCountValue | null;
-  cost_usd?: number | null;
+  cost_usd?: MoneyValue | null;
   /** Task 6：请求级费用计算明细；null/缺省 = 未收录模型或旧后端 */
   cost_breakdown?: EventCostBreakdown | null;
   /** v0.9.4：存在 = 本行是 CCS 日汇总行（日粒度，非逐请求事件） */
@@ -470,9 +479,9 @@ export interface RollupRowMeta {
   label: string;
   /** 合并的原始渠道模型 ID（去重排序） */
   models: string[];
-  cost_usd: number;
-  total_cost_usd?: number | null;
-  source_cost_usd?: number | null;
+  cost_usd: MoneyValue;
+  total_cost_usd?: MoneyValue | null;
+  source_cost_usd?: MoneyValue | null;
   source_cost_state?: "full" | "partial" | "absent" | null;
   cost_detail: "rollup_only";
   unknown_pricing: boolean;
@@ -584,12 +593,6 @@ export function fmtNum(n: number | bigint | string): string {
     return Number.isFinite(parsed) ? parsed.toLocaleString("en-US") : trimmed;
   }
   return n.toLocaleString("en-US");
-}
-
-export function fmtCost(v: number): string {
-  if (v === 0) return "0.00";
-  if (v < 0.01) return v.toFixed(6);
-  return v.toFixed(2);
 }
 
 /// C2：明细/表格的项目展示名 = 路径末段（完整身份见原值）。

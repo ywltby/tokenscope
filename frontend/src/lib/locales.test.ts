@@ -55,16 +55,16 @@ describe("翻译资源结构（zh-CN / en-US）", () => {
   });
 
   it("AG05：双语区分 Antigravity CLI 本地采集与 CCS 导入", () => {
-    expect(zh.get("settings.antigravityCliNote") ?? "").toMatch(
-      /本地会话.*桌面版.*IDE.*工作区.*模型.*未知/,
-    );
-    expect(en.get("settings.antigravityCliNote") ?? "").toMatch(
-      /local sessions.*desktop.*IDE.*workspace.*model.*unknown/i,
-    );
     for (const catalog of [zh, en]) {
+      expect(catalog.has("settings.antigravityCliNote")).toBe(false);
       expect(catalog.get("settings.ccsHelpBefore")).toContain("Claude Code");
       expect(catalog.get("settings.ccsHelpAfter")).toContain("Antigravity CLI");
     }
+  });
+
+  it("双语重置说明明确保留应用总开关及用量", () => {
+    expect(zh.get("settings.sourceResetDescription")).toMatch(/总开关和历史用量会保留/);
+    expect(en.get("settings.sourceResetDescription")).toMatch(/switch and usage history are kept/);
   });
 
   it("en_us_differs_from_zh_cn_for_ui_copy：英文不是中文占位（同一键必须真的换语言）", () => {

@@ -6,13 +6,26 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokenscope::aggregate::GroupBy;
+use tokenscope::decimal::Decimal;
 use tokenscope::model::TokenCounts;
 use tokenscope::model_identity::ModelIdentity;
 use tokenscope::modelsdev::{load_snapshot, sync_with_body_for_tests};
 use tokenscope::pricing::Pricing;
-use tokenscope::report::{EventFilter, SummaryOptions, summary};
+use tokenscope::report::{EventFilter, EventRow, SummaryOptions, summary};
 
 static SEQ: AtomicUsize = AtomicUsize::new(0);
+
+fn dec(value: &str) -> Decimal {
+    Decimal::parse_input(value).unwrap()
+}
+
+fn sum_costs<'a>(rows: impl IntoIterator<Item = &'a EventRow>) -> Decimal {
+    rows.into_iter()
+        .filter_map(|row| row.cost_usd.as_ref())
+        .fold(Decimal::ZERO, |total, cost| {
+            total.checked_add(cost).unwrap()
+        })
+}
 
 fn tmp(tag: &str) -> PathBuf {
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -794,22 +807,20 @@ fn model_identity_group_cost_uses_per_request_tiers_and_schedules() {
     let r = summary(&o).unwrap();
     let g = &r.groups[0];
     assert_eq!(g.requests, 2);
-    let merged_would_cost = 300_000.0 * 8.0 / 1e6;
-    assert!(
-        (g.cost_usd - 1.2).abs() < 1e-9,
+    let merged_would_cost = dec("2.4");
+    assert_eq!(
+        g.cost_usd,
+        dec("1.2"),
         "逐请求计价应为 200k×4 + 100k×4 = 1.2/1M，实际 {}",
         g.cost_usd
     );
-    assert!(
-        (g.cost_usd - merged_would_cost).abs() > 1e-9,
+    assert_ne!(
+        g.cost_usd, merged_would_cost,
         "不得按合并后的高档计费（{merged_would_cost}）"
     );
     let events = list_all(&o, &EventFilter::default());
-    let per_request: f64 = events.rows.iter().filter_map(|row| row.cost_usd).sum();
-    assert!(
-        (per_request - g.cost_usd).abs() < 1e-9,
-        "明细逐条之和必须等于分组费用"
-    );
+    let per_request = sum_costs(&events.rows);
+    assert_eq!(per_request, g.cost_usd, "明细逐条之和必须等于分组费用");
 
     // 场景 2：时间档（峰谷）——两条请求落在不同档，分组费用 = 各档之和。
     let dir2 = tmp("per-request-schedule");
@@ -841,14 +852,14 @@ input = 6.0
     let r2 = summary(&o2).unwrap();
     let g2 = &r2.groups[0];
     assert_eq!(g2.requests, 2);
-    assert!(
-        (g2.cost_usd - 8.0).abs() < 1e-9,
+    assert_eq!(
+        g2.cost_usd,
+        dec("8"),
         "峰 6.0 + 谷 2.0 = 8.0/1M，实际 {}",
         g2.cost_usd
     );
     let events2 = list_all(&o2, &EventFilter::default());
-    let per_request2: f64 = events2.rows.iter().filter_map(|row| row.cost_usd).sum();
-    assert!((per_request2 - g2.cost_usd).abs() < 1e-9);
+    assert_eq!(sum_costs(&events2.rows), g2.cost_usd);
 }
 
 #[test]
@@ -929,8 +940,9 @@ fn model_identity_group_cost_sums_per_request() {
     let r = summary(&o).unwrap();
     let g = &r.groups[0];
     assert_eq!(g.requests, 2);
-    assert!(
-        (g.cost_usd - 9.0).abs() < 1e-9,
+    assert_eq!(
+        g.cost_usd,
+        dec("9"),
         "1M×3 + 2M×3 = 9：逐请求计价后求和，{}",
         g.cost_usd
     );
@@ -943,8 +955,7 @@ fn model_identity_group_cost_sums_per_request() {
             ..Default::default()
         },
     );
-    let sum: f64 = events.rows.iter().filter_map(|row| row.cost_usd).sum();
-    assert!((sum - g.cost_usd).abs() < 1e-9, "{sum} vs {}", g.cost_usd);
+    assert_eq!(sum_costs(&events.rows), g.cost_usd);
     assert_eq!(events.total, 2);
 }
 
@@ -988,7 +999,7 @@ fn model_identity_drill_pages_include_all_spellings() {
     let o = opts(&dir, &dir.join("claude"), Some(&md), GroupBy::Model);
     let r = summary(&o).unwrap();
     assert_eq!(r.groups[0].requests, 210, "两种拼写全部合并");
-    assert!(r.groups[0].cost_usd > 0.0, "模型已计价");
+    assert!(r.groups[0].cost_usd > Decimal::ZERO, "模型已计价");
 
     let key = r.groups[0].key.clone();
     let snap = tokenscope::query::begin_query(&o).unwrap();
@@ -1028,9 +1039,9 @@ fn model_identity_drill_pages_include_all_spellings() {
         "分页保留原始模型名"
     );
     // N08：逐请求费用求和 == 汇总费用（210 条全部有价、无 unknown 混入）。
-    let per_request: f64 = all.iter().filter_map(|row| row.cost_usd).sum();
-    assert!(
-        (per_request - r.groups[0].cost_usd).abs() < 1e-6,
+    let per_request = sum_costs(all.iter().copied());
+    assert_eq!(
+        per_request, r.groups[0].cost_usd,
         "逐请求费用求和 {per_request} vs 汇总 {}",
         r.groups[0].cost_usd
     );
@@ -1094,8 +1105,8 @@ fn model_display_name_is_not_identity() {
     let b = p
         .estimate("acme/other-model", &counts(1_000_000, 0, 0, 0), at())
         .unwrap();
-    assert!((a.cost - 3.0).abs() < 1e-9, "{}", a.cost);
-    assert!((b.cost - 5.0).abs() < 1e-9, "{}", b.cost);
+    assert_eq!(a.cost, dec("3"));
+    assert_eq!(b.cost, dec("5"));
 }
 
 #[test]

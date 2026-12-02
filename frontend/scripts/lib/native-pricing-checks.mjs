@@ -1,4 +1,6 @@
 // AC05：根据真实回调、页面与隔离快照计算结论；缺少探针数据一律失败。
+import { isMoney, isPositiveMoney } from "./native-decimal.mjs";
+
 const kinds = ["input", "output", "cache_write", "cache_read"];
 const prices = breakdown => kinds.map(kind => breakdown?.lines?.find(line => line.kind === kind)?.unit_price);
 const ratesEqual = (breakdown, expected) => prices(breakdown).every((rate, i) => rate === expected[i]);
@@ -13,16 +15,17 @@ const labels = ["输入", "输出", "缓存写", "缓存命中"];
 function ratesVisible(text, rates = {}) {
   return kinds.every((kind, i) => {
     const value = rates[kind];
-    const token = text.match(new RegExp(`${labels[i]}\\s+(未知|同输入价|\\$[0-9]+(?:\\.[0-9]+)?)(?=\\s|[·；;]|$)`))?.[1];
+    const token = text.match(new RegExp(`${labels[i]}\\s+(未知|同输入价|\\$[0-9]+(?:\\.[0-9]+)?(?:e[+-]?\\d+)?)(?=\\s|[·；;]|$)`))?.[1];
     return value == null ? token === "未知" : value === "same_as_input" ? token === "同输入价"
-      : token?.startsWith("$") && Number(token.slice(1)) === value;
+      : isMoney(value) && token?.startsWith("$") &&
+        (value === "0" ? token === "$0.00" : token.slice(1).replace("e+", "e") === value);
   });
 }
 const snapshotSources = sources => Array.isArray(sources) && sources.length > 0
   && sources.every(source => ["models.dev", "openrouter"].includes(source));
 function sameRequestCosts(before, after) {
   const valid = rows => Array.isArray(rows) && rows.length > 0
-    && rows.every(row => typeof row.key === "string" && row.key.length > 0 && (row.cost === null || Number.isFinite(row.cost)))
+    && rows.every(row => typeof row.key === "string" && row.key.length > 0 && (row.cost === null || isMoney(row.cost)))
     && new Set(rows.map(row => row.key)).size === rows.length;
   const sorted = rows => [...rows].sort((a, b) => a.key.localeCompare(b.key));
   return valid(before) && valid(after) && JSON.stringify(sorted(before)) === JSON.stringify(sorted(after));
@@ -35,18 +38,16 @@ function formulaVisible(breakdown, rows) {
   if (!Array.isArray(rows) || !Array.isArray(breakdown?.lines)) return false;
   // 独立于 DTO 的固定 Opus 请求事实与结果；不把串行到另一请求的 DTO 当作期望。
   const tokens = [1200, 640, 100, 3000];
-  // 固定 fixture 的 f64 运算次序与后端一致，精确比较；不引入金额误差容限。
-  const subtotals = tokens.map((value, i) => value / 1_000_000 * [12, 35, 10, 12][i]);
-  const shown = ["$0.0144", "$0.0224", "$0.0010", "$0.0360"];
+  const subtotals = ["0.0144", "0.0224", "0.001", "0.036"];
   const total = rows.filter(row => row.label === "估算合计");
-  return breakdown.cost_usd === 0.0738 && total.length === 1 && total[0].value === "$0.0738"
+  return breakdown.cost_usd === "0.0738" && total.length === 1 && total[0].value === "$0.0738"
     && kinds.every((kind, i) => {
     const line = breakdown.lines.find(row => row.kind === kind);
     const found = rows.filter(row => row.label === (kind === "input" ? "输入（扣除缓存）" : labels[i]));
-    if (!line?.priced || !Number.isFinite(line.unit_price) || found.length !== 1) return false;
+    if (!line?.priced || !isMoney(line.unit_price) || found.length !== 1) return false;
     const match = withoutGrouping(found[0].value).match(/^(\d+)\s*×\s*(输入价\s+)?\$([0-9]+(?:\.[0-9]+)?)\/M\s*=\s*(\S+)$/);
-    return Boolean(match && Number(match[1]) === line.tokens && Number(match[3]) === line.unit_price
-      && line.tokens === tokens[i] && line.subtotal === subtotals[i] && match[4] === shown[i]
+    return Boolean(match && match[1] === String(line.tokens) && match[3] === line.unit_price
+      && line.tokens === tokens[i] && line.subtotal === subtotals[i] && match[4] === `$${subtotals[i]}`
       && Boolean(match[2]) === (line.rate_kind === "same_as_input"));
   });
 }
@@ -83,7 +84,7 @@ export function pricingVerdict(name, observed) {
       ok = Array.isArray(o.snapshotFiles) && o.snapshotFiles.length === 0 && o.externalExists === false
         && o.bannerVisible === true && /费用.*未知/.test(o.bannerText ?? "")
         && o.status?.hasAnyPricing === false && o.status.needsSync === true
-        && o.totals?.cost_usd === 0 && o.totals.unknown_pricing === true
+        && o.totals?.cost_usd === "0" && o.totals.unknown_pricing === true
         && Array.isArray(o.eventCosts) && o.eventCosts.length > 0 && o.eventCosts.every(value => value === null)
         && o.summaryCost === "未知" && Array.isArray(o.eventCostTexts) && o.eventCostTexts.length === o.eventCosts.length
         && o.eventCostTexts.every(value => value === "未知") && Array.isArray(o.groupCostTexts) && o.groupCostTexts.length > 0
@@ -98,7 +99,7 @@ export function pricingVerdict(name, observed) {
           return report?.count === 2 && time(report.synced_at) && o.view?.[`${key}_count`] === 2
             && o.view[`${key}_synced_at`] === report.synced_at && String(o.timeText ?? "").includes(report.synced_at);
         }) && settingsCounts(o.settingsText, 2, 2) && o.externalExists === false && snapshotSources(o.pricedSources)
-        && o.bannerVisible === false && Number.isFinite(o.cost) && o.cost > 0 && /^\$/.test(o.summaryCostText ?? "");
+        && o.bannerVisible === false && isPositiveMoney(o.cost) && /^\$/.test(o.summaryCostText ?? "");
       break;
     }
     case "single_source_failure_is_partial":
@@ -111,7 +112,7 @@ export function pricingVerdict(name, observed) {
       break;
     case "offline_restart_uses_snapshots":
       ok = o.cleanExit === true && o.hostAlive === true && o.bannerVisible === false
-        && Number.isFinite(o.beforeCost) && o.beforeCost > 0 && Number.isFinite(o.afterCost) && o.afterCost > 0
+        && isPositiveMoney(o.beforeCost) && o.beforeCost === o.afterCost
         && sameRequestCosts(o.beforeRequestCosts, o.afterRequestCosts)
         && /^\$/.test(o.beforeSummaryCostText ?? "") && o.beforeSummaryCostText === o.afterSummaryCostText
         && Array.isArray(o.beforeSnapshots) && o.beforeSnapshots.length === 2 && o.beforeSnapshots.every(sha)
@@ -123,7 +124,7 @@ export function pricingVerdict(name, observed) {
       ok = Array.isArray(o.boundaries) && o.boundaries.length === 2
         && o.boundaries.every((item, index) => item.breakdown?.basis_value === 272000 + index
           && item.breakdown.segment_label === ["不超过272K", "超过272K"][index]
-          && ratesEqual(item.breakdown, [[4, 20, 5, 0.4], [8, 30, 10, 0.8]][index])
+          && ratesEqual(item.breakdown, [["4", "20", "5", "0.4"], ["8", "30", "10", "0.8"]][index])
           && withoutGrouping(item.tooltip).includes(String(272000 + index))
           && String(item.tooltip ?? "").includes(item.breakdown.segment_label));
       break;
@@ -138,7 +139,7 @@ export function pricingVerdict(name, observed) {
         && matched.reason === "highest_complete_cost"
         && (o.breakdown?.excluded_candidate_warning ?? "").includes("anthropic/claude-opus-5.5")
         && (o.breakdown?.excluded_candidate_warning ?? "").includes("5 分钟/1 小时")
-        && ratesEqual(o.breakdown, [12, 35, 10, 12]) && formulaVisible(o.breakdown, o.formulaRows)
+        && ratesEqual(o.breakdown, ["12", "35", "10", "12"]) && formulaVisible(o.breakdown, o.formulaRows)
         && /候选\s*4\s*条/.test(o.tooltip ?? "")
         && /取最高费用/.test(o.tooltip ?? "");
       break;
@@ -149,7 +150,7 @@ export function pricingVerdict(name, observed) {
         return matched?.source === "external" && matched.schedule_label === ["B2峰时", "B2谷时"][index]
           && matched.schedule_timezone === "Asia/Shanghai"
           && Date.parse(matched.request_at) === Date.parse(["2026-10-08T01:00:00Z", "2026-10-08T17:00:00Z"][index])
-          && ratesEqual(item.breakdown, [[12, 35, 1, 0.5], [2, 10, 1, 0.5]][index])
+          && ratesEqual(item.breakdown, [["12", "35", "1", "0.5"], ["2", "10", "1", "0.5"]][index])
           && String(item.tooltip ?? "").includes(matched.schedule_label)
           && String(item.tooltip ?? "").includes("Asia/Shanghai")
           && String(item.tooltip ?? "").includes(matched.request_at);
@@ -168,7 +169,7 @@ export function pricingVerdict(name, observed) {
     case "same_as_input_and_excluded_incomplete_in_tooltip": {
       const read = o.breakdown?.lines?.find(line => line.kind === "cache_read");
       const input = o.breakdown?.lines?.find(line => line.kind === "input");
-      ok = read?.rate_kind === "same_as_input" && Number.isFinite(read.unit_price) && read.unit_price === input?.unit_price
+      ok = read?.rate_kind === "same_as_input" && isMoney(read.unit_price) && read.unit_price === input?.unit_price
         && o.breakdown?.matched?.incomplete_candidates_excluded > 0
         && typeof o.breakdown.excluded_candidate_warning === "string" && o.breakdown.excluded_candidate_warning.length > 0
         && /输入价/.test(o.tooltip ?? "") && String(o.tooltip ?? "").includes(o.breakdown.excluded_candidate_warning);

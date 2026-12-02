@@ -32,7 +32,7 @@ pub const SETTINGS_FORMAT_REVISION: u8 = 4;
 /// 隐私政策与用户许可协议的共同同意修订号。旧修订同意不能授权新版协议；
 /// 协议正文变更时必须递增此值，让已有用户重新作出明确选择。
 /// 没有修订号字段的旧同意视为 1。
-pub const PRIVACY_POLICY_REVISION: u8 = 5;
+pub const PRIVACY_POLICY_REVISION: u8 = 6;
 
 /// 关闭窗口按钮的默认动作（None = 每次询问；托盘「退出」不受此影响）。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -540,7 +540,7 @@ pub fn accept_privacy_policy(path: &Path) -> Result<()> {
 /// 配置文件头注释：每次保存都随内容重写（GUI 保存会丢自定义注释，见头说明）。
 pub const SETTINGS_HEADER: &str = "\
 # TokenScope 设置文件（GUI 设置页与手工编辑共用；可直接编辑，保存后对下一次读取生效）
-# 注意：GUI 保存会重写整个文件，自定义注释会丢失；字段说明见设置页「高级配置」。
+# 注意：GUI 保存会重写整个文件，自定义注释会丢失。
 # 本文件专属于 TokenScope：GUI 保存会删除本程序不认识的字段/表，请勿把
 # 其它工具的配置写在这里（读取时未知键被忽略仅是向前兼容，不承诺保留）。
 ";
@@ -597,12 +597,14 @@ pub const SETTINGS_TEMPLATE: &str = "\
 #     手工写入的非法值在读取时回退 300 并记一条 warn（不阻断启动）。
 #
 # [sources.claude] / [sources.codex]
+#     设置页显示各应用总开关。有旧自定义来源时，可对该应用「重置为默认」，
+#     恢复自动发现并清除追加目录和排除项，保留总开关与已保存用量。
 #     enabled = true | false    该来源总开关；停用后完全不采集（历史库不删数据）。
 #     auto_discover = true | false
 #         自动发现：当前用户的默认日志根与环境变量指定的根（CODEX_HOME、
 #         CLAUDE_CONFIG_DIR 只在启动时读取，修改后需重启 TokenScope）。
 #     excluded_auto_paths = [\"D:/logs/claude/projects\"]
-#         已停用的自动候选目录（界面停用自动行时写入；重新开启由界面管理）。
+#         旧配置或手工配置排除的自动候选目录。
 #
 #     [[sources.claude.additional_paths]]
 #     path = \"D:/history/claude/projects\"    手动追加的日志根（绝对路径）。
@@ -616,7 +618,7 @@ pub const SETTINGS_TEMPLATE: &str = "\
 #     enabled = true | false    Antigravity CLI 的总开关（缺失 = 启用）。
 #     auto_discover = true | false
 #         自动候选只有 ~/.gemini/antigravity-cli，不读取桌面版、IDE 或 ACP。
-#         可通过设置页手动追加 CLI 根或其 brain 目录。
+#         旧配置或手工配置仍可指定 CLI 根或其 brain 目录。
 ";
 
 /// SF09：目录冲突校验——规范化后检查**相同或嵌套**（组件前缀关系），
@@ -1147,6 +1149,14 @@ mod tests {
                 .contains("close_action")
         );
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn new_settings_template_describes_current_source_controls() {
+        assert!(SETTINGS_TEMPLATE.contains("应用总开关"));
+        assert!(SETTINGS_TEMPLATE.contains("重置为默认"));
+        assert!(!SETTINGS_TEMPLATE.contains("界面停用自动行"));
+        assert!(!SETTINGS_TEMPLATE.contains("通过设置页手动追加"));
     }
 
     #[test]
@@ -1785,7 +1795,7 @@ mod agreement_consent_tests {
     }
 
     #[test]
-    fn all_historical_consents_require_explicit_revision_five_acceptance() {
+    fn all_historical_consents_require_explicit_revision_six_acceptance() {
         for (privacy, agreement) in [
             (1, None),
             (2, None),
@@ -1793,6 +1803,7 @@ mod agreement_consent_tests {
             (4, Some(4)),
             (4, Some(5)),
             (5, Some(4)),
+            (5, Some(5)),
         ] {
             let mut previous = format!(
                 "privacy_policy_accepted = true\nprivacy_policy_revision = {privacy}\n\
@@ -1803,7 +1814,7 @@ mod agreement_consent_tests {
                     "user_agreement_accepted = true\nuser_agreement_revision = {agreement}\n"
                 ));
             }
-            let (dir, path) = consent_file(&previous, "reconsent-revision-five");
+            let (dir, path) = consent_file(&previous, "reconsent-revision-six");
             assert_eq!(
                 read_consent(&path),
                 ConsentRead::StaleRevision,
@@ -1815,8 +1826,8 @@ mod agreement_consent_tests {
                 toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             assert_eq!(stored["privacy_policy_accepted"].as_bool(), Some(true));
             assert_eq!(stored["user_agreement_accepted"].as_bool(), Some(true));
-            assert_eq!(stored["privacy_policy_revision"].as_integer(), Some(5));
-            assert_eq!(stored["user_agreement_revision"].as_integer(), Some(5));
+            assert_eq!(stored["privacy_policy_revision"].as_integer(), Some(6));
+            assert_eq!(stored["user_agreement_revision"].as_integer(), Some(6));
             assert_eq!(stored["price_auto_sync"].as_bool(), Some(false));
             assert_eq!(read_consent(&path), ConsentRead::Granted);
             cleanup(&[dir]);

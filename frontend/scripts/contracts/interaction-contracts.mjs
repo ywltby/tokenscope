@@ -20,7 +20,11 @@ import { uiChartTransition } from "./ui-chart-transition-contract.mjs";
 import { uiModelRows } from "./ui-model-rows-contract.mjs";
 import { uiSegmentedStartup } from "./ui-segmented-startup-contract.mjs";
 
-import { FIXTURE_APP_VERSION, PRIVACY_PROTECTED_COMMANDS } from "../fixtures/ui-contracts.mjs";
+import {
+  FIXTURE_APP_VERSION,
+  LONG_SOURCE_DIR,
+  PRIVACY_PROTECTED_COMMANDS,
+} from "../fixtures/ui-contracts.mjs";
 import { captureContractFailure, trackSession } from "../lib/contract-failure.mjs";
 import { withTimeout } from "../lib/native-scenario.mjs";
 
@@ -635,17 +639,6 @@ const IMPL = {
         (await agentSwitch.count()) === 1,
         `开关=${await agentSwitch.count()}`,
       );
-      const rowVisible = await page
-        .locator(".effective-path", { hasText: "C:/Users/dev/.claude/projects" })
-        .count();
-      ctx.record(
-        "settings_failure_retry_restores_all_controls",
-        "失败态：来源行列表照常渲染",
-        rowVisible >= 1,
-        `来源行=${rowVisible}`,
-      );
-
-      // 真实点击错误条"重试"
       const retry = retryButtonIn(session, "设置读取失败");
       ctx.record(
         "settings_failure_retry_restores_all_controls",
@@ -653,6 +646,7 @@ const IMPL = {
         (await retry.count()) > 0,
         `重试按钮数=${await retry.count()}`,
       );
+      session.fixture.state.allowSettingsRetry = true;
       await retry.click();
       await page.waitForTimeout(600);
 
@@ -687,17 +681,16 @@ const IMPL = {
         afterGeneral.includes("直接退出") && !afterGeneral.includes("设置读取失败"),
         `含"直接退出"=${afterGeneral.includes("直接退出")} 错误残留=${afterGeneral.includes("设置读取失败")}`,
       );
-      // PR3 起来源为追加目录管理：「添加」按钮即来源写入入口，重试后重新可用。
+      // 来源设置只保留应用总开关，重试后仍可操作。
       await gotoSettingsSection(page, "数据源");
-      const addButton = page.locator('[aria-label="Claude Code 添加目录"]').first();
-      const enabledAfter = await addButton.evaluate(
-        (el) => el.disabled === false && !el.className.includes("disabled"),
+      const enabledAfter = await claudeSwitch.evaluate(
+        (el) => el.getAttribute("aria-disabled") !== "true" && !el.className.includes("disabled"),
       );
       ctx.record(
         "settings_failure_retry_restores_all_controls",
-        "重试后：来源追加入口重新可用",
+        "重试后：来源总开关可用",
         enabledAfter === true,
-        `添加按钮 disabled=${!enabledAfter}`,
+        `开关 disabled=${!enabledAfter}`,
       );
       await ctx.shot("settings_failure_retry_restores_all_controls", session, "restored");
       ctx.finishSession(session);
@@ -1015,6 +1008,7 @@ const IMPL = {
           (await retry.count()) > 0,
           `重试按钮数=${await retry.count()}`,
         );
+        session.fixture.state.allowSettingsRetry = true;
         await realClick(page, retry);
         await page.waitForTimeout(300);
         const pending = session.fixture.deferredState();
@@ -2005,11 +1999,8 @@ const IMPL = {
     }
   },
 
-  /**
-   * AP04：来源保存被后端拒绝（目录冲突）——错误只归属该来源行、用户输入保留、
-   * 全程不弹成功提示；修好后重试保存成功，行内错误消失并出现成功提示。
-   */
   async source_save_rejected_error_is_row_scoped(ctx) {
+    const name = "source_save_rejected_error_is_row_scoped";
     const session = await ctx.open({
       fixture: "source-save-rejected",
       viewport: VIEWPORTS.desktop,
@@ -2017,289 +2008,175 @@ const IMPL = {
     });
     try {
       await openSettings(session);
-      const page = session.page;
-      // U05：来源行与行内错误都在「数据源」分区。
+      const { page } = session;
       await gotoSettingsSection(page, "数据源");
       const claude = sourceBlockOf(page, "Claude Code");
       const codex = sourceBlockOf(page, "Codex");
-      const input = page.locator("input#source-add-claude").first();
+      const toggle = claude.getByRole("switch");
+      await realClick(page, toggle);
+      const error = claude.locator(".source-error");
+      await error.waitFor({ state: "visible" });
+      const saveCalls = () => session.ipcCalls.filter((item) => item.cmd === "source_config_set");
       ctx.record(
-        "source_save_rejected_error_is_row_scoped",
-        "两行来源都已渲染（错误归属可区分的前提）",
-        (await claude.count()) === 1 && (await codex.count()) === 1,
-        `Claude 行=${await claude.count()} Codex 行=${await codex.count()}`,
+        name,
+        "IPC 拒绝时恢复应用总开关",
+        (await toggle.getAttribute("aria-checked")) === "true" &&
+          saveCalls().length === 1 &&
+          saveCalls()[0].args?.agent === "claude" &&
+          saveCalls()[0].args?.enabled === false,
+        JSON.stringify(saveCalls().map((call) => call.args)),
       );
-
-      // PR3：追加被后端拒绝（合成口径：嵌套目录）→ 错误只归属该来源的追加区。
-      await input.fill("C:/Users/dev/nested");
-      await page.waitForTimeout(150);
-      const messagesBefore = await page.locator(".n-message").allInnerTexts();
-      await realClick(page, page.locator('[aria-label="Claude Code 添加目录"]').first());
-      await page.waitForTimeout(700);
-
-      const adds = session.ipcCalls.filter((x) => x.cmd === "source_path_add");
       ctx.record(
-        "source_save_rejected_error_is_row_scoped",
-        "追加真的发出（携带用户当前输入）",
-        adds.length === 1 && adds[0].args?.path === "C:/Users/dev/nested",
-        adds.map((w) => w.args?.path).join(" | ") || "无调用",
+        name,
+        "拒绝错误只在当前应用并且没有成功提示",
+        (await error.innerText()).includes("来源目录冲突") &&
+          (await codex.locator(".source-error").count()) === 0 &&
+          (await page.locator(".n-message").allInnerTexts()).every((item) => !item.includes("已保存")),
+        await error.innerText(),
       );
-
-      const claudeErrCount = await claude.locator(".source-error").count();
-      const claudeErrText = claudeErrCount
-        ? await claude.locator(".source-error").first().innerText()
-        : "";
-      const codexErrCount = await codex.locator(".source-error").count();
+      await realClick(page, toggle);
+      await error.waitFor({ state: "detached" });
       ctx.record(
-        "source_save_rejected_error_is_row_scoped",
-        "拒绝原因只显示在被拒的来源块（不跨块重复渲染）",
-        claudeErrCount === 1 &&
-          claudeErrText.includes("嵌套") &&
-          codexErrCount === 0 &&
-          !(await codex.innerText()).includes("嵌套"),
-        `Claude 块错误=${claudeErrCount} 文本="${claudeErrText.replace(/\n/g, " ").slice(0, 60)}"；Codex 块错误=${codexErrCount}`,
+        name,
+        "重试成功后开关停用且错误消除",
+        (await toggle.getAttribute("aria-checked")) === "false" && saveCalls().length === 2,
+        JSON.stringify(saveCalls().map((call) => call.args)),
       );
-
-      const keptValue = await input.inputValue();
-      ctx.record(
-        "source_save_rejected_error_is_row_scoped",
-        "被拒后保留用户草稿（可直接修改后重试）",
-        keptValue === "C:/Users/dev/nested",
-        `输入框值=${keptValue}`,
-      );
-
-      const messagesAfterFail = await page.locator(".n-message").allInnerTexts();
-      ctx.record(
-        "source_save_rejected_error_is_row_scoped",
-        "拒绝路径不弹成功提示（也不伪造已保存）",
-        messagesAfterFail.every((t) => !t.includes("已保存")) &&
-          messagesAfterFail.length <= messagesBefore.length,
-        `消息=${messagesAfterFail.join(" | ") || "无"}`,
-      );
-
-      // 修改为合法路径重试：成功后错误消失、草稿清空、列表出现新行。
-      await input.fill("D:/history/claude/projects");
-      await realClick(page, page.locator('[aria-label="Claude Code 添加目录"]').first());
-      await page.waitForTimeout(900);
-      const afterRetry = await claude.locator(".source-error").count();
-      const newRow = page.locator(".effective-path", { hasText: "D:/history/claude/projects" });
-      ctx.record(
-        "source_save_rejected_error_is_row_scoped",
-        "重试追加成功后错误消失且列表出现新行",
-        afterRetry === 0 && (await newRow.count()) >= 1,
-        `错误=${afterRetry} 新行=${await newRow.count()}`,
-      );
+      ctx.finishSession(session);
     } finally {
       await session.close();
     }
   },
 
   async source_paths_management_contract(ctx) {
-    const checkLayout = async (page, label) => {
-      const layout = await page.locator('[data-section="sources"]').evaluate((section) => {
-        const head = section.querySelector(".source-row-head");
-        const tags = [...head.querySelectorAll(".origin-tag")].map((tag) =>
-          tag.getBoundingClientRect(),
-        );
-        const tagGap = tags.length >= 2 ? tags[1].left - tags[0].right : null;
-        const addRows = [...section.querySelectorAll(".add-row")].map((row) => {
-          const input = row.querySelector("input").getBoundingClientRect();
-          const button = row.querySelector("button").getBoundingClientRect();
-          const bounds = row.getBoundingClientRect();
-          return (
-            getComputedStyle(row).display === "flex" &&
-            Math.abs(input.top + input.height / 2 - button.top - button.height / 2) <= 1 &&
-            input.width > 0 &&
-            input.right <= button.left &&
-            button.right <= bounds.right + 1
-          );
+    const name = "source_paths_management_contract";
+    for (const [viewport, theme] of [
+      [VIEWPORTS.desktop, "light"],
+      [VIEWPORTS.small, "dark"],
+    ]) {
+      const session = await ctx.open({ fixture: "normal", viewport, theme });
+      try {
+        await openSettings(session);
+        await gotoSettingsSection(session.page, "数据源");
+        const panel = session.page.locator('[data-section="sources"]');
+        const layout = await panel.evaluate((section) => {
+          const card = section.querySelector(".settings-card");
+          const blocks = [...card.querySelectorAll(".source-block")];
+          return {
+            intervalFirst: card.firstElementChild.classList.contains("interval-row"),
+            names: blocks.map((block) => block.querySelector(".setting-label")?.textContent.trim()),
+            switches: blocks.map((block) => block.querySelectorAll('[role="switch"]').length),
+            extra: section.querySelectorAll(
+              ".source-legacy-row, .source-diagnostics, .source-note, .source-row, .source-effective, .add-row",
+            ).length,
+            scrollWidth: section.scrollWidth,
+            clientWidth: section.clientWidth,
+          };
         });
-        const help = [...section.querySelectorAll(".setting-help")].filter((row) =>
-          row.textContent.includes("CLAUDE_CONFIG_DIR") && row.textContent.includes("CODEX_HOME"),
+        ctx.record(
+          name,
+          `默认布局 ${viewport.width}×${viewport.height} ${theme}`,
+          layout.intervalFirst &&
+            layout.names.join("|") === "Claude Code|Codex|WorkBuddy|WorkBuddy AI|Antigravity CLI" &&
+            layout.switches.every((count) => count === 1) &&
+            layout.extra === 0 &&
+            layout.scrollWidth <= layout.clientWidth + 1,
+          JSON.stringify(layout),
         );
-        const lastBlock = [...section.querySelectorAll(".source-block")].at(-1);
-        const interval = section.querySelector(".interval-row");
-        const follows = (before, after) =>
-          Boolean(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING);
-        return {
-          headFlex: getComputedStyle(head).display === "flex",
-          tagGap,
-          addRows,
-          helpCount: help.length,
-          helpInPosition:
-            help.length === 1 &&
-            !help[0].closest(".source-block") &&
-            follows(lastBlock, help[0]) &&
-            follows(help[0], interval),
-        };
-      });
-      ctx.record(
-        "source_paths_management_contract",
-        `${label} 来源行头使用 flex，身份标签彼此分隔`,
-        layout.headFlex && layout.tagGap > 0,
-        `flex=${layout.headFlex} gap=${layout.tagGap}`,
-      );
-      ctx.record(
-        "source_paths_management_contract",
-        `${label} 五个追加路径输入与按钮同行且不溢出`,
-        layout.addRows.length === 5 && layout.addRows.every(Boolean),
-        JSON.stringify(layout.addRows),
-      );
-      ctx.record(
-        "source_paths_management_contract",
-        `${label} 自动发现说明在所有来源之后、间隔之前只出现一次`,
-        layout.helpInPosition,
-        `帮助条数=${layout.helpCount} 位置正确=${layout.helpInPosition}`,
-      );
-    };
-    const small = await ctx.open({
+        ctx.finishSession(session);
+      } finally {
+        await session.close();
+      }
+    }
+    const session = await ctx.open({
       fixture: "source-paths-management",
       viewport: VIEWPORTS.small,
       theme: "dark",
     });
     try {
-      await openSettings(small);
-      await gotoSettingsSection(small.page, "数据源");
-      await checkLayout(small.page, "980x620 暗色");
-    } finally {
-      await small.close();
-    }
-
-    const session = await ctx.open({
-      fixture: "source-paths-management",
-      viewport: VIEWPORTS.desktop,
-      theme: "light",
-    });
-    try {
-      await openSettings(session);
-      const page = session.page;
+      const { page } = session;
+      await openDashboard(session);
+      const conflict = `Claude Code 来源目录（${LONG_SOURCE_DIR}）存在文件归属冲突，已隔离被多个应用认领的日志。`;
+      const goSettings = page.getByText("去设置 ›", { exact: true });
+      await goSettings.waitFor({ state: "visible" });
+      const fromDashboard = await page.getByText(conflict, { exact: true }).first().isVisible();
+      await realClick(page, goSettings);
       await gotoSettingsSection(page, "数据源");
       const claude = sourceBlockOf(page, "Claude Code");
-      await checkLayout(page, "1280x820 亮色");
-
-      // 1) 合并行多标签 + 长路径行渲染（后端解析，前端只展示）。
-      const mergedTags = await claude
-        .locator(".source-row")
-        .first()
-        .locator(".origin-tag")
-        .allInnerTexts();
       ctx.record(
-        "source_paths_management_contract",
-        "合并行展示多标签（默认自动 + 手动）",
-        mergedTags.join(",") === "默认自动,手动",
-        `标签=${mergedTags.join(",")}`,
+        name,
+        "文件归属诊断在汇总与设置一致",
+        fromDashboard &&
+          (await claude.locator(".source-diagnostics").innerText()).trim() === conflict,
+        await claude.innerText(),
       );
-      const longPath = page.locator(".effective-path", { hasText: "tokenscope-monorepo" }).first();
-      const longVisible = (await longPath.count()) === 1;
+      const reset = claude.locator(".source-legacy-row").getByRole("button");
       ctx.record(
-        "source_paths_management_contract",
-        "超长路径行完整可读（不省略）",
-        longVisible,
-        `长路径行=${await page.locator(".source-row").count()} 行中可见=${longVisible}`,
+        name,
+        "只有目标应用出现旧配置重置入口",
+        (await reset.count()) === 1 && (await page.locator(".source-legacy-row").count()) === 1,
+        `重置入口=${await page.locator(".source-legacy-row").count()}`,
       );
-
-      // 2) 键盘添加：输入 → Enter 提交（追加是明确动作）。
-      const addInput = page.locator("input#source-add-claude");
-      await addInput.fill("D:/history/claude/projects");
-      await addInput.press("Enter");
-      await page.waitForTimeout(500);
-      const addCalls = session.ipcCalls.filter((x) => x.cmd === "source_path_add");
+      const toggle = claude.getByRole("switch");
+      await realClick(page, toggle);
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[aria-label="Claude Code 启用"]').getAttribute("aria-checked") === "false",
+      );
+      const resetCalls = () =>
+        session.ipcCalls.filter((event) => event.cmd === "source_paths_reset_default");
+      const dialog = page.getByRole("dialog", { name: "重置 Claude Code 来源？" });
+      await realClick(page, reset);
+      await dialog.waitFor({ state: "visible" });
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      await realClick(page, reset);
+      await dialog.waitFor({ state: "visible" });
+      const explanation = await dialog.innerText();
+      await realClick(page, dialog.getByRole("button", { name: "取消", exact: true }));
+      await dialog.waitFor({ state: "hidden" });
       ctx.record(
-        "source_paths_management_contract",
-        "键盘 Enter 触发追加（明确动作）",
-        addCalls.length === 1 && addCalls[0].args?.path === "D:/history/claude/projects",
-        addCalls.map((c) => c.args?.path).join(" | ") || "无调用",
+        name,
+        "Escape 与取消不写入，提示说明保留总开关、用量和其他应用",
+        resetCalls().length === 0 &&
+          (await reset.count()) === 1 &&
+          /总开关.*历史用量.*其他应用/.test(explanation),
+        explanation.replace(/\s+/g, " "),
       );
-      // 合成 fixture：history 路径放行 → 列表重读出现新行，草稿清空
-      const newRow = page.locator(".effective-path", { hasText: "D:/history/claude/projects" });
+      await realClick(page, reset);
+      await dialog.waitFor({ state: "visible" });
+      await realClick(page, dialog.getByRole("button", { name: "确认重置", exact: true }));
+      await dialog.waitFor({ state: "hidden" });
+      await reset.waitFor({ state: "detached" });
       ctx.record(
-        "source_paths_management_contract",
-        "追加成功后列表出现新行",
-        (await newRow.count()) >= 1,
-        `新行可见=${await newRow.count()}`,
+        name,
+        "确认仅重置目标应用，停用总开关仍保持",
+        resetCalls().length === 1 &&
+          resetCalls()[0].args?.agent === "claude" &&
+          (await toggle.getAttribute("aria-checked")) === "false" &&
+          (await claude.locator(".source-diagnostics").count()) === 0,
+        JSON.stringify(resetCalls().map((call) => call.args)),
       );
-
-      // 3) 取消：清空输入不触发调用（追加是明确动作，无输入不提交）。
-      await addInput.fill("D:/draft-only");
-      await addInput.fill("");
-      await page.waitForTimeout(300);
-      const addCallsAfterCancel = session.ipcCalls.filter((x) => x.cmd === "source_path_add");
-      ctx.record(
-        "source_paths_management_contract",
-        "清空输入不触发追加（无静默提交）",
-        addCallsAfterCancel.length === 1,
-        `追加调用=${addCallsAfterCancel.length}`,
-      );
-
-      // 4) 嵌套拒绝：C:/Users/dev 下的非 history 路径被后端拒绝，草稿保留。
-      await addInput.fill("C:/Users/dev/nested");
-      await page.locator('[aria-label="Claude Code 添加目录"]').first().click();
-      await page.waitForTimeout(500);
-      const errText = await page
-        .locator(".source-error", { hasText: "嵌套" })
-        .first()
-        .innerText()
-        .catch(() => "");
-      const kept = await addInput.inputValue();
-      ctx.record(
-        "source_paths_management_contract",
-        "嵌套拒绝可见且草稿保留",
-        errText.includes("嵌套") && kept === "C:/Users/dev/nested",
-        `错误="${errText.replace(/\n/g, " ").slice(0, 60)}" 草稿="${kept}"`,
-      );
-
-      // 5) 行停用持久：停用手动行 → set_enabled 调用 + 列表重读后仍停用。
-      const manualRow = page
-        .locator(".source-row")
-        .filter({ hasText: "D:/history/claude/projects" })
-        .first();
-      const rowSwitch = manualRow.locator('[role="switch"]').first();
-      await rowSwitch.click();
-      await page.waitForTimeout(600);
-      const setCalls = session.ipcCalls.filter((x) => x.cmd === "source_path_set_enabled");
-      ctx.record(
-        "source_paths_management_contract",
-        "行停用写入 source_path_set_enabled",
-        setCalls.length === 1 && setCalls[0].args?.enabled === false,
-        setCalls.map((c) => `${c.args?.id}:${c.args?.enabled}`).join(" | ") || "无",
-      );
-
-      // 6) 重启（页面重载 = 隔离 profile 内的持久化）后停用状态仍在。
-      await session.page.reload();
-      await page.waitForTimeout(1500);
       await openSettings(session);
       await gotoSettingsSection(page, "数据源");
-      const manualRowAfter = page
-        .locator(".source-row")
-        .filter({ hasText: "D:/history/claude/projects" })
-        .first();
-      const switchOn = await manualRowAfter.locator('[role="switch"]').getAttribute("aria-checked");
       ctx.record(
-        "source_paths_management_contract",
-        "停用状态跨重载持久（fixture 状态保持）",
-        switchOn === "false",
-        `aria-checked=${switchOn}`,
+        name,
+        "重新加载后总开关和重置结果持久化",
+        (await toggle.getAttribute("aria-checked")) === "false" && (await reset.count()) === 0,
+        `开关=${await toggle.getAttribute("aria-checked")} 重置入口=${await reset.count()}`,
       );
-
-      // 7) 移除按钮：含手动 origin 的行可移除（合并行移除只删手动标签）；
-      //    纯默认行（Codex）无移除按钮。
-      const mergedRemove = await claude
-        .locator(".source-row")
-        .first()
-        .locator("button", { hasText: "移除" })
-        .count();
-      const manualRemove = await manualRowAfter.locator("button", { hasText: "移除" }).count();
-      const codexRemove = await page
-        .locator(".source-block")
-        .filter({ hasText: "Codex" })
-        .locator("button", { hasText: "移除" })
-        .count();
+      await gotoSettingsSection(page, "用量数据");
+      const details = page.locator(".tech-collapse").getByText("技术详情", { exact: true });
+      await realClick(page, details);
+      const paths = await page.locator(".tech-collapse .tech-line").allInnerTexts();
       ctx.record(
-        "source_paths_management_contract",
-        "移除按钮只出现在含手动 origin 的行",
-        mergedRemove === 1 && manualRemove === 1 && codexRemove === 0,
-        `合并行移除=${mergedRemove} 手动行移除=${manualRemove} 默认行移除=${codexRemove}`,
+        name,
+        "有效默认路径仍在技术详情，可以选中复制",
+        paths.some((line) => line.endsWith("C:/Users/dev/.claude/projects")) &&
+          !paths.some((line) => line.includes("tokenscope-monorepo")),
+        paths.join(" | "),
       );
+      ctx.finishSession(session);
     } finally {
       await session.close();
     }
@@ -2415,6 +2292,7 @@ const IMPL = {
 
       // 真实点击"重试"→ 第二次读取挂起
       const retry = retryButtonIn(session, "设置读取失败");
+      session.fixture.state.allowSettingsRetry = true;
       await realClick(page, retry);
       await page.waitForTimeout(300);
       const pending = session.fixture.deferredState();
@@ -2996,18 +2874,19 @@ const IMPL = {
       await ctx.shot("ui_adjustment_shapes", session, "settings-interval-select");
       await page.keyboard.press("Escape");
       await page.waitForTimeout(200);
-      const sourceLabels = await page.locator(".source-block .source-head strong").allInnerTexts();
+      const sourceLabels = await page.locator(".source-block .setting-label").allInnerTexts();
       const antigravity = sourceBlockOf(page, "Antigravity CLI");
       const hasAntigravity = (await antigravity.count()) === 1;
-      const antigravityNote = hasAntigravity
-        ? await antigravity.locator(".source-note").innerText({ timeout: 3000 }).catch(() => "")
-        : "";
+      const antigravitySwitches = await antigravity.getByRole("switch").count();
+      const sourceNotes = await page.locator(".source-note").count();
       ctx.record(
         "ui_adjustment_shapes",
-        "设置页有五个来源分区，Antigravity CLI 说明本地采集与未知字段",
+        "设置页有五个来源总开关，Antigravity CLI 无常驻说明",
         sourceLabels.join("|") === sources.slice(1).join("|") &&
-          /本地会话.*桌面版.*IDE.*工作区.*模型.*未知/.test(antigravityNote),
-        JSON.stringify({ sourceLabels, antigravityNote }),
+          hasAntigravity &&
+          antigravitySwitches === 1 &&
+          sourceNotes === 0,
+        JSON.stringify({ sourceLabels, hasAntigravity, antigravitySwitches, sourceNotes }),
       );
       await ctx.shot("ui_adjustment_shapes", session, "settings-sources");
       await gotoSettingsSection(page, "用量数据");
@@ -3421,6 +3300,15 @@ const IMPL = {
         const result = await originalIpc(cmd, args);
         if (cmd === "query_summary" && result) {
           result.rollup_coverage = { detail_selected_buckets: 2 };
+          result.totals = {
+            ...result.totals,
+            cost_usd: "33088.994",
+            source_cost_usd: "12144.004",
+            total_cost_usd: "45232.998",
+            cost_detail: "mixed",
+            source_cost_state: "full",
+            has_estimated_cost: true,
+          };
         }
         return result;
       };
@@ -3428,6 +3316,24 @@ const IMPL = {
         await openDashboard(session);
         await clickSegment(page, "按模型");
         await page.waitForTimeout(500);
+
+        const overviewFee = page.locator(".metric-value-main .gcb-trigger");
+        const overviewAmount = (await overviewFee.innerText()).trim();
+        const overviewAria = await overviewFee.getAttribute("aria-label");
+        await overviewFee.hover();
+        const overviewTip = page.locator(".gcb-tooltip:visible").filter({ hasText: "当前范围费用" });
+        await overviewTip.waitFor({ state: "visible" });
+        const overviewTipText = await overviewTip.innerText();
+        ctx.record(
+          name,
+          `${viewport.label}:总览主金额进位与悬浮精确十进制金额`,
+          overviewAmount === "$45233.00" &&
+            overviewAria?.includes("$45233.00") &&
+            overviewTipText.includes("$45232.998") &&
+            overviewTipText.includes("$33088.994") &&
+            overviewTipText.includes("$12144.004"),
+          overviewTipText,
+        );
 
         // 表后两组栏目已移除（只在标题浮层内存在）。
         const afterText = await page.evaluate(
@@ -3553,6 +3459,7 @@ const IMPL = {
           name,
           `${viewport.label}:费用浮层含构成与未定价明细`,
           feeTip != null &&
+            feeTip.includes("本行费用") &&
             feeTip.includes("\u6784\u6210") &&
             feeTip.includes("\u65e5\u6c47\u603b\u6765\u6e90\u8bb0\u5f55\u8d39\u7528") &&
             feeTip.includes("\u672a\u5b9a\u4ef7 token \u5408\u8ba1") &&

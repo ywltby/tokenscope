@@ -1,11 +1,12 @@
-// PR3（计划 §9.6 第 2 条）：原生主线场景——从设置 UI 添加**自动候选之外**的手动
-// 目录 → 列表追加且默认来源仍在 → 写入一条新的 Claude 原生请求 → 真实下一轮
-// 采集后统计 +1 且汇总/明细同一查询 → 正常退出/重启 → 追加项仍在且同一请求
-// 不再次计数。全程不点击刷新：自动接线由真实采集循环与 usage-updated 链路完成。
+// 原生主线场景：在隔离根中预置一个应用的历史自定义配置与用量，
+// 经设置界面二次确认后重置，保留已采集历史。默认根继续自动采集；
+// 正常退出/重启后设置持久，同一请求不再次计数。
 // S00 生命周期约束同样适用：关闭/退出/等待各打阶段标记，同步命令 30 秒上限。
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import {
   closeBrowserBounded,
   ensureNotCanceled,
@@ -13,6 +14,86 @@ import {
 } from "../lib/native-scenario.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const manualSource = (root) => path.join(root, "sources-extra", "claude-manual");
+const MANUAL_FIXTURE_RECORD = "before-reset";
+const fixtureRecordId = (suffix) => `ui-source-paths-${suffix}`;
+
+export function readManualFixtureRequest(page) {
+  return page.evaluate(async (recordId) => {
+    const root = document.querySelector("[data-summary-query]");
+    const queryId = root?.getAttribute("data-summary-query");
+    if (!queryId || root.getAttribute("data-events-query") !== queryId) return null;
+    const requests = Number(root.getAttribute("data-requests"));
+    let result;
+    try {
+      result = await window.__TAURI_INTERNALS__.invoke("query_events", { queryId, limit: 100 });
+    } catch (error) {
+      // 自动采集可以在 DOM 更新与调用之间淘汰该查询；下一次读取新批次。
+      if (String(error?.message ?? error).includes("query_expired")) return null;
+      throw error;
+    }
+    if (
+      root.getAttribute("data-summary-query") !== queryId ||
+      root.getAttribute("data-events-query") !== queryId
+    ) {
+      return null;
+    }
+    const rows = result.rows.filter((row) => row.record_id === recordId);
+    return {
+      queryId,
+      requests,
+      count: rows.length,
+      row:
+        rows.length === 1
+          ? {
+              id: rows[0].row_id,
+              agent: rows[0].agent,
+              tokens: [rows[0].input, rows[0].output, rows[0].cache_write, rows[0].cache_read],
+            }
+          : null,
+    };
+  }, fixtureRecordId(MANUAL_FIXTURE_RECORD));
+}
+
+function writeSyntheticUsage(root, record, { append = false } = {}) {
+  const dir = path.join(root, "ui-source-paths");
+  fs.mkdirSync(dir, { recursive: true });
+  const event = {
+    type: "assistant",
+    timestamp: new Date().toISOString(),
+    sessionId: fixtureRecordId(record),
+    cwd: "C:/acceptance/workspace/ui-source-paths",
+    message: {
+      id: fixtureRecordId(record),
+      model: "claude-sonnet-4-5",
+      usage: {
+        input_tokens: 210,
+        output_tokens: 13,
+        cache_creation_input_tokens: 11,
+        cache_read_input_tokens: 7,
+      },
+    },
+  };
+  fs.writeFileSync(path.join(dir, "synthetic.jsonl"), JSON.stringify(event) + "\n", {
+    encoding: "utf8",
+    flag: append ? "a" : "w",
+  });
+}
+
+export function prepareSourcePathsScenario(root) {
+  const settingsPath = path.join(root, "tokenscope", "settings.toml");
+  const settings = parseToml(fs.readFileSync(settingsPath, "utf8"));
+  const manual = manualSource(root);
+  settings.sources.claude = {
+    enabled: settings.sources.claude.enabled,
+    auto_discover: true,
+    excluded_auto_paths: [],
+    additional_paths: [{ path: manual, enabled: true }],
+  };
+  delete settings.sources.codex.dir;
+  fs.writeFileSync(settingsPath, stringifyToml(settings), "utf8");
+  writeSyntheticUsage(manual, MANUAL_FIXTURE_RECORD);
+}
 
 export async function nativeSourcePaths({ inst, ck, ev, markStage, markStageDone, isCanceled }) {
   const page = () => inst.page;
@@ -58,44 +139,42 @@ export async function nativeSourcePaths({ inst, ck, ev, markStage, markStageDone
     new RegExp(`^collect_interval_secs\\s*=\\s*${secs}\\s*$`, "m").test(
       fs.readFileSync(settingsPath, "utf8"),
     );
-  const rowPaths = (agent) =>
-    page()
-      .locator(".source-block")
-      .filter({ has: page().locator(`#source-add-${agent}`) })
-      .locator(".source-row .effective-path")
-      .allInnerTexts()
-      .then((list) => list.map((t) => t.trim()));
-  // 行路径按真实身份比较：后端展示的是 canonicalize 后的长名，而 inst.root
-  // 继承自 TEMP（CI runner 上是 8.3 短名 RUNNER~1）——字面比较必然失配
-  // （PR #14 第三轮 CI 实测）。realpath 双向归一；路径不存在时退回字面比较。
-  const inRoot = (candidate, base) => {
-    const relative = path.relative(base, candidate);
-    return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-  };
-  const sameDir = (a, b) => {
-    // UI 若回归到真实默认路径，不探测验收根之外的条目。
-    const canonicalRoot = fs.realpathSync.native(inst.root);
-    if (!path.isAbsolute(a) || ![inst.root, canonicalRoot].some((base) => inRoot(a, base)))
-      return false;
-    try {
-      return fs.realpathSync.native(a) === fs.realpathSync.native(b);
-    } catch {
-      return a.trim().toLowerCase() === String(b).trim().toLowerCase();
-    }
-  };
-  const hasRow = async (agent, p) => (await rowPaths(agent)).some((t) => sameDir(t, p));
-  // 手动目录：隔离根下与 sources/ 平级的独立子树——不在任何默认根、迁移追加项
-  // 或环境派生根之内（自动候选之外）。
-  const manualDir = path.join(inst.root, "sources-extra", "claude-manual");
+  const readSettings = () => parseToml(fs.readFileSync(settingsPath, "utf8"));
+  const sourcesPanel = () => page().locator('[data-section="sources"]');
+  const sourceRow = (agent) => sourcesPanel().locator(`.source-block[data-agent="${agent}"]`);
+  const resetRow = () => sourceRow("claude").locator(".source-legacy-row");
+  const resetDialog = () => page().locator('.source-reset-dialog[role="dialog"]');
+  const agents = ["claude", "codex", "workbuddy", "workbuddy-ai", "antigravity-cli"];
+  const manualDir = manualSource(inst.root);
   const claudeDefault = path.join(inst.root, "sources", "claude", "projects");
   const codexDefault = path.join(inst.root, "sources", "codex", "sessions");
   const antigravityDefault = path.join(inst.root, "sources", "antigravity-cli");
-  const antigravitySwitch = () =>
-    page().getByRole("switch", { name: "Antigravity CLI 启用", exact: true });
-  const hasAntigravity = async () =>
-    (await hasRow("antigravity-cli", antigravityDefault)) &&
-    (await antigravitySwitch().count()) === 1 &&
-    (await antigravitySwitch().getAttribute("aria-checked")) === "true";
+  const normalize = (value) => value.toLowerCase().replaceAll("\\", "/");
+  const hasTechnicalPath = (rows, expected) => {
+    // CI 临时根也可能采用 8.3 短名。只规范化属于验收根的期望路径，
+    // 绝不跟随 UI 渲染的任意路径。
+    const canonical = fs.realpathSync.native(expected);
+    return rows.some((row) =>
+      [expected, canonical].some((p) => normalize(row).includes(normalize(p))),
+    );
+  };
+  const technicalPaths = async (includeManual) => {
+    await section("用量数据");
+    const details = page().locator('[data-section="usage"] .tech-collapse');
+    if (!(await details.locator(".tech-line").first().isVisible())) {
+      await click(details.getByText("技术详情", { exact: true }));
+    }
+    await details.locator(".tech-line").first().waitFor({ state: "visible" });
+    let rows;
+    await waitUntil(async () => {
+      rows = await details.locator(".tech-line").allInnerTexts();
+      return (
+        [claudeDefault, codexDefault, antigravityDefault].every((p) => hasTechnicalPath(rows, p)) &&
+        hasTechnicalPath(rows, manualDir) === includeManual
+      );
+    });
+    return rows;
+  };
   const closeForRestart = async () => {
     const action = fileURLToPath(
       new URL("../../../scripts/native-window-action.ps1", import.meta.url),
@@ -127,6 +206,22 @@ export async function nativeSourcePaths({ inst, ck, ev, markStage, markStageDone
 
   await inst.waitForData();
   await inst.setWindowSize(980, 620);
+  let manualBefore;
+  await waitUntil(async () => {
+    manualBefore = await readManualFixtureRequest(page());
+    return !!manualBefore;
+  });
+  const before = manualBefore.requests;
+  ev.requests_before = before;
+  ev.manual_request_before_reset = manualBefore;
+  ck.add(
+    "manual_fixture_is_collected_before_reset",
+    manualBefore.count === 1 &&
+      /^event:\d+$/.test(manualBefore.row?.id ?? "") &&
+      manualBefore.row?.agent === "claude-code" &&
+      isDeepStrictEqual(manualBefore.row.tokens, [210, 13, 11, 7]),
+    JSON.stringify(manualBefore),
+  );
   // 先把读取间隔降到 5 秒（设置保存路径，与 ui-refresh 相同；不算手动刷新），
   // 让后续"真实下一轮"的等待有确定上界。
   await navigate("设置");
@@ -136,52 +231,105 @@ export async function nativeSourcePaths({ inst, ck, ev, markStage, markStageDone
     async () => savedInterval(5) && (await page().locator(".interval-row .tz-state").count()) === 0,
   );
 
-  // 迁移基线：v1 dir 随启动迁移为追加项，默认根行必须仍在列表里。
-  const hasClaudeAndCodexDefaults = async () =>
-    (await hasRow("claude", claudeDefault)) && (await hasRow("codex", codexDefault));
-  await waitUntil(hasClaudeAndCodexDefaults, 30000);
-  ck.add("default_rows_still_listed", true, `claude=${claudeDefault}; codex=${codexDefault}`);
-  await waitUntil(hasAntigravity, 30000);
-  ck.add("antigravity_default_source_is_listed", true, "第五个默认来源归在验收根内且已启用");
-
-  // 1) 从 UI 追加手动目录：目录先真实创建（与用户先建目录一致），输入 + 添加
-  //    是明确动作；列表重读后新行可见。
-  fs.mkdirSync(manualDir, { recursive: true });
-  await page().locator("#source-add-claude").fill(manualDir);
-  await click(page().locator('[aria-label="Claude Code 添加目录"]'));
-  await waitUntil(async () => hasRow("claude", manualDir), 30000);
-  ev.manual_source_path = manualDir;
-  ck.add("manual_row_added_via_ui", true, manualDir);
+  await resetRow().waitFor({ state: "visible" });
+  const switches = await Promise.all(
+    agents.map(async (agent) => [agent, await sourceRow(agent).getByRole("switch").count()]),
+  );
   ck.add(
-    "default_rows_unchanged_after_add",
-    await hasClaudeAndCodexDefaults(),
-    "追加后默认来源仍在列表",
+    "only_one_switch_per_source_and_interval_precedes_sources",
+    switches.every(([, count]) => count === 1) &&
+      (await sourcesPanel()
+        .locator('[id^="source-add-"], .source-row, .effective-path')
+        .count()) === 0 &&
+      (await sourcesPanel().evaluate((el) => {
+        const interval = el.querySelector(".interval-row");
+        const first = el.querySelector(".source-block");
+        return !!(
+          interval &&
+          first &&
+          interval.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING
+        );
+      })),
+    JSON.stringify(switches),
+  );
+  ck.add(
+    "only_claude_has_custom_source_reset",
+    (await sourcesPanel().locator(".source-legacy-row").count()) === 1 &&
+      (await resetRow().getByRole("button").count()) === 1,
+    manualDir,
+  );
+  const pathsBefore = await technicalPaths(true);
+  ck.add(
+    "effective_paths_remain_visible_in_technical_details",
+    [claudeDefault, codexDefault, antigravityDefault, manualDir].every((p) =>
+      hasTechnicalPath(pathsBefore, p),
+    ),
+    JSON.stringify(pathsBefore),
+  );
+  await section("数据源");
+  const preReset = readSettings().sources;
+  await click(resetRow().getByRole("button"));
+  await resetDialog().waitFor({ state: "visible" });
+  await click(resetDialog().getByRole("button", { name: "取消", exact: true }));
+  await resetDialog().waitFor({ state: "hidden" });
+  ck.add(
+    "cancel_reset_keeps_custom_config",
+    isDeepStrictEqual(readSettings().sources, preReset) && (await resetRow().isVisible()),
+    "取消未写入来源配置",
+  );
+  const configWasReset = (config) =>
+    config?.enabled === preReset.claude.enabled &&
+    config.auto_discover === true &&
+    config.dir === undefined &&
+    config.additional_paths?.length === 0 &&
+    config.excluded_auto_paths?.length === 0;
+  await click(resetRow().getByRole("button"));
+  await resetDialog().waitFor({ state: "visible" });
+  await click(resetDialog().getByRole("button", { name: "确认重置", exact: true }));
+  await waitUntil(async () => configWasReset(readSettings().sources.claude));
+  await resetDialog().waitFor({ state: "hidden" });
+  await resetRow().waitFor({ state: "hidden" });
+  const postReset = readSettings().sources;
+  ck.add(
+    "reset_keeps_switch_and_other_sources",
+    configWasReset(postReset.claude) &&
+      agents
+        .filter((agent) => agent !== "claude")
+        .every((agent) => {
+          const key = agent.replaceAll("-", "_");
+          return isDeepStrictEqual(postReset[key], preReset[key]);
+        }),
+    JSON.stringify(postReset.claude),
+  );
+  const pathsAfter = await technicalPaths(false);
+  ck.add(
+    "default_paths_remain_and_custom_path_is_removed",
+    !hasTechnicalPath(pathsAfter, manualDir) &&
+      [claudeDefault, codexDefault, antigravityDefault].every((p) =>
+        hasTechnicalPath(pathsAfter, p),
+      ),
+    JSON.stringify(pathsAfter),
   );
 
-  // 2) 汇总基线 → 写入一条新的 Claude 原生请求到手动目录。
+  // 历史总数不减，随后默认根的请求应正常进入，已移除的根不再采集。
   await navigate("汇总");
-  const before = Number(await root().getAttribute("data-requests"));
-  ev.requests_before = before;
-  const logDir = path.join(manualDir, "ui-source-paths");
-  fs.mkdirSync(logDir, { recursive: true });
-  const event = {
-    type: "assistant",
-    timestamp: new Date().toISOString(),
-    sessionId: "ui-source-paths-e2e",
-    cwd: "C:/acceptance/workspace/ui-source-paths",
-    message: {
-      id: "ui-source-paths-1",
-      model: "claude-sonnet-4-5",
-      usage: {
-        input_tokens: 210,
-        output_tokens: 13,
-        cache_creation_input_tokens: 11,
-        cache_read_input_tokens: 7,
-      },
-    },
-  };
+  let manualAfter;
+  await waitUntil(async () => {
+    manualAfter = await readManualFixtureRequest(page());
+    return !!manualAfter && manualAfter.queryId !== manualBefore.queryId;
+  });
+  ev.manual_request_after_reset = manualAfter;
+  ck.add(
+    "saved_usage_remains_after_reset",
+    manualBefore.count === 1 &&
+      manualAfter.count === 1 &&
+      manualAfter.requests === before &&
+      isDeepStrictEqual(manualAfter.row, manualBefore.row),
+    JSON.stringify({ before: manualBefore, after: manualAfter }),
+  );
   const writtenAt = Date.now();
-  fs.writeFileSync(path.join(logDir, "synthetic.jsonl"), JSON.stringify(event) + "\n", "utf8");
+  writeSyntheticUsage(manualDir, "removed-root-not-collected", { append: true });
+  writeSyntheticUsage(claudeDefault, "default-root-after-reset");
 
   // 3) 真实下一轮自动读取：统计 +1（不点击刷新），汇总/明细同一查询。
   await waitUntil(
@@ -200,29 +348,28 @@ export async function nativeSourcePaths({ inst, ck, ev, markStage, markStageDone
       (await root().getAttribute("data-events-query")),
     await root().getAttribute("data-summary-query"),
   );
-  await page().screenshot({ path: path.join(inst.opts.shots, "ui-source-paths-added.png") });
+  await page().screenshot({ path: path.join(inst.opts.shots, "ui-source-paths-reset.png") });
 
   // 4) 正常退出并重启（真实 WM_CLOSE → 点击「直接退出」→ 退出码 0）。
   await closeForRestart();
   await inst.launch();
   await inst.waitForData();
 
-  // 5) 追加项仍在：重启后列表里手动行与默认行都在。
+  // 5) 重启后没有旧配置提示，实际默认目录仍可核对。
   await navigate("设置");
   await section("数据源");
-  await waitUntil(
-    async () => (await hasRow("claude", manualDir)) && (await hasRow("claude", claudeDefault)),
-    30000,
-  );
-  ck.add("manual_row_survives_restart", true, manualDir);
+  await sourceRow("claude").getByRole("switch").waitFor({ state: "visible" });
+  const technicalAfterRestart = await technicalPaths(false);
   ck.add(
-    "default_rows_unchanged_after_restart",
-    await hasClaudeAndCodexDefaults(),
-    "重启后默认来源仍在列表",
+    "reset_persists_after_restart",
+    configWasReset(readSettings().sources.claude) &&
+      (await resetRow().count()) === 0 &&
+      !hasTechnicalPath(technicalAfterRestart, manualDir) &&
+      [claudeDefault, codexDefault, antigravityDefault].every((p) =>
+        hasTechnicalPath(technicalAfterRestart, p),
+      ),
+    JSON.stringify(technicalAfterRestart),
   );
-
-  await waitUntil(hasAntigravity, 30000);
-  ck.add("antigravity_default_source_survives_restart", true, "重启后保留 Antigravity CLI 默认来源");
 
   // 6) 同一请求不再次计数：等过至少两轮采集窗口（5 秒间隔）再断言计数不变。
   await navigate("汇总");

@@ -17,6 +17,10 @@ use tokenscope::aggregate::{Group, GroupBy, RollupContribution, aggregate_with_r
 use tokenscope::model::{AgentKind, TokenCounts};
 use tokenscope::pricing::Pricing;
 
+fn dec(text: &str) -> tokenscope::decimal::Decimal {
+    tokenscope::decimal::Decimal::parse_input(text).unwrap()
+}
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -110,17 +114,17 @@ fn request_paths_differ_in_estimate_state_not_amount() {
 
     let separated_read = p.estimate("mixed-zero", &read(1_000_000), at()).unwrap();
     assert!(separated_read.complete);
-    assert!(separated_read.cost.abs() < 1e-9, "显式 $0 费率");
+    assert!(separated_read.cost.is_zero(), "显式 $0 费率");
     assert!(!separated_read.cache_price_zero_estimated);
 
     let separated_write = p.estimate("mixed-zero", &write(1_000_000), at()).unwrap();
     assert!(separated_write.complete);
-    assert!((separated_write.cost - 2.0).abs() < 1e-9);
+    assert!(separated_write.cost == dec("2.0"));
 
     let together = p.estimate("mixed-zero", &both(500_000), at()).unwrap();
     assert!(!together.complete, "缺缓存读价按 0 估算，不算完整");
     assert!(together.cache_price_zero_estimated, "必须披露按 0 估算");
-    assert!((together.cost - 1.0).abs() < 1e-9, "实际 {}", together.cost);
+    assert!(together.cost == dec("1.0"), "实际 {}", together.cost);
     assert_eq!(
         together.unknown.cache_read, 0,
         "按 0 估算的 token 不进 unknown"
@@ -145,11 +149,7 @@ fn daily_keeps_amount_and_flags_zero_estimate() {
             Some(&jiff::tz::TimeZone::UTC),
         )
         .unwrap();
-    assert!(
-        (est.cost - 2.0).abs() < 1e-9,
-        "金额仍可确定，实际 {}",
-        est.cost
-    );
+    assert!(est.cost == dec("2.0"), "金额仍可确定，实际 {}", est.cost);
     assert!(
         est.cache_price_zero_estimated,
         "任一可能胜出路径按 0 估算就必须披露"
@@ -159,8 +159,8 @@ fn daily_keeps_amount_and_flags_zero_estimate() {
     assert_eq!(est.unknown.cache_write, 0);
 
     let g = group(&p, "mixed-zero", total, 2);
-    assert_eq!(g.total_cost_usd, Some(2.0), "金额保留");
-    assert!((g.cost_usd - 2.0).abs() < 1e-9);
+    assert_eq!(g.total_cost_usd, Some(dec("2.0")), "金额保留");
+    assert!(g.cost_usd == dec("2.0"));
     assert!(g.cache_price_zero_estimated, "标记必须传到 Group 与合计");
     assert_eq!(g.unknown_tokens.cache_read, 0);
     assert_eq!(g.unknown_tokens.cache_write, 0);
@@ -185,12 +185,12 @@ fn explicit_zero_only_stays_complete() {
             Some(&jiff::tz::TimeZone::UTC),
         )
         .unwrap();
-    assert!(est.cost.abs() < 1e-9);
+    assert!(est.cost.is_zero());
     assert!(est.complete, "显式零价是完整计价");
     assert!(!est.cache_price_zero_estimated);
 
     let g = group(&p, "explicit-zero", tokens, 1);
-    assert_eq!(g.total_cost_usd, Some(0.0), "零元费率仍算有依据");
+    assert_eq!(g.total_cost_usd, Some(dec("0.0")), "零元费率仍算有依据");
     assert!(!g.cache_price_zero_estimated);
     assert_eq!(g.unknown_tokens.cache_read, 0);
 }
@@ -215,13 +215,13 @@ fn assumed_zero_only_stays_incomplete() {
             Some(&jiff::tz::TimeZone::UTC),
         )
         .unwrap();
-    assert!(est.cost.abs() < 1e-9);
+    assert!(est.cost.is_zero());
     assert!(est.cache_price_zero_estimated);
     assert!(!est.complete);
     assert_eq!(est.unknown.cache_read, 0);
 
     let g = group(&p, "assumed-zero", tokens, 1);
-    assert_eq!(g.total_cost_usd, Some(0.0));
+    assert_eq!(g.total_cost_usd, Some(dec("0.0")));
     assert!(g.cache_price_zero_estimated);
     assert_eq!(g.unknown_tokens.cache_read, 0);
 }

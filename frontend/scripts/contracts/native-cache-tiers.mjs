@@ -12,7 +12,7 @@ import { createUnifiedContext } from "../lib/native-unified.mjs";
  * 两条请求：
  * - `m-tiers-known`：`cache_creation.ephemeral_5m/1h` 各 1,000,000（和=写入总量
  *   2,000,000），单价 $3.75/$6 → 界面必须出现「缓存写（5 分钟档）」「缓存写
- *   （1 小时档）」两行，金额 $3.75 / $6.00，且**不得**出现「写入分档未知」。
+ *   （1 小时档）」两行，精确金额 $3.75 / $6，且**不得**出现「写入分档未知」。
  * - `m-tiers-unknown`：只有写入总量 2,000,000、没有分档字段 → 界面必须出现
  *   「写入分档未知」与「按写入总量单价估算」，且写费已计价（不是未计价/未知）。
  *
@@ -191,10 +191,13 @@ export async function nativeCacheTiers(context) {
       (row) => row.label === "缓存写（1 小时档）" && /1,000,000|\b1000000\b/.test(row.value ?? ""),
     ),
     five_amount: knownWriteRows.some(
-      (row) => row.label === "缓存写（5 分钟档）" && (row.value ?? "").includes("$3.75"),
+      (row) => row.label === "缓存写（5 分钟档）" && row.value?.endsWith("× $3.75/M = $3.75"),
     ),
     one_hour_amount: knownWriteRows.some(
-      (row) => row.label === "缓存写（1 小时档）" && (row.value ?? "").includes("$6.00"),
+      (row) => row.label === "缓存写（1 小时档）" && row.value?.endsWith("× $6/M = $6"),
+    ),
+    exact_total: knownRow.cost_usd === "9.7695" && known.rows.some(
+      (row) => row.label === "估算合计" && row.value === "$9.7695",
     ),
     // 两档之和 = 写入总量 200 万，且没有重复计入的第三行写费
     write_rows_only_two: knownWriteRows.length === 2,
@@ -223,7 +226,7 @@ export async function nativeCacheTiers(context) {
   );
   ck.add(
     "ui_known_tiers_amounts",
-    knownChecks.five_amount && knownChecks.one_hour_amount,
+    knownChecks.five_amount && knownChecks.one_hour_amount && knownChecks.exact_total,
     JSON.stringify(knownWriteRows.map((row) => [row.label, row.value])),
   );
   ck.add(
@@ -250,10 +253,10 @@ export async function nativeCacheTiers(context) {
     merged_write_row: unknown.rows.some(
       (row) => (row.label ?? "").includes("缓存写") && !String(row.label).includes("档"),
     ),
-    // 已计价：写费行带美元金额（不是"未知"/"无法估算"）
+    // 写入量与价目固定，按合并价计算的金额仍需逐位对账。
     write_priced: unknown.rows.some(
-      (row) => (row.label ?? "").includes("缓存写") && /\$[0-9]/.test(row.value ?? ""),
-    ),
+      (row) => row.label === "缓存写" && row.value?.endsWith("× $3.75/M = $7.5"),
+    ) && unknownRow.cost_usd === "7.5195",
     not_tier_rows: !unknown.rows.some((row) => String(row.label ?? "").includes("分钟档")),
     total_write_tokens:
       unknownRow.cache_write === 2000000 &&

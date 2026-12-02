@@ -274,8 +274,9 @@ fn rollup_1000_over_partial_detail_100_counts_once() {
         report.totals.unknown_tokens.input, 0,
         "有来源费用的汇总 token 不计入未定价"
     );
-    assert!(
-        (report.totals.source_cost_usd.unwrap() - 1.5).abs() < 1e-9,
+    assert_eq!(
+        report.totals.source_cost_usd.unwrap().to_string(),
+        "1.5",
         "来源费用照常累计"
     );
     assert_eq!(report.rollup_coverage.covered_buckets, 1);
@@ -821,7 +822,7 @@ fn legacy_ccs_codex_facts_are_kept_but_not_counted() {
             parser_revision: 3,
             source_model_raw: Some("gpt-5.6-sol".into()),
             pricing_model: Some("gpt-5.6-sol".into()),
-            source_cost_usd: Some(8.5),
+            source_cost_usd: Some(tokenscope::decimal::Decimal::parse_input("8.5").unwrap()),
             ts_precision_seconds: false,
         }],
     };
@@ -969,7 +970,7 @@ fn write_rollup_with_revision(
     input: u64,
     started_utc: &str,
     import_revision: i64,
-    source_cost_usd: Option<f64>,
+    source_cost_usd: Option<&str>,
 ) {
     let tokens = TokenCounts {
         input,
@@ -992,7 +993,8 @@ fn write_rollup_with_revision(
         request_count: requests,
         tokens,
         input_semantics: 2,
-        source_cost_usd,
+        source_cost_usd: source_cost_usd
+            .map(|fee| tokenscope::decimal::Decimal::parse_input(fee).unwrap()),
         revision: 0,
     };
     let run = ImportRunRecord {
@@ -1859,7 +1861,7 @@ fn legacy_boundary_becomes_known_only_when_content_changes() {
         1000,
         "2026-10-03T02:00:00Z",
         1,
-        Some(1.5),
+        Some("1.5"),
     );
     let claude = dir.join("claude");
     let after = jiff::Timestamp::now();

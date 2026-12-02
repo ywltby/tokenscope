@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokenscope::aggregate::{GroupBy, aggregate, resolve_tz};
+use tokenscope::decimal::Decimal;
 use tokenscope::model::{AgentKind, TokenCounts, UsageEvent};
 use tokenscope::modelsdev::sync_with_body_for_tests;
 use tokenscope::openrouter::sync_with_body_for_tests as sync_openrouter_for_tests;
@@ -673,7 +674,11 @@ fn present_entry_without_usable_mapping_never_displays_old_target_offline() {
                 "{tag} 聚合应保留原始 ID"
             );
             // 计价保持原值（100 input * $1/1M + 50 output * $2/1M = 0.0002）。
-            assert!((groups[0].cost_usd - 0.0002).abs() < 1e-12, "{tag}");
+            assert_eq!(
+                groups[0].cost_usd,
+                Decimal::parse_input("0.0002").unwrap(),
+                "{tag}"
+            );
         }
     }
 
@@ -976,7 +981,7 @@ fn openrouter_unpriced_entry_keeps_display_name_without_pricing_candidate() {
         assert_eq!(res.name.as_deref(), Some(expected), "{raw}");
         assert_eq!(res.reason, DisplayNameReason::ResolvedOpenRouter, "{raw}");
         if let Some(est) = p.estimate(raw, &counts, at) {
-            assert_eq!(est.cost, 0.0, "{raw}");
+            assert_eq!(est.cost, Decimal::ZERO, "{raw}");
             assert!(!est.complete, "无报价模型不得标记为完整计价: {raw}");
             assert_eq!(est.unknown.input, counts.input, "{raw}");
             assert_eq!(est.unknown.output, counts.output, "{raw}");
@@ -1191,7 +1196,7 @@ fn dual_source_aggregation_preserves_grouping_billing_and_raw_ids() {
     let g_priced = by_key("pricedunnamed");
     assert_eq!(g_priced.label.as_deref(), Some("Vendor: Priced Unnamed"));
     // 计价仍按 models.dev/OpenRouter 最高费用规则（input=2/M, output=4/M）：100*2e-6 + 50*4e-6 = 0.0004
-    assert!((g_priced.cost_usd - 0.0004).abs() < 1e-9);
+    assert_eq!(g_priced.cost_usd, Decimal::parse_input("0.0004").unwrap());
     assert_eq!(g_priced.tokens.input, 100);
     assert_eq!(g_priced.tokens.output, 50);
 
@@ -1201,7 +1206,7 @@ fn dual_source_aggregation_preserves_grouping_billing_and_raw_ids() {
         Some("Vendor: OR Unpriced Only")
     );
     assert!(g_unpriced.unknown_pricing);
-    assert_eq!(g_unpriced.cost_usd, 0.0);
+    assert_eq!(g_unpriced.cost_usd, Decimal::ZERO);
 
     let g_conflict = by_key("ambigm");
     assert_eq!(g_conflict.label.as_deref(), Some("ambig-m"));
@@ -1326,7 +1331,7 @@ fn openrouter_unnamed_exact_alias_and_invalid_price_name_retention() {
     assert_eq!(g_neg.label.as_deref(), Some("Vendor Neg Priced"));
     assert!(g_neg.unknown_pricing);
     assert!(!g_neg.has_estimated_cost);
-    assert_eq!(g_neg.cost_usd, 0.0);
+    assert_eq!(g_neg.cost_usd, Decimal::ZERO);
 
     // 驱逐内存缓存后经已有磁盘 PricingIndex 恢复
     let evict = dir.join("evict");

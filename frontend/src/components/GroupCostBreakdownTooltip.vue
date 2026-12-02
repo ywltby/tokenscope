@@ -30,6 +30,8 @@ const props = defineProps<{
   group: Group;
   /** 主金额文本（CostCell/SummaryCards 已格式化好的同一字符串）。 */
   displayText: string;
+  /** 总览用当前筛选范围标签，列表默认用本行费用。 */
+  mainLabel?: string;
   /** 完全没有费用依据（显示「未知」，无浮层内容价值时仍允许打开说明缺项）。 */
   unknownOnly: boolean;
   open: boolean;
@@ -75,9 +77,9 @@ const unknownReason = computed(() =>
   g.value.unknown_reason === "rollup_only" ? t("dashboard.rollupOnly") : null,
 );
 const hasEstimate = computed(() => g.value.has_estimated_cost === true);
-const estimateText = computed(() => formatMoney(g.value.cost_usd, "summary"));
+const estimateText = computed(() => formatMoney(g.value.cost_usd, "exact"));
 const hasSource = computed(() => g.value.source_cost_usd != null);
-const sourceText = computed(() => formatMoney(g.value.source_cost_usd ?? 0, "summary"));
+const sourceText = computed(() => formatMoney(g.value.source_cost_usd, "exact"));
 const sourcePartial = computed(() => g.value.source_cost_state === "partial");
 const unknownTotal = computed(() => unknownTokenTotal(g.value.unknown_tokens));
 const hasUnknown = computed(() => unknownTotal.value > 0n);
@@ -111,8 +113,12 @@ function renderContent(): ReturnType<typeof h> {
     h("div", { class: "gcb-section" }, [
       h("div", { class: "gcb-title" }, t("dashboard.groupCostResultTitle")),
       h("div", { class: "gcb-row gcb-main" }, [
-        h("span", {}, t("dashboard.groupCostMainLabel")),
-        h("span", { class: "gcb-amount ts-num" }, props.displayText),
+        h("span", {}, props.mainLabel ?? t("dashboard.groupCostMainLabel")),
+        h(
+          "span",
+          { class: "gcb-amount ts-num" },
+          props.unknownOnly ? props.displayText : formatMoney(g.value.total_cost_usd, "exact"),
+        ),
       ]),
     ]),
   );

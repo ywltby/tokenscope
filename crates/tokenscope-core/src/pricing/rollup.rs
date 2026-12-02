@@ -34,6 +34,7 @@
 //! 估算标记与线上按 0 估算的披露。
 
 use super::*;
+use crate::decimal::BigRat;
 
 #[derive(Clone, Copy)]
 enum Item {
@@ -96,12 +97,12 @@ impl Item {
 
     /// 某场景胜出估算中该分项的**已解析**单价与来源类型（`same_as_input`
     /// 已由 `estimate_entry` 按该场景自己的输入价解析，不会跨场景丢失相关）。
-    fn line_meta(self, est: &CostEstimate) -> Option<(f64, RateKind)> {
+    fn line_meta(self, est: &CostEstimate) -> Option<(&Decimal, RateKind)> {
         let line = est.lines.iter().find(|l| self.matches_kind(l.kind))?;
         if !line.priced {
             return None;
         }
-        line.unit_price.map(|v| (v, line.rate_kind))
+        line.unit_price.as_ref().map(|v| (v, line.rate_kind))
     }
 }
 
@@ -204,7 +205,7 @@ impl Pricing {
                 used.iter()
                     .enumerate()
                     .filter(|&(k, &item)| match (proved[k], item.line_meta(&est)) {
-                        (Some(want), Some((v, _))) => (v - want).abs() < 1e-12,
+                        (Some(want), Some((v, _))) => v == want,
                         _ => false,
                     })
                     .count()
@@ -218,7 +219,7 @@ impl Pricing {
             if let Some(v) = proved[k]
                 && !ledger.only_assumed_zero[k]
             {
-                item.set_rate(&mut rates, RateSpec::Fixed(v));
+                item.set_rate(&mut rates, RateSpec::Fixed(v.clone()));
             }
         }
         let mut flat = (*entry).clone();
@@ -294,6 +295,8 @@ const MAX_FALLBACK_SCENARIOS: usize = 64;
 /// 顶点枚举是指数级的，变量数必须封顶；超过上限时保持「可能胜出」，
 /// 只损失排除精度，绝不因此误报某条规则不可能胜出。
 const MAX_LP_RIVALS: usize = 8;
+/// 共同十进制尺度上的位宽过大时不枚举有理数顶点，保守保留所有可能费率。
+const MAX_LP_DECIMAL_SPAN: i32 = 256;
 
 /// 场景内参与择价的一个计价单元：某个价格候选（`Entry`）在该场景下的
 /// 一条适用规则；`rule = None` 表示该候选此时只能走基础价。
@@ -338,7 +341,7 @@ fn push_units<'a>(
 /// `assumed` 记录线上来源按 0 估算（金额算 0，但不是完整官方价）；
 /// `split` 记录写入费是按合并价估算（N18：金额成立，但不是精确分档价）。
 struct UnitProbe {
-    prices: Vec<Option<f64>>,
+    prices: Vec<Option<Decimal>>,
     priced: Vec<bool>,
     assumed: Vec<bool>,
     split: bool,
@@ -352,12 +355,12 @@ impl UnitProbe {
         let mut assumed = Vec::with_capacity(used.len());
         for &item in used {
             let mut first = None;
-            let mut all_priced = false;
+            let mut all_priced = true;
             let mut assumed_any = false;
             for line in est.lines.iter().filter(|l| item.matches_kind(l.kind)) {
-                all_priced = line.priced;
+                all_priced &= line.priced;
                 if line.priced && first.is_none() {
-                    first = line.unit_price;
+                    first = line.unit_price.clone();
                 }
                 if line.rate_kind == RateKind::AssumedZero {
                     assumed_any = true;
@@ -395,24 +398,39 @@ impl UnitProbe {
 /// - `assumed_zero_used`：**任一**可能胜出路径按 0 估算过——金额可以一致，
 ///   但依据含假设，必须披露且不得声称完整。
 struct Ledger {
-    possible: Vec<Vec<Option<f64>>>,
+    possible: Vec<PriceAgreement>,
     only_assumed_zero: Vec<bool>,
     assumed_zero_used: Vec<bool>,
     split_estimated: Vec<bool>,
 }
 
+#[derive(Clone)]
+enum PriceAgreement {
+    NotSeen,
+    Agreed(Decimal),
+    Ambiguous,
+}
+
 impl Ledger {
     fn new(n: usize) -> Self {
         Self {
-            possible: vec![Vec::new(); n],
+            possible: vec![PriceAgreement::NotSeen; n],
             only_assumed_zero: vec![true; n],
             assumed_zero_used: vec![false; n],
             split_estimated: vec![false; n],
         }
     }
 
-    fn record(&mut self, k: usize, value: Option<f64>, assumed_zero: bool, split: bool) {
-        self.possible[k].push(value);
+    fn record(&mut self, k: usize, value: Option<&Decimal>, assumed_zero: bool, split: bool) {
+        let agreement = &mut self.possible[k];
+        match (&*agreement, value) {
+            (PriceAgreement::NotSeen, Some(price)) => {
+                *agreement = PriceAgreement::Agreed(price.clone());
+            }
+            (PriceAgreement::Agreed(previous), Some(price)) if previous == price => {}
+            (PriceAgreement::Ambiguous, _) => {}
+            _ => *agreement = PriceAgreement::Ambiguous,
+        }
         if value.is_some() {
             if assumed_zero {
                 self.assumed_zero_used[k] = true;
@@ -425,22 +443,12 @@ impl Ledger {
         }
     }
 
-    fn proved(&self) -> Vec<Option<f64>> {
+    fn proved(&self) -> Vec<Option<&Decimal>> {
         self.possible
             .iter()
-            .map(|seen| {
-                let mut first: Option<f64> = None;
-                for value in seen {
-                    let Some(v) = value else {
-                        return None;
-                    };
-                    match first {
-                        None => first = Some(*v),
-                        Some(f) if (f - v).abs() < 1e-12 => {}
-                        _ => return None,
-                    }
-                }
-                first
+            .map(|agreement| match agreement {
+                PriceAgreement::Agreed(price) => Some(price),
+                _ => None,
             })
             .collect()
     }
@@ -491,6 +499,7 @@ fn judge_scenario(
         .collect();
     let n = used.len();
     let full = (1u32 << n) - 1;
+    let zero = Decimal::ZERO;
     for bits in 1u32..=full {
         let support: Vec<usize> = (0..n).filter(|&k| bits & (1 << k) != 0).collect();
         let complete: Vec<usize> = (0..probes.len())
@@ -503,17 +512,17 @@ fn judge_scenario(
                 }
             }
             for &ui in &complete {
-                let own: Vec<f64> = support
+                let own: Vec<&Decimal> = support
                     .iter()
-                    .map(|&k| probes[ui].prices[k].unwrap_or_default())
+                    .map(|&k| probes[ui].prices[k].as_ref().unwrap_or(&zero))
                     .collect();
-                let rivals: Vec<Vec<f64>> = complete
+                let rivals: Vec<Vec<&Decimal>> = complete
                     .iter()
                     .filter(|&&oi| oi != ui)
                     .map(|&oi| {
                         support
                             .iter()
-                            .map(|&k| probes[oi].prices[k].unwrap_or_default())
+                            .map(|&k| probes[oi].prices[k].as_ref().unwrap_or(&zero))
                             .collect()
                     })
                     .collect();
@@ -529,18 +538,18 @@ fn judge_scenario(
         // 无完整单元：回退到「已知费用最高」。缺价分项按 0 参与已知费用比较，
         // 但一旦该单元胜出，它缺价的分项就整体落空——因此任一可能胜出者缺价，
         // 该分项就不可证明。
-        let known: Vec<Vec<f64>> = probes
+        let known: Vec<Vec<&Decimal>> = probes
             .iter()
             .map(|p| {
                 support
                     .iter()
-                    .map(|&k| p.prices[k].unwrap_or(0.0))
+                    .map(|&k| p.prices[k].as_ref().unwrap_or(&zero))
                     .collect()
             })
             .collect();
         let winners: Vec<usize> = (0..known.len())
             .filter(|&i| {
-                let rivals: Vec<Vec<f64>> = known
+                let rivals: Vec<Vec<&Decimal>> = known
                     .iter()
                     .enumerate()
                     .filter(|&(oi, _)| oi != i)
@@ -558,7 +567,7 @@ fn judge_scenario(
             } else {
                 for &i in &winners {
                     let split = cache_write == Some(k) && probes[i].split;
-                    ledger.record(k, probes[i].prices[k], probes[i].assumed[k], split);
+                    ledger.record(k, probes[i].prices[k].as_ref(), probes[i].assumed[k], split);
                 }
             }
         }
@@ -765,10 +774,10 @@ fn basis_reps(plan: &PricePlan, limit: u64) -> Vec<u64> {
     bounds
 }
 
-/// 小型线性规划：在 `{x : A x <= b}`（每行 `[a_0..a_{n-1}, b]`，n ≤ 4）上
+/// 小型线性规划：在 `{x : A x <= b}`（每行 `[a_0..a_{n-1}, b]`）上
 /// 最大化 `c·x`。多面体顶点必为 n 个线性独立边界等式之交，故枚举所有 n 元
-/// 约束子集、高斯消元求交点、验可行后取目标最大值；不可行返回 None。
-fn lp_max(n: usize, constraints: &[Vec<f64>], objective: &[f64], eps: f64) -> Option<f64> {
+/// 约束子集、精确高斯消元求交点、验可行后取目标最大值；不可行返回 None。
+fn lp_max(n: usize, constraints: &[Vec<BigRat>], objective: &[BigRat]) -> Option<BigRat> {
     fn combinations(m: usize, k: usize) -> Vec<Vec<usize>> {
         fn rec(
             start: usize,
@@ -791,66 +800,56 @@ fn lp_max(n: usize, constraints: &[Vec<f64>], objective: &[f64], eps: f64) -> Op
         rec(0, k, m, &mut cur, &mut out);
         out
     }
-    fn solve(mat: &[Vec<f64>], rhs: &[f64], n: usize) -> Option<Vec<f64>> {
-        let mut a: Vec<Vec<f64>> = mat
-            .iter()
-            .zip(rhs)
-            .map(|(row, &r)| {
-                let mut v = row.clone();
-                v.push(r);
-                v
-            })
-            .collect();
+    fn solve(mut a: Vec<Vec<BigRat>>, n: usize) -> Option<Vec<BigRat>> {
         for col in 0..n {
-            let mut piv = col;
-            for r in (col + 1)..n {
-                if a[r][col].abs() > a[piv][col].abs() {
-                    piv = r;
-                }
-            }
-            if a[piv][col].abs() < 1e-12 {
-                return None;
-            }
+            // 有理数不依赖数值上最大的主元；选首个非零主元即可。
+            let piv = (col..n).find(|&r| !a[r][col].is_zero())?;
             a.swap(col, piv);
-            let d = a[col][col];
+            let d = a[col][col].clone();
             for cell in a[col].iter_mut().skip(col) {
-                *cell /= d;
+                *cell = cell.div(&d)?;
             }
             let pivot_row = a[col].clone();
             for (r, row) in a.iter_mut().enumerate() {
                 if r == col {
                     continue;
                 }
-                let f = row[col];
-                if f.abs() < 1e-15 {
+                let f = row[col].clone();
+                if f.is_zero() {
                     continue;
                 }
-                for (cell, &p) in row.iter_mut().skip(col).zip(pivot_row.iter().skip(col)) {
-                    *cell -= f * p;
+                for (cell, p) in row.iter_mut().skip(col).zip(pivot_row.iter().skip(col)) {
+                    if !p.is_zero() {
+                        *cell = cell.sub(&f.mul(p));
+                    }
                 }
             }
         }
-        Some((0..n).map(|i| a[i][n]).collect())
+        a.iter_mut().map(Vec::pop).collect()
+    }
+    fn dot(left: &[BigRat], right: &[BigRat]) -> BigRat {
+        left.iter()
+            .zip(right)
+            .filter(|(a, b)| !a.is_zero() && !b.is_zero())
+            .fold(BigRat::ZERO, |acc, (a, b)| acc.add(&a.mul(b)))
     }
     let m = constraints.len();
     if n == 0 || m < n {
         return None;
     }
-    let mut best: Option<f64> = None;
+    let mut best: Option<BigRat> = None;
     for comb in combinations(m, n) {
-        let mat: Vec<Vec<f64>> = comb.iter().map(|&i| constraints[i][..n].to_vec()).collect();
-        let rhs: Vec<f64> = comb.iter().map(|&i| constraints[i][n]).collect();
-        let Some(x) = solve(&mat, &rhs, n) else {
+        let mat = comb.iter().map(|&i| constraints[i].clone()).collect();
+        let Some(x) = solve(mat, n) else {
             continue;
         };
-        if constraints
-            .iter()
-            .any(|row| (0..n).map(|j| row[j] * x[j]).sum::<f64>() > row[n] + eps)
-        {
+        if constraints.iter().any(|row| dot(&row[..n], &x) > row[n]) {
             continue;
         }
-        let val = (0..n).map(|j| objective[j] * x[j]).sum::<f64>();
-        best = Some(best.map_or(val, |b| b.max(val)));
+        let val = dot(objective, &x);
+        if best.as_ref().is_none_or(|prior| val > *prior) {
+            best = Some(val);
+        }
     }
     best
 }
@@ -863,12 +862,12 @@ fn lp_max(n: usize, constraints: &[Vec<f64>], objective: &[f64], eps: f64) -> Op
 /// `Σ_o z_o·(p_o(k) - p_c(k)) ≥ 0`（每个分项 k）且至少一处严格 > 0——即 c
 /// 的价格被对手价格的凸组合逐分量弱支配。这是可证明的可行性判定，不是
 /// 等权采样、经验配比或逐字段取最高价。
-fn could_win(own: &[f64], rivals: &[Vec<f64>]) -> bool {
+fn could_win(own: &[&Decimal], rivals: &[Vec<&Decimal>]) -> bool {
     // 日汇总把「候选 × 规则」都放进同一个池后，rival 数可能变大，而顶点枚举
     // 是指数级的：先去掉与自身相同的向量（它们永远不产生严格支配）、去掉
     // 被单条对手逐项支配的向量（这些对手永远不会改变结论），再对变量数封顶。
     // 封顶时返回「可能胜出」——只损失排除精度，绝不误判某条规则不可能胜出。
-    let mut uniq: Vec<&Vec<f64>> = Vec::with_capacity(rivals.len());
+    let mut uniq: Vec<&Vec<&Decimal>> = Vec::with_capacity(rivals.len());
     for rival in rivals {
         if rival.len() != own.len() {
             continue;
@@ -890,38 +889,69 @@ fn could_win(own: &[f64], rivals: &[Vec<f64>]) -> bool {
         return false;
     }
     let n = uniq.len();
-    if n == 0 {
+    // 一条对手无法形成新的凸组合；单一分项只需直接比较。
+    if n <= 1 || own.len() == 1 {
         return true;
     }
     if n > MAX_LP_RIVALS {
         return true;
     }
-    let k = own.len();
-    let mut constraints: Vec<Vec<f64>> = Vec::new();
+    // 将每个对手同自身的差额缩放到相同的整数尺度，保留零、顺序和支配关系。
+    // 极端跨度下不计算顶点，不能据近似值排除可能胜出者。
+    let Some(differences) = uniq
+        .iter()
+        .map(|rival| {
+            rival
+                .iter()
+                .zip(own)
+                .map(|(p, c)| p.checked_sub(c))
+                .collect::<Option<Vec<_>>>()
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return true;
+    };
+    let nonzero = differences.iter().flatten().filter(|v| !v.is_zero());
+    let min_lsb = nonzero.clone().map(Decimal::lsb_exp10).min().unwrap_or(0);
+    let max_msb = nonzero.map(Decimal::msb_exp10).max().unwrap_or(0);
+    if max_msb - min_lsb > MAX_LP_DECIMAL_SPAN {
+        return true;
+    }
+    let Some(differences) = differences
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|v| BigRat::from_scaled_integer(v, min_lsb))
+                .collect::<Option<Vec<_>>>()
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return true;
+    };
+    let minus_one = BigRat::from_decimal(&Decimal::from(-1));
+    let mut constraints: Vec<Vec<BigRat>> = Vec::new();
     for o in 0..n {
-        let mut row = vec![0.0; n + 1];
-        row[o] = -1.0; // z_o >= 0
+        let mut row = vec![BigRat::ZERO; n + 1];
+        row[o] = minus_one.clone(); // z_o >= 0
         constraints.push(row);
     }
-    let mut row = vec![1.0; n + 1];
-    row[n] = 1.0;
-    constraints.push(row); // Σz <= 1
-    let mut row = vec![-1.0; n + 1];
-    row[n] = -1.0;
-    constraints.push(row); // Σz >= 1
-    for j in 0..k {
-        let mut r = vec![0.0; n + 1];
-        for o in 0..n {
-            r[o] = -(uniq[o][j] - own[j]);
+    constraints.push(vec![BigRat::ONE; n + 1]); // Σz <= 1
+    constraints.push(vec![minus_one; n + 1]); // Σz >= 1
+    let mut component_rows = vec![vec![BigRat::ZERO; n + 1]; own.len()];
+    for (rival_index, prices) in differences.iter().enumerate() {
+        for (row, delta) in component_rows.iter_mut().zip(prices) {
+            row[rival_index] = BigRat::ZERO.sub(delta);
         }
-        constraints.push(r); // -f_j(z) <= 0
     }
-    let objective: Vec<f64> = (0..n)
-        .map(|o| (0..k).map(|j| uniq[o][j] - own[j]).sum::<f64>())
+    constraints.extend(component_rows); // -f_j(z) <= 0
+    let objective: Vec<BigRat> = differences
+        .iter()
+        .map(|row| row.iter().fold(BigRat::ZERO, |acc, delta| acc.add(delta)))
         .collect();
-    match lp_max(n, &constraints, &objective, 1e-9) {
-        Some(best) => best <= 1e-9, // 无支配组合 → c 可能胜出
-        None => true,               // 系统不可行 → c 可能胜出
+    match lp_max(n, &constraints, &objective) {
+        // 无支配组合或系统不可行 → c 可能胜出
+        Some(best) => best.is_zero() || best.is_negative(),
+        None => true,
     }
 }
 
@@ -949,18 +979,21 @@ fn force_unpriced(est: &mut CostEstimate, used: &TokenCounts, item: Item) {
     if tokens == 0 {
         return;
     }
-    let mut removed = 0.0;
     for line in &mut est.lines {
         if item.matches_kind(line.kind) {
-            removed += line.subtotal;
-            line.subtotal = 0.0;
+            // estimate_entry 的合计精确包含已计入的各行小计，移除任一非负行
+            // 不会越过中间位宽护栏（单个行或合计溢出时行小计本就未计入）。
+            est.cost = est
+                .cost
+                .checked_sub(&line.subtotal)
+                .expect("移除已计入的费用小计保持算术边界");
+            line.subtotal = Decimal::ZERO;
             line.priced = false;
             line.unit_price = None;
             line.rate_kind = RateKind::Unknown;
             line.overflow = false;
         }
     }
-    est.cost = (est.cost - removed).max(0.0);
     if item.unpriced(&est.unknown) < tokens {
         item.set_unpriced(&mut est.unknown, tokens);
     }
@@ -972,4 +1005,73 @@ fn force_unpriced(est: &mut CostEstimate, used: &TokenCounts, item: Item) {
         .iter()
         .any(|line| line.rate_kind == RateKind::AssumedZero);
     est.complete = false;
+}
+
+#[cfg(test)]
+mod exact_tests {
+    use super::*;
+
+    fn dec(text: &str) -> Decimal {
+        Decimal::parse_input(text).unwrap()
+    }
+
+    #[test]
+    fn exact_lp_solves_a_vertex_at_one_third() {
+        let three = BigRat::from_decimal(&Decimal::from(3));
+        let minus_one = BigRat::from_decimal(&Decimal::from(-1));
+        let constraints = vec![
+            vec![three.clone(), BigRat::ONE],
+            vec![minus_one, BigRat::ZERO],
+        ];
+        let max = lp_max(1, &constraints, &[BigRat::ONE]).unwrap();
+        assert_eq!(max.mul(&three), BigRat::ONE, "LP must not approximate 1/3");
+    }
+
+    #[test]
+    fn tiny_decimal_convex_domination_is_not_rounded_away() {
+        let own = [dec("1e-14"), dec("1e-14")];
+        let rivals = [
+            vec![dec("3e-14"), Decimal::ZERO],
+            vec![Decimal::ZERO, dec("3e-14")],
+        ];
+        let own = own.iter().collect::<Vec<_>>();
+        let rivals = rivals
+            .iter()
+            .map(|row| row.iter().collect())
+            .collect::<Vec<_>>();
+        assert!(
+            !could_win(&own, &rivals),
+            "mean of two rivals strictly dominates"
+        );
+    }
+
+    #[test]
+    fn extreme_scale_falls_back_without_excluding_possible_winners() {
+        let own = [dec("1e308"), dec("1e-308")];
+        let rivals = [
+            vec![dec("3e308"), Decimal::ZERO],
+            vec![Decimal::ZERO, dec("3e-308")],
+        ];
+        let own = own.iter().collect::<Vec<_>>();
+        let rivals = rivals
+            .iter()
+            .map(|row| row.iter().collect())
+            .collect::<Vec<_>>();
+        assert!(
+            could_win(&own, &rivals),
+            "scale guard keeps the unknown rate"
+        );
+    }
+
+    #[test]
+    fn ledger_distinguishes_neighboring_19_digit_rates() {
+        let mut ledger = Ledger::new(1);
+        let first = dec("0.1234567890123456789");
+        let adjacent = dec("0.123456789012345679");
+        ledger.record(0, Some(&first), false, false);
+        ledger.record(0, Some(&dec("0.12345678901234567890")), false, false);
+        assert_eq!(ledger.proved(), [Some(&first)]);
+        ledger.record(0, Some(&adjacent), false, false);
+        assert_eq!(ledger.proved(), [None]);
+    }
 }

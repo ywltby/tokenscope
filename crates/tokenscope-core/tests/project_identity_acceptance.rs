@@ -109,11 +109,17 @@ fn rescan(o: &tokenscope::report::SummaryOptions) -> tokenscope::report::CacheIn
 
 fn snapshot_tuple(
     r: &tokenscope::report::SummaryReport,
-) -> (u64, BigTokenCounts, f64, bool, BigTokenCounts) {
+) -> (
+    u64,
+    BigTokenCounts,
+    tokenscope::decimal::Decimal,
+    bool,
+    BigTokenCounts,
+) {
     (
         r.totals.requests,
         r.totals.tokens.clone(),
-        r.totals.cost_usd,
+        r.totals.cost_usd.clone(),
         r.totals.unknown_pricing,
         r.totals.unknown_tokens.clone(),
     )

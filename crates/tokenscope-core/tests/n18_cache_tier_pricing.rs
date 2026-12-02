@@ -9,8 +9,13 @@
 //! - Anthropic 官方派生仅适用于 provider = anthropic 且发布价自证
 //!   （cache_write == 1.25 × input）；其他渠道一律不派生。
 
+use tokenscope::decimal::Decimal;
 use tokenscope::model::{TokenCounts, UsageEvent};
-use tokenscope::pricing::Pricing;
+use tokenscope::pricing::{Pricing, RateSpec};
+
+fn dec(text: &str) -> Decimal {
+    Decimal::parse_input(text).unwrap()
+}
 
 fn write_toml(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(dir).unwrap();
@@ -86,7 +91,7 @@ fn n18_split_write_costs_975_per_million_and_totals_stay_flat() {
         )
         .unwrap();
     assert!(
-        (est.cost - 9.75).abs() < 1e-9,
+        est.cost == dec("9.75"),
         "两档各 1M token 写费合计 $9.75，实际 {}",
         est.cost
     );
@@ -97,11 +102,11 @@ fn n18_split_write_costs_975_per_million_and_totals_stay_flat() {
     let w5 = line(CostLineKind::CacheWrite5m);
     let w1 = line(CostLineKind::CacheWrite1h);
     assert_eq!(w5.tokens, 1_000_000);
-    assert!((w5.unit_price.unwrap() - 3.75).abs() < 1e-9);
-    assert!((w5.subtotal - 3.75).abs() < 1e-9);
+    assert!(w5.unit_price.as_ref().unwrap() == &dec("3.75"));
+    assert!(w5.subtotal == dec("3.75"));
     assert_eq!(w1.tokens, 1_000_000);
-    assert!((w1.unit_price.unwrap() - 6.0).abs() < 1e-9);
-    assert!((w1.subtotal - 6.0).abs() < 1e-9);
+    assert!(w1.unit_price.as_ref().unwrap() == &dec("6.0"));
+    assert!(w1.subtotal == dec("6.0"));
     assert!(
         !est.lines.iter().any(|l| l.kind == CostLineKind::CacheWrite),
         "可信分档事件不再输出合并写行"
@@ -122,7 +127,7 @@ fn n18_unknown_split_with_tiered_candidate_is_estimated_not_complete() {
         .estimate("claude-sonnet-4-5", &unknown_split_counts(2_000_000), at())
         .unwrap();
     assert!(
-        (est.cost - 7.5).abs() < 1e-9,
+        est.cost == dec("7.5"),
         "分项未知按总量单价估算（2M × $3.75），实际 {}",
         est.cost
     );
@@ -147,7 +152,7 @@ fn n18_split_known_without_tier_prices_is_unknown_not_guessed() {
     assert!(!est.complete, "缺分档价不得用总单价冒充");
     assert!(!est.cache_write_split_estimated, "这不是估算而是未知");
     assert_eq!(est.unknown.cache_write, 1_000_000, "写 token 记为未计价");
-    assert_eq!(est.cost, 0.0);
+    assert_eq!(est.cost, dec("0.0"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -176,7 +181,7 @@ fn n18_anthropic_modelsdev_official_tiers_are_derived_with_proof() {
             at(),
         )
         .unwrap();
-    assert!((est.cost - 9.75).abs() < 1e-9, "实际 {}", est.cost);
+    assert!(est.cost == dec("9.75"), "实际 {}", est.cost);
     assert!(est.complete);
 
     // Bedrock 渠道（同样数字）不派生：可信分档 → 写费未知。
@@ -214,7 +219,7 @@ fn n18_anthropic_modelsdev_official_tiers_are_derived_with_proof() {
         )
         .unwrap();
     assert!(!est.complete && est.cache_write_split_estimated);
-    assert!((est.cost - 7.5).abs() < 1e-9);
+    assert!(est.cost == dec("7.5"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -259,7 +264,10 @@ output = 30.0
         "cache_read 未声明 → Unknown（缺价 ≠ 免费）"
     );
     let w1 = line(CostLineKind::CacheWrite5m);
-    assert!((w1.unit_price.unwrap() - 3.75).abs() < 1e-9, "分档价平价");
+    assert!(
+        w1.unit_price.as_ref().unwrap() == &dec("3.75"),
+        "分档价平价"
+    );
     assert!(
         est.segment_label.as_deref() == Some(">200K"),
         "分段照常命中"
@@ -280,7 +288,7 @@ fn n18_per_request_costs_sum_to_tiered_total() {
     let a = p.estimate("claude-sonnet-4-5", &counts_a, at()).unwrap();
     let b = p.estimate("claude-sonnet-4-5", &counts_b, at()).unwrap();
     let both = p.estimate("claude-sonnet-4-5", &counts_both, at()).unwrap();
-    assert!((a.cost + b.cost - both.cost).abs() < 1e-9);
+    assert_eq!(a.cost.checked_add(&b.cost).unwrap(), both.cost);
     assert_eq!(counts_a.total() + counts_b.total(), counts_both.total());
     assert_eq!(
         counts_both.cache_write_5m + counts_both.cache_write_1h,
@@ -312,7 +320,7 @@ fn n18_event_from_claude_jsonl_flows_through_estimate() {
     let toml = write_toml(&dir, TIERED_TOML);
     let (p, _) = Pricing::load(Some(&toml), None, None);
     let est = p.estimate(&e.model, &counts, e.ts).unwrap();
-    assert!((est.cost - 9.75).abs() < 1e-9);
+    assert!(est.cost == dec("9.75"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -380,11 +388,7 @@ cache_write_1h = 12.0
     let lo = p
         .estimate("m", &split_counts(100_000, 40_000, 60_000), at())
         .unwrap();
-    assert!(
-        (lo.cost - (0.04 * 3.75 + 0.06 * 6.0)).abs() < 1e-9,
-        "实际 {}",
-        lo.cost
-    );
+    assert!(lo.cost == dec("0.5100"), "实际 {}", lo.cost);
     assert!(lo.complete);
     assert_eq!(lo.segment_label, None);
     // 命中 >200K 段（prompt = 2M 写 ≥ 200K）→ 段级分档价覆盖基础层。
@@ -392,7 +396,7 @@ cache_write_1h = 12.0
         .estimate("m", &split_counts(2_000_000, 800_000, 1_200_000), at())
         .unwrap();
     assert!(
-        (hi.cost - (0.8 * 7.5 + 1.2 * 12.0)).abs() < 1e-9,
+        hi.cost == dec("20.40"),
         "段级分档价应覆盖基础层，实际 {}",
         hi.cost
     );
@@ -427,7 +431,7 @@ input = 6.0
         .unwrap();
     // 段**未改写写入价**（沿用基础 3.75）→ 回退基础层分档价是合理的。
     assert!(
-        (hi.cost - (1.0 * 3.75 + 1.0 * 6.0)).abs() < 1e-9,
+        hi.cost == dec("9.750"),
         "段未改写写入价时应回退基础层分档价，实际 {}",
         hi.cost
     );
@@ -503,7 +507,7 @@ cache_write_5m = 7.5
         .iter()
         .find(|l| l.kind == CostLineKind::CacheWrite5m)
         .unwrap();
-    assert!((w5.unit_price.unwrap() - 7.5).abs() < 1e-9);
+    assert!(w5.unit_price.as_ref().unwrap() == &dec("7.5"));
     assert!(!hi.cache_write_split_estimated, "这是未知不是估算");
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -540,7 +544,7 @@ end_time = "23:59"
         .estimate("m", &split_counts(2_000_000, 1_000_000, 1_000_000), at())
         .unwrap();
     assert!(
-        (est.cost - (1.0 * 9.0 + 1.0 * 15.0)).abs() < 1e-9,
+        est.cost == dec("24.00"),
         "规则级分档价应覆盖基础层，实际 {}",
         est.cost
     );
@@ -569,14 +573,14 @@ cache_write = 3.75
         .unwrap();
     assert!(!known.complete);
     assert_eq!(known.unknown.cache_write, 2_000_000);
-    assert_eq!(known.cost, 0.0);
+    assert_eq!(known.cost, dec("0.0"));
     // 分项未知 + 候选无分档 → 单价的既有完整语义（无估算标示）。
     let unknown = p
         .estimate("m", &unknown_split_counts(2_000_000), at())
         .unwrap();
     assert!(unknown.complete, "无分档候选不应标估算");
     assert!(!unknown.cache_write_split_estimated);
-    assert!((unknown.cost - 2.0 * 3.75).abs() < 1e-9);
+    assert!(unknown.cost == dec("7.500"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -611,14 +615,14 @@ cache_write_1h = 6.0
         .estimate("m", &split_counts(2_000_000, 1_000_000, 1_000_000), at())
         .unwrap();
     // 估算请求单独计价（complete=false），与完整分档请求同池求和。
-    let row_sum = a.cost + b.cost + c.cost;
-    let agg = both.cost + c.cost;
-    assert!(
-        (row_sum - agg).abs() < 1e-9,
-        "逐请求 {} vs 聚合 {}",
-        row_sum,
-        agg
-    );
+    let row_sum = a
+        .cost
+        .checked_add(&b.cost)
+        .unwrap()
+        .checked_add(&c.cost)
+        .unwrap();
+    let agg = both.cost.checked_add(&c.cost).unwrap();
+    assert!(row_sum == agg, "逐请求 {} vs 聚合 {}", row_sum, agg);
     assert!(c.cache_write_split_estimated && !c.complete);
     assert!(both.complete);
     std::fs::remove_dir_all(&dir).ok();
@@ -659,7 +663,7 @@ fn n18_anthropic_high_segment_self_proved_tiers_cost_1950() {
         )
         .unwrap();
     assert!(
-        (est.cost - 19.5).abs() < 1e-9,
+        est.cost == dec("19.5"),
         "高档自证派生应为 $19.5，实际 {}",
         est.cost
     );
@@ -798,7 +802,9 @@ fn n18_invalid_tier_prices_are_rejected_with_diagnostics() {
             "{tag}：非法分档价不得进入计价（候选应被拒绝）"
         );
         assert!(
-            warnings.iter().any(|w| w.contains("分档")),
+            warnings.iter().any(|w| {
+                w.contains("分档") || w.contains("cache_write_5m") || w.contains("cache_write_1h")
+            }),
             "{tag}：必须保留诊断，实际 {warnings:?}"
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -840,7 +846,7 @@ cache_write = 9.0
         .unwrap();
     // 可信分档 + A 完整分档 → 完整且费用来自 A。
     assert!(est.complete);
-    assert!((est.cost - (0.4 * 3.75 + 0.6 * 6.0)).abs() < 1e-9);
+    assert!(est.cost == dec("5.100"));
     let matched = est.matched.as_ref().unwrap();
     assert_eq!(matched.raw_key, "chan-a/tiered");
     assert_eq!(
@@ -891,7 +897,7 @@ cache_write = 3.75
     let estimated = p
         .estimate("tiered", &unknown_split_counts(2_000_000), at())
         .unwrap();
-    assert!((estimated.cost - 7.5).abs() < 1e-9, "估算金额按合并价");
+    assert!(estimated.cost == dec("7.5"), "估算金额按合并价");
     assert!(!estimated.complete);
     assert!(estimated.cache_write_split_estimated, "估算必须标示");
     assert_eq!(estimated.unknown.cache_write, 0, "估算不是未计价");
@@ -905,7 +911,7 @@ cache_write = 3.75
             at(),
         )
         .unwrap();
-    assert_eq!(unpriced.cost, 0.0, "未计价不计金额");
+    assert_eq!(unpriced.cost, dec("0.0"), "未计价不计金额");
     assert!(!unpriced.complete);
     assert!(!unpriced.cache_write_split_estimated, "未计价不是估算");
     assert_eq!(unpriced.unknown.cache_write, 2_000_000, "写 token 记未计价");
@@ -919,7 +925,7 @@ cache_write = 3.75
             at(),
         )
         .unwrap();
-    assert!((both.cost - 9.75).abs() < 1e-9, "可信分档用分档价");
+    assert!(both.cost == dec("9.75"), "可信分档用分档价");
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -936,9 +942,9 @@ fn n18_modelsdev_invalid_explicit_tiers_are_rejected_with_diagnostics() {
                 "cache_write_1h":6.0}"#,
         ),
         (
-            "base-nonfinite",
+            "base-out-of-range",
             r#"{"id":"anthropic/claude-x","name":"X","input":3.0,"output":15.0,
-                "cache_read":0.3,"cache_write":3.75,"cache_write_5m":1e400,
+                "cache_read":0.3,"cache_write":3.75,"cache_write_5m":1e1001,
                 "cache_write_1h":6.0}"#,
         ),
         (
@@ -967,9 +973,9 @@ fn n18_modelsdev_invalid_explicit_tiers_are_rejected_with_diagnostics() {
             !warnings.is_empty(),
             "{tag}：必须保留诊断，实际 {warnings:?}"
         );
-        if tag != "base-nonfinite" {
-            // 负数在条目级拒绝：诊断必须指出条目。非有限 JSON 数值在快照
-            // 解析阶段即被 serde 拒绝（number out of range），诊断指出文件，
+        if tag != "base-out-of-range" {
+            // 负数在条目级拒绝：诊断必须指出条目。超范围数值在快照
+            // 解析阶段即被 Decimal 拒绝，诊断指出文件，
             // 同样不会进入计价。
             assert!(
                 warnings.iter().any(|w| w.contains("claude-x")),
@@ -1013,7 +1019,7 @@ cache_write_1h = 6.0
     assert_eq!(matched.raw_key, "chan-a/tiered");
     assert_eq!(matched.reason, "highest_complete_cost");
     assert!(est.complete);
-    assert!((est.cost - 7.5).abs() < 1e-9);
+    assert!(est.cost == dec("7.5"));
     // B 被排除：原因必须是事件缺分档，而不是候选缺价。
     assert!(matched.incomplete_candidates_excluded >= 1);
     let warning = est
@@ -1050,15 +1056,30 @@ cache_write_5m = 1e308
     );
     let (p, warnings) = Pricing::load(Some(&toml), None, None);
     assert!(warnings.is_empty(), "warnings: {warnings:?}");
-    let est = p
-        .estimate("m", &split_counts(3_000_000, 2_000_000, 1_000_000), at())
-        .unwrap();
+    let counts = split_counts(3_000_000, 2_000_000, 1_000_000);
+    let finite = p.estimate("m", &counts, at()).unwrap();
+    assert_eq!(finite.unknown.cache_write, 1_000_000);
+    assert_eq!(finite.cost, dec("2e308"));
+
+    // Synthetic cached plan near the output limit exercises actual overflow.
+    let mut index = p.to_index("test".into(), "test".into(), vec![]);
+    index.entries[0]
+        .plan
+        .as_mut()
+        .unwrap()
+        .base
+        .cache_write_tiers
+        .as_mut()
+        .unwrap()
+        .five_min = RateSpec::Fixed(Decimal::parse_stored("5e1000").unwrap());
+    let p = Pricing::from_index(&index);
+    let est = p.estimate("m", &counts, at()).unwrap();
     assert!(!est.complete);
     assert_eq!(
         est.unknown.cache_write, 3_000_000,
         "溢出档与缺价档的未计价 token 必须累计"
     );
-    assert_eq!(est.cost, 0.0, "两档都不得计入金额");
+    assert_eq!(est.cost, dec("0.0"), "两档都不得计入金额");
     use tokenscope::pricing::CostLineKind;
     let w5 = est
         .lines
@@ -1107,7 +1128,7 @@ cache_write_1h = 12.0
     let est = p
         .estimate("m", &split_counts(2_000_000, 1_000_000, 1_000_000), at())
         .unwrap();
-    assert!((est.cost - 19.5).abs() < 1e-9, "实际 {}", est.cost);
+    assert!(est.cost == dec("19.5"), "实际 {}", est.cost);
     assert!(est.complete);
     assert_eq!(
         est.matched.as_ref().unwrap().schedule_label.as_deref(),
@@ -1147,7 +1168,7 @@ cache_write_1h = 12.0
     let est = p
         .estimate("m", &split_counts(2_000_000, 1_000_000, 1_000_000), at())
         .unwrap();
-    assert!((est.cost - 19.5).abs() < 1e-9, "实际 {}", est.cost);
+    assert!(est.cost == dec("19.5"), "实际 {}", est.cost);
     assert!(est.complete);
     assert_eq!(
         est.matched.as_ref().unwrap().schedule_label.as_deref(),
@@ -1226,7 +1247,7 @@ end_time = "23:59"
     let est = p
         .estimate("m", &split_counts(2_000_000, 1_000_000, 1_000_000), at())
         .unwrap();
-    assert!((est.cost - 9.75).abs() < 1e-9, "实际 {}", est.cost);
+    assert!(est.cost == dec("9.75"), "实际 {}", est.cost);
     assert!(est.complete);
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -1264,7 +1285,7 @@ cache_write_1h = 12.0
     let est = p
         .estimate("m", &split_counts(2_000_000, 1_000_000, 1_000_000), at())
         .unwrap();
-    assert!((est.cost - 19.5).abs() < 1e-9, "实际 {}", est.cost);
+    assert!(est.cost == dec("19.5"), "实际 {}", est.cost);
     assert!(est.complete);
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -1292,7 +1313,7 @@ cache_write_1h = 6.0
     assert!(!est.complete);
     assert_eq!(est.unknown.cache_write, 2_000_000, "写 token 未计价");
     assert!(!est.cache_write_split_estimated, "缺合并价不是估算");
-    assert_eq!(est.cost, 0.0);
+    assert_eq!(est.cost, dec("0.0"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1313,13 +1334,21 @@ cache_write_1h = 6.0
 "#,
     );
     let (p, _) = Pricing::load(Some(&toml), None, None);
-    let est = p
-        .estimate("m", &unknown_split_counts(2_000_000), at())
-        .unwrap();
+    let counts = unknown_split_counts(2_000_000);
+    let finite = p.estimate("m", &counts, at()).unwrap();
+    assert!(!finite.complete && finite.cache_write_split_estimated);
+    assert_eq!(finite.unknown.cache_write, 0);
+    assert_eq!(finite.cost, dec("2e308"));
+
+    let mut index = p.to_index("test".into(), "test".into(), vec![]);
+    index.entries[0].plan.as_mut().unwrap().base.cache_write =
+        RateSpec::Fixed(Decimal::parse_stored("5e1000").unwrap());
+    let p = Pricing::from_index(&index);
+    let est = p.estimate("m", &counts, at()).unwrap();
     assert!(!est.complete);
     assert_eq!(est.unknown.cache_write, 2_000_000);
     assert!(!est.cache_write_split_estimated, "金额溢出不是估算");
-    assert_eq!(est.cost, 0.0);
+    assert_eq!(est.cost, dec("0.0"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1347,7 +1376,7 @@ cache_write_1h = 6.0
     assert!(!est.complete);
     assert!(est.cache_write_split_estimated, "显式 0 是合法估算依据");
     assert_eq!(est.unknown.cache_write, 0, "显式 0 不是未计价");
-    assert_eq!(est.cost, 0.0);
+    assert_eq!(est.cost, dec("0.0"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1388,7 +1417,7 @@ cache_write = 9.0
         .estimate("m", &unknown_split_counts(2_000_000), at())
         .unwrap();
     assert!(
-        (unknown.cost - 18.0).abs() < 1e-9,
+        unknown.cost == dec("18.0"),
         "按 period 合并价估算应为 $18，实际 {}",
         unknown.cost
     );
@@ -1432,7 +1461,7 @@ cache_write = 9.0
     let unknown = p
         .estimate("m", &unknown_split_counts(2_000_000), at())
         .unwrap();
-    assert!((unknown.cost - 18.0).abs() < 1e-9, "实际 {}", unknown.cost);
+    assert!(unknown.cost == dec("18.0"), "实际 {}", unknown.cost);
     assert!(!unknown.complete);
     assert!(unknown.cache_write_split_estimated);
     let known = p
@@ -1469,7 +1498,7 @@ cache_write = 9.0
     let unknown = p
         .estimate("m", &unknown_split_counts(2_000_000), at())
         .unwrap();
-    assert!((unknown.cost - 18.0).abs() < 1e-9, "实际 {}", unknown.cost);
+    assert!(unknown.cost == dec("18.0"), "实际 {}", unknown.cost);
     assert!(!unknown.complete);
     assert!(unknown.cache_write_split_estimated);
     let known = p
@@ -1501,7 +1530,7 @@ cache_write = 9.0
         .unwrap();
     assert!(unknown.complete, "未声明分档保持既有兼容口径");
     assert!(!unknown.cache_write_split_estimated);
-    assert!((unknown.cost - 18.0).abs() < 1e-9);
+    assert!(unknown.cost == dec("18.0"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1534,7 +1563,7 @@ cache_write = 9.0
         .estimate("m", &unknown_split_counts(2_000_000), at())
         .unwrap();
     assert!(unknown.complete, "从未声明分档价 → 既有兼容口径");
-    assert!((unknown.cost - 18.0).abs() < 1e-9, "实际 {}", unknown.cost);
+    assert!(unknown.cost == dec("18.0"), "实际 {}", unknown.cost);
     assert!(!unknown.cache_write_split_estimated);
     assert_eq!(unknown.unknown.cache_write, 0);
     // 事件分档已知 + 无分档价：仍为未计价（不因合并价可得而改变）。
@@ -1543,7 +1572,7 @@ cache_write = 9.0
         .unwrap();
     assert!(!known.complete);
     assert_eq!(known.unknown.cache_write, 2_000_000);
-    assert_eq!(known.cost, 0.0);
+    assert_eq!(known.cost, dec("0.0"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1581,7 +1610,7 @@ cache_write = 1.0
     let matched = est.matched.as_ref().unwrap();
     assert_eq!(matched.raw_key, "chan-m/x", "两条完整候选取最高费用 $18");
     assert!(est.complete, "从未声明分档价 → 两条候选都完整");
-    assert!((est.cost - 18.0).abs() < 1e-9, "实际 {}", est.cost);
+    assert!(est.cost == dec("18.0"), "实际 {}", est.cost);
     assert!(!est.cache_write_split_estimated);
     assert!(
         est.excluded_candidate_warning.is_none(),
@@ -1620,7 +1649,7 @@ cache_write = 9.0
         .unwrap();
     assert!(!unknown.complete);
     assert!(unknown.cache_write_split_estimated);
-    assert!((unknown.cost - 18.0).abs() < 1e-9);
+    assert!(unknown.cost == dec("18.0"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1660,7 +1689,7 @@ cache_write = 9.0
         .estimate("m", &unknown_split_counts(2_000_000), at())
         .unwrap();
     assert!(
-        (est.cost - 18.0).abs() < 1e-9,
+        est.cost == dec("18.0"),
         "按 period 合并价估算应为 $18，实际 {}",
         est.cost
     );
@@ -1717,7 +1746,7 @@ cache_write = 9.0
     let unknown = p
         .estimate("m", &unknown_split_counts(2_000_000), at())
         .unwrap();
-    assert!((unknown.cost - 18.0).abs() < 1e-9, "实际 {}", unknown.cost);
+    assert!(unknown.cost == dec("18.0"), "实际 {}", unknown.cost);
     assert!(!unknown.complete);
     assert!(unknown.cache_write_split_estimated);
     let known = p
@@ -1759,7 +1788,7 @@ cache_write = 9.0
         .unwrap();
     assert!(unknown.complete, "全层未声明 → 既有兼容口径");
     assert!(!unknown.cache_write_split_estimated);
-    assert!((unknown.cost - 18.0).abs() < 1e-9);
+    assert!(unknown.cost == dec("18.0"));
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1807,7 +1836,7 @@ cache_write = 1.0
     let matched = est.matched.as_ref().unwrap();
     assert_eq!(matched.raw_key, "chan-m/x", "两条完整候选取最高费用 $18");
     assert!(est.complete);
-    assert!((est.cost - 18.0).abs() < 1e-9);
+    assert!(est.cost == dec("18.0"));
     assert!(!est.cache_write_split_estimated);
     assert!(est.excluded_candidate_warning.is_none());
     assert_eq!(matched.reason, "highest_complete_cost");
@@ -1877,7 +1906,7 @@ cache_write = 9.0
         .unwrap();
     assert!(unknown8.complete, "非命中规则/分段不得引入分档依据");
     assert!(!unknown8.cache_write_split_estimated);
-    assert!((unknown8.cost - 18.0).abs() < 1e-9);
+    assert!(unknown8.cost == dec("18.0"));
     // 08:00 时 peak 与 never 的规则层默认价（write 9、无分档）同价竞争，
     // 胜出标签属于实现细节（平价保持声明顺序）；关键是无分档依据参与、
     // 排除规则数为 0。
@@ -1892,17 +1921,13 @@ cache_write = 9.0
         .unwrap();
     assert!(!known8.complete, "当前路径无分档价 → 分档已知 2M 未计价");
     assert_eq!(known8.unknown.cache_write, 2_000_000);
-    assert_eq!(known8.cost, 0.0);
+    assert_eq!(known8.cost, dec("0.0"));
 
     // 23:30：never 的 period 命中——其分档 7.5/12 参与并胜出（对照有效）。
     let known2330 = p
         .estimate("m", &split_counts(2_000_000, 1_000_000, 1_000_000), at2330)
         .unwrap();
-    assert!(
-        (known2330.cost - 19.5).abs() < 1e-9,
-        "实际 {}",
-        known2330.cost
-    );
+    assert!(known2330.cost == dec("19.5"), "实际 {}", known2330.cost);
     assert!(known2330.complete);
     assert_eq!(
         known2330
@@ -1919,7 +1944,7 @@ cache_write = 9.0
     let unknown2330 = p
         .estimate("m", &unknown_split_counts(2_000_000), at2330)
         .unwrap();
-    assert!((unknown2330.cost - 18.0).abs() < 1e-9);
+    assert!(unknown2330.cost == dec("18.0"));
     assert!(unknown2330.complete);
     assert!(!unknown2330.cache_write_split_estimated);
     assert_eq!(unknown2330.excluded_incomplete_schedules, 1);

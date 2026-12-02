@@ -38,13 +38,13 @@ export function reject(message) {
 /** P06：未同意基线的政策 DTO（与 src-tauri 下发的 PrivacySnapshot.policy 同形）。 */
 export const PRIVACY_POLICY_DTO = {
   title: "TokenScope 隐私政策",
-  date: "2026 年 11 月 29 日",
+  date: "2026 年 12 月 2 日",
   markdown: [
     "# TokenScope 隐私政策",
     "",
-    "更新日期：2026 年 11 月 29 日",
+    "更新日期：2026 年 12 月 2 日",
     "",
-    "共同同意修订号：5",
+    "共同同意修订号：6",
     "",
     "同意前不读取使用数据。",
     "",
@@ -73,7 +73,7 @@ export const PRIVACY_POLICY_DTO = {
     "",
     "## 六、用户可以如何控制数据",
     "",
-    "可以在设置中关闭某个日志来源或关闭自动价格同步。",
+    "可以在设置中按应用启停日志来源或关闭自动价格同步。若该应用有历史自定义来源配置，可以选择「重置为默认」，保留应用总开关和已保存用量。",
     "",
     "## 七、保留、删除与卸载",
     "",
@@ -107,6 +107,7 @@ export const PRIVACY_PROTECTED_COMMANDS = [
   "source_status",
   "source_config_set",
   "source_paths_list",
+  "source_paths_reset_default",
   "source_path_add",
   "source_path_remove",
   "source_path_set_enabled",
@@ -1568,7 +1569,17 @@ export function buildFixture(name) {
     statusReads: 0,
     sourceReads: 0,
     sourceWrites: 0,
-    savedSources: {},
+    savedSources:
+      cfg.sourceConfig === "legacy-reset"
+        ? {
+            claude: {
+              enabled: true,
+              auto_discover: false,
+              excluded_auto_paths: ["C:/Users/dev/.claude/projects"],
+              additional_paths: [{ path: LONG_SOURCE_DIR, enabled: true }],
+            },
+          }
+        : {},
     closeWrites: 0,
     bootstrapCalls: 0,
     aboutVersionReads: 0,
@@ -1576,16 +1587,15 @@ export function buildFixture(name) {
 
   /** 设置读取响应（按 cfg.settings 模式）。
    *
-   * U03 起应用启动时会先读一次 `settings_get`（统计时区的唯一来源），
-   * 因此这里的第 1 次调用属于启动，**设置页的首次读取是第 2 次**：
-   * 错误恢复类场景必须把失败点放在第 2 次，否则失败会被启动读取吃掉，
-   * 设置页永远看不到首读错误条。
+   * 同意后，语言与时区会在设置预读前分别读取 `settings_get`。
+   * 错误恢复夹具从设置预读起拒绝读取，直到契约执行真实重试动作；
+   * 后台刷新不能替用户完成重试。
    */
   function settingsResponse() {
     state.settingsGets += 1;
     const n = state.settingsGets;
     if (cfg.settings === "fail-then-ok") {
-      if (n === 2) return reject("设置文件损坏（合成）");
+      if (n >= 3 && !state.allowSettingsRetry) return reject("设置文件损坏（合成）");
       return {
         close_action: "quit",
         price_auto_sync: true,
@@ -1613,10 +1623,8 @@ export function buildFixture(name) {
       // RC09：首读失败（错误条出现、页面级 loading 已结束）→ 用户点重试发起
       // 第二次读取并挂起 → 期间编辑并保存 → 测试释放"旧值"读取。
       // 这一步必须是物理上可操作的：页面遮罩还在时用户根本点不到保存。
-      // U03：第 1 次是应用启动的时区读取，**必须成功**（时区门控靠它放行
-      // 业务页）；设置页首读是第 2 次（失败），重试的第 3 次起才挂起。
-      if (n === 1) return { close_action: null, price_auto_sync: true, collect_interval_secs: 300 };
-      if (n === 2) return reject("设置读取失败（合成）");
+      if (n < 3) return { close_action: null, price_auto_sync: true, collect_interval_secs: 300 };
+      if (!state.allowSettingsRetry) return reject("设置读取失败（合成）");
       return defer(`settings_get#${n}`);
     }
     return {
@@ -1719,6 +1727,24 @@ export function buildFixture(name) {
           const statuses = state.sourceReads === 1 ? sourceStatusMissing : sourceStatusReady;
           return [...statuses, ...quietSourceStatuses];
         }
+        if (
+          cfg.sourceConfig === "legacy-reset" &&
+          state.savedSources.claude?.enabled !== false &&
+          state.savedSources.claude?.additional_paths?.length
+        ) {
+          return [
+            {
+              agent: "claude-code",
+              dir: LONG_SOURCE_DIR,
+              enabled: true,
+              exists: true,
+              files: 0,
+              state: "conflict",
+              diagnostics: [{ kind: "file_conflict", path: LONG_SOURCE_DIR }],
+            },
+            ...sourceStatusReady.filter((s) => s.agent !== "claude-code"),
+          ];
+        }
         return cfg.kind === "long" ? sourceStatusLong : sourceStatusReady;
       }
       case "view_cache_load":
@@ -1779,7 +1805,8 @@ export function buildFixture(name) {
         if (cfg.sourceWrite === "fail-then-ok" && state.sourceWrites === 1)
           return reject("来源目录冲突：两个启用的来源不能指向同一目录（合成）");
         // 成功写入必须可读回；设置保存通知刷新后不能凭空退回旧目录。
-        state.savedSources[args.agent] = { enabled: args.enabled, dir: args.dir };
+        const key = args.agent.replaceAll("-", "_");
+        state.savedSources[key] = { ...state.savedSources[key], enabled: args.enabled };
         // PR3：总开关只写 enabled（dir 参数已废弃，不得覆盖列表）。
         const row = sourceRows.find((r) => r.agent === args.agent);
         if (row) row.enabled = args.enabled;
@@ -1789,6 +1816,19 @@ export function buildFixture(name) {
       case "source_paths_list": {
         state.sourceReads += 1;
         return sourceRows.map((r) => ({ ...r, origins: [...r.origins] }));
+      }
+      case "source_paths_reset_default": {
+        const agent = args.agent;
+        const key = agent.replaceAll("-", "_");
+        state.savedSources[key] = { enabled: state.savedSources[key]?.enabled ?? true };
+        sourceRows = [
+          ...sourceRows.filter((row) => row.agent !== agent),
+          ...SOURCE_ROWS_DEFAULT.filter((row) => row.agent === agent).map((row) => ({
+            ...row,
+            enabled: state.savedSources[key].enabled,
+          })),
+        ];
+        return null;
       }
       case "source_path_add": {
         const path = String(args?.path ?? "").trim();
@@ -1953,8 +1993,8 @@ const SCENARIOS = {
   "status-read-failure": { kind: "normal", statusFails: true },
   // AP04：来源保存被后端拒绝（目录冲突）→ 错误只归属该行、输入保留、重试成功
   "source-save-rejected": { kind: "normal", sourceWrite: "fail-then-ok" },
-  // PR3 §5：来源目录管理——合并标签/长路径初始集 + 追加/移除/行启停/开关。
-  "source-paths-management": { kind: "normal", sourceRows: "merged" },
+  // 旧配置重置及关联故障诊断。默认界面使用 normal 夹具另做对照。
+  "source-paths-management": { kind: "normal", sourceRows: "merged", sourceConfig: "legacy-reset" },
   // AP04：关闭动作写入被拒绝 → 界面回退到已确认值（quit），错误可见可重试
   "close-action-write-failure": {
     kind: "normal",

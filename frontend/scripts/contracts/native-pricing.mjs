@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createUnifiedContext } from "../lib/native-unified.mjs";
 import { pricingVerdict } from "../lib/native-pricing-checks.mjs";
+import { isPositiveMoney } from "../lib/native-decimal.mjs";
 import { readAcceptanceTrace } from "../lib/acceptance-io.mjs";
 import { collectAppDescendants } from "../lib/native-instance.mjs";
 import { spawnSyncBounded } from "../lib/native-scenario.mjs";
@@ -17,10 +18,23 @@ const snapshotFiles = (root) =>
 const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const RULE_CATALOG = `
 import json, sys, tomllib
+from decimal import Decimal
 from pathlib import Path
-config = tomllib.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
+config = tomllib.loads(Path(sys.argv[1]).read_text(encoding='utf-8'), parse_float=Decimal)
 kinds = ('input', 'output', 'cache_write', 'cache_read')
-def rates(value): return {k:value.get(k) for k in kinds}
+def canonical_rate(value):
+    if value is None or value == 'same_as_input': return value
+    amount = Decimal(value)
+    if not amount: return '0'
+    order = amount.adjusted()
+    if order < -6 or order >= 21:
+        sign, digits, _ = amount.as_tuple()
+        coeff = ''.join(map(str, digits)).rstrip('0')
+        mantissa = coeff[0] + ('.' + coeff[1:] if len(coeff) > 1 else '')
+        return ('-' if sign else '') + mantissa + 'e' + str(order)
+    text = format(amount, 'f')
+    return text.rstrip('0').rstrip('.') if '.' in text else text
+def rates(value): return {k:canonical_rate(value.get(k)) for k in kinds}
 entries = []
 for model in config['model']:
     if not (model.get('segment') or model.get('schedule')): continue
@@ -177,7 +191,7 @@ export async function nativePricing(context) {
   };
   const pricedSources = (snapshot) =>
     snapshot.events.rows
-      .filter((row) => row.cost_usd > 0)
+      .filter((row) => isPositiveMoney(row.cost_usd))
       .map((row) => row.cost_breakdown?.matched?.source ?? null);
   const requestCosts = (snapshot) =>
     snapshot.events.rows.map((row) => ({

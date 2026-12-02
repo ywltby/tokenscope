@@ -790,6 +790,41 @@ pub(crate) fn source_config_set_impl(
     Ok(committed)
 }
 
+/// 重置一个应用的历史自定义来源。保留事务内读取的最新总开关，
+/// 不修改其他应用配置，也不触碰已保存的历史用量。
+#[tauri::command]
+pub async fn source_paths_reset_default(
+    app: tauri::AppHandle,
+    agent: String,
+) -> Result<(), String> {
+    privacy::require_ready(&privacy::state_of(&app))?;
+    run_blocking("source_paths_reset_default", move || {
+        let path = tokenscope::settings::settings_path()?;
+        source_paths_reset_default_impl(&path, &agent)
+    })
+    .await?;
+    crate::wake_collection_scheduler();
+    Ok(())
+}
+
+pub(crate) fn source_paths_reset_default_impl(
+    path: &std::path::Path,
+    agent: &str,
+) -> anyhow::Result<()> {
+    let kind = parse_agent_str(agent)?;
+    tokenscope::settings::update(path, move |settings| {
+        let enabled = settings.source_config(kind).enabled;
+        set_source_config(
+            settings,
+            kind,
+            tokenscope::settings::SourceConfig {
+                enabled,
+                ..Default::default()
+            },
+        )
+    })
+}
+
 /// PR3 §5/§9.5 第 3 条：auto_discover 开关（设置单项事务；追加目录管理
 /// 取代目录覆盖后，自动开关与总开关同级的两个明确操作之一）。
 #[tauri::command]
@@ -2497,6 +2532,104 @@ mod tests {
                 && item.row_enabled
                 && item.enabled));
         }
+    }
+
+    #[test]
+    fn source_paths_reset_default_keeps_switch_other_sources_and_history() {
+        use tokenscope::history::{EventWrite, HistoryDb, WritePrecedence};
+        use tokenscope::model::TokenCounts;
+        use tokenscope::settings::{AdditionalSourcePath, SourceConfig};
+
+        let dir = tmp_dir("sp-reset-default");
+        let path = dir.join("settings.toml");
+        let db = HistoryDb::open(&dir.join("history.db")).unwrap();
+        let ts = "2026-12-01T12:00:00Z".parse().unwrap();
+        db.write_batch(&[EventWrite {
+            event_key: "synthetic-reset-usage".into(),
+            app: AgentKind::ClaudeCode,
+            ts,
+            model_raw: "synthetic".into(),
+            model_identity: "synthetic".into(),
+            session_id: None,
+            record_id: None,
+            project_key: None,
+            session_initial_cwd: None,
+            event_cwd: None,
+            tokens: TokenCounts {
+                input: 10,
+                ..Default::default()
+            },
+            precedence: WritePrecedence::NativeLog,
+            observed_at: ts,
+            aliases: Vec::new(),
+            origins: Vec::new(),
+        }])
+        .unwrap();
+        assert_eq!(db.event_count().unwrap(), 1);
+        for target in AgentKind::ALL {
+            tokenscope::settings::update(&path, |s| {
+                for (index, kind) in AgentKind::ALL.into_iter().enumerate() {
+                    set_source_config(
+                        s,
+                        kind,
+                        SourceConfig {
+                            enabled: index % 2 == 0,
+                            auto_discover: false,
+                            excluded_auto_paths: vec![
+                                dir.join(format!("excluded-{index}")).display().to_string(),
+                            ],
+                            additional_paths: vec![AdditionalSourcePath {
+                                path: dir.join(format!("manual-{index}")).display().to_string(),
+                                enabled: index % 2 != 0,
+                            }],
+                            ..Default::default()
+                        },
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+            let before = tokenscope::settings::load(&path).unwrap();
+            source_paths_reset_default_impl(&path, agent_name(target)).unwrap();
+            let after = tokenscope::settings::load(&path).unwrap();
+            for kind in AgentKind::ALL {
+                let old = before.source_config(kind);
+                let expected = if kind == target {
+                    SourceConfig {
+                        enabled: old.enabled,
+                        ..Default::default()
+                    }
+                } else {
+                    old
+                };
+                assert_eq!(after.source_config(kind), expected, "slot {kind:?}");
+            }
+            assert_eq!(db.event_count().unwrap(), 1);
+        }
+    }
+
+    #[test]
+    fn source_paths_reset_default_clears_only_the_target_legacy_directory() {
+        use tokenscope::settings::SourceConfig;
+        let dir = tmp_dir("sp-reset-legacy");
+        let path = dir.join("settings.toml");
+        std::fs::write(&path, "[sources.claude]\nenabled = false\ndir = \"old-claude\"\n\n[sources.codex]\ndir = \"old-codex\"\n").unwrap();
+        let before = tokenscope::settings::load(&path).unwrap();
+        assert!(before.source_config(AgentKind::ClaudeCode).legacy_format);
+        assert!(before.source_config(AgentKind::Codex).legacy_format);
+        source_paths_reset_default_impl(&path, "claude").unwrap();
+        let after = tokenscope::settings::load(&path).unwrap();
+        assert_eq!(
+            after.source_config(AgentKind::ClaudeCode),
+            SourceConfig {
+                enabled: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            after.source_config(AgentKind::Codex),
+            before.source_config(AgentKind::Codex)
+        );
     }
 
     #[test]
