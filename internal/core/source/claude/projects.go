@@ -1,13 +1,11 @@
 package claude
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"math"
-	"math/bits"
 	"os"
 	"slices"
 	"sort"
@@ -16,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ywltby/tokenscope/internal/core/legacyhash"
 	"github.com/ywltby/tokenscope/internal/core/source/projectpath"
 )
 
@@ -205,42 +204,6 @@ func newMapping(state MappingState, bySlug map[string]string, conflicts []string
 		material = append(material, bySlug[key]...)
 		material = append(material, 0xff)
 	}
-	revision := fmt.Sprintf("%s-%016x", state, mappingDigest(material))
+	revision := fmt.Sprintf("%s-%016x", state, legacyhash.Material(material))
 	return &ProjectMapping{bySlug: bySlug, revision: revision, state: state, conflicts: conflicts}
-}
-
-func mappingDigest(data []byte) uint64 {
-	a, b := uint64(0x736f6d6570736575), uint64(0x646f72616e646f6d)
-	c, d := uint64(0x6c7967656e657261), uint64(0x7465646279746573)
-	round := func() {
-		a += b
-		b = bits.RotateLeft64(b, 13) ^ a
-		a = bits.RotateLeft64(a, 32)
-		c += d
-		d = bits.RotateLeft64(d, 16) ^ c
-		a += d
-		d = bits.RotateLeft64(d, 21) ^ a
-		c += b
-		b = bits.RotateLeft64(b, 17) ^ c
-		c = bits.RotateLeft64(c, 32)
-	}
-	tail := uint64(len(data)&0xff) << 56
-	for len(data) >= 8 {
-		word := binary.LittleEndian.Uint64(data)
-		d ^= word
-		round()
-		a ^= word
-		data = data[8:]
-	}
-	for i, b := range data {
-		tail |= uint64(b) << (8 * i)
-	}
-	d ^= tail
-	round()
-	a ^= tail
-	c ^= 0xff
-	round()
-	round()
-	round()
-	return a ^ b ^ c ^ d
 }
