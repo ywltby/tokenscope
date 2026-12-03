@@ -376,39 +376,51 @@ func (p *civilParser) digits(n int) (int, bool) {
 }
 
 func (p *civilParser) clock(maxHour, maxSecond int, subminute bool) (hour, minute int, ok bool) {
+	hour, minute, _, _, ok = p.clockParts(maxHour, maxSecond, subminute)
+	return hour, minute, ok
+}
+
+func (p *civilParser) clockParts(maxHour, maxSecond int, subminute bool) (hour, minute, second, nano int, ok bool) {
 	hour, ok = p.digits(2)
 	if !ok || hour > maxHour {
-		return 0, 0, false
+		return 0, 0, 0, 0, false
 	}
 	extended := p.eat(':')
 	hasPair := func() bool {
 		return len(p.tail) >= 2 && isDigit(p.tail[0]) && isDigit(p.tail[1])
 	}
 	if !extended && !hasPair() {
-		return hour, 0, true
+		return hour, 0, 0, 0, true
 	}
 	minute, ok = p.digits(2)
 	if !ok || minute > 59 {
-		return 0, 0, false
+		return 0, 0, 0, 0, false
 	}
 	if !subminute || (extended && !p.eat(':')) || (!extended && !hasPair()) {
-		return hour, minute, true
+		return hour, minute, 0, 0, true
 	}
-	second, ok := p.digits(2)
+	second, ok = p.digits(2)
 	if !ok || second > maxSecond {
-		return 0, 0, false
+		return 0, 0, 0, 0, false
 	}
 	if p.eat('.') || p.eat(',') {
-		i := 0
-		for i < len(p.tail) && isDigit(p.tail[i]) {
-			i++
+		digits := 0
+		for digits < len(p.tail) && isDigit(p.tail[digits]) {
+			if digits == 9 {
+				return 0, 0, 0, 0, false
+			}
+			nano = nano*10 + int(p.tail[digits]-'0')
+			digits++
 		}
-		if i == 0 || i > 9 {
-			return 0, 0, false
+		if digits == 0 {
+			return 0, 0, 0, 0, false
 		}
-		p.tail = p.tail[i:]
+		p.tail = p.tail[digits:]
+		for ; digits < 9; digits++ {
+			nano *= 10
+		}
 	}
-	return hour, minute, true
+	return hour, minute, second, nano, true
 }
 
 var (

@@ -1,0 +1,65 @@
+package model
+
+import (
+	"encoding/binary"
+	"fmt"
+	"hash/fnv"
+	"io"
+	"strconv"
+
+	"github.com/ywltby/tokenscope/internal/core/timeutil"
+)
+
+const observationSeparator = "\x1f"
+
+// ContentFingerprint preserves the bytes of the v0.11.0 history source key.
+// Split buckets and project context were not part of that historical digest.
+func (e UsageEvent) ContentFingerprint() string {
+	h := fnv.New64a()
+	for i, field := range [...]string{timeutil.FormatTimestampUTC(e.TS), e.Model, e.SessionID, e.RecordID, e.SourcePath} {
+		if i != 0 {
+			_, _ = io.WriteString(h, observationSeparator)
+		}
+		_, _ = io.WriteString(h, field)
+	}
+	var number [8]byte
+	for _, tokens := range [...]uint64{e.InputTokens, e.OutputTokens, e.CacheWriteTokens, e.CacheReadTokens} {
+		binary.LittleEndian.PutUint64(number[:], tokens)
+		_, _ = h.Write(number[:])
+	}
+	return fmt.Sprintf("%016x", h.Sum64())
+}
+
+// NativeSourceKey is a stable record position plus its content fingerprint.
+func (e UsageEvent) NativeSourceKey() string {
+	return "native|" + e.Agent.String() + "|" + e.SourcePath + "|" + strconv.FormatUint(e.Line, 10) + "|" + e.ContentFingerprint()
+}
+
+// ObservationDigest is scoped to the observed facts, independent of the
+// session, project or file that contains a Claude copy.
+func (e UsageEvent) ObservationDigest() string {
+	h := fnv.New64a()
+	_, _ = io.WriteString(h, timeutil.FormatTimestampUTC(e.TS))
+	_, _ = io.WriteString(h, observationSeparator)
+	_, _ = io.WriteString(h, e.Model)
+	var number [8]byte
+	for _, tokens := range [...]uint64{e.InputTokens, e.OutputTokens, e.CacheWriteTokens, e.CacheReadTokens, e.CacheWrite5m, e.CacheWrite1h} {
+		_, _ = io.WriteString(h, observationSeparator)
+		binary.LittleEndian.PutUint64(number[:], tokens)
+		_, _ = h.Write(number[:])
+	}
+	marker := "unknown"
+	if e.CacheWriteSplitKnown {
+		marker = "known"
+	}
+	_, _ = io.WriteString(h, observationSeparator+marker)
+	return fmt.Sprintf("%016x", h.Sum64())
+}
+
+func (e UsageEvent) CopyIdentity() (scheme, value string, ok bool) {
+	c := e.ClaudeCopy
+	if e.Agent != ClaudeCode || c == nil || e.RecordID == "" || c.RequestID == "" || c.UUID == "" {
+		return "", "", false
+	}
+	return "claude-copy", e.RecordID + "|" + c.RequestID + "|" + c.UUID + "|" + e.ObservationDigest(), true
+}

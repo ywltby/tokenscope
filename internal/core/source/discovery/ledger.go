@@ -263,6 +263,12 @@ func (scope *acceptanceScope) relativeParts(path string) ([]string, error) {
 }
 
 func (scope *acceptanceScope) entry(path string, enumerate bool) (scopedEntry, error) {
+	return scope.visitEntry(path, func(root *os.Root, relative string, info fs.FileInfo, entry *scopedEntry) error {
+		return finishScopedEntry(root, relative, info, enumerate, entry)
+	})
+}
+
+func (scope *acceptanceScope) visitEntry(path string, visit func(*os.Root, string, fs.FileInfo, *scopedEntry) error) (scopedEntry, error) {
 	pending, err := scope.relativeParts(path)
 	if err != nil {
 		return scopedEntry{}, err
@@ -348,7 +354,7 @@ func (scope *acceptanceScope) entry(path string, enumerate bool) (scopedEntry, e
 		return scopedEntry{}, fmt.Errorf("reparse point changed while resolving %q", path)
 	}
 	entry := scopedEntry{path: filepath.Join(scope.root, relative), dir: info.IsDir(), regular: info.Mode().IsRegular()}
-	err = finishScopedEntry(root, relative, info, enumerate, &entry)
+	err = visit(root, relative, info, &entry)
 	return entry, err
 }
 

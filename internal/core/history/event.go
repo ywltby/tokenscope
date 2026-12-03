@@ -13,6 +13,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/decimal"
 	"github.com/ywltby/tokenscope/internal/core/history/sqlcgen"
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/timeutil"
 )
 
 type WritePrecedence int64
@@ -330,7 +331,7 @@ func eventParams(id int64, w EventWrite, parserRev int64) sqlcgen.AddEventParams
 		ModelRaw: w.ModelRaw, ModelIdentity: w.ModelIdentity, IdentityRevision: IdentityRevision, SessionID: w.SessionID, RecordID: w.RecordID,
 		ProjectKey: w.ProjectKey, SessionInitialCwd: w.SessionInitialCWD, EventCwd: w.EventCWD,
 		InputTokens: countText(t.Input), OutputTokens: countText(t.Output), CacheWriteTokens: countText(t.CacheWrite), CacheReadTokens: countText(t.CacheRead),
-		OriginRank: int64(w.Precedence), ObservedAtUtc: w.ObservedAt.UTC().Format(time.RFC3339Nano), ObservedAtSeconds: w.ObservedAt.Unix(),
+		OriginRank: int64(w.Precedence), ObservedAtUtc: timeutil.FormatTimestampUTC(w.ObservedAt), ObservedAtSeconds: w.ObservedAt.Unix(),
 		ObservedAtNanos: int64(w.ObservedAt.Nanosecond()), ParserRevision: parserRev}
 	if t.CacheWriteSplitKnown {
 		s, l := countText(t.CacheWrite5m), countText(t.CacheWrite1h)

@@ -422,3 +422,17 @@ func TestActiveFutureHistoryFallbackDoesNotChangeMainOrWAL(t *testing.T) {
 		t.Fatalf("fallback changed persistent bytes or directory entries: before %v after %v", before, after)
 	}
 }
+
+func TestCollectedTimestampPersistsTheSignedRustUTCSpelling(t *testing.T) {
+	db, ctx := openFixtureHistory(t)
+	ts := time.Date(-1, 2, 3, 4, 5, 6, 700000000, time.UTC)
+	write := EventWrite{EventKey: "negative-year", App: model.ClaudeCode, TS: ts, ObservedAt: ts, ModelRaw: "fixture", ModelIdentity: "fixture",
+		Tokens: model.TokenCounts{Input: 42}, Precedence: NativeLog}
+	if _, err := db.WriteCollected(ctx, []EventWrite{write}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	if err := db.db.QueryRowContext(ctx, "SELECT observed_at_utc FROM usage_events WHERE id=1").Scan(&stored); err != nil || stored != "-000001-02-03T04:05:06.7Z" {
+		t.Fatalf("Rust UTC display was not preserved: %q %v", stored, err)
+	}
+}

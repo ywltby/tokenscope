@@ -19,6 +19,7 @@ func init() {
 	validScopedComponent = windowsScopedComponent
 	sameScopedComponent = strings.EqualFold
 	finishScopedEntry = finishWindowsScopedEntry
+	validateScopedInput = validateWindowsScopedInput
 }
 
 // filepath.EvalSymlinks does not follow a junction that os.Lstat represents
@@ -181,33 +182,47 @@ func finishWindowsScopedEntry(root *os.Root, relative string, before fs.FileInfo
 		return err
 	}
 	defer f.Close()
-	after, err := f.Stat()
+	real, err := inspectWindowsScopedFile(root, f, before, out.path)
 	if err != nil {
 		return err
-	}
-	if !os.SameFile(before, after) || windowsScopedReparse(after) {
-		return fmt.Errorf("acceptance path changed while resolving %q", out.path)
-	}
-	handle := windows.Handle(f.Fd())
-	var info windows.ByHandleFileInformation
-	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
-		return err
-	}
-	if !out.dir && info.NumberOfLinks != 1 {
-		return fmt.Errorf("acceptance source file is hard-linked: %q", out.path)
-	}
-	real, err := scopedWindowsName(handle)
-	if err != nil {
-		return err
-	}
-	if rel, err := filepath.Rel(root.Name(), real); err != nil || !filepath.IsLocal(rel) {
-		return fmt.Errorf("%w: %q", errAcceptanceEscape, real)
 	}
 	out.path = real
 	if enumerate {
 		out.entries, err = f.ReadDir(-1)
 	}
 	return err
+}
+
+func validateWindowsScopedInput(root *os.Root, f *os.File, before fs.FileInfo, name string) error {
+	_, err := inspectWindowsScopedFile(root, f, before, name)
+	return err
+}
+
+func inspectWindowsScopedFile(root *os.Root, f *os.File, before fs.FileInfo, name string) (string, error) {
+	after, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if before.IsDir() != after.IsDir() || !after.IsDir() && !after.Mode().IsRegular() ||
+		!os.SameFile(before, after) || windowsScopedReparse(after) {
+		return "", fmt.Errorf("acceptance path changed while resolving %q", name)
+	}
+	handle := windows.Handle(f.Fd())
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
+		return "", err
+	}
+	if !after.IsDir() && info.NumberOfLinks != 1 {
+		return "", fmt.Errorf("acceptance source file is hard-linked: %q", name)
+	}
+	real, err := scopedWindowsName(handle)
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(root.Name(), real); err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("%w: %q", errAcceptanceEscape, real)
+	}
+	return real, nil
 }
 
 func scopedWindowsName(h windows.Handle) (string, error) {
