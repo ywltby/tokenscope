@@ -70,8 +70,16 @@ FRONTEND_FILES = ("frontend/package.json", "frontend/pnpm-lock.yaml",
                   "frontend/tsconfig.json", "frontend/vite.config.ts",
                   "frontend/env.d.ts", "frontend/index.html",
                   "frontend/.prettierrc.json", "frontend/vitest.config.ts")
+GO_PATHS = ("go.mod", "go.sum", "mygo.json", "sqlc.yaml", "cmd/", "internal/",
+            "locales/", "testdata/", "build/")
+GO_CHECKS = ("go-fmt", "go-vet", "go-sqlc-diff", "go-test", "go-race")
 
 CHECK_COMMANDS = {
+    "go-fmt": [["gofmt", "-l"]],
+    "go-vet": [["go", "vet", "./..."]],
+    "go-sqlc-diff": [["go", "tool", "sqlc", "diff"]],
+    "go-test": [["go", "test", "./..."]],
+    "go-race": [["go", "test", "-race", "./..."]],
     "rust-fmt": [["cargo", "fmt", "--all", "--", "--check"]],
     "rust-core-default": [
         ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"],
@@ -117,7 +125,7 @@ FULL_CHECKS = ("rust-fmt", "rust-core-default", "rust-core-acceptance",
                "node-syntax", "browser-e2e", SCRIPTS_CHECK, DOC_CHECK)
 
 # 检查的执行顺序（被选中时按此展开）；未列出的检查按名称追加在后。
-CHECK_ORDER = FULL_CHECKS
+CHECK_ORDER = FULL_CHECKS + GO_CHECKS
 
 # 检查之间的依赖：E2E 入口直接用 Vite preview 读取已有 dist，自己不构建，因此必须
 # 等前端构建成功之后才运行；构建失败时 run() 立即停止，E2E 不会再执行。
@@ -261,7 +269,8 @@ def classify(changes, *, manifest=None, unstaged=(), explain=False, force_full=F
             result["checks"].add(DOC_CHECK)
             result["triggers"].setdefault(change["path"], []).append("deleted-or-renamed")
     if result["mode"] == MODE_FULL:
-        result["checks"] = set(FULL_CHECKS)
+        # 现有完整门禁原样保留。混合提交若选中了 Go，仍执行其检查。
+        result["checks"] = set(FULL_CHECKS) | result["checks"].intersection(GO_CHECKS)
     checks = sorted(result["checks"])
     result["checks"] = checks
     result["blocked"] = _blocked_inputs(checks, unstaged, manifest)
@@ -331,6 +340,16 @@ def _classify_path(path, manifest, result):
         result["mode"] = MODE_FULL
         result["notes"].append(f"{path}：未登记脚本输入，完整模式兜底")
         return ["unregistered-script"]
+    if _matches(path, GO_PATHS):
+        result["checks"].update(GO_CHECKS)
+        if path.endswith(".md"):
+            result["checks"].add(DOC_CHECK)
+            consumers, registered = _manifest_consumers(manifest, path)
+            if registered:
+                result["checks"].update(_checks_for_consumers(consumers))
+                return ["go", "manifest", "doc"]
+            return ["go", "doc"]
+        return ["go"]
     if path.endswith(".md"):
         consumers, registered = _manifest_consumers(manifest, path)
         if registered:
@@ -365,6 +384,8 @@ def _check_scopes(checks, manifest):
             # 编译输入都算它的输入；文档检查只读 index，不受这些改动影响。
             scopes.extend(RUST_SHARED_INPUTS)
             scopes.extend(_manifest_inputs(manifest, LOCAL_PACKAGES))
+    if set(checks).intersection(GO_CHECKS):
+        scopes.extend((*GO_PATHS, "go.work", "go.work.sum"))
     return scopes
 
 
@@ -389,7 +410,10 @@ def _blocked_inputs(checks, unstaged, manifest=None):
     scopes = _check_scopes(checks, manifest)
     if not scopes:
         return []
-    blocked = {path for path in unstaged or () if any(_in_scope(path, s) for s in scopes)}
+    # `go test ./...` 也可能编译迁移目录之外的 Go 文件。
+    go_selected = bool(set(checks).intersection(GO_CHECKS))
+    blocked = {path for path in unstaged or ()
+               if (go_selected and path.endswith(".go")) or any(_in_scope(path, s) for s in scopes)}
     return sorted(blocked)
 
 
@@ -475,6 +499,25 @@ def run(commands, *, cwd, executor=None):
     return 0
 
 
+def _check_gofmt(executable, cwd):
+    listing = subprocess.run(["git", "ls-files", "--cached", "-z", "--", "*.go"],
+                             cwd=cwd, check=False, stdout=subprocess.PIPE)
+    if listing.returncode != 0:
+        return listing.returncode
+    paths = ["./" + path for path in listing.stdout.decode("utf-8").split("\0") if path]
+    # Git 给出明确的受检文件，避免递归进入构建产物。分批以限制 Windows 命令行长度。
+    unformatted = False
+    for start in range(0, len(paths), 64):
+        result = subprocess.run([executable, "-l", *paths[start:start + 64]], cwd=cwd,
+                                check=False, stdout=subprocess.PIPE)
+        if result.returncode != 0:
+            return result.returncode
+        if result.stdout:
+            print(result.stdout.decode("utf-8"), end="", flush=True)
+            unformatted = True
+    return int(unformatted)
+
+
 def _execute(argv, cwd):
     """解析可执行文件后以 argv 数组执行，不做字符串拼接。
 
@@ -492,6 +535,12 @@ def _execute(argv, cwd):
         print(f"[pre-commit] 找不到可执行文件：{argv[0]}（拒绝在无验证的情况下提交）",
               file=sys.stderr)
         return 127
+    if argv == ["gofmt", "-l"]:
+        return _check_gofmt(executable, cwd)
+    if argv[0] == "go":
+        cgo = "1" if argv[:3] == ["go", "test", "-race"] else "0"
+        env = {**os.environ, "CGO_ENABLED": cgo, "GOFLAGS": "-tags=mygo_nowebview"}
+        return subprocess.run([executable, *argv[1:]], cwd=cwd, env=env, check=False).returncode
     if os.name == "nt" and executable.lower().endswith((".cmd", ".bat")):
         shell = os.environ.get("COMSPEC", "cmd.exe")
         return subprocess.run([shell, "/c", executable, *argv[1:]],

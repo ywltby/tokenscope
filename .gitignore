@@ -19,6 +19,10 @@ coverage.*
 # rustc 遇到内部编译器错误时转储到当前目录的栈回溯
 rustc-ice-*.txt
 
+# MyGo 生成的程序与安装包；NSIS 安装钩子是源码。
+/build/*
+!/build/installer.nsh
+
 # Python 运行缓存（所有目录层级）
 __pycache__/
 

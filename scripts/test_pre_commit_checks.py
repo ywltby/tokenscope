@@ -13,10 +13,12 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from pre_commit_checks import (
     CheckError,
     FULL_CHECKS,
+    _execute,
     build_changes,
     classify,
     expand_commands,
@@ -25,6 +27,7 @@ from pre_commit_checks import (
 )
 
 ROOT = Path(__file__).resolve().parent.parent
+GO_CHECKS_EXPECTED = ["go-fmt", "go-race", "go-sqlc-diff", "go-test", "go-vet"]
 
 MANIFEST = {
     "schema_version": 1,
@@ -83,6 +86,46 @@ class ClassifyCase(unittest.TestCase):
     def test_plain_document_uses_document_checks_only(self):
         checks = self.checks([change("M", "docs/notes.md")])
         self.assertEqual(checks, ["docs"])
+
+    def test_go_migration_paths_select_only_go_checks(self):
+        for path in ("go.mod", "go.sum", "mygo.json", "sqlc.yaml", "cmd/tool/main.go",
+                     "internal/core/model/decimal.go", "locales/zh-Hans.json",
+                     "testdata/golden/synth.json", "build/installer.nsh"):
+            with self.subTest(path=path):
+                plan = self.plan([change("M", path)])
+                self.assertEqual(plan["mode"], "selected")
+                self.assertEqual(plan["checks"], GO_CHECKS_EXPECTED)
+
+    def test_go_rename_and_mixed_changes_keep_the_other_check_families(self):
+        plan = self.plan([change("R", "internal/model.go",
+                                 old_path="crates/tokenscope-core/src/model.rs"),
+                          change("M", "frontend/src/main.ts"),
+                          change("M", "scripts/standalone.py")])
+        self.assertEqual(plan["mode"], "selected")
+        self.assertEqual(set(plan["checks"]), set(GO_CHECKS_EXPECTED) | {
+            "docs", "rust-fmt", "rust-core-default", "rust-core-acceptance",
+            "frontend-build", "frontend-format", "frontend-test", "frontend-typecheck",
+            "scripts-contracts",
+        })
+        self.assertEqual(self.checks([change("M", "testdata/golden/readme.md")]),
+                         ["docs", *GO_CHECKS_EXPECTED])
+
+    def test_full_trigger_is_not_hidden_by_go_path(self):
+        for path in ("cmd/tool/build.rs", "scripts/pre_commit_checks.py"):
+            with self.subTest(path=path):
+                plan = self.plan([change("M", path), change("M", "go.mod")])
+                self.assertEqual(plan["mode"], "full")
+                self.assertIn("full-trigger", plan["triggers"][path])
+                self.assertEqual(set(plan["checks"]), set(FULL_CHECKS) | set(GO_CHECKS_EXPECTED))
+        self.assertEqual(self.checks([change("M", "scripts/pre_commit_checks.py")]),
+                         sorted(FULL_CHECKS))
+
+    def test_go_path_matching_does_not_turn_unknown_paths_into_go(self):
+        for path in ("go.mod.invalid", "internal-old/x.go", "src-tauri/internal/x.go"):
+            with self.subTest(path=path):
+                plan = self.plan([change("M", path)])
+                self.assertEqual(plan["mode"], "full")
+                self.assertIn(path, plan["fallback"])
 
     def test_manifest_registered_document_uses_its_consumer_package_and_mode(self):
         plan = self.plan([change("M", "docs/privacy.md")])
@@ -217,6 +260,42 @@ class ClassifyCase(unittest.TestCase):
 
 
 class CommandExpansionCase(unittest.TestCase):
+    def test_go_commands_are_separate_and_ordered(self):
+        self.assertEqual(expand_commands(GO_CHECKS_EXPECTED), [
+            ["gofmt", "-l"],
+            ["go", "vet", "./..."],
+            ["go", "tool", "sqlc", "diff"],
+            ["go", "test", "./..."],
+            ["go", "test", "-race", "./..."],
+        ])
+
+    def test_go_uses_explicit_per_child_cgo_and_native_build_flags(self):
+        for argv, cgo in ((["go", "test", "./..."], "0"),
+                          (["go", "test", "-race", "./..."], "1"),
+                          (["go", "vet", "./..."], "0"),
+                          (["go", "tool", "sqlc", "diff"], "0")):
+            with self.subTest(argv=argv), patch.dict(os.environ, {"CGO_ENABLED": "wrong"}), \
+                    patch("pre_commit_checks.shutil.which", return_value="go.exe"), \
+                    patch("pre_commit_checks.subprocess.run") as execute:
+                execute.return_value.returncode = 0
+                self.assertEqual(_execute(argv, ROOT), 0)
+                self.assertEqual(execute.call_args.args[0], ["go.exe", *argv[1:]])
+                self.assertEqual(execute.call_args.kwargs["env"]["CGO_ENABLED"], cgo)
+                self.assertEqual(execute.call_args.kwargs["env"]["GOFLAGS"], "-tags=mygo_nowebview")
+                self.assertEqual(os.environ["CGO_ENABLED"], "wrong")
+
+    def test_gofmt_uses_tracked_go_paths_and_unformatted_output_fails(self):
+        paths = "cmd/中文 文件.go\0internal/code_windows.go\0"
+        with patch("pre_commit_checks.shutil.which", return_value="gofmt.exe"), \
+                patch("pre_commit_checks.subprocess.run") as execute:
+            execute.side_effect = [subprocess.CompletedProcess([], 0, paths.encode("utf-8")),
+                                   subprocess.CompletedProcess([], 0, b"cmd/unformatted.go\n")]
+            self.assertEqual(_execute(["gofmt", "-l"], ROOT), 1)
+            listing, formatting = [call.args[0] for call in execute.call_args_list]
+            self.assertEqual(listing, ["git", "ls-files", "--cached", "-z", "--", "*.go"])
+            self.assertEqual(formatting, ["gofmt.exe", "-l", "./cmd/中文 文件.go",
+                                          "./internal/code_windows.go"])
+
     def test_commands_are_argv_arrays_with_locked_cargo_and_no_shell_strings(self):
         commands = expand_commands(["rust-core-acceptance", "rust-fmt"])
         flat = [item for command in commands for item in command]
@@ -291,6 +370,14 @@ class CommandOrderCase(unittest.TestCase):
 
 class UnstagedGuardCase(unittest.TestCase):
     """运行代码检查时，被选检查读取的受版本管理输入若有未暂存差异必须阻止。"""
+
+    def test_go_checks_block_related_unstaged_inputs_only(self):
+        plan = classify([change("M", "cmd/tool/main.go")], manifest=MANIFEST,
+                        unstaged=["go.sum", "go.work", "internal/sql/queries.sql",
+                                  "testdata/golden/in.json", "other_package.go",
+                                  "frontend/src/main.ts", "docs/readme.md"])
+        self.assertEqual(plan["blocked"], ["go.sum", "go.work", "internal/sql/queries.sql",
+                                          "other_package.go", "testdata/golden/in.json"])
 
     def test_unstaged_code_difference_blocks_selected_rust_checks(self):
         plan = classify([change("M", "crates/tokenscope-core/src/report.rs")],
