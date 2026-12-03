@@ -26,8 +26,9 @@ const (
 )
 
 type Config struct {
-	Root     string
-	Endpoint string
+	Root      string
+	Endpoint  string
+	validated validatedPaths
 }
 
 // ValidateAcceptanceEnv validates the root and optional Unix socket pathname.
@@ -111,7 +112,7 @@ func ValidateAcceptanceEnv(root, endpoint string, mode Mode) (Config, error) {
 			return Config{}, err
 		}
 	}
-	return Config{Root: root, Endpoint: endpoint}, nil
+	return Config{Root: root, Endpoint: endpoint, validated: validatedPaths{root, endpoint}}, nil
 }
 
 func checkSocketPathLength(endpoint string) error {
