@@ -1,6 +1,14 @@
 package persistentformat
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strconv"
+
+	"github.com/ywltby/tokenscope/internal/core/cache"
+	"github.com/ywltby/tokenscope/internal/core/history"
+	"github.com/ywltby/tokenscope/internal/core/pricing"
+	"github.com/ywltby/tokenscope/internal/core/settings"
+)
 
 // Format holds the six persisted-format versions in release metadata order.
 type Format struct {
@@ -12,15 +20,15 @@ type Format struct {
 	SettingsFormat   string `json:"settings_format"`
 }
 
-// Current reports the versions inherited from the v0.11.0 Rust baseline.
+// Current reads the authoritative constants for the persisted formats.
 func Current() Format {
 	return Format{
-		CacheSchema:      "12",
-		HistorySchema:    "6",
-		ParserRevision:   "3",
-		IdentityRevision: "1",
-		PricingIndex:     "12",
-		SettingsFormat:   "4",
+		CacheSchema:      cache.SchemaVersion,
+		HistorySchema:    strconv.Itoa(history.SchemaVersion),
+		ParserRevision:   strconv.Itoa(history.ParserRevision),
+		IdentityRevision: strconv.Itoa(history.IdentityRevision),
+		PricingIndex:     strconv.Itoa(pricing.IndexVersion),
+		SettingsFormat:   strconv.Itoa(settings.SettingsFormatRevision),
 	}
 }
 

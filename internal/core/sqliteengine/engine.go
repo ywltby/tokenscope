@@ -27,9 +27,20 @@ const (
 
 // OpenReadWrite opens a single-writer pool, applying the settings to every physical connection.
 func OpenReadWrite(path string, retryBudget time.Duration) (*sql.DB, error) {
+	return OpenReadWriteChecked(path, retryBudget, nil)
+}
+
+// OpenReadWriteChecked inspects a newly opened connection before any change
+// to its journal or synchronization settings.
+func OpenReadWriteChecked(path string, retryBudget time.Duration, beforeWAL func(*sqlite3.Conn) error) (*sql.DB, error) {
 	return openHistory(path, "rwc", "immediate", func(conn *sqlite3.Conn) error {
 		if err := conn.BusyTimeout(busyTimeout); err != nil {
 			return err
+		}
+		if beforeWAL != nil {
+			if err := beforeWAL(conn); err != nil {
+				return err
+			}
 		}
 		deadline := time.Now().Add(retryBudget)
 		if err := retryLock(deadline, func() error { return enableWAL(conn) }); err != nil {
