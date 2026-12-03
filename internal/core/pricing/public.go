@@ -24,6 +24,12 @@ func (p *Pricing) nameCatalog() *catalog.NameCatalog {
 	return p.catalog
 }
 
+// OwnCatalogNameFor ignores aliases and statistics mapping. Aggregate labels
+// use it before considering relationships and snapshot-derived names.
+func (p *Pricing) OwnCatalogNameFor(raw string) (string, bool) {
+	return p.nameCatalog().OwnCatalogName(raw)
+}
+
 func (p *Pricing) DisplayNameResolutionFor(raw string) catalog.Resolution {
 	base, _ := p.stats.ConfirmedBaseFor(raw)
 	return p.nameCatalog().Resolve(raw, base)

@@ -35,5 +35,5 @@ func systemLocalTZ() (*time.Location, string, error) {
 	if uint32(status) == timeZoneIDInvalid {
 		return unknownLocalTZ()
 	}
-	return resolveWindowsLocal(windows.UTF16ToString(info.timeZoneKeyName[:]))
+	return ResolveWindowsKey(windows.UTF16ToString(info.timeZoneKeyName[:]))
 }

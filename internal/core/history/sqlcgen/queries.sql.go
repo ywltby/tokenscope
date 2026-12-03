@@ -7,6 +7,7 @@ package sqlcgen
 
 import (
 	"context"
+	"strings"
 )
 
 const addAlias = `-- name: AddAlias :execrows
@@ -148,6 +149,17 @@ func (q *Queries) AddOrigin(ctx context.Context, arg AddOriginParams) (int64, er
 	return result.RowsAffected()
 }
 
+const countEventsForApp = `-- name: CountEventsForApp :one
+SELECT COUNT(*) FROM usage_events WHERE app = ?
+`
+
+func (q *Queries) CountEventsForApp(ctx context.Context, app string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countEventsForApp, app)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countSourceFiles = `-- name: CountSourceFiles :one
 SELECT COUNT(*) FROM source_files
 `
@@ -178,6 +190,172 @@ func (q *Queries) DeleteSourceFingerprints(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const distinctQueryModelIdentities = `-- name: DistinctQueryModelIdentities :many
+SELECT DISTINCT model_identity FROM usage_events
+WHERE (app = coalesce(?1, app))
+  AND (app = 'claude-code' OR origin_rank >= 1)
+  AND (?2 IS NULL OR model_identity > ?2)
+ORDER BY model_identity
+LIMIT 256
+`
+
+type DistinctQueryModelIdentitiesParams struct {
+	AppFilter  *string
+	ModelAfter interface{}
+}
+
+func (q *Queries) DistinctQueryModelIdentities(ctx context.Context, arg DistinctQueryModelIdentitiesParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, distinctQueryModelIdentities, arg.AppFilter, arg.ModelAfter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var model_identity string
+		if err := rows.Scan(&model_identity); err != nil {
+			return nil, err
+		}
+		items = append(items, model_identity)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const fetchQueryEvents = `-- name: FetchQueryEvents :many
+SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h FROM usage_events WHERE id IN (/*SLICE:ids*/?) LIMIT 256
+`
+
+func (q *Queries) FetchQueryEvents(ctx context.Context, ids []int64) ([]UsageEvent, error) {
+	query := fetchQueryEvents
+	var queryParams []interface{}
+	if len(ids) > 0 {
+		for _, v := range ids {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(ids))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UsageEvent{}
+	for rows.Next() {
+		var i UsageEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.EventKey,
+			&i.App,
+			&i.TsSeconds,
+			&i.TsNanos,
+			&i.ModelRaw,
+			&i.ModelIdentity,
+			&i.IdentityRevision,
+			&i.SessionID,
+			&i.RecordID,
+			&i.ProjectKey,
+			&i.SessionInitialCwd,
+			&i.EventCwd,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.CacheWriteTokens,
+			&i.CacheReadTokens,
+			&i.OriginRank,
+			&i.ObservedAtUtc,
+			&i.ObservedAtSeconds,
+			&i.ObservedAtNanos,
+			&i.ParserRevision,
+			&i.CacheWrite5m,
+			&i.CacheWrite1h,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const fetchQuerySummary = `-- name: FetchQuerySummary :many
+SELECT id, app, ts_seconds, ts_nanos, model_raw, project_key, input_tokens, output_tokens,
+  cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
+FROM usage_events WHERE id IN (/*SLICE:ids*/?) LIMIT 256
+`
+
+type FetchQuerySummaryRow struct {
+	ID               int64
+	App              string
+	TsSeconds        int64
+	TsNanos          int64
+	ModelRaw         string
+	ProjectKey       *string
+	InputTokens      string
+	OutputTokens     string
+	CacheWriteTokens string
+	CacheReadTokens  string
+	CacheWrite5m     *string
+	CacheWrite1h     *string
+}
+
+func (q *Queries) FetchQuerySummary(ctx context.Context, ids []int64) ([]FetchQuerySummaryRow, error) {
+	query := fetchQuerySummary
+	var queryParams []interface{}
+	if len(ids) > 0 {
+		for _, v := range ids {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(ids))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []FetchQuerySummaryRow{}
+	for rows.Next() {
+		var i FetchQuerySummaryRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.App,
+			&i.TsSeconds,
+			&i.TsNanos,
+			&i.ModelRaw,
+			&i.ProjectKey,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.CacheWriteTokens,
+			&i.CacheReadTokens,
+			&i.CacheWrite5m,
+			&i.CacheWrite1h,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const findEventByAlias = `-- name: FindEventByAlias :one
@@ -223,6 +401,67 @@ func (q *Queries) FindEventByOrigin(ctx context.Context, arg FindEventByOriginPa
 	var event_id int64
 	err := row.Scan(&event_id)
 	return event_id, err
+}
+
+const findOldCodexModelCandidates = `-- name: FindOldCodexModelCandidates :many
+SELECT id FROM usage_events
+WHERE app = 'codex' AND origin_rank = 1 AND parser_revision < 2
+  AND session_id = ?1 AND ts_seconds = ?2 AND ts_nanos = ?3
+  AND model_raw <> ?4 AND record_id IS NULL
+  AND input_tokens = ?5 AND output_tokens = ?6
+  AND cache_write_tokens = ?7 AND cache_read_tokens = ?8
+  AND project_key IS ?9 AND session_initial_cwd IS ?10
+  AND event_cwd IS ?11
+LIMIT 2
+`
+
+type FindOldCodexModelCandidatesParams struct {
+	SessionID         *string
+	TsSeconds         int64
+	TsNanos           int64
+	ModelRaw          string
+	InputTokens       string
+	OutputTokens      string
+	CacheWriteTokens  string
+	CacheReadTokens   string
+	ProjectKey        *string
+	SessionInitialCwd *string
+	EventCwd          *string
+}
+
+func (q *Queries) FindOldCodexModelCandidates(ctx context.Context, arg FindOldCodexModelCandidatesParams) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, findOldCodexModelCandidates,
+		arg.SessionID,
+		arg.TsSeconds,
+		arg.TsNanos,
+		arg.ModelRaw,
+		arg.InputTokens,
+		arg.OutputTokens,
+		arg.CacheWriteTokens,
+		arg.CacheReadTokens,
+		arg.ProjectKey,
+		arg.SessionInitialCwd,
+		arg.EventCwd,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const findOverlap = `-- name: FindOverlap :one
@@ -864,6 +1103,89 @@ func (q *Queries) RetargetEventOrigins(ctx context.Context, arg RetargetEventOri
 	return err
 }
 
+const scanCoverageEvents = `-- name: ScanCoverageEvents :many
+SELECT id, app, ts_seconds, ts_nanos, model_raw, input_tokens, output_tokens,
+  cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
+FROM usage_events
+WHERE (app = coalesce(?1, app))
+  AND (app = 'claude-code' OR origin_rank >= 1)
+  AND (ts_seconds, ts_nanos, id) > (?2, ?3, ?4)
+  AND model_identity IN (/*SLICE:model_identities*/?)
+ORDER BY ts_seconds, ts_nanos, id
+LIMIT 256
+`
+
+type ScanCoverageEventsParams struct {
+	AppFilter       *string
+	AfterSecond     int64
+	AfterNanos      int64
+	AfterID         int64
+	ModelIdentities []string
+}
+
+type ScanCoverageEventsRow struct {
+	ID               int64
+	App              string
+	TsSeconds        int64
+	TsNanos          int64
+	ModelRaw         string
+	InputTokens      string
+	OutputTokens     string
+	CacheWriteTokens string
+	CacheReadTokens  string
+	CacheWrite5m     *string
+	CacheWrite1h     *string
+}
+
+func (q *Queries) ScanCoverageEvents(ctx context.Context, arg ScanCoverageEventsParams) ([]ScanCoverageEventsRow, error) {
+	query := scanCoverageEvents
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.AppFilter)
+	queryParams = append(queryParams, arg.AfterSecond)
+	queryParams = append(queryParams, arg.AfterNanos)
+	queryParams = append(queryParams, arg.AfterID)
+	if len(arg.ModelIdentities) > 0 {
+		for _, v := range arg.ModelIdentities {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:model_identities*/?", strings.Repeat(",?", len(arg.ModelIdentities))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:model_identities*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ScanCoverageEventsRow{}
+	for rows.Next() {
+		var i ScanCoverageEventsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.App,
+			&i.TsSeconds,
+			&i.TsNanos,
+			&i.ModelRaw,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.CacheWriteTokens,
+			&i.CacheReadTokens,
+			&i.CacheWrite5m,
+			&i.CacheWrite1h,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const scanEventsPage = `-- name: ScanEventsPage :many
 SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h FROM usage_events
 WHERE (app = coalesce(?1, app))
@@ -926,6 +1248,69 @@ func (q *Queries) ScanEventsPage(ctx context.Context, arg ScanEventsPageParams) 
 			&i.ParserRevision,
 			&i.CacheWrite5m,
 			&i.CacheWrite1h,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const scanQueryRowIndex = `-- name: ScanQueryRowIndex :many
+SELECT id, ts_seconds, ts_nanos, record_id FROM usage_events
+WHERE (app = coalesce(?1, app))
+  AND (app = 'claude-code' OR origin_rank >= 1)
+  AND ts_seconds >= ?2 AND ts_seconds <= ?3
+  AND (ts_seconds, ts_nanos, id) > (?4, ?5, ?6)
+ORDER BY ts_seconds, ts_nanos, id
+LIMIT ?7
+`
+
+type ScanQueryRowIndexParams struct {
+	AppFilter   *string
+	WindowStart int64
+	WindowEnd   int64
+	AfterSecond int64
+	AfterNanos  int64
+	AfterID     int64
+	BatchSize   int64
+}
+
+type ScanQueryRowIndexRow struct {
+	ID        int64
+	TsSeconds int64
+	TsNanos   int64
+	RecordID  *string
+}
+
+func (q *Queries) ScanQueryRowIndex(ctx context.Context, arg ScanQueryRowIndexParams) ([]ScanQueryRowIndexRow, error) {
+	rows, err := q.db.QueryContext(ctx, scanQueryRowIndex,
+		arg.AppFilter,
+		arg.WindowStart,
+		arg.WindowEnd,
+		arg.AfterSecond,
+		arg.AfterNanos,
+		arg.AfterID,
+		arg.BatchSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ScanQueryRowIndexRow{}
+	for rows.Next() {
+		var i ScanQueryRowIndexRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TsSeconds,
+			&i.TsNanos,
+			&i.RecordID,
 		); err != nil {
 			return nil, err
 		}
@@ -1133,6 +1518,29 @@ func (q *Queries) TransferOrigin(ctx context.Context, arg TransferOriginParams) 
 		arg.Kind,
 		arg.OriginKey,
 		arg.PreviousOwner,
+	)
+	return err
+}
+
+const updateCodexModelOnly = `-- name: UpdateCodexModelOnly :exec
+UPDATE usage_events
+SET model_raw = ?1, model_identity = ?2, parser_revision = ?3
+WHERE id = ?4
+`
+
+type UpdateCodexModelOnlyParams struct {
+	ModelRaw       string
+	ModelIdentity  string
+	ParserRevision int64
+	ID             int64
+}
+
+func (q *Queries) UpdateCodexModelOnly(ctx context.Context, arg UpdateCodexModelOnlyParams) error {
+	_, err := q.db.ExecContext(ctx, updateCodexModelOnly,
+		arg.ModelRaw,
+		arg.ModelIdentity,
+		arg.ParserRevision,
+		arg.ID,
 	)
 	return err
 }

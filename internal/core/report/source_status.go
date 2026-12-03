@@ -1,0 +1,275 @@
+package report
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/settings"
+	"github.com/ywltby/tokenscope/internal/core/source/discovery"
+)
+
+type SourceFaultKind string
+
+const (
+	FaultMissing      SourceFaultKind = "missing"
+	FaultUnreadable   SourceFaultKind = "unreadable"
+	FaultNotDirectory SourceFaultKind = "not_directory"
+	FaultRootConflict SourceFaultKind = "root_conflict"
+	FaultFileConflict SourceFaultKind = "file_conflict"
+)
+
+// SourceFault contains structured display parameters, not OS error prose.
+// A file conflict identifies each affected configured root, not its linked
+// file. The collection warning retains the individual file's path.
+type SourceFault struct {
+	Kind SourceFaultKind `json:"kind"`
+	Path string          `json:"path"`
+	Peer string          `json:"peer,omitempty"`
+}
+
+type SourceStatus struct {
+	Agent       model.AgentKind `json:"agent"`
+	Dir         string          `json:"dir"`
+	Enabled     bool            `json:"enabled"`
+	Exists      bool            `json:"exists"`
+	Files       uint64          `json:"files"`
+	State       string          `json:"state"`
+	Diagnostics []SourceFault   `json:"diagnostics,omitempty"`
+}
+
+// RepresentativeFirstDiagnostics returns the display order for a notice.
+// The diagnostic responsible for the chosen state and directory heads the
+// list, while every other item keeps its reported order.
+func (s SourceStatus) RepresentativeFirstDiagnostics() []SourceFault {
+	faults := slices.Clone(s.Diagnostics)
+	for i, f := range faults {
+		if f.Path != s.Dir {
+			continue
+		}
+		match := (s.State == "conflict" && (f.Kind == FaultRootConflict || f.Kind == FaultFileConflict)) ||
+			(s.State == "inaccessible" && (f.Kind == FaultUnreadable || f.Kind == FaultNotDirectory)) ||
+			(s.State == "missing" && f.Kind == FaultMissing)
+		if match {
+			copy(faults[1:i+1], faults[:i])
+			faults[0] = f
+			break
+		}
+	}
+	return faults
+}
+
+// SourceRootObservation reports one source after shared file arbitration.
+// RootIndex is the row position in ResolvedSources.Roots, including rows
+// that were not selected and therefore have no observation.
+type SourceRootObservation struct {
+	RootIndex    int
+	Files        uint64
+	FileConflict bool
+}
+
+var statusAgentOrder = [...]model.AgentKind{
+	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI,
+}
+
+// BuildSourceStatuses combines resolved metadata and the already arbitrated
+// file claims. Both collection and the settings/overview status query can
+// use this classification without reopening any source file.
+func BuildSourceStatuses(configured settings.Settings, resolved discovery.ResolvedSources, observations []SourceRootObservation) []SourceStatus {
+	byRoot := make(map[int]SourceRootObservation, len(observations))
+	for _, o := range observations {
+		byRoot[o.RootIndex] = o
+	}
+	out := make([]SourceStatus, 0, len(statusAgentOrder))
+	for _, app := range statusAgentOrder {
+		out = append(out, buildSourceStatus(app, configured.SourceConfig(app), resolved.Roots, byRoot))
+	}
+	return out
+}
+
+func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, rows []discovery.ResolvedRoot, observations map[int]SourceRootObservation) SourceStatus {
+	out := SourceStatus{Agent: app, Enabled: config.Enabled}
+	var first, firstActive, ready, withFiles *discovery.ResolvedRoot
+	var fileConflict, rootConflict, inaccessible, explicitMissing *discovery.ResolvedRoot
+	var active []*discovery.ResolvedRoot
+	legacyExplicit := (app == model.ClaudeCode || app == model.Codex) && config.LegacyFormat &&
+		config.Dir != nil && strings.TrimSpace(*config.Dir) != ""
+	codexEnvReady := false
+
+	for i := range rows {
+		row := &rows[i]
+		if row.App != app {
+			continue
+		}
+		if first == nil {
+			first = row
+		}
+		if !row.EffectiveEnabled {
+			continue
+		}
+		if firstActive == nil {
+			firstActive = row
+		}
+		active = append(active, row)
+		if row.ConflictWith == "" && row.State == discovery.Ready {
+			if ready == nil {
+				ready = row
+			}
+			if app == model.Codex && slices.ContainsFunc(row.Origins, isEnabledCodexEnv) {
+				codexEnvReady = true
+			}
+		}
+		if row.ConflictWith != "" && (rootConflict == nil || (rootConflict.State != discovery.Ready && row.State == discovery.Ready)) {
+			rootConflict = row
+		}
+		if inaccessible == nil && (row.State == discovery.NoPermission || row.State == discovery.NotADirectory) {
+			inaccessible = row
+		}
+		if row.SelectedForCollection() {
+			got := observations[i]
+			out.Files += got.Files
+			if got.Files > 0 && withFiles == nil {
+				withFiles = row
+			}
+			if got.FileConflict {
+				if fileConflict == nil {
+					fileConflict = row
+				}
+				out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultFileConflict, Path: row.DisplayPath})
+			}
+		}
+	}
+
+	for _, row := range active {
+		if row.ConflictWith != "" {
+			out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultRootConflict, Path: row.DisplayPath, Peer: row.ConflictWith})
+		}
+		switch row.State {
+		case discovery.NoPermission:
+			out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultUnreadable, Path: row.DisplayPath})
+		case discovery.NotADirectory:
+			out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultNotDirectory, Path: row.DisplayPath})
+		}
+	}
+	for _, row := range active {
+		if row.State != discovery.Missing {
+			continue
+		}
+		explicit := legacyExplicit || slices.ContainsFunc(row.Origins, func(origin discovery.RootOrigin) bool {
+			return origin.Enabled && origin.Kind != discovery.DefaultOrigin && !(codexEnvReady && isEnabledCodexEnv(origin))
+		})
+		if explicit {
+			if explicitMissing == nil {
+				explicitMissing = row
+			}
+			out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultMissing, Path: row.DisplayPath})
+		}
+	}
+
+	out.Exists = out.Files > 0 || fileConflict != nil || ready != nil || (rootConflict != nil && rootConflict.State == discovery.Ready)
+	var representative *discovery.ResolvedRoot
+	switch {
+	case !out.Enabled || firstActive == nil:
+		out.State = "disabled"
+	case withFiles != nil:
+		out.State, representative = "ready", withFiles
+	case fileConflict != nil:
+		out.State, representative = "conflict", fileConflict
+	case rootConflict != nil:
+		out.State, representative = "conflict", rootConflict
+	case inaccessible != nil:
+		out.State, representative = "inaccessible", inaccessible
+	case explicitMissing != nil:
+		out.State, representative = "missing", explicitMissing
+	case ready != nil:
+		out.State, representative = "empty", ready
+	default:
+		out.State = "not_installed"
+	}
+	if representative == nil {
+		representative = firstActive
+	}
+	if representative == nil {
+		representative = first
+	}
+	if representative != nil {
+		out.Dir = representative.DisplayPath
+	}
+	return out
+}
+
+func isEnabledCodexEnv(o discovery.RootOrigin) bool {
+	return o.Enabled && o.Kind == discovery.EnvOrigin && o.EnvVar == "CODEX_HOME"
+}
+
+// SourceFileClaim carries only candidate identity and path metadata. The
+// caller resolves Identity at the appropriate collection security boundary.
+type SourceFileClaim struct {
+	RootIndex int
+	Path      string
+	Identity  string
+}
+
+type SourceFileAttribution struct {
+	FilesByRoot  [][]string
+	Observations []SourceRootObservation
+	Warnings     []string
+}
+
+// ArbitrateSourceClaims isolates all owners of a path claimed by multiple
+// applications. Same-app duplicates belong to the smallest canonical root
+// key, then the original root position.
+func ArbitrateSourceClaims(resolved discovery.ResolvedSources, claims []SourceFileClaim) SourceFileAttribution {
+	rows := resolved.Roots
+	out := SourceFileAttribution{FilesByRoot: make([][]string, len(rows))}
+	conflicts := make([]bool, len(rows))
+	rootKeys := make([]string, len(rows))
+	for i := range rows {
+		rootKeys[i] = strings.ToLower(rows[i].DiscoveryPath())
+	}
+	groups := make(map[string][]SourceFileClaim)
+	for _, c := range claims {
+		if c.RootIndex < 0 || c.RootIndex >= len(rows) || !rows[c.RootIndex].SelectedForCollection() ||
+			c.Path == "" || c.Identity == "" {
+			continue
+		}
+		groups[c.Identity] = append(groups[c.Identity], c)
+	}
+	for _, identity := range slices.Sorted(maps.Keys(groups)) {
+		group := groups[identity]
+		first, winner := group[0], group[0]
+		apps := make(map[string]struct{})
+		for _, c := range group {
+			apps[rows[c.RootIndex].App.String()] = struct{}{}
+			if c.RootIndex < first.RootIndex || (c.RootIndex == first.RootIndex && c.Path < first.Path) {
+				first = c
+			}
+			a, b := rootKeys[c.RootIndex], rootKeys[winner.RootIndex]
+			if a < b || (a == b && (c.RootIndex < winner.RootIndex || c.RootIndex == winner.RootIndex && c.Path < winner.Path)) {
+				winner = c
+			}
+		}
+		if len(apps) > 1 {
+			for _, c := range group {
+				conflicts[c.RootIndex] = true
+			}
+			out.Warnings = append(out.Warnings, fmt.Sprintf(
+				"文件归属冲突：%s 同时被 %s 认领；本轮隔离该文件（其余来源照常读取）",
+				first.Path, strings.Join(slices.Sorted(maps.Keys(apps)), " 与 "),
+			))
+			continue
+		}
+		out.FilesByRoot[winner.RootIndex] = append(out.FilesByRoot[winner.RootIndex], winner.Path)
+	}
+	for i := range rows {
+		if rows[i].SelectedForCollection() {
+			slices.Sort(out.FilesByRoot[i])
+			out.Observations = append(out.Observations, SourceRootObservation{
+				RootIndex: i, Files: uint64(len(out.FilesByRoot[i])), FileConflict: conflicts[i],
+			})
+		}
+	}
+	return out
+}

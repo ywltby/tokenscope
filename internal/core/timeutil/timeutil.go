@@ -29,12 +29,13 @@ const (
 
 // QueryRange freezes filtering and the date span it covers at query creation.
 type QueryRange struct {
-	kind         RangeKind
-	loc          *time.Location
-	asOf         time.Time
-	from, to     *time.Time // civil dates encoded at UTC midnight
-	start        time.Time
-	endExclusive *time.Time
+	kind                     RangeKind
+	loc                      *time.Location
+	asOf                     time.Time
+	from, to                 *time.Time // civil dates encoded at UTC midnight
+	start                    time.Time
+	endExclusive             *time.Time
+	displayStart, displayEnd string
 }
 
 // Kind returns the granularity of the resolved range.
@@ -64,6 +65,19 @@ func (r QueryRange) InstantBounds() (start time.Time, endExclusive *time.Time, o
 		endExclusive = &end
 	}
 	return r.start, endExclusive, true
+}
+
+// InstantDisplay preserves the requested civil minute through gap/fold
+// resolution while reporting the actual UTC endpoints used by the view.
+func (r QueryRange) InstantDisplay() (startLocal, endLocal string, start, end time.Time, ok bool) {
+	if r.kind != RangeInstant {
+		return "", "", time.Time{}, time.Time{}, false
+	}
+	end = r.asOf
+	if r.endExclusive != nil {
+		end = r.endExclusive.Add(-time.Minute)
+	}
+	return r.displayStart, r.displayEnd, r.start, end, true
 }
 
 // Match applies the frozen range to an event's timestamp.
@@ -170,6 +184,7 @@ func ResolveQueryRange(opts QueryRangeOptions, asOf time.Time, loc *time.Locatio
 		}
 		from := civilDate(start.In(loc))
 		r.kind, r.start, r.from, r.to = RangeInstant, start, &from, &today
+		r.displayStart, r.displayEnd = formatCivilMinute(start.In(loc)), formatCivilMinute(r.asOf.In(loc))
 	default:
 		return resolveCustomRange(r, opts, today)
 	}
@@ -225,9 +240,12 @@ func resolveCustomRange(r QueryRange, opts QueryRangeOptions, today time.Time) (
 			*opts.StartAt, r.asOf.In(r.loc).Format(time.RFC3339Nano))
 	}
 	r.kind, r.start = RangeInstant, start.UTC()
+	r.displayStart = formatCivilMinute(startLocal)
 	if opts.EndAt == nil {
+		r.displayEnd = formatCivilMinute(r.asOf.In(r.loc))
 		return r, nil
 	}
+	r.displayEnd = formatCivilMinute(endLocal)
 
 	// Advance the *civil* minute first. Adding a minute to the already-
 	// resolved instant would exclude part of the final repeated DST hour.

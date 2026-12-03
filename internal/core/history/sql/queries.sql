@@ -23,6 +23,34 @@ LIMIT sqlc.arg(batch_size);
 -- name: GetEvent :one
 SELECT * FROM usage_events WHERE id = ?;
 
+-- name: CountEventsForApp :one
+SELECT COUNT(*) FROM usage_events WHERE app = ?;
+
+-- name: ScanQueryRowIndex :many
+SELECT id, ts_seconds, ts_nanos, record_id FROM usage_events
+WHERE (app = coalesce(sqlc.narg(app_filter), app))
+  AND (app = 'claude-code' OR origin_rank >= 1)
+  AND ts_seconds >= sqlc.arg(window_start) AND ts_seconds <= sqlc.arg(window_end)
+  AND (ts_seconds, ts_nanos, id) > (sqlc.arg(after_second), sqlc.arg(after_nanos), sqlc.arg(after_id))
+ORDER BY ts_seconds, ts_nanos, id
+LIMIT sqlc.arg(batch_size);
+
+-- name: FetchQueryEvents :many
+SELECT * FROM usage_events WHERE id IN (sqlc.slice('ids')) LIMIT 256;
+
+-- name: FetchQuerySummary :many
+SELECT id, app, ts_seconds, ts_nanos, model_raw, project_key, input_tokens, output_tokens,
+  cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
+FROM usage_events WHERE id IN (sqlc.slice('ids')) LIMIT 256;
+
+-- name: DistinctQueryModelIdentities :many
+SELECT DISTINCT model_identity FROM usage_events
+WHERE (app = coalesce(sqlc.narg(app_filter), app))
+  AND (app = 'claude-code' OR origin_rank >= 1)
+  AND (sqlc.narg(model_after) IS NULL OR model_identity > sqlc.narg(model_after))
+ORDER BY model_identity
+LIMIT 256;
+
 -- name: FindEventByKey :one
 SELECT id FROM usage_events WHERE event_key = ?;
 
@@ -32,6 +60,22 @@ SELECT event_id FROM event_aliases WHERE app = sqlc.arg(app)
 
 -- name: FindEventByOrigin :one
 SELECT event_id FROM event_origins WHERE origin_kind = sqlc.arg(kind) AND origin_key = sqlc.arg(origin_key);
+
+-- name: FindOldCodexModelCandidates :many
+SELECT id FROM usage_events
+WHERE app = 'codex' AND origin_rank = 1 AND parser_revision < 2
+  AND session_id = sqlc.narg(session_id) AND ts_seconds = sqlc.arg(ts_seconds) AND ts_nanos = sqlc.arg(ts_nanos)
+  AND model_raw <> sqlc.arg(model_raw) AND record_id IS NULL
+  AND input_tokens = sqlc.arg(input_tokens) AND output_tokens = sqlc.arg(output_tokens)
+  AND cache_write_tokens = sqlc.arg(cache_write_tokens) AND cache_read_tokens = sqlc.arg(cache_read_tokens)
+  AND project_key IS sqlc.narg(project_key) AND session_initial_cwd IS sqlc.narg(session_initial_cwd)
+  AND event_cwd IS sqlc.narg(event_cwd)
+LIMIT 2;
+
+-- name: UpdateCodexModelOnly :exec
+UPDATE usage_events
+SET model_raw = sqlc.arg(model_raw), model_identity = sqlc.arg(model_identity), parser_revision = sqlc.arg(parser_revision)
+WHERE id = sqlc.arg(id);
 
 -- name: MaxEventID :one
 SELECT CAST(COALESCE(MAX(id), 0) AS INTEGER) FROM usage_events;
@@ -245,3 +289,14 @@ WHERE app=sqlc.arg(app) AND root=sqlc.arg(root) AND path=sqlc.arg(path)
 
 -- name: DeleteSourceFingerprints :execrows
 DELETE FROM source_files;
+
+-- name: ScanCoverageEvents :many
+SELECT id, app, ts_seconds, ts_nanos, model_raw, input_tokens, output_tokens,
+  cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
+FROM usage_events
+WHERE (app = coalesce(sqlc.narg(app_filter), app))
+  AND (app = 'claude-code' OR origin_rank >= 1)
+  AND (ts_seconds, ts_nanos, id) > (sqlc.arg(after_second), sqlc.arg(after_nanos), sqlc.arg(after_id))
+  AND model_identity IN (sqlc.slice('model_identities'))
+ORDER BY ts_seconds, ts_nanos, id
+LIMIT 256;

@@ -146,7 +146,9 @@ var windowsZones = [...][2]string{
 	{"Yukon Standard Time", "America/Whitehorse"},
 }
 
-func resolveWindowsLocal(key string) (*time.Location, string, error) {
+// ResolveWindowsKey applies the worldwide CLDR mapping used by systemLocalTZ.
+// The Windows territory does not select a different IANA zone.
+func ResolveWindowsKey(key string) (*time.Location, string, error) {
 	key = asciiLower(key)
 	for _, pair := range windowsZones {
 		if asciiLower(pair[0]) == key {

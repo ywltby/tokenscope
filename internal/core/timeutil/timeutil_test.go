@@ -75,7 +75,7 @@ func TestResolveWindowsLocalUsesSingleDefaultMapping(t *testing.T) {
 			calls := 0
 			loc, label, err := resolveTZ(testPtr("LoCaL"), func() (*time.Location, string, error) {
 				calls++
-				return resolveWindowsLocal(tc.key)
+				return ResolveWindowsKey(tc.key)
 			})
 			if err != nil || loc == nil || calls != 1 || label != tc.want {
 				t.Fatalf("local key=%q territory=%q got (%v, %q, %v), calls=%d, want %q", tc.key, tc.territory, loc, label, err, calls, tc.want)
@@ -117,7 +117,7 @@ func TestLocalTZEnvironmentShadowsWindowsKey(t *testing.T) {
 			return tc.variable, tc.present
 		}, func() (*time.Location, string, error) {
 			calls++
-			return resolveWindowsLocal("China Standard Time")
+			return ResolveWindowsKey("China Standard Time")
 		})
 		if err != nil || loc == nil || calls != tc.calls || label != tc.label {
 			t.Fatalf("TZ=%q present=%t => loc=%v label=%q system calls=%d: %v", tc.variable, tc.present, loc, label, calls, err)

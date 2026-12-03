@@ -41,6 +41,7 @@ type LoadOutcome struct {
 	Signature                                 string
 	RawModelsDevCount, RawOpenRouterCount     int
 	ModelsDevSyncedAt                         string
+	ModelsDevSyncStamp, OpenRouterSyncStamp   *string
 }
 
 func (o LoadOutcome) ReadFailureWarnings() []string {
@@ -60,6 +61,8 @@ func (o LoadOutcome) Warnings() []string { return append(o.ReadFailureWarnings()
 
 func (o LoadOutcome) clone() LoadOutcome {
 	o.Diagnostics = slices.Clone(o.Diagnostics)
+	o.ModelsDevSyncStamp = cloneViewPointer(o.ModelsDevSyncStamp)
+	o.OpenRouterSyncStamp = cloneViewPointer(o.OpenRouterSyncStamp)
 	return o
 }
 
@@ -196,6 +199,8 @@ func readSnapshotMetadata(reads sourceReads, o *LoadOutcome, admit bool) {
 			}
 		} else {
 			o.RawModelsDevCount, o.ModelsDevSyncedAt = len(snap.Entries), snap.SyncedAt
+			stamp := snap.SyncedAt
+			o.ModelsDevSyncStamp = &stamp
 			mdNames.Entries = snap.CatalogEntries()
 			stats := make([]modelid.StatsRelation, 0, len(snap.Entries))
 			for _, e := range snap.Entries {
@@ -219,6 +224,8 @@ func readSnapshotMetadata(reads sourceReads, o *LoadOutcome, admit bool) {
 			}
 		} else {
 			o.RawOpenRouterCount = len(snap.Entries)
+			stamp := snap.SyncedAt
+			o.OpenRouterSyncStamp = &stamp
 			orNames.Entries = snap.CatalogEntries()
 			if admit {
 				for _, e := range snap.Entries {

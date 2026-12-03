@@ -57,6 +57,7 @@ type EventRetraction struct {
 
 type WriteSummary struct {
 	Inserted, Updated, Deleted, Unchanged, Conflicts, Stale, AliasesAdded, OriginsAdded, Merged, OverlapCandidates uint64
+	ModelsCorrected, AmbiguousModels                                                                               uint64
 	InsertedTokens                                                                                                 model.BigTokenCounts
 }
 
@@ -70,6 +71,9 @@ const (
 	Stale            WriteClass = "stale"
 	OverlapCandidate WriteClass = "overlap_candidate"
 )
+
+// ValidateEventWrite checks an observation before it is added to a larger batch.
+func ValidateEventWrite(w EventWrite) error { return validateWrite(w) }
 
 func validateWrite(w EventWrite) error {
 	if _, err := model.ParseAgentKind(w.App.String()); err != nil {

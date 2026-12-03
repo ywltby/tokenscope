@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ywltby/tokenscope/internal/core/legacyhash"
+	"github.com/ywltby/tokenscope/internal/core/source"
 	"github.com/ywltby/tokenscope/internal/core/source/projectpath"
 )
 
@@ -90,6 +91,26 @@ func LoadProjectMapping(path string) *ProjectMapping {
 	}
 	defer f.Close()
 	return ParseProjectMapping(f)
+}
+
+// LoadProjectMappingScoped reads only from a guarded fixture path in an
+// acceptance run. Normal runs retain the cached account-map behavior.
+func LoadProjectMappingScoped(path, acceptanceRoot string) *ProjectMapping {
+	if path == "" {
+		return DisabledMapping()
+	}
+	if acceptanceRoot == "" {
+		return LoadCachedProjectMapping(path)
+	}
+	r, err := source.OpenInput(path, acceptanceRoot)
+	if errors.Is(err, fs.ErrNotExist) {
+		return newMapping(MappingMissing, nil, nil)
+	}
+	if err != nil {
+		return newMapping(MappingUnusable, nil, nil)
+	}
+	defer r.Close()
+	return ParseProjectMapping(r)
 }
 
 // ParseProjectMapping reads one account index, including when supplied a

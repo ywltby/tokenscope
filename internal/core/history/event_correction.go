@@ -63,7 +63,7 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 			return WriteSummary{}, err
 		}
 		var summary WriteSummary
-		wrote, err := writeEventsInTx(ctx, q, regular, gen, allowCorrection, &summary)
+		wrote, err := writeCollectedEventsInTx(ctx, q, regular, gen, allowCorrection, &summary)
 		if err != nil {
 			return WriteSummary{}, err
 		}

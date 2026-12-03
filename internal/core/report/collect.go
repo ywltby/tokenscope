@@ -1,0 +1,502 @@
+package report
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"hash"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ywltby/tokenscope/internal/core/acceptance"
+	"github.com/ywltby/tokenscope/internal/core/cache"
+	"github.com/ywltby/tokenscope/internal/core/history"
+	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/modelid"
+	"github.com/ywltby/tokenscope/internal/core/pricing"
+	"github.com/ywltby/tokenscope/internal/core/source"
+	"github.com/ywltby/tokenscope/internal/core/source/antigravity"
+	"github.com/ywltby/tokenscope/internal/core/source/claude"
+	"github.com/ywltby/tokenscope/internal/core/source/codex"
+	"github.com/ywltby/tokenscope/internal/core/source/discovery"
+	"github.com/ywltby/tokenscope/internal/core/source/workbuddy"
+	"github.com/ywltby/tokenscope/internal/core/timeutil"
+)
+
+const ParseRulesRevision = 7
+
+type SourcePlan struct {
+	Agent         model.AgentKind
+	Root          string
+	ClaudeMapping string
+}
+
+type SourceReport struct {
+	Agent model.AgentKind     `json:"agent"`
+	Stats source.CollectStats `json:"stats"`
+}
+
+type CollectionWarning struct {
+	Agent   model.AgentKind
+	Message string
+}
+
+type CollectionSnapshot struct {
+	Generation        uint64
+	RetryRequired     bool
+	Changed           bool
+	Sources           []SourceReport
+	Warnings          []CollectionWarning
+	Pricing           *pricing.Pricing
+	PricingRevision   string
+	SourceFingerprint string
+}
+
+func (c *CollectionSnapshot) warningMessages(agent *model.AgentKind) []string {
+	result := []string{}
+	for _, w := range c.Warnings {
+		if agent == nil || w.Agent == "" || w.Agent == *agent {
+			result = append(result, w.Message)
+		}
+	}
+	return result
+}
+
+type sourceClaims struct {
+	Resolved    discovery.ResolvedSources
+	Attribution SourceFileAttribution
+	Diagnostics [][]string
+}
+
+func resolvedSources(opts SummaryOptions) discovery.ResolvedSources {
+	if opts.SourcePlans == nil {
+		if opts.Discovery == nil {
+			return discovery.ResolvedSources{}
+		}
+		c := *opts.Discovery
+		return discovery.Resolve(c, opts.Settings)
+	}
+	var result discovery.ResolvedSources
+	for _, p := range opts.SourcePlans {
+		state, display := discovery.Missing, p.Root
+		key := p.Root
+		if sourceIsDir(p.Root, opts.AcceptanceRoot) {
+			state = discovery.Ready
+			if opts.AcceptanceRoot != "" {
+				if scoped, err := discovery.ScopedPath(p.Root, opts.AcceptanceRoot); err == nil {
+					key = scoped
+				}
+			} else {
+				key = normalizePath(p.Root)
+			}
+		}
+		result.Roots = append(result.Roots, discovery.ResolvedRoot{
+			App: p.Agent, DisplayPath: display, IdentityKey: key, IdentityConfirmed: state == discovery.Ready, State: state,
+			EffectiveEnabled: true, MappingPath: p.ClaudeMapping, Origins: []discovery.RootOrigin{{Kind: discovery.ManualOrigin, ConfigPath: p.Root, Enabled: true}},
+		})
+	}
+	return result
+}
+
+func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, acceptanceRoot string) (sourceClaims, error) {
+	stage := sourceClaims{Resolved: resolved, Diagnostics: make([][]string, len(resolved.Roots))}
+	order := make([]int, len(resolved.Roots))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := resolved.Roots[order[i]], resolved.Roots[order[j]]
+		if a.App != b.App {
+			return a.App < b.App
+		}
+		return strings.ToLower(a.DiscoveryPath()) < strings.ToLower(b.DiscoveryPath())
+	})
+	ledger := discovery.NewDirVisitLedger(true)
+	var claims []SourceFileClaim
+	for _, i := range order {
+		if err := ctx.Err(); err != nil {
+			return sourceClaims{}, err
+		}
+		r := resolved.Roots[i]
+		if !r.SelectedForCollection() {
+			continue
+		}
+		root := r.DiscoveryPath()
+		if err := acceptance.RecordPath("source_root_read", root, map[string]any{"agent": r.App.String()}); err != nil {
+			return sourceClaims{}, err
+		}
+		var walk discovery.WalkResult
+		switch r.App {
+		case model.ClaudeCode:
+			walk = claude.Discover(root, ledger, acceptanceRoot)
+		case model.Codex:
+			walk = codex.Discover([]string{root}, ledger, acceptanceRoot)
+		case model.WorkBuddy, model.WorkBuddyAI:
+			walk = workbuddy.Discover(workbuddy.Options{App: r.App, ProjectsRoot: root}, ledger, acceptanceRoot)
+		case model.AntigravityCLI:
+			walk = antigravity.NewAdapter(root, acceptanceRoot, nil).Discover(ledger)
+		}
+		stage.Diagnostics[i] = append(stage.Diagnostics[i], walk.Diagnostics...)
+		for _, path := range walk.Files {
+			key := path
+			if acceptanceRoot != "" {
+				scoped, err := discovery.ScopedPath(path, acceptanceRoot)
+				if err != nil {
+					stage.Diagnostics[i] = append(stage.Diagnostics[i], fmt.Sprintf("验收来源隔离检查失败 %s：%v", path, err))
+					continue
+				}
+				key = scoped
+			} else {
+				key = normalizePath(path)
+			}
+			claims = append(claims, SourceFileClaim{RootIndex: i, Path: path, Identity: strings.ToLower(key)})
+		}
+	}
+	stage.Attribution = ArbitrateSourceClaims(resolved, claims)
+	return stage, nil
+}
+
+func SourceStatuses(ctx context.Context, opts SummaryOptions) ([]SourceStatus, error) {
+	opts, err := opts.withSourceScope()
+	if err != nil {
+		return nil, err
+	}
+	stage, err := listSourceClaims(ctx, resolvedSources(opts), opts.AcceptanceRoot)
+	if err != nil {
+		return nil, err
+	}
+	return BuildSourceStatuses(opts.Settings, stage.Resolved, stage.Attribution.Observations), nil
+}
+
+type fileStamp struct {
+	size  uint64
+	mtime int64
+	valid bool
+}
+
+func stampFile(path, acceptanceRoot string) fileStamp {
+	var info os.FileInfo
+	var err error
+	if acceptanceRoot != "" {
+		f, openErr := discovery.OpenAcceptanceInput(path, acceptanceRoot)
+		if openErr != nil {
+			return fileStamp{}
+		}
+		defer f.Close()
+		info, err = f.Stat()
+	} else {
+		info, err = os.Stat(path)
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 0 || info.ModTime().UnixMilli() < 0 {
+		return fileStamp{}
+	}
+	return fileStamp{size: uint64(info.Size()), mtime: info.ModTime().UnixMilli(), valid: true}
+}
+
+func (s fileStamp) fingerprint(digest string) string {
+	if !s.valid {
+		return ""
+	}
+	text := strconv.FormatUint(s.size, 10) + ":" + strconv.FormatInt(s.mtime, 10)
+	if digest != "" {
+		text += ":" + digest
+	}
+	return text
+}
+
+type frozenAGFile struct {
+	candidates *antigravity.NativeCandidates
+	project    antigravity.NativeProjection
+}
+
+func parseFile(path string, row discovery.ResolvedRoot, root string, mapping *claude.ProjectMapping, ag *antigravity.Adapter) (source.FileParse, error) {
+	if ag != nil {
+		return ag.ParseFile(path)
+	}
+	if err := acceptance.RecordPath("source_file_read", path, map[string]any{"agent": row.App.String()}); err != nil {
+		return source.FileParse{Stats: source.CollectStats{IOErrors: 1}}, err
+	}
+	r, err := source.OpenInput(path, root)
+	if err != nil {
+		return source.FileParse{Stats: source.CollectStats{IOErrors: 1}}, err
+	}
+	defer r.Close()
+	switch row.App {
+	case model.ClaudeCode:
+		return claude.Parse(r, path, row.DiscoveryPath(), mapping)
+	case model.Codex:
+		return codex.Parse(r, path)
+	case model.WorkBuddy, model.WorkBuddyAI:
+		return workbuddy.Parse(r, path, workbuddy.Options{App: row.App, ProjectsRoot: row.DiscoveryPath()})
+	default:
+		return source.FileParse{}, fmt.Errorf("不支持的采集来源 %s", row.App)
+	}
+}
+
+func calcSourceStats(s source.CollectStats) history.SourceCollectStats {
+	return history.SourceCollectStats{LinesSeen: s.LinesSeen, BadLines: s.BadLines, SkippedSidechain: s.SkippedSidechain,
+		SkippedSynthetic: s.SkippedSynthetic, SkippedZeroUsage: s.SkippedZeroUsage, SkippedNoModel: s.SkippedNoModel,
+		IgnoredTokenUsageRecord: s.IgnoredTokenUsageRecord, Events: s.Events}
+}
+
+func cachedSourceStats(s history.SourceCollectStats) source.CollectStats {
+	return source.CollectStats{LinesSeen: s.LinesSeen, BadLines: s.BadLines, SkippedSidechain: s.SkippedSidechain,
+		SkippedSynthetic: s.SkippedSynthetic, SkippedZeroUsage: s.SkippedZeroUsage, SkippedNoModel: s.SkippedNoModel,
+		IgnoredTokenUsageRecord: s.IgnoredTokenUsageRecord, Events: s.Events}
+}
+
+func sourceDisplayName(a model.AgentKind) string {
+	switch a {
+	case model.ClaudeCode:
+		return "Claude"
+	case model.Codex:
+		return "Codex"
+	case model.WorkBuddy:
+		return "WorkBuddy"
+	case model.WorkBuddyAI:
+		return "WorkBuddy AI"
+	case model.AntigravityCLI:
+		return "Antigravity CLI"
+	default:
+		return a.String()
+	}
+}
+
+func includeAgent(filter *model.AgentKind, agent model.AgentKind) bool {
+	return filter == nil || *filter == agent
+}
+
+func hashCollectionPart(h hash.Hash, s string) {
+	var length [8]byte
+	binary.LittleEndian.PutUint64(length[:], uint64(len(s)))
+	_, _ = h.Write(length[:])
+	_, _ = h.Write([]byte(s))
+}
+
+func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, prices pricing.LoadOutcome, now time.Time) (*CollectionSnapshot, error) {
+	out := &CollectionSnapshot{Pricing: prices.Pricing, PricingRevision: prices.Signature, Sources: []SourceReport{}, Warnings: []CollectionWarning{}}
+	warn := func(agent model.AgentKind, s string) {
+		out.Warnings = append(out.Warnings, CollectionWarning{Agent: agent, Message: s})
+	}
+	for _, w := range prices.Warnings() {
+		warn("", w)
+	}
+	stage, err := listSourceClaims(ctx, resolvedSources(opts), opts.AcceptanceRoot)
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range stage.Attribution.Warnings {
+		warn("", w)
+	}
+	knownRows, err := db.SourceFiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[history.SourceFileKey]history.StoredSourceFile, len(knownRows))
+	for _, k := range knownRows {
+		known[k.Key] = k
+	}
+	var selectedAG []string
+	for _, row := range stage.Resolved.Roots {
+		if row.App == model.AntigravityCLI && row.SelectedForCollection() && row.IdentityConfirmed {
+			selectedAG = append(selectedAG, row.DiscoveryPath())
+		}
+	}
+	var events []model.UsageEvent
+	var retractions []history.EventRetraction
+	var registrations []history.SourceFileRecord
+	var missing []history.SourceFileKey
+	var sourceOrder []model.AgentKind
+	statsByAgent := make(map[model.AgentKind]source.CollectStats)
+	agModels := make(map[string]antigravity.NativeProjection)
+	digest := sha256.New()
+	for i, row := range stage.Resolved.Roots {
+		if !row.SelectedForCollection() || !includeAgent(opts.Agent, row.App) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		root := row.DiscoveryPath()
+		rootKey := strings.ToLower(root)
+		hashCollectionPart(digest, row.App.String())
+		hashCollectionPart(digest, rootKey)
+		files := stage.Attribution.FilesByRoot[i]
+		var mapping *claude.ProjectMapping
+		var ag *antigravity.Adapter
+		contextRev := fmt.Sprintf("%d|", ParseRulesRevision)
+		if row.App == model.ClaudeCode {
+			mapping = claude.LoadProjectMappingScoped(row.MappingPath, opts.AcceptanceRoot)
+			contextRev += mapping.Revision()
+		} else if row.App == model.AntigravityCLI {
+			ag = antigravity.NewAdapter(root, opts.AcceptanceRoot, antigravity.LoadWorkspace(root, opts.AcceptanceRoot))
+			contextRev += ag.ContextRevision()
+			if diagnostic := ag.WorkspaceDiagnostic(); diagnostic != "" {
+				warn(row.App, diagnostic)
+			}
+		}
+		hashCollectionPart(digest, contextRev)
+		for _, w := range stage.Diagnostics[i] {
+			warn(row.App, w)
+		}
+		if len(files) == 0 && row.State != discovery.Ready && !sourceIsDir(root, opts.AcceptanceRoot) {
+			warn(row.App, fmt.Sprintf("%s 目录不存在：%s", sourceDisplayName(row.App), root))
+		}
+		stats, seenAgent := statsByAgent[row.App]
+		if !seenAgent {
+			sourceOrder = append(sourceOrder, row.App)
+		}
+		stats.FilesScanned += uint64(len(files))
+		seen := make(map[string]bool, len(files))
+		for _, path := range files {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			var keyPath string
+			if opts.AcceptanceRoot != "" {
+				guarded, err := discovery.ScopedPath(path, opts.AcceptanceRoot)
+				if err != nil {
+					warn(row.App, fmt.Sprintf("验收来源隔离检查失败 %s：%v", path, err))
+					continue
+				}
+				keyPath = strings.ToLower(guarded)
+			} else {
+				keyPath = normalizePathKey(path)
+			}
+			seen[keyPath] = true
+			key := history.SourceFileKey{App: row.App, Root: rootKey, Path: keyPath}
+			before := stampFile(path, opts.AcceptanceRoot)
+			rev, textHash := contextRev, ""
+			var frozen frozenAGFile
+			if ag != nil {
+				frozen.candidates, _ = ag.ScanNativeCandidates(path)
+				if frozen.candidates != nil {
+					frozen.project = ag.NativeProjection(path, selectedAG, frozen.candidates, nil)
+					textHash = frozen.candidates.Digest()
+					rev += "|nm3:" + frozen.project.Revision
+				} else {
+					rev += "|nm3:unavailable"
+				}
+			}
+			fp := before.fingerprint(textHash)
+			hashCollectionPart(digest, keyPath)
+			hashCollectionPart(digest, fp)
+			hashCollectionPart(digest, rev)
+			if old, ok := known[key]; ok && !opts.Refresh && fp != "" && (ag == nil || textHash != "") && old.State == "present" && old.Fingerprint == fp && old.ContextRevision == rev {
+				stats.AddFile(source.FileParse{Stats: cachedSourceStats(old.Stats)})
+				continue
+			}
+			parsed, parseErr := parseFile(path, row, opts.AcceptanceRoot, mapping, ag)
+			if parseErr != nil && parsed.Stats.IOErrors == 0 {
+				parsed.Stats.IOErrors = 1
+			}
+			after := stampFile(path, opts.AcceptanceRoot)
+			stable := before.valid && after == before
+			if ag != nil && stable && parsed.Stats.IOErrors == 0 {
+				verified, err := ag.ContentFingerprint(path)
+				stable = err == nil && textHash != "" && parsed.ContentSHA256 != nil && verified == *parsed.ContentSHA256 && verified == textHash
+				if stable {
+					agModels[keyPath] = frozen.project
+				}
+			}
+			stats.AddFile(parsed)
+			switch {
+			case ag != nil && parsed.Stats.IOErrors > 0:
+				warn(row.App, "Antigravity CLI 转写读取失败，本轮不采入该文件")
+			case !stable:
+				warn(row.App, fmt.Sprintf("采集期间文件变化，本轮不登记指纹: %s", path))
+			case parsed.Stats.IOErrors > 0:
+				warn(row.App, fmt.Sprintf("文件读取失败，本轮不登记指纹（已解析部分不影响统计）: %s", path))
+			default:
+				success := timeutil.FormatTimestampUTC(now)
+				registrations = append(registrations, history.SourceFileRecord{Key: key, Fingerprint: after.fingerprint(textHash), SizeBytes: after.size,
+					MTimeMS: after.mtime, ContextRevision: rev, LastSuccessUTC: &success, Stats: calcSourceStats(parsed.Stats)})
+			}
+			out.RetryRequired = out.RetryRequired || ag != nil && (!stable || parsed.Stats.IOErrors != 0)
+			if ag == nil || stable && parsed.Stats.IOErrors == 0 {
+				events = append(events, parsed.Events...)
+				for _, id := range parsed.Retractions {
+					retractions = append(retractions, history.EventRetraction{StrongID: id, SourceFile: keyPath})
+				}
+			}
+		}
+		statsByAgent[row.App] = stats
+		if len(stage.Diagnostics[i]) == 0 && (ag == nil || ag.WorkspaceDiagnostic() == "") && row.State == discovery.Ready {
+			for _, previous := range knownRows {
+				if k := previous.Key; k.App == row.App && k.Root == rootKey && !seen[k.Path] {
+					missing = append(missing, k)
+				}
+			}
+		}
+	}
+	batch := buildNativeBatchWithModels(events, func(e model.UsageEvent) (string, bool) {
+		row, ok := agModels[e.SourcePath]
+		step, err := strconv.ParseUint(e.RecordID, 10, 64)
+		if !ok || err != nil {
+			return "", false
+		}
+		return row.Model(step)
+	})
+	for _, app := range sourceOrder {
+		if n := batch.Rejected[app]; n != 0 {
+			warn(app, fmt.Sprintf("%d 条事件字段不合法，未写入历史库（其余照常入账）", n))
+		}
+	}
+	written, err := db.WriteCollectedWithRegistrations(ctx, batch.Writes, retractions, registrations)
+	if err != nil {
+		return nil, err
+	}
+	if written.AmbiguousModels != 0 {
+		warn(model.Codex, fmt.Sprintf("Codex 模型归属纠正候选不唯一：跳过 %d 条", written.AmbiguousModels))
+	}
+	if len(missing) != 0 {
+		if _, err := db.MarkSourcesMissing(ctx, missing); err != nil {
+			return nil, err
+		}
+	}
+	out.Generation, err = db.Generation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out.Changed = written.Inserted+written.Updated+written.Deleted > 0
+	out.SourceFingerprint = hex.EncodeToString(digest.Sum(nil))
+	for _, app := range sourceOrder {
+		stats := statsByAgent[app]
+		for _, drop := range batch.Dropped {
+			if drop.Agent == app {
+				stats.DuplicatesDropped = drop.Count
+				break
+			}
+		}
+		stats.Events, err = db.EventCountOf(ctx, app)
+		if err != nil {
+			return nil, err
+		}
+		out.Sources = append(out.Sources, SourceReport{Agent: app, Stats: stats})
+	}
+	level := slog.LevelInfo
+	if opts.Trigger == Auto && !out.Changed && written.AmbiguousModels == 0 {
+		level = slog.LevelDebug
+	}
+	slog.Log(ctx, level, "历史库采集", "inserted", written.Inserted, "updated", written.Updated, "deleted", written.Deleted,
+		"corrected_models", written.ModelsCorrected, "ambiguous_models", written.AmbiguousModels, "warnings", len(out.Warnings))
+	return out, nil
+}
+
+func migrateLegacy(ctx context.Context, db *history.DB, path string, maxBytes int64) (string, error) {
+	if maxBytes == 0 {
+		maxBytes = 256 << 20
+	}
+	rep, err := cache.MigrateLegacy(ctx, db, filepath.Clean(path), cache.LegacyOptions{MaxBytes: maxBytes, ModelIdentity: modelid.IdentityKey})
+	if err != nil || rep == nil || rep.Rejected == 0 {
+		return "", err
+	}
+	return fmt.Sprintf("遗留缓存有 %d 条记录字段不合法，未迁入（其余已迁移）", rep.Rejected), nil
+}
