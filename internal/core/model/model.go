@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+	"strings"
 	"time"
 
 	"github.com/ywltby/tokenscope/internal/core/bigint"
@@ -32,6 +33,24 @@ const (
 )
 
 func (a AgentKind) String() string { return string(a) }
+
+// IsUnknownModel reports the Antigravity placeholder only. An incidental
+// spelling of that model by another agent does not opt out of its catalog.
+func (a AgentKind) IsUnknownModel(raw string) bool {
+	if a != AntigravityCLI {
+		return false
+	}
+	raw = strings.TrimSpace(raw)
+	if len(raw) != len(UnknownModel) {
+		return false
+	}
+	for i := range len(UnknownModel) {
+		if raw[i]|0x20 != UnknownModel[i] {
+			return false
+		}
+	}
+	return true
+}
 
 func ParseAgentKind(text string) (AgentKind, error) {
 	a := AgentKind(text)

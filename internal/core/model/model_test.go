@@ -314,3 +314,23 @@ func TestFourBucketTotalsAndHeapFollowRustContract(t *testing.T) {
 		t.Fatalf("lost separate cache tiers: %v", b)
 	}
 }
+
+func TestUnknownModelPlaceholderIsAgentScopedAndASCII(t *testing.T) {
+	for _, sample := range []struct {
+		app  model.AgentKind
+		raw  string
+		want bool
+	}{
+		{model.AntigravityCLI, "unknown", true},
+		{model.AntigravityCLI, "\t UnKnOwN\u3000", true},
+		{model.AntigravityCLI, "un\u212anown", false},
+		{model.AntigravityCLI, "provider/unknown", false},
+		{model.AntigravityCLI, "unknown:free", false},
+		{model.ClaudeCode, "unknown", false},
+		{model.WorkBuddyAI, "UNKNOWN", false},
+	} {
+		if got := sample.app.IsUnknownModel(sample.raw); got != sample.want {
+			t.Errorf("%s %q: %t, want %t", sample.app, sample.raw, got, sample.want)
+		}
+	}
+}

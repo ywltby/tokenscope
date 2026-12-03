@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/modelid"
 	"github.com/ywltby/tokenscope/internal/core/source"
 )
 
@@ -357,9 +358,7 @@ func classifyModel(name string) (modelEvidenceKind, string) {
 		}
 		slug = strings.Join(parts, "-")
 	}
-	leaf := slug[strings.LastIndexByte(slug, '/')+1:]
-	base, _, _ := strings.Cut(leaf, ":")
-	if transcriptModelMissing(slug) || strings.Trim(base, "-._") == "" {
+	if transcriptModelMissing(slug) || modelid.Parse(slug).IsEmptyKey() {
 		return modelAbsent, ""
 	}
 	switch transcriptASCIILower(slug) {
