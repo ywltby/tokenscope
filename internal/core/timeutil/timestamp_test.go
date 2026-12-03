@@ -49,3 +49,24 @@ func TestParseEventTimestampMatchesPinnedJiff(t *testing.T) {
 		}
 	}
 }
+
+func TestTimestampFromUnixMillisPreservesWorkBuddyBounds(t *testing.T) {
+	for _, c := range []struct {
+		ms   uint64
+		want string
+	}{
+		{0, "1970-01-01T00:00:00Z"},
+		{1700000000123, "2023-11-14T22:13:20.123Z"},
+		{253402207200999, "9999-12-30T22:00:00.999Z"},
+	} {
+		ts, err := timeutil.TimestampFromUnixMillis(c.ms)
+		if got := timeutil.FormatTimestampUTC(ts); err != nil || got != c.want {
+			t.Errorf("%d ms: %q %v, want %q", c.ms, got, err, c.want)
+		}
+	}
+	for _, ms := range []uint64{253402207201000, 1 << 63, ^uint64(0)} {
+		if _, err := timeutil.TimestampFromUnixMillis(ms); err == nil {
+			t.Errorf("out-of-range Unix milliseconds accepted: %d", ms)
+		}
+	}
+}

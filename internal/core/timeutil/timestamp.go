@@ -92,3 +92,12 @@ func FormatTimestampUTC(ts time.Time) string {
 	}
 	return ts.Format(time.RFC3339Nano)
 }
+
+// TimestampFromUnixMillis converts WorkBuddy's unsigned epoch milliseconds
+// without wrapping or accepting dates outside the old Jiff timestamp range.
+func TimestampFromUnixMillis(ms uint64) (time.Time, error) {
+	if ms > uint64(timestampMax.UnixMilli()) {
+		return time.Time{}, errTimestamp
+	}
+	return time.UnixMilli(int64(ms)).UTC(), nil
+}
