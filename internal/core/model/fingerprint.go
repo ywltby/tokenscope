@@ -6,6 +6,7 @@ import (
 	"hash/fnv"
 	"io"
 	"strconv"
+	"strings"
 
 	"github.com/ywltby/tokenscope/internal/core/timeutil"
 )
@@ -59,6 +60,12 @@ func (e UsageEvent) ObservationDigest() string {
 func (e UsageEvent) CopyIdentity() (scheme, value string, ok bool) {
 	c := e.ClaudeCopy
 	if e.Agent != ClaudeCode || c == nil || e.RecordID == "" || c.RequestID == "" || c.UUID == "" {
+		return "", "", false
+	}
+	// The existing alias wire separates three raw identifiers with pipes.
+	// Reject ambiguous copy evidence without changing any normal key or
+	// discarding the event's within-session identity.
+	if strings.ContainsRune(e.RecordID, '|') || strings.ContainsRune(c.RequestID, '|') || strings.ContainsRune(c.UUID, '|') {
 		return "", "", false
 	}
 	return "claude-copy", e.RecordID + "|" + c.RequestID + "|" + c.UUID + "|" + e.ObservationDigest(), true

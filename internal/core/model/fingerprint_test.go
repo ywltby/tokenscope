@@ -46,3 +46,26 @@ func TestNativeSourceAndCopyFingerprintsMatchV011(t *testing.T) {
 		t.Fatal("non-Claude copy evidence was accepted")
 	}
 }
+
+func TestClaudeCopyIdentityRejectsAmbiguousDelimiterInEveryEvidenceField(t *testing.T) {
+	for _, tc := range []struct {
+		name, record, request, uuid string
+	}{
+		{"message ID", "m|r", "q", "u"},
+		{"request ID", "m", "r|q", "u"},
+		{"message UUID", "m", "r", "q|u"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := model.UsageEvent{
+				Agent: model.ClaudeCode, SessionID: "permitted-session", RecordID: tc.record,
+				ClaudeCopy: &model.ClaudeCopyEvidence{RequestID: tc.request, UUID: tc.uuid},
+			}
+			if scheme, value, ok := e.CopyIdentity(); ok || scheme != "" || value != "" {
+				t.Fatalf("ambiguous cross-session evidence got scheme=%q value=%q present=%t", scheme, value, ok)
+			}
+			if scheme, value, ok := e.NativeIdentity(); !ok || scheme != "claude-message" || value != "permitted-session|"+tc.record {
+				t.Fatalf("within-session identity must remain intact: scheme=%q value=%q present=%t", scheme, value, ok)
+			}
+		})
+	}
+}

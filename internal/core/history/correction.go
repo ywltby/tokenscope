@@ -97,7 +97,10 @@ type rollupPrecisionMarker struct {
 }
 
 func (h *DB) ClassifyRollup(ctx context.Context, r DailyRollupWrite) (RollupClass, error) {
-	q := sqlcgen.New(h.db)
+	return classifyRollup(ctx, sqlcgen.New(h.db), r)
+}
+
+func classifyRollup(ctx context.Context, q *sqlcgen.Queries, r DailyRollupWrite) (RollupClass, error) {
 	existing, err := q.GetRollupSnapshot(ctx, rollupIdentity(r))
 	if errors.Is(err, sql.ErrNoRows) {
 		return RollupNew, nil
@@ -115,28 +118,38 @@ func (h *DB) ClassifyRollup(ctx context.Context, r DailyRollupWrite) (RollupClas
 	return RollupConflicting, nil
 }
 
-// ApplyRollupImport records an audited, rollup-only import. Mixed batches can
-// share writeRollupsInTx with their native event writer in the same transaction.
+// ApplyRollupImport records an audited, rollup-only import.
 func (h *DB) ApplyRollupImport(ctx context.Context, rows []DailyRollupWrite, policy RollupConflictPolicy, run ImportRunRecord, expectedGeneration *uint64) (RollupImportOutcome, error) {
+	out, err := h.ApplyImportBatch(ctx, nil, rows, policy, run, expectedGeneration)
+	return RollupImportOutcome{RunID: out.RunID, Rollups: out.Rollups, GenerationAfter: out.GenerationAfter}, err
+}
+
+type ImportOutcome struct {
+	RunID           int64
+	Events          WriteSummary
+	Rollups         RollupSummary
+	GenerationAfter uint64
+}
+
+// ApplyImportBatch commits requests, rollups and their shared audit together.
+// Acknowledging a preview generation and attaching audit IDs happen only
+// inside this transaction. Existing facts keep their original event identity.
+func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []DailyRollupWrite, policy RollupConflictPolicy, run ImportRunRecord, expectedGeneration *uint64) (ImportOutcome, error) {
 	if policy != KeepExisting && policy != TakeSource {
-		return RollupImportOutcome{}, errors.New("unknown CCS rollup conflict policy")
+		return ImportOutcome{}, errors.New("unknown CCS rollup conflict policy")
 	}
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
-		return RollupImportOutcome{}, err
+		return ImportOutcome{}, err
 	}
 	defer tx.Rollback()
 	q := sqlcgen.New(h.db).WithTx(tx)
-	rawGeneration, err := q.GetMeta(ctx, "generation")
+	generation, err := readGeneration(ctx, q)
 	if err != nil {
-		return RollupImportOutcome{}, err
-	}
-	generation, err := strconv.ParseUint(rawGeneration, 10, 64)
-	if err != nil {
-		return RollupImportOutcome{}, err
+		return ImportOutcome{}, err
 	}
 	if expectedGeneration != nil && *expectedGeneration != generation {
-		return RollupImportOutcome{}, fmt.Errorf("历史库在本次预览之后发生了变化（generation %d → %d），请重新预览后再提交", *expectedGeneration, generation)
+		return ImportOutcome{}, fmt.Errorf("历史库在本次预览之后发生了变化（generation %d → %d），请重新预览后再提交", *expectedGeneration, generation)
 	}
 
 	committed := time.Now().UTC().Format(time.RFC3339Nano)
@@ -147,35 +160,56 @@ func (h *DB) ApplyRollupImport(ctx context.Context, rows []DailyRollupWrite, pol
 		Status: run.Status, Detail: run.Detail, ImportRevision: run.ImportRevision,
 	})
 	if err != nil {
-		return RollupImportOutcome{}, err
+		return ImportOutcome{}, err
 	}
 
+	var events WriteSummary
+	var eventsChanged bool
+	for _, w := range writes {
+		// Work on a per-row copy so overlapping preview objects cannot have
+		// their origin metadata changed, including on rollback.
+		w.Origins = append([]EventOrigin(nil), w.Origins...)
+		for j := range w.Origins {
+			if w.Origins[j].ImportRunID == nil {
+				w.Origins[j].ImportRunID = &runID
+			}
+		}
+		changed, err := writeEventsInTx(ctx, q, []EventWrite{w}, generation, false, &events)
+		if err != nil {
+			return ImportOutcome{}, err
+		}
+		eventsChanged = eventsChanged || changed
+	}
 	summary, changed, err := writeRollupsInTx(ctx, q, rows, policy, runID)
 	if err != nil {
-		return RollupImportOutcome{}, err
+		return ImportOutcome{}, err
 	}
+	net := events.InsertedTokens
 	if err := q.FinishImportRun(ctx, sqlcgen.FinishImportRunParams{
 		ID: runID, RollupsSnapshotted: int64(summary.Inserted + summary.Replaced),
-		RollupsConflicted: int64(summary.Conflicted), NetInputTokens: "0", NetOutputTokens: "0",
-		NetCacheWriteTokens: "0", NetCacheReadTokens: "0",
+		RollupsConflicted: int64(summary.Conflicted), RequestsInserted: int64(events.Inserted),
+		RequestsUpdated: int64(events.Updated), RequestsUnchanged: int64(events.Unchanged),
+		RequestsConflicted: int64(events.Conflicts), RequestsStale: int64(events.Stale),
+		NetInputTokens: net.Input.String(), NetOutputTokens: net.Output.String(),
+		NetCacheWriteTokens: net.CacheWrite.String(), NetCacheReadTokens: net.CacheRead.String(),
 	}); err != nil {
-		return RollupImportOutcome{}, err
+		return ImportOutcome{}, err
 	}
 	// Even a no-op repeats the import audit, but does not invalidate current
 	// query snapshots unless a rollup or a one-time precision marker changed.
-	if changed {
+	if changed || eventsChanged {
 		if generation == math.MaxUint64 {
-			return RollupImportOutcome{}, errors.New("history generation overflow")
+			return ImportOutcome{}, errors.New("history generation overflow")
 		}
 		if err := bumpGeneration(ctx, q); err != nil {
-			return RollupImportOutcome{}, err
+			return ImportOutcome{}, err
 		}
 		generation++
 	}
 	if err := tx.Commit(); err != nil {
-		return RollupImportOutcome{}, err
+		return ImportOutcome{}, err
 	}
-	return RollupImportOutcome{RunID: runID, Rollups: summary, GenerationAfter: generation}, nil
+	return ImportOutcome{RunID: runID, Events: events, Rollups: summary, GenerationAfter: generation}, nil
 }
 
 func writeRollupsInTx(ctx context.Context, q *sqlcgen.Queries, rows []DailyRollupWrite, policy RollupConflictPolicy, runID int64) (RollupSummary, bool, error) {
