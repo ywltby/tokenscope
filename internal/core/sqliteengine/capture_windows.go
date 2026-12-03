@@ -54,7 +54,7 @@ func snapshotOpen(path string, access, share, flags uint32) (windows.Handle, err
 // Hold every ordinary ancestor without delete sharing. FILE_FLAG_OPEN_REPARSE_POINT
 // only applies to the last path component of each open. The held handles keep an
 // intermediate directory from being replaced on the way to the next component.
-func lockSnapshotAncestors(path string) (handles []windows.Handle, err error) {
+func lockSnapshotAncestors(path, nativeParent string) (handles []windows.Handle, err error) {
 	var parents []string
 	for parent := filepath.Dir(path); ; parent = filepath.Dir(parent) {
 		parents = append(parents, parent)
@@ -70,8 +70,12 @@ func lockSnapshotAncestors(path string) (handles []windows.Handle, err error) {
 	}()
 	for i := len(parents) - 1; i >= 0; i-- {
 		parent := parents[i]
-		handle, err := snapshotOpen(parent, windows.FILE_READ_ATTRIBUTES,
-			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, windows.FILE_FLAG_BACKUP_SEMANTICS)
+		access, share := uint32(windows.FILE_READ_ATTRIBUTES), uint32(windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE)
+		nativeDir := i == 0 && nativeParent != ""
+		if nativeDir {
+			access, share = windows.GENERIC_READ, windows.FILE_SHARE_READ
+		}
+		handle, err := snapshotOpen(parent, access, share, windows.FILE_FLAG_BACKUP_SEMANTICS)
 		if err != nil {
 			return handles, err
 		}
@@ -82,6 +86,15 @@ func lockSnapshotAncestors(path string) (handles []windows.Handle, err error) {
 		}
 		if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 			return handles, fmt.Errorf("%w: directory %s", ErrUnsafeSnapshot, parent)
+		}
+		if nativeDir {
+			canonical, err := canonicalSnapshotPath(handle)
+			if err != nil {
+				return handles, err
+			}
+			if !strings.EqualFold(filepath.Dir(canonical), nativeParent) || !strings.EqualFold(filepath.Base(canonical), "conversations") {
+				return handles, fmt.Errorf("%w: conversations directory is not in the authorized profile", ErrUnsafeSnapshot)
+			}
 		}
 	}
 	return handles, nil
@@ -136,13 +149,16 @@ func snapshotSharingError(path string, initial error) error {
 	return fmt.Errorf("%w: %w", ErrSharingViolation, initial)
 }
 
-func openSnapshotMember(path string) (*lockedSnapshotFile, error) {
+func openSnapshotMember(path string, classifySharing bool, onOpen func()) (*lockedSnapshotFile, error) {
 	handle, err := snapshotOpen(path, windows.GENERIC_READ, windows.FILE_SHARE_READ, 0)
-	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+	if classifySharing && errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 		return nil, snapshotSharingError(path, err)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if onOpen != nil {
+		onOpen()
 	}
 	info, err := snapshotMemberInfo(handle, path)
 	if err == nil && info.NumberOfLinks != 1 {
@@ -157,16 +173,16 @@ func openSnapshotMember(path string) (*lockedSnapshotFile, error) {
 	}, nil
 }
 
-func optionalSnapshotMember(path string) (*lockedSnapshotFile, error) {
-	file, err := openSnapshotMember(path)
+func optionalSnapshotMember(path string, classifySharing bool) (*lockedSnapshotFile, error) {
+	file, err := openSnapshotMember(path, classifySharing, nil)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	return file, err
 }
 
-func emptySnapshotJournal(path string) (*lockedSnapshotFile, error) {
-	file, err := optionalSnapshotMember(path)
+func emptySnapshotJournal(path string, classifySharing bool) (*lockedSnapshotFile, error) {
+	file, err := optionalSnapshotMember(path, classifySharing)
 	if err != nil || file == nil {
 		return file, err
 	}
@@ -176,37 +192,77 @@ func emptySnapshotJournal(path string) (*lockedSnapshotFile, error) {
 	return file, nil
 }
 
-func readSnapshotMember(file *lockedSnapshotFile) ([]byte, error) {
+func readSnapshotMember(file *lockedSnapshotFile, stats *CaptureStats, retained int) ([]byte, error) {
 	if file == nil {
 		return nil, nil
 	}
 	raw := make([]byte, int(file.length))
-	if _, err := io.ReadFull(file.file, raw); err != nil {
+	n, err := io.ReadFull(file.file, raw)
+	if stats != nil {
+		stats.BytesRead += int64(n)
+		stats.PeakBytes = max(stats.PeakBytes, int64(retained)+int64(cap(raw)))
+	}
+	if err != nil {
 		return nil, fmt.Errorf("read frozen SQLite member %s: %w", file.file.Name(), err)
 	}
 	return raw, nil
 }
 
-func withFrozenSnapshotFiles(path string, read func(main, wal *lockedSnapshotFile) error) (err error) {
+func canonicalSnapshotPath(handle windows.Handle) (string, error) {
+	buf := make([]uint16, 260)
+	for {
+		n, err := windows.GetFinalPathNameByHandle(handle, &buf[0], uint32(len(buf)), 0)
+		if err != nil {
+			return "", fmt.Errorf("%w: resolve final SQLite path: %v", ErrUnsafeSnapshot, err)
+		}
+		if int(n) >= len(buf) {
+			buf = make([]uint16, int(n)+1)
+			continue
+		}
+		name := windows.UTF16ToString(buf[:n])
+		if rest, ok := strings.CutPrefix(name, `\\?\UNC\`); ok {
+			return `\\` + rest, nil
+		}
+		if rest, ok := strings.CutPrefix(name, `\\?\`); ok {
+			return rest, nil
+		}
+		return "", fmt.Errorf("%w: no canonical DOS drive or share name for SQLite source", ErrUnsafeSnapshot)
+	}
+}
+
+func withFrozenSnapshotFiles(path string, opts FreezeOptions, read func(main, wal *lockedSnapshotFile) error) (err error) {
 	if !filepath.IsLocal(filepath.Base(path)) {
 		return fmt.Errorf("%w: invalid database basename", ErrUnsafeSnapshot)
 	}
-	parents, err := lockSnapshotAncestors(path)
+	classifySharing := opts.NativeParent == ""
+	if !classifySharing {
+		dir := filepath.Dir(path)
+		if !filepath.IsAbs(opts.NativeParent) || !strings.EqualFold(filepath.Dir(dir), opts.NativeParent) ||
+			!strings.EqualFold(filepath.Base(dir), "conversations") {
+			return fmt.Errorf("%w: expected immediate conversations directory under the authorized profile", ErrUnsafeSnapshot)
+		}
+	}
+	parents, err := lockSnapshotAncestors(path, opts.NativeParent)
 	if err != nil {
 		return err
 	}
 	defer closeSnapshotAncestors(parents, &err)
-	main, err := openSnapshotMember(path)
+	var onOpen func()
+	if opts.Stats != nil {
+		opts.Stats.Attempted++
+		onOpen = func() { opts.Stats.Opened++ }
+	}
+	main, err := openSnapshotMember(path, classifySharing, onOpen)
 	if err != nil {
 		return err
 	}
 	defer closeSnapshotFile(main, &err)
-	journal, err := emptySnapshotJournal(path + "-journal")
+	journal, err := emptySnapshotJournal(path+"-journal", classifySharing)
 	if err != nil {
 		return err
 	}
 	defer func() { closeSnapshotFile(journal, &err) }()
-	walFile, err := optionalSnapshotMember(path + "-wal")
+	walFile, err := optionalSnapshotMember(path+"-wal", classifySharing)
 	if err != nil {
 		return err
 	}
@@ -214,7 +270,7 @@ func withFrozenSnapshotFiles(path string, read func(main, wal *lockedSnapshotFil
 	// No rollback journal at the first check, and no WAL: recheck the
 	// journal before reading a potentially dirty main image.
 	if walFile == nil && journal == nil {
-		journal, err = emptySnapshotJournal(path + "-journal")
+		journal, err = emptySnapshotJournal(path+"-journal", classifySharing)
 		if err != nil {
 			return err
 		}
@@ -222,8 +278,8 @@ func withFrozenSnapshotFiles(path string, read func(main, wal *lockedSnapshotFil
 	return read(main, walFile)
 }
 
-func captureFrozen(path string, limit uint64) (db, wal []byte, err error) {
-	err = withFrozenSnapshotFiles(path, func(main, walFile *lockedSnapshotFile) error {
+func captureFrozen(path string, limit uint64, opts FreezeOptions) (key string, db, wal []byte, err error) {
+	err = withFrozenSnapshotFiles(path, opts, func(main, walFile *lockedSnapshotFile) error {
 		var walBytes uint64
 		if walFile != nil {
 			walBytes = walFile.length
@@ -231,22 +287,26 @@ func captureFrozen(path string, limit uint64) (db, wal []byte, err error) {
 		if main.length > limit || walBytes > limit-main.length {
 			return fmt.Errorf("%w: main=%d WAL=%d limit=%d", ErrSnapshotTooLarge, main.length, walBytes, limit)
 		}
-		var readErr error
-		db, readErr = readSnapshotMember(main)
-		if readErr != nil {
-			return readErr
+		canonical, err := canonicalSnapshotPath(windows.Handle(main.file.Fd()))
+		if err != nil {
+			return err
 		}
-		wal, readErr = readSnapshotMember(walFile)
-		return readErr
+		key = strings.ToLower(canonical)
+		db, err = readSnapshotMember(main, opts.Stats, 0)
+		if err != nil {
+			return err
+		}
+		wal, err = readSnapshotMember(walFile, opts.Stats, cap(db))
+		return err
 	})
 	if err != nil {
-		return nil, nil, err
+		return "", nil, nil, err
 	}
-	return db, wal, nil
+	return key, db, wal, nil
 }
 
 func frozenUserVersion(path string) (version int64, err error) {
-	err = withFrozenSnapshotFiles(path, func(main, wal *lockedSnapshotFile) error {
+	err = withFrozenSnapshotFiles(path, FreezeOptions{}, func(main, wal *lockedSnapshotFile) error {
 		var reader io.ReaderAt
 		var length int64
 		if wal != nil {

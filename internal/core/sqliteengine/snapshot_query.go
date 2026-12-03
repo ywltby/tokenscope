@@ -7,15 +7,27 @@ import (
 	"github.com/ncruces/go-sqlite3"
 )
 
-// ForEachRow executes one fixed application query through the restricted
-// prepare path. The statement is borrowed only for the duration of visit;
-// do not retain it or use it to advance the cursor.
-func (s *Snapshot) ForEachRow(sqlText string, args []any, visit func(*sqlite3.Stmt) error) (err error) {
+// WithStatement borrows one fixed application statement prepared with
+// PREPARE_NO_VTAB. It may be reused and nested with other restricted
+// statements on the same snapshot. Do not retain the borrowed statement.
+func (s *Snapshot) WithStatement(sqlText string, visit func(*sqlite3.Stmt) error) (err error) {
 	stmt, err := s.prepare(sqlText)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, stmt.Close()) }()
+	return visit(stmt)
+}
+
+// ForEachRow queries a fixed statement. The callback borrows the current row
+// only; it must not advance or retain the statement.
+func (s *Snapshot) ForEachRow(sqlText string, args []any, visit func(*sqlite3.Stmt) error) error {
+	return s.WithStatement(sqlText, func(stmt *sqlite3.Stmt) error {
+		return forEachStatementRow(stmt, args, visit)
+	})
+}
+
+func forEachStatementRow(stmt *sqlite3.Stmt, args []any, visit func(*sqlite3.Stmt) error) error {
 	if stmt.BindCount() != len(args) {
 		return fmt.Errorf("SQLite snapshot expects %d parameters, got %d", stmt.BindCount(), len(args))
 	}

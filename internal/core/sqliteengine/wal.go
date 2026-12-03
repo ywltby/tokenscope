@@ -111,7 +111,7 @@ func replaySnapshotWAL(db, wal []byte, maxBytes int64) ([]byte, error) {
 		}
 	}
 	if snapshotPageSize(db) != pageSize {
-		return nil, fmt.Errorf("%w: replayed database page format", ErrInvalidSnapshot)
+		return nil, fmt.Errorf("%w: replayed database page format", ErrInvalidWAL)
 	}
 	return db, nil
 }
@@ -124,14 +124,14 @@ func validateWALHeader(header []byte, pageSize int) (walChecksum, error) {
 	case 0x377f0683:
 		sum.order = binary.BigEndian
 	default:
-		return sum, fmt.Errorf("%w: WAL checksum magic", ErrInvalidSnapshot)
+		return sum, fmt.Errorf("%w: WAL checksum magic", ErrInvalidWAL)
 	}
 	if binary.BigEndian.Uint32(header[4:]) != walFormatVersion || binary.BigEndian.Uint32(header[8:]) != uint32(pageSize) {
-		return sum, fmt.Errorf("%w: WAL version or page size", ErrInvalidSnapshot)
+		return sum, fmt.Errorf("%w: WAL version or page size", ErrInvalidWAL)
 	}
 	sum.add(header[:24])
 	if !sum.matches(header[24:]) {
-		return sum, fmt.Errorf("%w: WAL header checksum", ErrInvalidSnapshot)
+		return sum, fmt.Errorf("%w: WAL header checksum", ErrInvalidWAL)
 	}
 	return sum, nil
 }
@@ -143,12 +143,12 @@ func validateWALFrame(sum *walChecksum, salt, frame []byte, offset int64) (page,
 	}
 	page = binary.BigEndian.Uint32(frame)
 	if page == 0 {
-		return 0, 0, true, fmt.Errorf("%w: WAL frame with page zero", ErrInvalidSnapshot)
+		return 0, 0, true, fmt.Errorf("%w: WAL frame with page zero", ErrInvalidWAL)
 	}
 	sum.add(frame[:8])
 	sum.add(frame[walFrameHeaderBytes:])
 	if !sum.matches(frame[16:24]) {
-		return 0, 0, true, fmt.Errorf("%w: checksum of complete current-generation WAL frame at %d", ErrInvalidSnapshot, offset)
+		return 0, 0, true, fmt.Errorf("%w: checksum of complete current-generation WAL frame at %d", ErrInvalidWAL, offset)
 	}
 	return page, binary.BigEndian.Uint32(frame[4:]), true, nil
 }

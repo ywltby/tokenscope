@@ -4,15 +4,19 @@ package sqliteengine_test
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/ncruces/go-sqlite3"
 	"github.com/ywltby/tokenscope/internal/core/fsutil"
 	"github.com/ywltby/tokenscope/internal/core/sqliteengine"
 	"github.com/ywltby/tokenscope/internal/testutil"
@@ -246,5 +250,89 @@ func TestCaptureReadOnlyRejectsHardlinksAndRedirectedPaths(t *testing.T) {
 	if snap, err := sqliteengine.CaptureReadOnly(linked, limit); snap != nil ||
 		!errors.Is(err, sqliteengine.ErrUnsafeSnapshot) || errors.Is(err, sqliteengine.ErrSharingViolation) {
 		t.Fatalf("an occupied hard link must not be retryable: %v, %v", snap, err)
+	}
+}
+
+func TestFreezeCapturesExactRawDigestAndAllowsNestedRestrictedReads(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	main, wal := legacyWALFixture(t, root)
+	conversations := filepath.Join(root, "conversations")
+	if err := os.Mkdir(conversations, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(conversations, "sess.db")
+	captureFixtureFile(t, path, main)
+	captureFixtureFile(t, path+"-wal", wal)
+	var stats sqliteengine.CaptureStats
+	frozen, err := sqliteengine.FreezeReadOnly(path, int64(len(main)+len(wal)), sqliteengine.FreezeOptions{NativeParent: root, Stats: &stats})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := captureFingerprintDir(t, conversations)
+	var framed []byte
+	for _, part := range [][]byte{main, wal} {
+		framed = binary.BigEndian.AppendUint64(framed, uint64(len(part)))
+		framed = append(framed, part...)
+	}
+	expected := sha256.Sum256(framed)
+	if got := frozen.Digest(); got != hex.EncodeToString(expected[:]) || frozen.Key() != strings.ToLower(path) {
+		t.Fatalf("wrong pre-replay cache key or digest: %q %q", frozen.Key(), got)
+	}
+	if stats.Attempted != 1 || stats.Opened != 1 || stats.BytesRead != int64(len(main)+len(wal)) || stats.PeakBytes < stats.BytesRead {
+		t.Fatalf("capture metrics: %+v", stats)
+	}
+	// Handles (including the conversations pin) are released before replay.
+	writer, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := frozen.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	err = snap.WithStatement("SELECT count(*) FROM events", func(a *sqlite3.Stmt) error {
+		return snap.WithStatement("SELECT input FROM events WHERE record_id='wal-only'", func(b *sqlite3.Stmt) error {
+			if !a.Step() || a.ColumnInt(0) != 4 || !b.Step() || b.ColumnInt(0) != 1000 {
+				t.Error("nested restricted statements didn't see the same committed image")
+			}
+			return errors.Join(a.Err(), b.Err())
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := frozen.Open(); err == nil {
+		t.Fatal("frozen image could be consumed twice")
+	}
+	if after := captureFingerprintDir(t, conversations); !reflect.DeepEqual(before, after) {
+		t.Fatalf("source changed: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestNativeFreezeClassifiesBusyWithoutWorkspaceRetryAndChecksParent(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	if err := os.Mkdir(filepath.Join(root, "conversations"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "conversations", "busy.db")
+	captureFixtureFile(t, path, []byte{1})
+	holder, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	var stats sqliteengine.CaptureStats
+	_, err = sqliteengine.FreezeReadOnly(path, 1<<20, sqliteengine.FreezeOptions{NativeParent: root, Stats: &stats})
+	if err == nil || errors.Is(err, sqliteengine.ErrSharingViolation) || stats.Attempted != 1 || stats.Opened != 0 || stats.BytesRead != 0 {
+		t.Fatalf("native busy must be one non-retryable attempt: %v %+v", err, stats)
+	}
+	stats = sqliteengine.CaptureStats{}
+	_, err = sqliteengine.FreezeReadOnly(path, 1<<20, sqliteengine.FreezeOptions{NativeParent: filepath.Join(root, "unselected"), Stats: &stats})
+	if !errors.Is(err, sqliteengine.ErrUnsafeSnapshot) || stats.Attempted != 0 {
+		t.Fatalf("unselected parent visited: %v %+v", err, stats)
 	}
 }
