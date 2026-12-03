@@ -6,7 +6,7 @@
 
 **Goal:** 基于已发布的 `v0.11.0` 基线，将 TokenScope 的全部 Rust 核心库（50.4k 行，含全链路十进制精确计费 `decimal.rs` 与精简数据源口径）、Tauri 2 桌面壳（7.1k 行）与 Vue 3 前端及 Playwright 验收架（73.3k 行）一步到位迁移为**零 WebView2、零 Node/pnpm、零 CGO** 的纯 Go（`Go 1.27.3+`）原生桌面应用，采用 [egoist/mygo](https://github.com/egoist/mygo)（`v0.11.1`）GPU 原生 UI 与 **`sqlc` + `ncruces/go-sqlite3` 分层混用**数据层，**完整兼容从 `v0.1.0–v0.11.0` 旧 Tauri NSIS 安装包静默原地覆盖升级**，最终交付并发布 **`v0.12.0`**。
 
-**Architecture:** 采用「双轨并行 + 精确十进制黄金差分对账 + 纯 Go 原生重建」架构。数据与业务层按 `source → model → aggregate → report` 严格分层：所有 `history.db` v6 固定表 CRUD 通过 `sqlc` 编译期生成强类型 Go 代码运行在 `ncruces/go-sqlite3@v0.38.2`（`database/sql` 驱动）上（大表读取强制键集游标与 `SQL LIMIT` 批上限），仅对连接级 `PRAGMA`（含写连接 `WAL + FULL`）、`VACUUM INTO` 备份、v1→v6 结构迁移、外部变体只读库探测（`cache.db` / `cc-switch.db`）与 Antigravity 内存只读快照（经 `vfs/readervfs` + `util/ioutil.NewSizeReaderAt` + `OPEN_READONLY` + `PREPARE_NO_VTAB`）直调底层驱动 API。费用全链路延续 `v0.11.0` 的零 `f64` 精确十进制（`Decimal` + `math/big.Rat`），使 Rust `v0.11.0` 基准导出器 vs Go 黄金差分测试升级为**金额与计数逐字符精确相等（零浮点容差）**并固化离线金标。界面层彻底移除 WebView2 与 JSON IPC，同步修订隐私政策与许可协议（**共同同意修订号升至 `7`**，删除 WebView2 失实描述并披露升级后一次性只读迁移旧偏好范围与时机），由 `internal/app` 在进程内通过类型级隐私门禁（修订 7）直接驱动 `internal/ui`（`mygo/ui` + `plugins/glass` + `ui/chart` + `mygo/i18n`），以 `ui.NewTester` 核销原有全部 37 项前端交互契约，以受控延迟启动的 `plugins/automation`（隔离根预检严格先于 socket 监听，且验收旧偏好仅从已校验隔离根派生）替代 Playwright/CDP 全部 19 项原生验收场景，并通过独占安装目录 + 清单清理旧 Tauri 目录（`build/installer.nsh`）与一次性只读偏好迁移保障从旧 Tauri NSIS 到 `v0.12.0` 的安全升级与零误删卸载。
+**Architecture:** 采用「双轨并行 + 精确十进制黄金差分对账 + 纯 Go 原生重建」架构。数据与业务层按 `source → model → aggregate → report` 严格分层：所有 `history.db` v6 固定表 CRUD 通过 `sqlc` 编译期生成强类型 Go 代码运行在 `ncruces/go-sqlite3@v0.38.2`（`database/sql` 驱动）上（大表读取强制键集游标与 `SQL LIMIT` 批上限），仅对连接级 `PRAGMA`（含写连接 `WAL + FULL`）、`VACUUM INTO` 备份、v1→v6 结构迁移、外部变体只读库探测（`cache.db` / `cc-switch.db`）与 Antigravity 内存只读快照（经 `vfs/readervfs` + `util/ioutil.NewSizeReaderAt` + `OPEN_READONLY` + `PREPARE_NO_VTAB`）直调底层驱动 API。费用全链路延续 `v0.11.0` 的零 `f64` 精确十进制（`Decimal` + `math/big.Rat`），使 Rust `v0.11.0` 基准导出器 vs Go 黄金差分测试升级为**金额与计数逐字符精确相等（零浮点容差）**并固化离线金标。界面层彻底移除 WebView2 与 JSON IPC，同步修订隐私政策与许可协议（**共同同意修订号升至 `7`**，删除 WebView2 失实描述并披露升级后一次性只读迁移旧偏好范围与时机），由 `internal/app` 在进程内通过类型级隐私门禁（修订 7）直接驱动 `internal/ui`（`mygo/ui` + `plugins/glass` + `ui/chart` + `mygo/i18n`），以 `ui.NewTester` 核销原有全部 37 项前端交互契约，以原版上游 `plugins/automation`（不改上游、不维护 fork；验收驱动先预检隔离根并计算根内 socket 路径再拉起进程，验收程序 `main()` 入口复验隔离根与旧偏好隔离）替代 Playwright/CDP 全部 19 项原生验收场景，并通过独占安装目录 + 清单清理旧 Tauri 目录（`build/installer.nsh`）与一次性只读偏好迁移保障从旧 Tauri NSIS 到 `v0.12.0` 的安全升级与零误删卸载。
 
 **Tech Stack:** Go `1.27.3+`（本机 `1.27.4`，产品构建与测试强制 `CGO_ENABLED=0` + `GOFLAGS=-tags=mygo_nowebview`；竞态检测独立使用 `CGO_ENABLED=1` + Windows `gcc`）、`github.com/egoist/mygo@v0.11.1`（`mygo/ui`、`mygo/ui/chart`、`mygo/i18n`、`plugins/glass`、`plugins/automation`）、`github.com/sqlc-dev/sqlc`（经 `go.mod` `tool` 指令锁定版本，`go tool sqlc generate`）、`github.com/ncruces/go-sqlite3@v0.38.2`（纯 Go 完整 SQLite C API、`database/sql` 驱动、`vfs/readervfs` 与 `util/ioutil`）、`golang.org/x/sys/windows`、`time/tzdata` + 内嵌 CLDR `windowsZones` 单值默认映射（对齐 `jiff 0.2.37`）、`github.com/BurntSushi/toml`、NSIS 3.13、Python（安装/升级/契约脚本）、GitHub Actions。
 
@@ -45,7 +45,7 @@
 | [model_display_catalog.json](../../../crates/tokenscope-core/data/model_display_catalog.json) | 37,394 行 | `internal/core/catalog/` 经 `//go:embed` 嵌入 |
 | `src-tauri/src` | 7,140 行（6 文件） | `cmd/tokenscope/` + `internal/app/` + `internal/shell/` |
 | `frontend/src`（源码 + 单测） | 36,662 行（124 文件） | `internal/ui/**`（`mygo/ui` + `plugins/glass` + `ui/chart` + `ui.NewTester`） |
-| `frontend/scripts`（Playwright/CDP） | 36,594 行（70 文件，18 原生场景 + DPI） | `cmd/native-acceptance/` + `internal/e2e/`（受控 `plugins/automation` + PNG WCAG 检测，19 场景含修订 6→7 重签） |
+| `frontend/scripts`（Playwright/CDP） | 36,594 行（70 文件，18 原生场景 + DPI） | `cmd/native-acceptance/` + `internal/e2e/`（原版 `plugins/automation` + PNG WCAG 检测，19 场景含修订 6→7 重签） |
 | `scripts/` & `.github/` | ~19k 行 | 保留并适配 Go / `sqlc` / MyGo NSIS（移除 Rust/Node/pnpm/Playwright） |
 
 **`v0.11.0` 权威持久格式与 `v0.12.0` 协议常量：**
@@ -69,7 +69,7 @@
    - `#2297`（Windows 原生 DWM vibrancy 模糊偏弱）→ 玻璃卡片与导航模糊统一用 `github.com/egoist/mygo/plugins/glass`（`glass.Blur` / `glass.Glass`）自定义 GPU 着色器，在 Windows 10 与 Windows 11 上一致呈现。
 4. **单实例、自动化启动顺序与验收旧偏好隔离**：
    - **正式打包标签**：`mygo build` 在 Windows 上默认只加 `mygo_nodownload,mygo_noinspector`，**不会自动加 `mygo_nowebview`**；正式打包必须显式设置 **`CGO_ENABLED=0`** 与 **`GOFLAGS=-tags=mygo_nowebview`**（经 `mygo build` 的 `productionTags()` 合并为 `mygo_nowebview,mygo_nodownload,mygo_noinspector`），并在打包后校验最终二进制不含 WebView2 符号串且忽略 `MYGO_AUTOMATION`；
-   - **验收插件监听顺序防泄露**：`egoist/mygo@v0.11.1` 的 `plugins/automation` 在 Windows 的包 `init()` 中直接读取 `MYGO_AUTOMATION` 并创建监听 socket，早于 `main()` 执行（且 Go 按包路径排序初始化，`"github.com/egoist/..."` 早于本仓包）。**禁止**在验收二进制中匿名导入自动监听的 `plugins/automation`；必须采用受控延迟启动接法（在 `plugins/automation` 增加 `mygo_automation_manual` 构建标签抑制 `init()` 自动监听并导出 `automation.Listen(path string) error`——提上游 PR，合入前以最小跟踪补丁/模块 `replace` 固定），验收构建带 `-tags "mygo_nowebview,acceptance,mygo_automation_manual"`，在 `main()` 严格校验 `TOKENSCOPE_ACCEPTANCE_ROOT` 与 socket 路径归属隔离根**全部通过后**才启动监听；任一非法即退出码 `2`、零端点创建、零目录副作用；
+   - **验收插件采用原版上游（已拍板取舍）**：`egoist/mygo@v0.11.1` 原版 `plugins/automation` 在 Windows 的包 `init()` 中读取 `MYGO_AUTOMATION` 并创建监听 socket（早于 `main()`）。为保持 `go.mod` 100% 指向原版上游、不维护临时 fork 或本地补丁副本，验收构建直接以 `-tags "mygo_nowebview,acceptance"` 匿名导入原版 `plugins/automation`，隔离防线分两层落地：① **驱动层硬前置**：`cmd/native-acceptance` 必须在拉起验收子进程之前校验 `TOKENSCOPE_ACCEPTANCE_ROOT`，并自行计算严格位于已校验隔离根内的 `MYGO_AUTOMATION` 路径（非法根或越界路径在 spawn 前直接拒绝，零 socket 创建）；② **二进制 `main()` 入口复验**：`cmd/tokenscope/main.go` 入口第一时间校验 `TOKENSCOPE_ACCEPTANCE_ROOT` 与 `MYGO_AUTOMATION` 归属隔离根，任一非法即刻 `os.Exit(2)`（绝不创建窗口、单实例锁、日志或读写任何业务/用户目录）。明确接受原版上游的已知边界：脱离驱动人工同时携带非法根与 `MYGO_AUTOMATION` 直接硬拉验收二进制时，上游 `init()` 会先建 `.sock` 再由 `main()` 退出 `2`；正式发布构建带 `mygo_noinspector` 剔除该插件，不受影响；
    - **验收模式旧偏好路径严格隔离**：在 `-tags acceptance` 构建中，旧 WebView2 偏好迁移入口**禁止访问宿主 `%LOCALAPPDATA%`**，只能从已通过校验的 `TOKENSCOPE_ACCEPTANCE_ROOT` 派生 `<root>\webview\EBWebView\Default\Local Storage\leveldb`（缺失直接按无旧数据处理，越界联接/重解析点/硬链接一律拒绝）。
 5. **时间（含 Windows 本地时区单值 IANA 映射）、精确十进制与 Win32 文件安全**：内嵌 `import _ "time/tzdata"` 实现 `jiff compatible` DST 消歧；**特别约束**：Windows 上 Go 的 `time.Local.String()` 恒返 `"Local"` 而非 IANA 名称，导致 CCS 日汇总按 `source_tz == tz_label` 匹配漏算，必须通过 `golang.org/x/sys/windows` 读取 `GetDynamicTimeZoneInformation` 的 `TimeZoneKeyName` 并严格沿用 `v0.11.0`（`jiff 0.2.37`）的 **CLDR `territory="001"` 单值默认映射**（绝不按地区码分流，例如香港地区的 `China Standard Time` 仍固定映射为 `Asia/Shanghai` 而非 `Asia/Hong_Kong`，保证既有 CCS 日汇总统计不漂移）；token 累计用 `CheckedAddU64` + `BigUint`；费用全链路用 `Decimal`（三层单调上限 + 原始文本直解析，零 `float64`）与 `math/big.Rat`；Antigravity SQLite 快照通过 `golang.org/x/sys/windows` 实现 `FILE_SHARE_READ` + `FILE_FLAG_OPEN_REPARSE_POINT` + `GetFileInformationByHandle`（`NumberOfLinks == 1`）+ 非空 `-journal` 立即判不可用 + `PREPARE_NO_VTAB`。
 6. **无 CGO 产品门禁与 `-race` 竞态检测分离**：Go 的 `-race` 在 Windows 上强依赖 CGO 与 C 编译器（设置 `CGO_ENABLED=0` 运行 `go test -race` 必然失败）。产品构建与常规单测保持 `CGO_ENABLED=0`，竞态检测拆分为独立步骤设置 `CGO_ENABLED=1`（使用 Windows `gcc` 并在 CI 中显式核查工具链）。
@@ -85,7 +85,7 @@
 5. **模型身份、去重与未知口径**：未收录模型与 Antigravity `unknown` 永远未知（不按 0 吞掉）；三来源独立候选按精确 `Decimal` 取最高费用；`model_stats_key` 严禁传入计价、请求身份或 CCS 覆盖判定；来源删文件/停用不删历史（仅 Antigravity 稳定全零终值显式退选）。
 6. **时间与冻结查询会话**：存储一律 UTC RFC3339；Windows 本地时区按 `jiff 0.2.37` 单值默认映射解析为权威 IANA 标签（含香港地区 `China Standard Time` → `Asia/Shanghai`）以正确匹配 CCS `source_tz`；一次查询冻结一次 `as_of`、价格修订与只读 SQLite 事务；四组互斥时间参数按 `jiff compatible` 换算并截断晚于 `as_of` 的记录；时刻模式排除日汇总并提示；游标 v2 过期结构化返回 `query_expired`。
 7. **视觉、精简数据源 UI、无障碍与双语一致**：完整复刻 `v0.11.0` [DESIGN.md](../../../DESIGN.md)——玻璃拟态（`plugins/glass`）、明暗双主题与 Windows 原生标题栏同步、WCAG AA 对比度（正文 ≥ 4.5:1、静止控件描边 ≥ 3:1）、画布缓慢柔光（`ReduceMotion` 静止）；主界面采用纯十进制字符串 half-up 四舍五入，悬浮详情原样去尾零展示精确十进制（总览卡首行标签「当前范围费用」/ `"Current scope"`，表格行「本行费用」/ `"Row cost"`）；设置页「数据源」为 `v0.11.0` 极简形态（「自动读取间隔」置顶 + 5 应用名与总开关 + 旧自定义配置按需弹窗「重置为默认」+ 复用后端 `SourceStatus.Diagnostics`）；删前端前须逐项核销 `interaction-contracts.mjs` 全部 37 项行为契约。
-8. **验收密闭性与发布隔离**：`-tags "mygo_nowebview,acceptance,mygo_automation_manual"` 在解析任何路径**及创建任何自动化 socket 端点之前**强校验 `TOKENSCOPE_ACCEPTANCE_ROOT`（拒真实 7 目录、祖先/子目录、重解析点与硬链接 `nlink > 1`）与自动化端点归属隔离根，非法即退出码 `2` 且零副作用；同意后验收模式的旧 WebView2 偏好路径也严格只从已校验隔离根派生（严禁读宿主 `%LOCALAPPDATA%`，缺失按无旧数据、越界联接拒读）；发布构建强制带 `GOFLAGS=-tags=mygo_nowebview`（合并 `mygo_nodownload,mygo_noinspector`）。
+8. **验收密闭性与发布隔离**：保持 `go.mod` 100% 指向原版 `egoist/mygo@v0.11.1`，验收构建使用 `-tags "mygo_nowebview,acceptance"`：`cmd/native-acceptance` 驱动在拉起子进程前校验 `TOKENSCOPE_ACCEPTANCE_ROOT` 并把 `MYGO_AUTOMATION` 限定在已校验隔离根内（非法输入 spawn 前拒绝、零端点创建），`cmd/tokenscope/main.go` 入口在打开任何窗口/锁/日志/数据文件前再次强校验 `TOKENSCOPE_ACCEPTANCE_ROOT`（拒真实 7 目录、祖先/子目录、重解析点与硬链接 `nlink > 1`）与 `MYGO_AUTOMATION` 归属隔离根，非法即退出码 `2` 且零业务与用户目录副作用；同意后验收模式的旧 WebView2 偏好路径也严格只从已校验隔离根派生（严禁读宿主 `%LOCALAPPDATA%`，缺失按无旧数据、越界联接拒读）；发布构建强制带 `GOFLAGS=-tags=mygo_nowebview`（合并 `mygo_nodownload,mygo_noinspector`）。
 
 ---
 
@@ -107,7 +107,7 @@ tokenscope/
 │   ├── tokenscope/                         # 唯一 GUI 主程序（main.go + acceptance_on/off.go）
 │   ├── print-persistent-formats/           # 输出六项持久格式紧凑 JSON（pricing_index="12"）
 │   ├── diff-harness/                       # 迁移期 Rust v0.11.0 基准 vs Go 精确十进制黄金差分 CLI
-│   └── native-acceptance/                  # 纯 Go 原生验收驱动（经受控 plugins/automation 驱动 19 场景）
+│   └── native-acceptance/                  # 纯 Go 原生验收驱动（经原版 plugins/automation 驱动 19 场景）
 ├── internal/
 │   ├── core/
 │   │   ├── sqliteengine/                   # ncruces/go-sqlite3@v0.38.2：WAL+FULL 钩子、VACUUM INTO、readervfs+NO_VTAB
@@ -416,22 +416,21 @@ git commit -m "feat(storage): 验证 ncruces/go-sqlite3 与 sqlc 分层能力及
 
 ---
 
-#### Task 3: MyGo Native UI + `plugins/glass` + 受控 `plugins/automation` 预检与正式打包 PoC 门禁
+#### Task 3: MyGo Native UI + `plugins/glass` + 原版 `plugins/automation` 预检与正式打包 PoC 门禁
 
 **Files:**
 - Create: `internal/ui/theme/tokens.go`
 - Create: `internal/core/acceptance/preflight.go`（最小隔离根与自动化端点归属预检，Task 6 扩展全量规则）
 - Create: `cmd/tokenscope/main.go`（最小 Native UI 窗口 + 玻璃卡片 + 中文排版 + 暗黑标题栏 PoC）
-- Create: `cmd/tokenscope/automation_on.go`（`//go:build acceptance && mygo_automation_manual`，导出 `startAutomation(path string) error`——**绝不在 `init()` 监听**）
-- Create: `cmd/tokenscope/automation_off.go`（`//go:build !acceptance`）
-- Create: `cmd/tokenscope/preflight_test.go`（直接拉起验收二进制验证非法根拒绝早于监听端点创建）
+- Create: `cmd/tokenscope/automation_on.go`（`//go:build acceptance`，直接匿名导入原版 `_ "github.com/egoist/mygo/plugins/automation"`）
+- Create: `cmd/tokenscope/preflight_test.go`（验证非法隔离根/越界端点拒绝退出码 2 且两端业务/用户目录零变化）
 - Test: `internal/ui/theme/tokens_test.go`
 - Ref: [DESIGN.md](../../../DESIGN.md)
 
 **Step 1: Write the failing test**
 
 1. 用 `ui.NewTester` 验证浅/深双主题 Token 全部满足 WCAG AA（正文 ≥ 4.5:1、静止控件描边 ≥ 3.0:1），并验证中文标题与带 `Key` 的按钮在无头渲染的无障碍树中可见；
-2. 编写 `cmd/tokenscope/preflight_test.go`：给已编译的验收二进制设置**非法 `TOKENSCOPE_ACCEPTANCE_ROOT`**（如真实 `~/.tokenscope` 或缺失）并同时设置 `MYGO_AUTOMATION=<temp>\should-not-exist.sock` 直接启动，断言：**退出码严格为 `2`、`<temp>\should-not-exist.sock` 未创建、真实用户目录与临时目标目录零变化**：
+2. 编写 `cmd/tokenscope/preflight_test.go`：① 给验收二进制设置**非法 `TOKENSCOPE_ACCEPTANCE_ROOT`**（如真实 `~/.tokenscope` 或缺失，且未设 `MYGO_AUTOMATION`）直接启动，断言**退出码严格为 `2`、零窗口/日志/锁创建、真实用户目录零变化**；② 验证 `acceptance.ValidateAcceptanceEnv` 预检函数对非法根或越界 `MYGO_AUTOMATION`（指向隔离根之外或含重解析点）在拉起进程前直接报错拦截（零 socket 创建）；③ 给验收二进制传入合法隔离根但越界 `MYGO_AUTOMATION`（在受控临时目录内模拟），断言 `main()` 立即返回退出码 `2` 且不打开窗口、不触碰业务目录：
 
 ```go
 // internal/ui/theme/tokens_test.go
@@ -488,8 +487,8 @@ Expected: FAIL with package not found
 **Step 3: Write minimal implementation**
 
 1. 实现 `internal/ui/theme/tokens.go`（1:1 录入 [DESIGN.md](../../../DESIGN.md) §2 语义色与控件材质，不使用 transform 文字缩放避开 `#2713`）；
-2. 解决 `plugins/automation` 启动顺序漏洞：在 `plugins/automation` 通过受控延迟启动接法（`mygo_automation_manual` 抑制包 `init()` 自动监听并导出 `automation.Listen(path string) error`，向 `egoist/mygo` 提上游 PR，合入前以最小跟踪补丁固定），在 `cmd/tokenscope/main.go` 入口强制顺序执行：① `acceptance.ValidateRoot()` 校验隔离根 → ② 校验 `MYGO_AUTOMATION` 端点父目录经规范化后位于已校验隔离根内且无重解析点 → ③ 任一失败即刻 `os.Exit(2)`（零端点、零目录改动）→ ④ 全部通过后才调用 `startAutomation(validatedPath)`；
-3. 补齐最小 `build/installer.nsh` 占位文件使 `mygo.json` 可通过正式打包命令编译，并在 Windows 下实测 Direct3D 11 + `plugins/glass`（`glass.Blur`）+ 中文排版 + `c.SetZoom(1.5/2.0)` + 受控 `MYGO_AUTOMATION` socket `windows`/`tree`/`capture`/`idle` 通道。
+2. 采用原版上游 `egoist/mygo@v0.11.1`（不建 fork、不打补丁）：在 `cmd/tokenscope/automation_on.go`（`//go:build acceptance`）匿名导入 `_ "github.com/egoist/mygo/plugins/automation"`；在 `internal/core/acceptance/preflight.go` 提供共享预检逻辑（供驱动层 spawn 前与 `cmd/tokenscope/main.go` 入口复用），在 `main()` 最早期校验：① `TOKENSCOPE_ACCEPTANCE_ROOT` 合法（拒真实 7 目录、祖先/子目录、重解析点与硬链接 `nlink > 1`）→ ② 若设置了 `MYGO_AUTOMATION`，其父目录经规范化后必须位于已校验隔离根内且无重解析点 → ③ 任一失败即刻 `os.Exit(2)`（绝不创建窗口、单实例锁、日志或读写数据目录）；
+3. 补齐最小 `build/installer.nsh` 占位文件使 `mygo.json` 可通过正式打包命令编译，并在 Windows 下实测 Direct3D 11 + `plugins/glass`（`glass.Blur`）+ 中文排版 + `c.SetZoom(1.5/2.0)` + 原版 `MYGO_AUTOMATION` socket `windows`/`tree`/`capture`/`idle` 通道。
 
 **Step 4: Run test, preflight negative check, and official packaging gate**
 
@@ -499,9 +498,9 @@ Run:
 $env:CGO_ENABLED = "0"
 go test -v ./internal/ui/theme
 go build -tags "mygo_nowebview,mygo_noinspector" -o build/poc/tokenscope.exe ./cmd/tokenscope
-go build -tags "mygo_nowebview,acceptance,mygo_automation_manual" -o build/poc/tokenscope-acceptance.exe ./cmd/tokenscope
-# 2) 非法根启动验收二进制预检测试（断言退出码 2、未创建端点、两端目录零变化）
-go test -tags "mygo_nowebview,acceptance,mygo_automation_manual" -v ./cmd/tokenscope -run TestAcceptancePreflightBlocksBeforeAutomationListen
+go build -tags "mygo_nowebview,acceptance" -o build/poc/tokenscope-acceptance.exe ./cmd/tokenscope
+# 2) 非法隔离根与越界端点预检测试（断言退出码 2、驱动侧预检零端点创建、业务/用户目录零变化）
+go test -tags "mygo_nowebview,acceptance" -v ./cmd/tokenscope -run TestAcceptancePreflight
 # 3) 独立竞态检测（CGO_ENABLED=1 + gcc）
 $env:CGO_ENABLED = "1"
 go test -race -v ./internal/ui/theme
@@ -513,7 +512,7 @@ go test -race -v ./internal/ui/theme
 
 ```powershell
 git add internal/ui/theme/ internal/core/acceptance/preflight.go cmd/tokenscope/ build/installer.nsh
-git commit -m "feat(ui): 建立原生主题、受控自动化预检并验证正式打包门禁" -m "验证无 CGO + mygo_nowebview 渲染、隔离根预检严格先于自动化监听及干净检出正式 mygo build 产物可启动。"
+git commit -m "feat(ui): 建立原生主题、验收隔离根预检并验证正式打包门禁" -m "基于原版上游 mygo v0.11.1 验证无 CGO + mygo_nowebview 渲染、隔离根与端点归属预检及干净检出正式打包产物可启动。"
 git worktree add ../tokenscope-poc-clean HEAD
 Push-Location ../tokenscope-poc-clean
 $env:CGO_ENABLED = "0"
@@ -522,11 +521,11 @@ go tool mygo build -platform windows/amd64
 Pop-Location
 git worktree remove ../tokenscope-poc-clean
 ```
-Expected: 全部测试 PASS；非法根测试断言退出码 `2` 且零 socket 创建；干净检出中正式命令（使用 `assets/app-icon.png`）产出 `build/windows-amd64/tokenscope.exe` 与 `build/windows-amd64/tokenscope-setup-0.11.0-amd64.exe`，验证产出的 `tokenscope.exe` 可正常启动并渲染原生窗口、二进制中不含 `WebView2Loader.dll` / `CreateCoreWebView2EnvironmentWithOptions`、且忽略 `MYGO_AUTOMATION`。
+Expected: 全部测试 PASS；非法根测试断言退出码 `2` 且真实用户目录零变化、驱动预检层阻断越界端点不建 socket；合法隔离根下原版 `MYGO_AUTOMATION` socket 实测返回有效 PNG 与无障碍树；干净检出中正式命令（使用 `assets/app-icon.png`）产出 `build/windows-amd64/tokenscope.exe` 与 `build/windows-amd64/tokenscope-setup-0.11.0-amd64.exe`，验证产出的 `tokenscope.exe` 可正常启动并渲染原生窗口、二进制中不含 `WebView2Loader.dll` / `CreateCoreWebView2EnvironmentWithOptions`、且忽略 `MYGO_AUTOMATION`。
 
 > **Phase 0 退出门禁（全部三项实证通过后，方可进入 Phase 1 全量移植）：**
 > 1. **真实驱动读回快照与 `WAL + FULL` 实证**：`ncruces/go-sqlite3@v0.38.2` 新建写连接读回 `journal_mode=wal` 与 `synchronous=2`，`vfs/readervfs`（经 `util/ioutil.NewSizeReaderAt` 适配，失败路径自动注销临时名）只读快照读回 `generation`、写入返 `sqlite3.READONLY`、禁用视图与 `PREPARE_NO_VTAB` 同名虚拟表均被拒、源目录零写入，且 `WAL + FULL` 下 10 万行基准达标；
-> 2. **隔离根预检先于监听实证**：非法 `TOKENSCOPE_ACCEPTANCE_ROOT` + 携带 `MYGO_AUTOMATION` 直接启动验收二进制，实证退出码 `2`、未创建端点文件、两端目录零变化；
+> 2. **原版 `mygo` 隔离根预检与原生渲染/自动化通道实证**：基于未修改原版 `egoist/mygo@v0.11.1`，非法 `TOKENSCOPE_ACCEPTANCE_ROOT` 直接启动验收二进制实证退出码 `2` 且无窗口/锁/日志/目录副作用，驱动预检拒绝非法根与越界 `MYGO_AUTOMATION`；合法隔离根下实证 D3D11 + `plugins/glass` + 中文排版及 `MYGO_AUTOMATION` socket 通道正常返回无障碍树与 PNG 截图；
 > 3. **干净检出正式打包产出可启动原生程序实证**：基于真实图标 `assets/app-icon.png`，在干净检出中以 `CGO_ENABLED=0` + `GOFLAGS=-tags=mygo_nowebview` + `go tool mygo build -platform windows/amd64` 产出安装包与可执行文件，实证原生窗口可启动、无 WebView2 符号串、忽略 `MYGO_AUTOMATION`。
 
 ---
@@ -1337,20 +1336,20 @@ git commit -m "feat(ui): 完成隐私引导壳、汇总页、v0.11.0 极简数�
 
 **Step 1: Write the failing test**
 
-覆盖：① `windowstate.RestorableOnAnyMonitor`（屏外拒恢与 `1e300` 防溢出）；② `autostart` 兼容读取并无缝迁移旧 Tauri `HKCU\...\Run\TokenScope` 注册表项，`-tags acceptance` 走 `autostart-state.json` shim 不碰真实注册表；③ `-tags "mygo_nowebview,acceptance,mygo_automation_manual"` 缺失/非法 `TOKENSCOPE_ACCEPTANCE_ROOT` 或非法 `MYGO_AUTOMATION` 端点路径直接拒启（退出码 `2`、未创建监听端点、两端目录零变化）；④ 关窗三态单飞协调（未同意强制走隐私退出确认）。
+覆盖：① `windowstate.RestorableOnAnyMonitor`（屏外拒恢与 `1e300` 防溢出）；② `autostart` 兼容读取并无缝迁移旧 Tauri `HKCU\...\Run\TokenScope` 注册表项，`-tags acceptance` 走 `autostart-state.json` shim 不碰真实注册表；③ `-tags "mygo_nowebview,acceptance"` 缺失/非法 `TOKENSCOPE_ACCEPTANCE_ROOT` 或越界 `MYGO_AUTOMATION` 端点路径在 `main()` 入口直接拒启（退出码 `2`、无窗口/锁/日志与数据目录变化）；④ 关窗三态单飞协调（未同意强制走隐私退出确认）。
 
 **Step 2: Run test to verify it fails**
 
 Run:
 ```powershell
 go test ./internal/shell/... ./cmd/tokenscope -v
-go test -tags "mygo_nowebview,acceptance,mygo_automation_manual" ./internal/shell/... ./cmd/tokenscope -v
+go test -tags "mygo_nowebview,acceptance" ./internal/shell/... ./cmd/tokenscope -v
 ```
 Expected: FAIL
 
 **Step 3: Write minimal implementation**
 
-完成 `cmd/tokenscope/main.go` 全量装配：验收根与自动化端点归属最早期预检（失败即 `os.Exit(2)`，严格早于 `automation.Listen`、单实例锁与日志创建）、校验通过后才按需调用 `startAutomation(validatedPath)`、单实例锁与 `OnSecondInstance` 唤起窗口、**同意修订 7 后**单次幂等业务初始化（日志、旧 WebView2 `localStorage` 偏好一次性纯只读迁移——验收构建严格限定从已校验隔离根派生 `<root>\webview\EBWebView\Default\Local Storage\leveldb` 绝不访问宿主 `%LOCALAPPDATA%`、环境快照、恢复窗口位置、托盘创建与双语动态重建 + `#2123` 诊断核查、自适应后台采集循环、价格自动同步、`mygo.Theme.SetSource` 同步 Windows 原生标题栏明暗、`mygo.Shell.OpenPath` 外部打开）。
+完成 `cmd/tokenscope/main.go` 全量装配：验收根与 `MYGO_AUTOMATION` 端点归属最早期预检（失败即 `os.Exit(2)`，严格早于单实例锁、日志、窗口与业务初始化）、单实例锁与 `OnSecondInstance` 唤起窗口、**同意修订 7 后**单次幂等业务初始化（日志、旧 WebView2 `localStorage` 偏好一次性纯只读迁移——验收构建严格限定从已校验隔离根派生 `<root>\webview\EBWebView\Default\Local Storage\leveldb` 绝不访问宿主 `%LOCALAPPDATA%`、环境快照、恢复窗口位置、托盘创建与双语动态重建 + `#2123` 诊断核查、自适应后台采集循环、价格自动同步、`mygo.Theme.SetSource` 同步 Windows 原生标题栏明暗、`mygo.Shell.OpenPath` 外部打开）。
 
 **Step 4: Run test and build both release and acceptance binaries（拆分无 CGO 构建与 CGO 竞态检测）**
 
@@ -1359,15 +1358,15 @@ Run:
 # 1) 无 CGO 单测与双模式产物构建
 $env:CGO_ENABLED = "0"
 go test ./internal/shell/... ./cmd/tokenscope -v
-go test -tags "mygo_nowebview,acceptance,mygo_automation_manual" ./internal/shell/... ./cmd/tokenscope -v
+go test -tags "mygo_nowebview,acceptance" ./internal/shell/... ./cmd/tokenscope -v
 go build -tags "mygo_nowebview,mygo_noinspector" -o build/dev/tokenscope.exe ./cmd/tokenscope
-go build -tags "mygo_nowebview,acceptance,mygo_automation_manual" -o build/acceptance/tokenscope.exe ./cmd/tokenscope
+go build -tags "mygo_nowebview,acceptance" -o build/acceptance/tokenscope.exe ./cmd/tokenscope
 # 2) 独立竞态检测（CGO_ENABLED=1 + Windows gcc）
 $env:CGO_ENABLED = "1"
 go test -race ./internal/shell/... ./cmd/tokenscope -v
-go test -tags "mygo_nowebview,acceptance,mygo_automation_manual" -race ./internal/shell/... ./cmd/tokenscope -v
+go test -tags "mygo_nowebview,acceptance" -race ./internal/shell/... ./cmd/tokenscope -v
 ```
-Expected: PASS（含非法根直接启动 `build/acceptance/tokenscope.exe` 退出码 `2` 与零端点实证）。
+Expected: PASS（含非法根直接启动 `build/acceptance/tokenscope.exe` 退出码 `2` 且零业务与目录副作用实证）。
 
 **Step 5: Commit**
 
@@ -1380,14 +1379,14 @@ git commit -m "feat(shell): 完成纯 Go 桌面壳生命周期、托盘、单实
 
 ### Phase 6：纯 Go 原生验收驱动（19 场景）、旧 Tauri NSIS 安全升级与 CI/Release 切换
 
-#### Task 22: 基于受控 `plugins/automation` 构建纯 Go 真窗口原生验收驱动（全量 19 场景 + 真实 DPI / 原生缩放探查 + 37 项契约核销）
+#### Task 22: 基于原版 `plugins/automation` 构建纯 Go 真窗口原生验收驱动（全量 19 场景 + 真实 DPI / 原生缩放探查 + 37 项契约核销）
 
 **Files:**
 - Create: `internal/e2e/client.go`（Unix domain socket 客户端：`windows`/`tree`/`act`/`input`/`capture`/`idle`）
 - Create: `internal/e2e/contrast.go`（PNG 截图像素 WCAG 对比度实测器）
 - Create: `internal/e2e/scenarios_{ui,privacy,identity,pricing,ccs,single_instance}.go`
 - Create: `cmd/native-acceptance/main.go`
-- Modify: `scripts/record-acceptance-build.ps1`（改调 `CGO_ENABLED=0` + `go build -tags "mygo_nowebview,acceptance,mygo_automation_manual"` 并登记哈希与 HEAD）
+- Modify: `scripts/record-acceptance-build.ps1`（改调 `CGO_ENABLED=0` + `go build -tags "mygo_nowebview,acceptance"` 并登记哈希与 HEAD）
 - Test: `internal/e2e/{client,contrast}_test.go`
 - Ref: [native-acceptance.mjs](../../../frontend/scripts/native-acceptance.mjs), `frontend/scripts/contracts/interaction-contracts.mjs`, `.github/workflows/ui-e2e.yml`
 
@@ -1412,7 +1411,7 @@ Expected: FAIL
 - **隐私 10 场景**：`privacy-preseeded`、`privacy-denied-business`（未同意态业务不可达 + 零业务文件/旧 `EBWebView` 读取/注册表变更）、`privacy-accept-order`、`privacy-variants-corrupt`、`privacy-variants-close`、`privacy-revision2-consent`、`privacy-revision3-consent`、`privacy-revision4-consent`、`privacy-revision5-consent`、**`privacy-revision6-consent`（验证 `v0.11.0` 修订 6 旧同意触发修订 7 重同意，重签前零业务读取、零旧偏好读取、`settings.toml` 原字节与 `privacy_policy_revision = 6` 未改写；同意后才迁移隔离根内旧偏好并加载业务）**；
 - **验收旧偏好防宿主串读实窗验证**：在验收场景中用两个独立合成目录分别模拟宿主 `%LOCALAPPDATA%`（注入相反偏好）与验收根 `<root>\webview`（覆盖相反偏好、目录缺失及指向宿主的越界联接三种形态），实证同意修订 7 后只读验收根、空验收根不回退宿主、越界联接被拒；
 - `ui-single-instance`（AC10：第二实例限时退出、第一窗口恢复前置、托盘归属按既有 PowerShell 脚本观测并交 `scripts/check_native_single_instance_evidence.py` 裁决）；
-- **非法隔离根负向验收**：直接启动验收二进制并传入非法 `TOKENSCOPE_ACCEPTANCE_ROOT` 与 `MYGO_AUTOMATION`，断言退出码 `2`、未创建端点、两端目录零变化。
+- **非法隔离根负向验收**：① `cmd/native-acceptance` 驱动面对非法隔离根或越界端点路径在拉起子进程前直接拒绝、零 socket 创建；② 直接以非法 `TOKENSCOPE_ACCEPTANCE_ROOT`（未设 `MYGO_AUTOMATION`）启动验收二进制，断言退出码 `2`、无窗口/锁/日志、真实用户目录零变化。
 
 **Step 4: Run native acceptance suite**
 
@@ -1430,7 +1429,7 @@ Expected: 全部 19 项场景、旧偏好隔离验证、真实 DPI 记录、1.5x
 
 ```powershell
 git add internal/e2e/ cmd/native-acceptance/ scripts/record-acceptance-build.ps1
-git commit -m "test(e2e): 基于受控 plugins/automation 实现纯 Go 19 场景原生验收套件" -m "以受控 Unix socket、隔离旧偏好根、真实窗口 DPI 观测、原生 SetZoom 探查与 PNG WCAG 实测重建 19 项原生验收场景并核销 37 项契约。"
+git commit -m "test(e2e): 基于原版 plugins/automation 实现纯 Go 19 场景原生验收套件" -m "以驱动前置隔离校验、Unix socket、隔离旧偏好根、真实窗口 DPI 观测、原生 SetZoom 探查与 PNG WCAG 实测重建 19 项原生验收场景并核销 37 项契约。"
 ```
 
 ---
@@ -1570,7 +1569,7 @@ Expected: `git status --short` 无遗漏未暂存删除；干净检出中 `git l
 | --- | --- | --- |
 | 50.4k 行核心逻辑（含精确十进制计价与 Windows 本地时区）移植出现口径漂移 | 极高 | Phase 4 固定 Rust `v0.11.0` 基准导出器 + 夹具根前缀映射，**先跑通 Rust 对 Rust 跨根零差异自检**再用其裁决 Go 实现（十进制字符串逐字符零容差），并固化 `testdata/golden/` 供删 Rust 后 CI 永久重放；Task 5/15 沿用 `jiff 0.2.37` 单值映射并专项验证香港区域 `China Standard Time` 仍映射 `Asia/Shanghai` 不漏算 CCS 日汇总 |
 | `ncruces/go-sqlite3@v0.38.2` 在 `WAL + FULL` 下性能或内存超标，或只读内存快照漏写/漏注/遭虚拟表绕过 | 高 | Phase 0 Task 2 在真实物理连接读回 `WAL + synchronous=2 (FULL)` 下跑 10 万行与内存硬门禁；只读快照经 `readervfs` + `util/ioutil.NewSizeReaderAt` + 失败路径清理 + `PREPARE_NO_VTAB`，实证读回预置值 + `sqlite3.READONLY` + 禁用视图与同名虚拟表被拒 + 源目录零写入 |
-| `plugins/automation` 早于预检建端点，或验收模式误读宿主 `%LOCALAPPDATA%` 旧偏好 | 高 | Phase 0 Task 3 强制受控延迟启动（`mygo_automation_manual` + `automation.Listen`）并直接拉起验收二进制实证「非法根 + `MYGO_AUTOMATION` → 退出码 2、零端点、两端目录零变化」；Task 6/22 强制验收构建仅从已校验隔离根派生旧偏好目录并做宿主/验收根双目录相反偏好及越界联接拒读测试 |
+| `plugins/automation` 在原版 `init()` 提前监听，或验收模式误读宿主 `%LOCALAPPDATA%` 旧偏好 | 高 | 坚持原版上游 `egoist/mygo@v0.11.1`（零 fork / 零补丁）：由 `cmd/native-acceptance` 驱动在 spawn 前强校验隔离根并限定 `MYGO_AUTOMATION` 位于隔离根内，同时 `cmd/tokenscope/main.go` 入口复验并在非法根/越界端点时即刻退出码 `2`（仅接受“人工脱离驱动同时带非法根与 `MYGO_AUTOMATION` 直启验收二进制会先建 `.sock`”的已知边界，正式发布包由 `mygo_noinspector` 剔除）；Task 6/22 强制验收构建仅从已校验隔离根派生旧偏好目录并做宿主/验收根双目录相反偏好及越界联接拒读测试 |
 | 隐私说明失实或旧修订同意放行业务/旧偏好读取 | 高 | Task 17 同步更新 `docs/privacy.md` 与 `docs/terms.md` 移除 WebView2 失实描述、写清旧偏好一次性只读迁移范围与时机，并按 `bump_version.py` 门禁将共同同意修订号升至 `7`；Task 22/23 实测 `v0.11.0`（修订 6）升级用户重签前零业务读取、零旧偏好读取 |
 | 旧 Tauri NSIS 升级后卸载误删用户自选目录文件、偏好复活/丢时区或误判旧包防降级能力 | 高 | Task 23 `build/installer.nsh` 强制新版使用可证明独占目录（绝不继承旧自选目录）且旧目录仅按白名单清理并用非递归 `RMDir` 保留无关文件；如实区分 `v0.1.0`（未设 `allowDowngrades: false`）与 `v0.2.0–v0.11.0` 的倒装拦截边界；Task 6 按 LevelDB `CURRENT`/`MANIFEST`/seqno/删除标记还原四键（含 `tokenscope-tz` 且 TOML 已有时区优先），无法取得一致视图时不写完成标记；在 GitHub-hosted Runner 同一次 `workflow_dispatch` 中复用同一构建产物验证 `upgrade-test` 与 `upgrade-chain` 并核对安装包 SHA-256 与构建提交 |
 | `mygo/ui` 0.x 在 Windows 下出现字体/滚动/弹窗边缘缺陷或旧交互契约遗漏 | 高 | Phase 0 Task 3 从干净检出使用真实图标 `assets/app-icon.png` 跑正式打包门禁（`GOFLAGS=-tags=mygo_nowebview`）并实测可启动；规范规避 `#2713`/`#2634`/`#2123`；删前端前强制核销 `interaction-contracts.mjs` 全部 37 项行为契约并区分真实 OS DPI 观测与原生 `SetZoom` 探查 |
