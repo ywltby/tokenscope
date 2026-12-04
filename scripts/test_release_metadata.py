@@ -1,3 +1,4 @@
+import tempfile
 import unittest
 
 from release_metadata import metadata, read_versions
@@ -48,20 +49,24 @@ class ReleaseMetadataTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.make("refs/heads/main", sha="abc123")
 
-    def test_repository_versions_agree(self):
+    def test_repository_reads_only_mygo_version(self):
         versions = read_versions(Path(__file__).resolve().parent.parent)
-        self.assertEqual(len(versions), 4)
-        self.assertEqual(len(set(versions.values())), 1)
+        self.assertEqual(set(versions), {"mygo.json"})
 
-    def test_repository_versions_come_from_the_four_configs_not_the_virtual_root(self):
-        versions = read_versions(Path(__file__).resolve().parent.parent)
-        self.assertEqual(set(versions), {
-            "crates/tokenscope-core/Cargo.toml",
-            "src-tauri/Cargo.toml",
-            "frontend/package.json",
-            "src-tauri/tauri.conf.json",
-        })
-        self.assertNotIn("Cargo.toml", versions)
+    def test_current_version_never_uses_residual_rust_or_web_manifests(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "mygo.json").write_text('{"name":"tokenscope","version":"0.11.0"}',
+                                           encoding="utf-8")
+            stale = root / "crates/tokenscope-core/Cargo.toml"
+            stale.parent.mkdir(parents=True)
+            stale.write_text('[package]\nversion = "0.9.9"\n', encoding="utf-8")
+            self.assertEqual(read_versions(root), {"mygo.json": "0.11.0"})
+            for broken in ("[]", "{}", '{"version":7}', '{"version":"0.11"}', "{"):
+                with self.subTest(broken=broken):
+                    (root / "mygo.json").write_text(broken, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "mygo.json"):
+                        read_versions(root)
 
 
 if __name__ == "__main__":

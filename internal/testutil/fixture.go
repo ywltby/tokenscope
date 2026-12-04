@@ -76,7 +76,7 @@ func CheckoutRoot(t testing.TB) string {
 		first, _, _ := strings.Cut(string(goMod), "\n")
 		if err == nil && strings.TrimSuffix(first, "\r") == repoModule {
 			requirePlainDirectory(t, dir)
-			script := filepath.Join(dir, "scripts", "run_rust_tests.py")
+			script := filepath.Join(dir, "scripts", "windows_recycle_target.py")
 			if info, err := os.Lstat(script); err != nil || !info.Mode().IsRegular() {
 				t.Fatalf("missing repository recycle helper at %q: %v", script, err)
 			}
@@ -123,7 +123,6 @@ if (not root.is_absolute() or root.parent != parent
         or os.lstat(root).st_file_attributes & reparse):
     raise OSError(f"Refusing unsafe fixture root: {root}")
 
-# The legacy helper's length pass may follow directory junctions on Windows.
 # Inspect the synthetic tree without following reparse points first. Known
 # internal witnesses are safe to recycle together. Anything that could leave
 # this single fixture or recurse via a junction is diagnosed and preserved.
@@ -166,7 +165,7 @@ for path, identity, count in hardlinks:
         raise OSError(f"Refusing fixture with hard-link peers outside this tree: {path}")
 
 sys.path.insert(0, str(Path.cwd() / "scripts"))
-from run_rust_tests import _cleanup
-_cleanup(root, parent)
+from windows_recycle_target import recycle_directory
+recycle_directory(root, parent)
 print("Verified Windows Recycle Bin entry:", root)
 `

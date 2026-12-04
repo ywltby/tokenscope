@@ -30,7 +30,7 @@ func recycleCase(repo, root string) error {
 const recycleCaseScript = `
 from pathlib import Path
 import os, stat, sys
-from scripts.run_rust_tests import _cleanup
+from scripts.windows_recycle_target import recycle_directory
 
 root, parent = (Path(p) for p in sys.argv[1:])
 reparse = stat.FILE_ATTRIBUTE_REPARSE_POINT
@@ -59,5 +59,5 @@ for path in redirects:
     if root not in dest.parents or dest in path.parents or any(
             link == dest or link in dest.parents for link in redirects):
         raise OSError("refusing to recycle a redirect outside the disposable sandbox")
-_cleanup(root, parent)
+recycle_directory(root, parent)
 `

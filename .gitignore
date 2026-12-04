@@ -10,6 +10,8 @@ target/
 *.profraw
 *.profdata
 coverage.*
+# Go 源码可以叫 coverage.go，不是覆盖率报告。
+!**/coverage.go
 # coverage.py 的数据文件（本地覆盖率运行；说明文档 docs/coverage.md 例外，须入库）
 .coverage
 .coverage.*
@@ -22,6 +24,8 @@ rustc-ice-*.txt
 # MyGo 生成的程序与安装包；NSIS 安装钩子是源码。
 /build/*
 !/build/installer.nsh
+# 原版 MyGo 编译 Windows amd64 包时短暂写入图标、清单与版本资源。
+/cmd/tokenscope/mygo_windows_amd64.syso
 
 # Python 运行缓存（所有目录层级）
 __pycache__/

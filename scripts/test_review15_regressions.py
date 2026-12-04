@@ -117,9 +117,9 @@ class UntrackedInputCase(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
             subprocess.run(["git", "init", "-q", temp], check=True, env=env)
             (root / ".gitignore").write_text("target/\n", encoding="utf-8")
-            source = root / "crates/tokenscope-core/src/foo.rs"
+            source = root / "internal/core/foo.go"
             source.parent.mkdir(parents=True)
-            source.write_text("pub fn foo() {}", encoding="utf-8")
+            source.write_text("package core\n", encoding="utf-8")
             (root / "target").mkdir()
             (root / "target/output").touch()
             with patch.dict(os.environ, env, clear=True):
@@ -128,7 +128,7 @@ class UntrackedInputCase(unittest.TestCase):
             self.assertIn(relative, paths)
             self.assertNotIn("target/output", paths)
             manifest = {"schema_version": 1, "generated": [], "manual": []}
-            changes = [{"path": "crates/tokenscope-core/src/lib.rs", "status": "M"}]
+            changes = [{"path": "internal/core/value.go", "status": "M"}]
             self.assertIn(relative, classify(changes, manifest=manifest, unstaged=paths)["blocked"])
             self.assertEqual(classify([{"path": "docs/plan.md", "status": "M"}],
                                      manifest=manifest, unstaged=paths)["blocked"], [])

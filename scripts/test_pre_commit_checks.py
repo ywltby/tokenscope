@@ -15,6 +15,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import pre_commit_checks as checks
 from pre_commit_checks import (
     CheckError,
     FULL_CHECKS,
@@ -27,23 +28,17 @@ from pre_commit_checks import (
 )
 
 ROOT = Path(__file__).resolve().parent.parent
-GO_CHECKS_EXPECTED = ["go-fmt", "go-race", "go-sqlc-diff", "go-test", "go-vet"]
+GO_CHECKS_EXPECTED = ["go-fmt", "go-i18n", "go-inputs", "go-race", "go-sqlc-diff", "go-test", "go-vet"]
 
 MANIFEST = {
     "schema_version": 1,
     "generated": [
         {"path": "docs/privacy.md", "kind": "file",
-         "consumers": [{"package": "tokenscope-app", "mode": "default"}]},
-        {"path": "src-tauri/src/acceptance_csp.js", "kind": "file",
-         "consumers": [{"package": "tokenscope-app", "mode": "acceptance"}]},
-        {"path": "src-tauri/capabilities", "kind": "directory",
-         "consumers": [{"package": "tokenscope-app", "mode": "default"},
-                       {"package": "tokenscope-app", "mode": "acceptance"}]},
+         "consumers": [{"package": "tokenscope-go", "mode": "default"}]},
+        {"path": "testdata/acceptance/probe.json", "kind": "file",
+         "consumers": [{"package": "tokenscope-go", "mode": "acceptance"}]},
         {"path": "assets", "kind": "directory",
-         "consumers": [{"package": "tokenscope-app", "mode": "default"}]},
-        {"path": "crates/tokenscope-core/tests/fixtures/cache/schema-v3.sql", "kind": "file",
-         "consumers": [{"package": "tokenscope", "mode": "default"},
-                       {"package": "tokenscope", "mode": "acceptance"}]},
+         "consumers": [{"package": "tokenscope-go", "mode": "default"}]},
     ],
     "manual": [],
 }
@@ -76,369 +71,147 @@ def git_env():
             and not key.startswith("CODEBUDDY_SAFE_DELETE_")}
 
 
-class ClassifyCase(unittest.TestCase):
-    def plan(self, changes, manifest=MANIFEST):
-        return classify(changes, manifest=manifest)
+class PureGoGateCase(unittest.TestCase):
+    def test_full_gate_contains_the_native_tools_and_four_isolated_test_rounds(self):
+        commands = expand_commands(classify([change("M", "scripts/pre_commit_checks.py")],
+                                            manifest=MANIFEST)["checks"])
+        for tool in (["gofmt", "-l"], ["go", "vet", "./..."],
+                     ["go", "tool", "sqlc", "diff"], ["go", "tool", "mygo", "i18n", "check"],
+                     ["python", "-B", "scripts/build_inputs.py", "--check"]):
+            self.assertIn(tool, commands)
+        test_command = ["python", "-B", "scripts/run_go_tests.py"]
+        for flags in ([], ["--acceptance"], ["--race"], ["--race", "--acceptance"]):
+            self.assertIn(test_command + flags, commands)
+        self.assertFalse({cmd[0] for cmd in commands} & {"cargo", "rustup", "pnpm", "node"})
 
-    def checks(self, changes, manifest=MANIFEST):
-        return self.plan(changes, manifest)["checks"]
+    def test_canonical_legal_input_blocks_mixed_unstaged_changes(self):
+        plan = classify([change("M", "docs/privacy.md")], manifest=MANIFEST,
+                        unstaged=["docs/privacy.md", "internal/ui/state.go", "docs/notes.md"])
+        self.assertIn("go-test", plan["checks"])
+        self.assertIn("docs", plan["checks"])
+        self.assertEqual(plan["blocked"], ["docs/privacy.md", "internal/ui/state.go"])
+
+
+class ClassifyCase(unittest.TestCase):
+    def plan(self, *changes, **kwargs):
+        return classify(changes, manifest=kwargs.pop("manifest", MANIFEST), **kwargs)
 
     def test_plain_document_uses_document_checks_only(self):
-        checks = self.checks([change("M", "docs/notes.md")])
-        self.assertEqual(checks, ["docs"])
+        self.assertEqual(self.plan(change("M", "docs/notes.md"))["checks"], ["docs"])
 
-    def test_go_migration_paths_select_only_go_checks(self):
-        for path in ("go.mod", "go.sum", "mygo.json", "sqlc.yaml", "cmd/tool/main.go",
+    def test_go_sources_and_fixture_changes_select_native_checks(self):
+        for path in ("cmd/tool/main.go", "version.go", "docs/embed.go",
                      "internal/core/model/decimal.go", "locales/zh-Hans.json",
-                     "testdata/golden/synth.json", "build/installer.nsh"):
+                     "testdata/golden/synth.json", "assets/app-icon.png",
+                     "testdata/acceptance/probe.json",
+                     "crates/tokenscope-core/tests/fixtures/window.yml"):
             with self.subTest(path=path):
-                plan = self.plan([change("M", path)])
+                plan = self.plan(change("M", path))
                 self.assertEqual(plan["mode"], "selected")
                 self.assertEqual(plan["checks"], GO_CHECKS_EXPECTED)
 
-    def test_go_rename_and_mixed_changes_keep_the_other_check_families(self):
-        plan = self.plan([change("R", "internal/model.go",
-                                 old_path="crates/tokenscope-core/src/model.rs"),
-                          change("M", "frontend/src/main.ts"),
-                          change("M", "scripts/standalone.py")])
-        self.assertEqual(plan["mode"], "selected")
-        self.assertEqual(set(plan["checks"]), set(GO_CHECKS_EXPECTED) | {
-            "docs", "rust-fmt", "rust-core-default", "rust-core-acceptance",
-            "frontend-build", "frontend-format", "frontend-test", "frontend-typecheck",
-            "scripts-contracts",
-        })
-        self.assertEqual(self.checks([change("M", "testdata/golden/readme.md")]),
-                         ["docs", *GO_CHECKS_EXPECTED])
-
-    def test_full_trigger_is_not_hidden_by_go_path(self):
-        for path in ("cmd/tool/build.rs", "scripts/pre_commit_checks.py"):
+    def test_config_and_gate_changes_fail_closed_to_full(self):
+        for path in ("go.mod", "go.sum", "mygo.json", "sqlc.yaml", "build/installer.nsh",
+                     "scripts/build-inputs.json", "scripts/pre_commit_checks.py",
+                     "scripts/run_go_tests.py", ".github/workflows/ci.yml", ".githooks/pre-commit"):
             with self.subTest(path=path):
-                plan = self.plan([change("M", path), change("M", "go.mod")])
+                plan = self.plan(change("M", path))
                 self.assertEqual(plan["mode"], "full")
-                self.assertIn("full-trigger", plan["triggers"][path])
-                self.assertEqual(set(plan["checks"]), set(FULL_CHECKS) | set(GO_CHECKS_EXPECTED))
-        self.assertEqual(self.checks([change("M", "scripts/pre_commit_checks.py")]),
-                         sorted(FULL_CHECKS))
+                self.assertEqual(set(plan["checks"]), set(FULL_CHECKS))
 
-    def test_go_path_matching_does_not_turn_unknown_paths_into_go(self):
-        for path in ("go.mod.invalid", "internal-old/x.go", "src-tauri/internal/x.go"):
-            with self.subTest(path=path):
-                plan = self.plan([change("M", path)])
-                self.assertEqual(plan["mode"], "full")
-                self.assertIn(path, plan["fallback"])
+    def test_manifest_registered_document_uses_go_and_doc_gates(self):
+        plan = self.plan(change("M", "docs/privacy.md"))
+        self.assertEqual(plan["triggers"]["docs/privacy.md"], ["manifest", "doc"])
+        self.assertEqual(set(plan["checks"]), {*GO_CHECKS_EXPECTED, "docs"})
 
-    def test_manifest_registered_document_uses_its_consumer_package_and_mode(self):
-        plan = self.plan([change("M", "docs/privacy.md")])
-        self.assertIn("rust-shell-default", plan["checks"])
-        self.assertIn("docs", plan["checks"])
-        self.assertNotIn("rust-core-default", plan["checks"])
+    def test_rename_uses_both_paths_and_deletion_checks_links(self):
+        plan = self.plan(change("R", "docs/moved.md", "assets/original.png"),
+                         change("D", "testdata/acceptance/probe.json"))
+        self.assertIn("manifest", plan["triggers"]["assets/original.png"])
+        self.assertIn("deleted-or-renamed", plan["triggers"]["docs/moved.md"])
+        self.assertEqual(set(plan["checks"]), {*GO_CHECKS_EXPECTED, "docs"})
 
-    def test_acceptance_csp_selects_shell_acceptance_only(self):
-        checks = self.checks([change("M", "src-tauri/src/acceptance_csp.js")])
-        self.assertIn("rust-shell-acceptance", checks)
-        self.assertNotIn("rust-shell-default", checks)
-        self.assertNotIn("frontend-test", checks)
+    def test_mixed_script_and_go_takes_union_without_duplicates(self):
+        plan = self.plan(change("M", "internal/foo.go"), change("M", "scripts/demo.ps1"))
+        self.assertEqual(set(plan["checks"]), {*GO_CHECKS_EXPECTED, "scripts-contracts"})
+        commands = expand_commands(plan["checks"])
+        self.assertEqual(len(commands), len(set(map(tuple, commands))))
 
-    def test_core_rust_runs_workspace_both_modes_and_fmt(self):
-        checks = self.checks([change("M", "crates/tokenscope-core/src/report.rs")])
-        self.assertEqual(checks, ["rust-core-acceptance", "rust-core-default", "rust-fmt"])
-
-    def test_shell_rust_runs_shell_both_modes_and_fmt(self):
-        checks = self.checks([change("M", "src-tauri/src/lib.rs")])
-        self.assertEqual(checks, ["rust-fmt", "rust-shell-acceptance", "rust-shell-default"])
-
-    def test_core_fixture_directory_rule_beats_document_exemption(self):
-        checks = self.checks([change("M", "crates/tokenscope-core/tests/fixtures/readme.md")])
-        self.assertEqual(checks, ["rust-core-acceptance", "rust-core-default"])
-
-    def test_runtime_fixture_jsonl_selects_both_workspace_modes_only(self):
-        checks = self.checks([change("M", "crates/tokenscope-core/tests/fixtures/codex/rate-limit-only.jsonl")])
-        self.assertEqual(checks, ["rust-core-acceptance", "rust-core-default"])
-
-    def test_registered_fixture_selects_workspace_modes_without_frontend(self):
-        # 清单已登记的 fixture 与未登记的运行时 fixture 走同一套规则。
-        checks = self.checks([change("M", "crates/tokenscope-core/tests/fixtures/cache/schema-v3.sql")])
-        self.assertEqual(checks, ["rust-core-acceptance", "rust-core-default"])
-
-    def test_fixture_renamed_into_docs_keeps_both_rules(self):
-        plan = self.plan([change("R", "docs/moved.md",
-                                 old_path="crates/tokenscope-core/tests/fixtures/x.jsonl")])
-        self.assertIn("rust-core-default", plan["checks"])
-        self.assertIn("docs", plan["checks"])
-
-    def test_deleting_or_renaming_selects_document_checks(self):
-        """删除/改名会让引用失效，引用方可能没被修改 → 必须同时跑文档检查。"""
-        deleted = self.plan([change("D", "crates/tokenscope-core/src/unused.rs")])
-        self.assertIn("docs", deleted["checks"])
-        self.assertIn("rust-core-default", deleted["checks"])
-        renamed = self.plan([change("R", "crates/tokenscope-core/src/renamed.rs",
-                                    old_path="crates/tokenscope-core/src/unused.rs")])
-        self.assertIn("docs", renamed["checks"])
-
-    def test_frontend_sources_and_public_assets_select_all_frontend_checks(self):
-        for path in ("frontend/src/main.ts", "frontend/public/theme-boot.js",
-                     "frontend/package.json", "frontend/pnpm-lock.yaml"):
-            with self.subTest(path=path):
-                checks = self.checks([change("M", path)])
-                self.assertEqual(checks, ["frontend-build", "frontend-format",
-                                          "frontend-test", "frontend-typecheck"])
-
-    def test_browser_acceptance_script_selects_its_browser_e2e_contract(self):
-        """浏览器验收脚本的契约是浏览器 E2E，而不是只做语法检查。"""
-        checks = self.checks([change("M", "frontend/scripts/check-ui-contracts.mjs")])
-        self.assertIn("browser-e2e", checks)
-        self.assertIn("node-syntax", checks)
-        self.assertIn("frontend-test", checks)
-
-    def test_native_acceptance_script_without_local_contract_falls_back_to_full(self):
-        """原生验收驱动需要真实原生环境，本地无等价契约 → 按计划完整兜底。"""
-        for path in ("frontend/scripts/native-acceptance.mjs",
-                     "frontend/scripts/contracts/native-ui-refresh.mjs",
-                     "frontend/scripts/lib/png.mjs",
-                     "frontend/scripts/unknown-tool.mjs"):
-            with self.subTest(path=path):
-                self.assertEqual(self.plan([change("M", path)])["mode"], "full")
-
-    def test_scripts_and_hooks_and_build_configs_require_full_mode(self):
-        for path in ("Cargo.toml", "Cargo.lock", "crates/tokenscope-core/Cargo.toml",
-                     ".githooks/pre-commit", "scripts/build-inputs.json",
-                     "scripts/pre_commit_checks.py", ".github/workflows/ci.yml",
-                     "src-tauri/tauri.conf.json", "src-tauri/build.rs",
-                     "crates/tokenscope-core/build.rs", "release-change.json"):
-            with self.subTest(path=path):
-                self.assertEqual(self.plan([change("M", path)])["mode"], "full")
-
-    def test_full_mode_does_not_repeat_shell_rounds_covered_by_workspace(self):
-        plan = self.plan([change("M", "Cargo.toml")])
+    def test_unknown_or_missing_manifest_cannot_lower_gate(self):
+        plan = self.plan(change("M", "unknown/file.cpp"))
         self.assertEqual(plan["mode"], "full")
-        self.assertIn("rust-core-default", plan["checks"])
-        self.assertIn("rust-core-acceptance", plan["checks"])
-        self.assertNotIn("rust-shell-default", plan["checks"])
-        self.assertNotIn("rust-shell-acceptance", plan["checks"])
+        self.assertEqual(plan["fallback"], ["unknown/file.cpp"])
+        self.assertEqual(self.plan(change("M", "docs/notes.md"), manifest=None)["mode"], "full")
 
-    def test_unknown_path_falls_back_to_full_mode_and_is_reported(self):
-        plan = self.plan([change("A", "Makefile")])
+    def test_go_working_tree_checks_see_untracked_code_and_manifest_children(self):
+        plan = self.plan(change("M", "cmd/tool/main.go"),
+                         unstaged=["docs/other.md", "docs/privacy.md", "assets/folder/icon.png",
+                                   "other/debug.go", "scripts/run_go_tests.py"])
+        self.assertEqual(plan["blocked"], ["assets/folder/icon.png", "docs/privacy.md",
+                                           "other/debug.go", "scripts/run_go_tests.py"])
+
+    def test_forced_full_and_scripts_only_use_relevant_guard(self):
+        plan = self.plan(change("M", "docs/notes.md"), force_full=True,
+                         unstaged=[".github/actions/checks/action.yml", "mygo.json", "scratch/readme.md"])
         self.assertEqual(plan["mode"], "full")
-        self.assertIn("Makefile", plan["fallback"])
+        self.assertEqual(plan["blocked"], [".github/actions/checks/action.yml", "mygo.json"])
+        plan = self.plan(change("M", "scripts/demo.py"), unstaged=["scripts/other.py", "docs/notes.md"])
+        self.assertEqual(plan["blocked"], ["scripts/other.py"])
 
-    def test_missing_or_broken_manifest_falls_back_to_full_mode(self):
-        self.assertEqual(self.plan([change("M", "docs/notes.md")], manifest=None)["mode"], "full")
-        with self.assertRaises(CheckError):
-            classify([change("M", "docs/notes.md")],
-                     manifest={"schema_version": 9, "generated": [], "manual": []})
-
-    def test_manifest_change_itself_cannot_reduce_its_own_verification(self):
-        plan = self.plan([change("M", "scripts/build-inputs.json"),
-                          change("M", "docs/notes.md")])
-        self.assertEqual(plan["mode"], "full")
-
-    def test_rename_uses_both_old_and_new_paths(self):
-        plan = self.plan([change("R", "docs/renamed.md",
-                                 old_path="crates/tokenscope-core/src/report.rs")])
-        self.assertIn("rust-core-default", plan["checks"])
-        self.assertIn("docs", plan["checks"])
-
-    def test_deleted_fixture_still_uses_fixture_rule(self):
-        # 删除 fixture 走 fixtures 规则；同时因为删除会让引用失效，还要跑文档检查。
-        checks = self.checks([change("D", "crates/tokenscope-core/tests/fixtures/claude/x.jsonl")])
-        self.assertEqual(checks, ["docs", "rust-core-acceptance", "rust-core-default"])
-
-    def test_chinese_and_space_paths_are_classified(self):
-        checks = self.checks([change("M", "crates/tokenscope-core/tests/fixtures/中文 目录/x.jsonl")])
-        self.assertEqual(checks, ["rust-core-acceptance", "rust-core-default"])
-
-    def test_mixed_core_and_shell_takes_union_and_deduplicates(self):
-        checks = self.checks([change("M", "crates/tokenscope-core/src/report.rs"),
-                              change("M", "src-tauri/src/lib.rs")])
-        self.assertEqual(checks, ["rust-core-acceptance", "rust-core-default", "rust-fmt",
-                                  "rust-shell-acceptance", "rust-shell-default"])
-
-    def test_empty_stage_reports_no_file_checks(self):
-        plan = self.plan([])
-        self.assertEqual(plan["checks"], [])
-        self.assertEqual(plan["mode"], "selected")
+    def test_document_only_is_not_blocked_by_compiled_inputs_and_empty_staging_skips(self):
+        self.assertEqual(self.plan(change("M", "docs/notes.md"),
+                                   unstaged=["docs/privacy.md", "internal/code.go"])["blocked"], [])
+        self.assertEqual(self.plan(force_full=True)["checks"], [])
 
 
 class CommandExpansionCase(unittest.TestCase):
-    def test_go_commands_are_separate_and_ordered(self):
-        self.assertEqual(expand_commands(GO_CHECKS_EXPECTED), [
-            ["gofmt", "-l"],
-            ["go", "vet", "./..."],
-            ["go", "tool", "sqlc", "diff"],
-            ["go", "test", "./..."],
-            ["go", "test", "-race", "./..."],
-        ])
+    def test_ccs_coverage_classifier_is_not_ignored_as_an_artifact(self):
+        source = "internal/core/ccsimport/coverage.go"
+        self.assertTrue((ROOT / source).is_file())
+        result = subprocess.run(["git", "check-ignore", "--no-index", "-q", "--", source],
+                                cwd=ROOT, capture_output=True, encoding="utf-8", env=git_env())
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
-    def test_go_uses_explicit_per_child_cgo_and_native_build_flags(self):
-        for argv, cgo in ((["go", "test", "./..."], "0"),
-                          (["go", "test", "-race", "./..."], "1"),
-                          (["go", "vet", "./..."], "0"),
-                          (["go", "tool", "sqlc", "diff"], "0")):
-            with self.subTest(argv=argv), patch.dict(os.environ, {"CGO_ENABLED": "wrong"}), \
-                    patch("pre_commit_checks.shutil.which", return_value="go.exe"), \
-                    patch("pre_commit_checks.subprocess.run") as execute:
-                execute.return_value.returncode = 0
-                self.assertEqual(_execute(argv, ROOT), 0)
-                self.assertEqual(execute.call_args.args[0], ["go.exe", *argv[1:]])
-                self.assertEqual(execute.call_args.kwargs["env"]["CGO_ENABLED"], cgo)
-                self.assertEqual(execute.call_args.kwargs["env"]["GOFLAGS"], "-tags=mygo_nowebview")
-                self.assertEqual(os.environ["CGO_ENABLED"], "wrong")
+    def test_only_known_mygo_windows_resource_is_ignored_during_packaging(self):
+        for path, expected in (("cmd/tokenscope/mygo_windows_amd64.syso", 0),
+                               ("cmd/tokenscope/custom.syso", 1)):
+            with self.subTest(path=path):
+                result = subprocess.run(["git", "check-ignore", "--no-index", "-q", "--", path],
+                                        cwd=ROOT, capture_output=True, encoding="utf-8", env=git_env())
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
-    def test_gofmt_uses_tracked_go_paths_and_unformatted_output_fails(self):
-        paths = "cmd/中文 文件.go\0internal/code_windows.go\0"
-        with patch("pre_commit_checks.shutil.which", return_value="gofmt.exe"), \
-                patch("pre_commit_checks.subprocess.run") as execute:
-            execute.side_effect = [subprocess.CompletedProcess([], 0, paths.encode("utf-8")),
-                                   subprocess.CompletedProcess([], 0, b"cmd/unformatted.go\n")]
+    def test_ignored_compiled_go_source_cannot_spoof_staged_checks(self):
+        row = {"Dir": str(ROOT / "internal" / "fixture"), "Module": {"Main": True},
+               "GoFiles": ["tracked.go", "ignored.go"], "XTestGoFiles": ["tracked_test.go"]}
+        git_files = b"internal/fixture/tracked.go\0internal/fixture/tracked_test.go\0"
+        with patch.object(checks.subprocess, "run", side_effect=[
+                subprocess.CompletedProcess([], 0, stdout=git_files),
+                *[subprocess.CompletedProcess([], 0, stdout=json.dumps(row).encode("utf-8")) for _ in range(4)]]):
+            self.assertEqual(checks.unstaged_go_package_inputs(ROOT), ["internal/fixture/ignored.go"])
+
+    def test_go_tools_pin_native_build_flags_and_disable_cgo(self):
+        with (patch("pre_commit_checks.shutil.which", return_value="go.exe"),
+              patch("pre_commit_checks.subprocess.run") as execute):
+            execute.return_value.returncode = 0
+            self.assertEqual(_execute(["go", "tool", "mygo", "i18n", "check"], ROOT), 0)
+            env = execute.call_args.kwargs["env"]
+            self.assertEqual(env["GOFLAGS"], "-tags=mygo_nowebview")
+            self.assertEqual(env["CGO_ENABLED"], "0")
+            self.assertEqual(env["GOWORK"], "off")
+
+    def test_gofmt_uses_staged_go_paths_and_reports_unformatted_files(self):
+        with (patch("pre_commit_checks.shutil.which", return_value="gofmt.exe"),
+              patch("pre_commit_checks.subprocess.run") as execute):
+            execute.side_effect = [
+                subprocess.CompletedProcess([], 0, stdout=b"cmd/unformatted.go\0"),
+                subprocess.CompletedProcess([], 0, stdout=b"cmd/unformatted.go\n"),
+            ]
             self.assertEqual(_execute(["gofmt", "-l"], ROOT), 1)
-            listing, formatting = [call.args[0] for call in execute.call_args_list]
-            self.assertEqual(listing, ["git", "ls-files", "--cached", "-z", "--", "*.go"])
-            self.assertEqual(formatting, ["gofmt.exe", "-l", "./cmd/中文 文件.go",
-                                          "./internal/code_windows.go"])
+            self.assertEqual(execute.call_args.args[0], ["gofmt.exe", "-l", "./cmd/unformatted.go"])
 
-    def test_commands_are_argv_arrays_with_locked_cargo_and_no_shell_strings(self):
-        commands = expand_commands(["rust-core-acceptance", "rust-fmt"])
-        flat = [item for command in commands for item in command]
-        for command in commands:
-            self.assertIsInstance(command, list)
-            self.assertTrue(all(isinstance(part, str) for part in command))
-        self.assertIn(["cargo", "fmt", "--all", "--", "--check"], commands)
-        test_command = next(c for c in commands if c[:2] == ["cargo", "test"])
-        self.assertIn("--locked", test_command)
-        self.assertIn("--workspace", test_command)
-        self.assertIn("acceptance", test_command)
-        self.assertNotIn("release", flat)
-
-    def test_shell_checks_select_the_shell_package(self):
-        commands = expand_commands(["rust-shell-default"])
-        for command in commands:
-            self.assertIn("-p", command)
-            self.assertIn("tokenscope-app", command)
-
-    def test_frontend_and_script_commands_are_stable(self):
-        self.assertEqual(expand_commands(["frontend-typecheck"]),
-                         [["pnpm", "--dir", "frontend", "typecheck"]])
-        scripts = expand_commands(["scripts-contracts"])
-        self.assertIn(["python", "-B", "-m", "unittest", "discover", "-s", "scripts",
-                       "-p", "test_*.py"], scripts)
-        self.assertIn(["pwsh", "-NoProfile", "-File",
-                       "scripts/check_powershell_syntax.ps1"], scripts)
-        self.assertEqual(expand_commands(["docs"]),
-                         [["python", "-B", "scripts/check_staged_docs.py"]])
-
-
-class CommandOrderCase(unittest.TestCase):
-    """E2E 入口直接读取已有 dist，必须在构建成功之后才运行。"""
-
-    BUILD = "pnpm --dir frontend build"
-    E2E = "pnpm --dir frontend test:e2e"
-
-    def names(self, checks):
-        return [" ".join(command) for command in expand_commands(checks)]
-
-    def test_selected_mode_runs_build_before_e2e(self):
-        names = self.names(["browser-e2e", "frontend-build"])
-        self.assertLess(names.index(self.BUILD), names.index(self.E2E))
-
-    def test_full_mode_runs_build_before_e2e(self):
-        names = self.names(list(FULL_CHECKS))
-        self.assertLess(names.index(self.BUILD), names.index(self.E2E))
-
-    def test_e2e_pulls_in_its_build_dependency_when_selected_alone(self):
-        names = self.names(["browser-e2e"])
-        self.assertIn(self.BUILD, names)
-        self.assertLess(names.index(self.BUILD), names.index(self.E2E))
-
-    def test_build_failure_stops_before_e2e(self):
-        calls = []
-
-        def executor(argv, cwd):
-            calls.append(" ".join(argv))
-            return 7 if argv[:2] == ["pnpm", "--dir"] and argv[-1] == "build" else 0
-
-        status = run(expand_commands(["browser-e2e", "frontend-build"]),
-                     cwd=ROOT, executor=executor)
-        self.assertEqual(status, 7)
-        self.assertIn(self.BUILD, calls)
-        self.assertNotIn(self.E2E, calls, "构建失败后不得运行 E2E")
-
-    def test_shared_dependency_appears_once_for_multiple_consumers(self):
-        names = self.names(["browser-e2e", "frontend-typecheck"])
-        self.assertEqual(names.count(self.BUILD), 1)
-        self.assertEqual(names.count(self.E2E), 1)
-
-
-class UnstagedGuardCase(unittest.TestCase):
-    """运行代码检查时，被选检查读取的受版本管理输入若有未暂存差异必须阻止。"""
-
-    def test_go_checks_block_related_unstaged_inputs_only(self):
-        plan = classify([change("M", "cmd/tool/main.go")], manifest=MANIFEST,
-                        unstaged=["go.sum", "go.work", "internal/sql/queries.sql",
-                                  "testdata/golden/in.json", "other_package.go",
-                                  "frontend/src/main.ts", "docs/readme.md"])
-        self.assertEqual(plan["blocked"], ["go.sum", "go.work", "internal/sql/queries.sql",
-                                          "other_package.go", "testdata/golden/in.json"])
-
-    def test_unstaged_code_difference_blocks_selected_rust_checks(self):
-        plan = classify([change("M", "crates/tokenscope-core/src/report.rs")],
-                        manifest=MANIFEST,
-                        unstaged=["crates/tokenscope-core/src/report.rs"])
-        self.assertEqual(plan["blocked"], ["crates/tokenscope-core/src/report.rs"])
-
-    def test_unstaged_shared_configuration_and_compiled_inputs_block_rust_checks(self):
-        """共享配置与清单登记的编译输入也参与构建，未暂存差异同样必须阻止。"""
-        plan = classify([change("M", "crates/tokenscope-core/src/report.rs")],
-                        manifest=MANIFEST,
-                        unstaged=["Cargo.toml", "Cargo.lock", "src-tauri/tauri.conf.json",
-                                  "docs/privacy.md"])
-        self.assertEqual(plan["blocked"], ["Cargo.lock", "Cargo.toml", "docs/privacy.md",
-                                           "src-tauri/tauri.conf.json"])
-
-    def test_forced_full_mode_uses_the_same_unstaged_guard(self):
-        plan = classify([change("M", "docs/notes.md")], manifest=MANIFEST,
-                        unstaged=["Cargo.toml"], force_full=True)
-        self.assertEqual(plan["mode"], "full")
-        self.assertEqual(plan["blocked"], ["Cargo.toml"])
-
-    def test_forced_full_mode_also_blocks_unstaged_frontend_changes(self):
-        # 完整模式会跑前端检查，因此前端未暂存差异同样必须阻止。
-        plan = classify([change("M", "docs/notes.md")], manifest=MANIFEST,
-                        unstaged=["frontend/src/main.ts"], force_full=True)
-        self.assertEqual(plan["blocked"], ["frontend/src/main.ts"])
-
-    def test_unstaged_toolchain_configuration_blocks_rust_checks(self):
-        """`.cargo/config.toml` 与 `rustfmt.toml` 都会影响 Rust 检查的读取结果。"""
-        plan = classify([change("M", "crates/tokenscope-core/src/report.rs")],
-                        manifest=MANIFEST,
-                        unstaged=[".cargo/config.toml", "rustfmt.toml",
-                                  "rust-toolchain.toml"])
-        self.assertEqual(plan["blocked"], [".cargo/config.toml", "rust-toolchain.toml",
-                                           "rustfmt.toml"])
-
-    def test_unstaged_file_inside_a_manifest_directory_blocks_rust_checks(self):
-        """清单登记的目录输入要按子树匹配，而不是当成精确文件路径。"""
-        plan = classify([change("M", "crates/tokenscope-core/src/report.rs")],
-                        manifest=MANIFEST,
-                        unstaged=["assets/data.json", "assets/nested/deep.json",
-                                  "src-tauri/capabilities/default.json"])
-        self.assertEqual(plan["blocked"], ["assets/data.json", "assets/nested/deep.json",
-                                           "src-tauri/capabilities/default.json"])
-
-    def test_document_only_submission_is_not_blocked_by_compiled_inputs(self):
-        """文档检查只读 index，不读被编译的输入，因此不该被它的未暂存改动阻止。"""
-        plan = classify([change("M", "docs/notes.md")], manifest=MANIFEST,
-                        unstaged=["docs/privacy.md", "src-tauri/tauri.conf.json"])
-        self.assertEqual(plan["blocked"], [])
-
-    def test_unrelated_unstaged_file_does_not_block_document_submission(self):
-        plan = classify([change("M", "docs/notes.md")], manifest=MANIFEST,
-                        unstaged=["crates/tokenscope-core/src/report.rs"])
-        self.assertEqual(plan["blocked"], [])
-
-    def test_unrelated_unstaged_file_does_not_block_selected_code_checks(self):
-        plan = classify([change("M", "src-tauri/src/lib.rs")], manifest=MANIFEST,
-                        unstaged=["frontend/src/main.ts"])
-        self.assertEqual(plan["blocked"], [])
+    def test_unknown_group_fails(self):
+        with self.assertRaises(CheckError):
+            expand_commands(["undefined"])
 
 
 class GitIntegrationCase(unittest.TestCase):
@@ -450,11 +223,11 @@ class GitIntegrationCase(unittest.TestCase):
         self.root = Path(self.temp.name) / "中文 仓库"
         (self.root / "scripts").mkdir(parents=True)
         (self.root / "docs").mkdir()
-        (self.root / "frontend" / "public").mkdir(parents=True)
+        (self.root / "resources" / "icons").mkdir(parents=True)
         (self.root / "scripts" / "build-inputs.json").write_text(
             json.dumps(MANIFEST, ensure_ascii=False), encoding="utf-8")
         (self.root / "docs" / "notes.md").write_text("# 说明\n", encoding="utf-8")
-        (self.root / "frontend" / "public" / "theme-boot.js").write_text("// boot\n",
+        (self.root / "resources" / "icons" / "fixture.svg").write_text("<svg/>\n",
                                                                         encoding="utf-8")
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "TokenScope fixture")
@@ -470,23 +243,25 @@ class GitIntegrationCase(unittest.TestCase):
     def stage(self, relative):
         self.git("add", "--", relative)
 
-    def test_document_only_submission_does_not_start_cargo_or_pnpm(self):
+    def test_document_only_submission_does_not_start_the_go_compiler(self):
         (self.root / "docs" / "notes.md").write_text("# 说明\n新增\n", encoding="utf-8")
         self.stage("docs/notes.md")
         changes = build_changes(self.root)
         plan = classify(changes, manifest=manifest_index(self.root))
         commands = expand_commands(plan["checks"])
-        self.assertTrue(all(command[0] not in ("cargo", "pnpm") for command in commands))
+        self.assertEqual(commands, [["python", "-B", "scripts/check_staged_docs.py"]])
 
-    def test_mixed_staged_change_includes_rust_and_document_checks(self):
+    def test_mixed_staged_change_includes_go_and_document_checks(self):
         (self.root / "docs" / "notes.md").write_text("# 说明\n新增\n", encoding="utf-8")
-        (self.root / "frontend" / "public" / "theme-boot.js").write_text("// boot v2\n",
+        (self.root / "resources" / "icons" / "fixture.svg").write_text("<svg/> v2\n",
                                                                         encoding="utf-8")
         self.stage("docs/notes.md")
-        self.stage("frontend/public/theme-boot.js")
+        self.stage("resources/icons/fixture.svg")
         changes = build_changes(self.root)
         self.assertEqual({c["path"] for c in changes},
-                         {"docs/notes.md", "frontend/public/theme-boot.js"})
+                         {"docs/notes.md", "resources/icons/fixture.svg"})
+        selected = classify(changes, manifest=manifest_index(self.root))["checks"]
+        self.assertEqual(set(selected), {*GO_CHECKS_EXPECTED, "docs"})
 
     def test_empty_index_reports_nothing_to_check(self):
         self.assertEqual(build_changes(self.root), [])

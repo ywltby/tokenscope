@@ -1,12 +1,4 @@
-"""从 Cargo 依赖信息生成受版本管理的构建输入清单（scripts/build-inputs.json）。
-
-设计约束（PR1 §W05c）：
-- 不做源码静态扫描；`--update` 用 Cargo 的 JSON 消息、dep-info（`.d`）与构建脚本
-  输出实际记录编译输入，`--check` 只比较不修改受跟踪文件。
-- 消费方按 `(package, mode)` 记录，`mode` 为 `default` / `acceptance`；同一文件
-  被两种模式消费时保留两条消费方记录，不能合并成只有包名。
-- 清单不含本机路径、mtime、run_id；记录稳定排序。
-"""
+"""从 Go 的实际 EmbedFiles、MyGo 包装配置和 sqlc 输入生成版本化清单。"""
 
 from __future__ import annotations
 
@@ -18,7 +10,6 @@ import re
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MANIFEST = ROOT / "scripts" / "build-inputs.json"
@@ -28,6 +19,7 @@ KINDS = ("file", "directory")
 CORE_PACKAGE = "tokenscope"
 SHELL_PACKAGE = "tokenscope-app"
 PACKAGE_ROOTS = {CORE_PACKAGE: "crates/tokenscope-core", SHELL_PACKAGE: "src-tauri"}
+GO_PACKAGE = "tokenscope-go"
 
 _RULE_SEP = re.compile(r":(?=\s|$)")
 _DRIVE = re.compile(r"^[A-Za-z]:")
@@ -388,37 +380,171 @@ def workflow_coverage(manifest_paths, workflow_files):
 # ── CLI ─────────────────────────────────────────────────────────────
 
 
+def go_list_objects(raw):
+    """go list 发出连续 JSON 对象，不是 JSON 数组。"""
+    decode = json.JSONDecoder()
+    offset = 0
+    while offset < len(raw):
+        while offset < len(raw) and raw[offset].isspace():
+            offset += 1
+        if offset == len(raw):
+            break
+        try:
+            value, offset = decode.raw_decode(raw, offset)
+        except json.JSONDecodeError as exc:
+            raise ManifestError(f"go list JSON 无效：{exc}") from exc
+        if not isinstance(value, dict):
+            raise ManifestError("go list JSON 项不是对象")
+        yield value
+
+
+def _go_list(root, *arguments):
+    environment = {**os.environ, "GOOS": "windows", "GOARCH": "amd64", "CGO_ENABLED": "0",
+                   "GOFLAGS": "-tags=mygo_nowebview", "GOWORK": "off"}
+    cp = subprocess.run(["go", "list", "-json", *arguments], cwd=root, env=environment,
+                        capture_output=True, encoding="utf-8", check=False)
+    if cp.returncode:
+        raise ManifestError(f"go list 失败：{cp.stderr.strip()}")
+    return go_list_objects(cp.stdout)
+
+
+def _inside(root, raw, *, directory=False, base=None):
+    if not isinstance(raw, str) or not raw or Path(raw).is_absolute() or ".." in Path(raw).parts:
+        raise ManifestError(f"输入不是仓库内的相对路径：{raw!r}")
+    path = (base or root) / raw
+    if not path.is_relative_to(root) or path.resolve(strict=True) != path:
+        raise ManifestError(f"输入越界或经过链接：{path}")
+    if (directory and not path.is_dir()) or (not directory and not path.is_file()):
+        raise ManifestError(f"输入类型不一致：{path}")
+    return path.relative_to(root).as_posix()
+
+
+def _embedded(root, packages, fields):
+    for package in packages:
+        if not (package.get("Module") or {}).get("Main"):
+            continue
+        base = Path(package["Dir"])
+        for field in fields:
+            for filename in package.get(field, ()):
+                yield _inside(root, filename, base=base)
+
+
+def _sqlc_inputs(root):
+    # 生成器配置当前以 YAML 标量声明 schema/queries。遇到新结构时明确失败，
+    # 不能误把未识别的生成输入从清单或发布判断中删掉。
+    config = (root / "sqlc.yaml").read_text(encoding="utf-8")
+    declared = re.findall(r"(?m)^\s+(schema|queries):[^\S\n]*(.*)$", config)
+    if {key for key, _ in declared} != {"schema", "queries"}:
+        raise ManifestError("sqlc.yaml 必须登记 schema 与 queries")
+    yield "sqlc.yaml"
+    for key, item in declared:
+        value = item.strip()
+        if value.startswith(('"', '[')):
+            value = json.loads(value)
+        elif value.startswith("'") and value.endswith("'"):
+            value = value[1:-1]
+        values = value if isinstance(value, list) else [value]
+        if not values or any(not isinstance(entry, str) or not entry for entry in values):
+            raise ManifestError(f"无法解析 sqlc 的 {key} 路径：{item!r}")
+        for entry in values:
+            path = root / entry
+            if path.is_dir():
+                yield _inside(root, entry, directory=True) + "/"
+            else:
+                yield _inside(root, entry)
+
+
+def _mygo_inputs(root):
+    config = json.loads((root / "mygo.json").read_text(encoding="utf-8"))
+    yield "mygo.json"
+    yield _inside(root, config["icon"])
+    yield _inside(root, config["windows"]["installerInclude"])
+    # Upstream automatically sweeps this directory even when a file is not
+    # embedded by Go or listed in mygo.json. Keep directory consumption so a
+    # newly added Markdown resource is not misclassified as a pure doc change.
+    if (root / "resources").exists():
+        yield _inside(root, "resources", directory=True) + "/"
+    for entry in config.get("resources", []):
+        if (root / entry).is_dir():
+            yield _inside(root, entry, directory=True) + "/"
+        else:
+            yield _inside(root, entry)
+    catalog = config["i18n"]
+    locale = _inside(root, catalog["dir"], directory=True)
+    texts = sorted((root / locale).glob("*.json"))
+    if not any(path.name == f'{catalog["source"]}.json' for path in texts):
+        raise ManifestError("MyGo 主语言目录缺少源 JSON")
+    for path in texts:
+        yield _inside(root, path.relative_to(root).as_posix())
+
+
+def _directory_inputs(root, relative):
+    queue = [relative]
+    while queue:
+        directory = root / _inside(root, queue.pop(), directory=True)
+        for entry in directory.iterdir():
+            name = entry.relative_to(root).as_posix()
+            if entry.is_dir():
+                queue.append(name)
+            else:
+                yield _inside(root, name)
+
+
+def collect_go_records(root):
+    root = Path(root).resolve(strict=True)
+    try:
+        sql = set(_sqlc_inputs(root))
+        default = set(_embedded(root, _go_list(root, "-deps", "./cmd/tokenscope"), ("EmbedFiles",)))
+        acceptance = set(_embedded(root, _go_list(root, "-tags=mygo_nowebview,acceptance", "-test", "./..."),
+                                    ("EmbedFiles", "TestEmbedFiles", "XTestEmbedFiles")))
+        if not default or not acceptance:
+            raise ManifestError("Go 普通或 acceptance 输入探测为空")
+        # 测试专用嵌入不进入 default，包装输入也不假记为验收可执行文件的资源。
+        return collect_records({(GO_PACKAGE, "default"): default | sql | set(_mygo_inputs(root)),
+                                (GO_PACKAGE, "acceptance"): acceptance | sql})
+    except (OSError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise ManifestError(f"Go 构建输入不可读：{exc}") from exc
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--update", action="store_true", help="重新生成并原子替换清单")
     mode.add_argument("--check", action="store_true", help="只比较，不修改清单")
-    mode.add_argument("--begin", action="store_true", help="清理两个本地包并建立证据边界")
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
     try:
-        # 编排层延迟导入：纯函数契约测试不触发 Cargo 与文件系统副作用。
-        from build_inputs_run import check, clean_local_packages, evidence_dir, update
-        evidence = Path(args.evidence) if args.evidence else evidence_dir(ROOT)
-        if not evidence.is_absolute():
-            evidence = ROOT / evidence
-        evidence.mkdir(parents=True, exist_ok=True)
-        if args.begin:
-            (evidence / "begin.json").write_text(json.dumps({
-                "run_id": evidence.name,
-                "started_utc": datetime.now(timezone.utc).isoformat(),
-                "clean": True,
-            }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            clean_local_packages(ROOT)
-            result = {"begin": str(evidence)}
-        elif args.update:
-            result = update(ROOT, args.manifest, evidence)
-        else:
-            result = check(ROOT, args.manifest, evidence)
+        previous = load_manifest(args.manifest) if args.manifest.exists() or args.check else {"manual": []}
+        active = {"schema_version": SCHEMA_VERSION, "generated": collect_go_records(ROOT),
+                  "manual": previous["manual"]}
+        records = active["generated"] + active["manual"]
+        pending = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+                                 cwd=ROOT, capture_output=True, check=True).stdout.decode("utf-8").split("\0")
+        tracked = set(pending)
+        active_files = set()
+        for record in records:
+            path = record["path"]
+            found = set(_directory_inputs(ROOT, path)) if record["kind"] == "directory" else {path}
+            untracked = found - tracked
+            if not found or untracked:
+                raise ManifestError(f"构建输入未纳入仓库：{', '.join(sorted(untracked)) or path}")
+            active_files.update(found)
+        install_workflow = ROOT / ".github" / "workflows" / "install-test.yml"
+        uncovered = workflow_coverage(active_files, [install_workflow])
+        if uncovered:
+            raise ManifestError("安装工作流的 paths 遗漏构建输入：" + ", ".join(uncovered[str(install_workflow)]))
+        if args.update:
+            write_manifest(args.manifest, active)
+        elif previous != validate_manifest(active):
+            raise ManifestError("Go 构建输入已变更，请运行 --update 并提交清单")
+        result = {"mode": "update" if args.update else "check", "records": len(records)}
+        if args.evidence:
+            args.evidence.mkdir(parents=True, exist_ok=True)
+            (args.evidence / "go-build-inputs.json").write_text(render_manifest(active), encoding="utf-8", newline="\n")
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    except ManifestError as exc:
+    except (ManifestError, OSError, subprocess.CalledProcessError) as exc:
         print(f"构建输入清单失败：{exc}", file=sys.stderr)
         return 1
 

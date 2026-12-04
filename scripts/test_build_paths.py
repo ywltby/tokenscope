@@ -1,12 +1,4 @@
-"""产物路径接线契约：发布、安装与原生验收三处必须都落在统一后的根 target。
-
-只断言"从配置里解析出来的路径与参数"的语义（是否根 target、是否带显式目标三元组、
-是否选中 GUI package），不把整段命令行当作字符串比对；真实构建与产物由 W06 的实跑
-证据覆盖（生产 NSIS 收集、验收包与原生 E2E）。
-
-刻意不依赖 PyYAML：CI 的 checks 步骤只保证标准库。
-"""
-
+"""纯 Go 构建的路径、门禁分组与当前发行制品接线契约。"""
 from pathlib import Path
 import json
 import re
@@ -15,9 +7,7 @@ import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-TRIPLE = "x86_64-pc-windows-msvc"
-# CI 拆分后的四个检查组：每个检查步骤都必须归属其中之一，且各组都有作业在跑。
-CHECK_GROUPS = ("rust", "rust-acceptance", "contracts", "frontend")
+CHECK_GROUPS = ("product", "race", "contracts")
 GROUP_CONDITION = re.compile(r"(?:always\(\) && )?inputs\.group == ['\"]([a-z-]+)['\"]")
 
 
@@ -208,68 +198,55 @@ class ReleasePathCase(unittest.TestCase):
             "Collect current installer and build identity"))
         self.assertEqual(release, install)
         bundle, executable = release
-        self.assertTrue(bundle.startswith(f"target/{TRIPLE}/release/bundle/nsis"),
-                        bundle)
-        self.assertEqual(executable, f"target/{TRIPLE}/release/tokenscope.exe")
-        for path in (bundle, executable):
-            self.assertNotIn("src-tauri", path)
+        self.assertEqual(bundle, "build/windows-amd64")
+        self.assertEqual(executable, "build/windows-amd64/tokenscope.exe")
+        for workflow in ("release", "install-test"):
+            text = read(f".github/workflows/{workflow}.yml")
+            self.assertIn("go tool mygo build -platform windows/amd64", text)
+            self.assertIn("'-tags=mygo_nowebview'", text)
+            self.assertIn("$proof.installer_sha256 -cne $metadata.installer_sha256", text)
+            self.assertIn("$proof.executable_sha256 -cne $metadata.executable_sha256", text)
 
-    def test_release_assets_script_has_no_repository_layout_assumption(self):
-        script = read("scripts/release_assets.py")
-        self.assertNotIn("src-tauri/target", script)
-        self.assertNotIn("target/x86_64", script)
-        self.assertIn("src-tauri/tauri.conf.json", script)  # 壳配置未迁移，路径仍正确
+    def test_mygo_paths_come_from_the_go_product_config(self):
+        config = json.loads(read("mygo.json"))
+        self.assertEqual(config["out"], "build")
+        self.assertEqual(config["main"], "./cmd/tokenscope")
+        self.assertEqual(config["windows"]["installerInclude"], "build/installer.nsh")
+        self.assertNotRegex(read("go.mod"), r"(?m)^replace\b")
 
 
 class AcceptancePathCase(unittest.TestCase):
-    def test_native_acceptance_default_exe_is_root_target_release(self):
-        script = read("frontend/scripts/native-acceptance.mjs")
-        match = re.search(r'const EXE_DEFAULT = path\.join\(([^)]*)\)', script)
-        self.assertIsNotNone(match, "缺少 EXE_DEFAULT 定义")
-        parts = [part.strip() for part in match.group(1).split(",")]
-        self.assertEqual(parts, ['REPO', '"target"', '"release"', '"tokenscope.exe"'])
-        self.assertNotIn("src-tauri", match.group(0))
-        self.assertIn('arg("exe", EXE_DEFAULT)', script)  # 用户仍可用 --exe 覆盖
-
-    def test_ui_e2e_builds_gui_package_without_target_triple(self):
-        # AC10：受控构建由 record-acceptance-build.ps1 执行并登记构建记录；
-        # 工作流里不得再出现未登记的裸 cargo build acceptance 命令。
+    def test_acceptance_default_exe_is_not_the_production_binary(self):
+        script = read("cmd/native-acceptance/main.go")
+        self.assertIn('flag.StringVar(&o.Exe, "exe", "build/acceptance/tokenscope.exe"', script)
+        self.assertIn('flag.StringVar(&o.BuildRecord, "build-record", "qa-artifacts/acceptance-build/build-record.json"', script)
         workflow = read(".github/workflows/ui-e2e.yml")
-        block = step_run_block(
-            workflow, "Build embedded frontend and isolated acceptance executable")
-        self.assertIn("./scripts/record-acceptance-build.ps1", block)
-        bare = [line for line in block.splitlines()
-                if line.startswith("cargo build")]
-        self.assertEqual(bare, [], f"工作流仍有未登记的 acceptance 构建：{bare}")
-        recorder = read("scripts/record-acceptance-build.ps1")
-        build = next(line for line in recorder.splitlines()
-                     if line.startswith("$buildCommand"))
-        self.assertIn("-p tokenscope-app", build)
-        self.assertIn("--release", build)
-        self.assertIn("acceptance,tauri/custom-protocol", build)
-        self.assertIn("--bin tokenscope", build)
-        self.assertNotIn("--target", build)
+        self.assertEqual(workflow.count("./scripts/record-acceptance-build.ps1"), 1)
+        self.assertNotIn("go build", workflow)
+        self.assertNotIn("mygo_noinspector", read("scripts/record-acceptance-build.ps1"))
 
 
 class CiLayoutCase(unittest.TestCase):
-    def test_rust_cache_maps_only_the_root_target(self):
+    def test_go_cache_uses_the_module_lock_and_race_has_a_separate_compiler(self):
         setup = read(".github/actions/setup/action.yml")
-        block = re.search(r"workspaces: \|\n((?:          .*\n)+)", setup)
-        self.assertIsNotNone(block, "缺少 rust-cache workspaces 配置")
-        entries = [line.strip() for line in block.group(1).splitlines() if line.strip()]
-        self.assertEqual(entries, [". -> target"])
+        self.assertIn("cache-dependency-path: go.sum", setup)
+        self.assertIn("inputs.race == 'true'", setup)
+        self.assertIn("$target = & $compiler -dumpmachine", setup)
+        self.assertIn("mingw-w64-ucrt-x86_64-gcc", setup)
 
-    def test_checks_action_runs_workspace_rounds_once(self):
+    def test_checks_action_runs_go_rounds_once_and_does_not_drop_nowebview(self):
         checks = read(".github/actions/checks/action.yml")
-        self.assertEqual(checks.count("cargo fmt --all -- --check"), 1)
-        self.assertEqual(checks.count("cargo test --locked --workspace\n"), 1)
-        self.assertEqual(checks.count("--features acceptance"), 2)
-        self.assertNotIn("--manifest-path src-tauri", checks)
+        commands = re.findall(r"(?m)^ *python -B scripts/run_go_tests.py(.*)$", checks)
+        self.assertEqual(commands, ["", " --acceptance", " --race", " --acceptance --race"])
+        self.assertIn("go vet '-tags=mygo_nowebview,acceptance' ./...", checks)
+        self.assertIn("go tool sqlc diff", checks)
+        self.assertIn("go tool mygo i18n check", checks)
         self.assertIn("python -B scripts/build_inputs.py --check", checks)
-        self.assertIn('test_build_paths.py', checks)
+        self.assertRegex(checks, r'CGO_ENABLED: .0.')
+        self.assertRegex(checks, r'CGO_ENABLED: .1.')
 
     def test_every_checks_step_belongs_to_exactly_one_group(self):
-        """拆分后不得有检查掉出所有组：每步恰属一组，且四个组都有步骤在跑。"""
+        """拆分后不得有检查掉出所有组：每步恰属一组，且每组都有步骤在跑。"""
         steps = action_steps(".github/actions/checks/action.yml")
         self.assertGreater(len(steps), 1, "checks 动作没有步骤")
         self.assertEqual(steps[0]["name"], "Validate the check group")
@@ -286,7 +263,7 @@ class CiLayoutCase(unittest.TestCase):
         self.assertEqual(sorted(set(groups)), sorted(CHECK_GROUPS), "有组没有步骤在跑")
 
     def test_ci_runs_each_check_group_once_and_gate_covers_them(self):
-        """四个组各被一个作业调用一次；gate 汇总这四者且自身不跑检查。"""
+        """每组各被一个作业调用一次；gate 汇总全部检查且自身不跑检查。"""
         ci = read(".github/workflows/ci.yml")
         called = {}
         for name in job_names(ci):
@@ -297,7 +274,7 @@ class CiLayoutCase(unittest.TestCase):
             self.assertIsNotNone(match, f"作业 {name} 没有传给 checks 的 group")
             called[name] = match.group(1)
         self.assertEqual(sorted(called.values()), sorted(CHECK_GROUPS),
-                         "四个组必须各被调用恰好一次")
+                         "三个组必须各被调用恰好一次")
         for name, group in called.items():
             self.assertEqual(name, group, "作业名与组名一致（gate 的 needs 依赖它）")
         gate = job_block(ci, "gate")
@@ -317,13 +294,12 @@ class CiLayoutCase(unittest.TestCase):
         # CheckGroupCase 覆盖（gate 本身是汇总作业，不再直接跑检查）。
         self.assertIn("./.github/actions/checks", read(".github/workflows/ci.yml"))
 
-    def test_install_test_paths_cover_core_crate_and_not_legacy_root(self):
+    def test_install_test_paths_cover_go_product_and_policy(self):
         patterns = workflow_paths(".github/workflows/install-test.yml")
-        self.assertIn("crates/tokenscope-core/**", patterns)
-        self.assertIn("src-tauri/**", patterns)
-        self.assertIn("Cargo.lock", patterns)
-        self.assertIn("docs/privacy.md", patterns)
-        for legacy in ("src/**", "tests/**"):
+        for name in ("**/*.go", "go.mod", "go.sum", "mygo.json", "build/installer.nsh",
+                     "docs/privacy.md", "docs/terms.md", "scripts/**", "locales/**", "resources/**"):
+            self.assertIn(name, patterns)
+        for legacy in ("Cargo.lock", "crates/tokenscope-core/**", "src-tauri/**", "frontend/**"):
             self.assertNotIn(legacy, patterns)
 
     def test_gitignore_ignores_target_directories_at_every_level(self):
@@ -335,7 +311,7 @@ class CiLayoutCase(unittest.TestCase):
 class LegacyReferenceCase(unittest.TestCase):
     """有效入口不得残留旧布局路径；历史文档不在检查范围。"""
 
-    ACTIVE_GLOBS = (".github", "scripts", "frontend/scripts", "src-tauri/src")
+    ACTIVE_GLOBS = (".github", "scripts")
 
     def test_no_active_entry_point_references_legacy_shell_target(self):
         offenders = []

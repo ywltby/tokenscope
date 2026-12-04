@@ -2,9 +2,12 @@ package privacy
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
 func TestEmbeddedRevisionSevenDocuments(t *testing.T) {
@@ -17,12 +20,12 @@ func TestEmbeddedRevisionSevenDocuments(t *testing.T) {
 		{"terms", "# TokenScope 最终用户许可与免责协议", TermsMarkdown()},
 	} {
 		t.Run(doc.name, func(t *testing.T) {
-			staged, err := os.ReadFile("docs/" + doc.name + ".md")
+			canonical, err := os.ReadFile(filepath.Join(testutil.CheckoutRoot(t), "docs", doc.name+".md"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !utf8.Valid(staged) || doc.text != string(staged) {
-				t.Fatal("正文必须按原始 UTF-8 字节嵌入")
+			if !utf8.Valid(canonical) || doc.text != string(canonical) {
+				t.Fatal("嵌入正文必须与仓库 docs 下的原始 UTF-8 字节一致")
 			}
 			lines := strings.Split(doc.text, "\n")
 			if len(lines) < 5 || strings.TrimSpace(lines[0]) != doc.title ||

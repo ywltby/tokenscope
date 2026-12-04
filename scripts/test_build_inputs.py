@@ -9,6 +9,7 @@ from pathlib import Path
 import json
 import tempfile
 import unittest
+import build_inputs as manifest
 
 from build_inputs import (
     ManifestError,
@@ -30,6 +31,31 @@ from build_inputs_run import (
 )
 
 REPO_POSIX = "/repo"
+
+
+class GoInputManifestCase(unittest.TestCase):
+    def test_stream_values_are_not_assumed_to_be_one_json_document(self):
+        self.assertEqual(list(manifest.go_list_objects('{"ImportPath":"x"}\n {"ImportPath":"y"}\n')),
+                         [{"ImportPath": "x"}, {"ImportPath": "y"}])
+        with self.assertRaises(manifest.ManifestError):
+            list(manifest.go_list_objects('{}\n{"truncated":'))
+
+    def test_actual_go_inputs_include_legal_docs_icon_and_sqlc(self):
+        records = manifest.collect_go_records(manifest.ROOT)
+        by_path = {row["path"]: {c["mode"] for c in row["consumers"]} for row in records}
+        for path in ("docs/privacy.md", "docs/terms.md", "assets/app-icon.png", "mygo.json",
+                     "locales/en.json", "locales/zh-Hans.json", "sqlc.yaml",
+                     "internal/core/history/sql/schema.sql", "internal/core/history/sql/queries.sql"):
+            with self.subTest(path=path):
+                self.assertIn("default", by_path.get(path, set()))
+        self.assertNotIn("internal/app/privacy/docs/privacy.md", by_path)
+        self.assertNotIn("internal/app/privacy/docs/terms.md", by_path)
+        self.assertFalse(any(p.startswith(("src-tauri/", "frontend/")) for p in by_path))
+
+    def test_packager_automatically_consumes_the_resource_tree_as_a_product_input(self):
+        records = manifest.collect_go_records(manifest.ROOT)
+        self.assertIn({"path": "resources", "kind": "directory",
+                       "consumers": [{"package": manifest.GO_PACKAGE, "mode": "default"}]}, records)
 
 
 def posix_repo():

@@ -2,29 +2,21 @@
   "schema_version": 1,
   "generated": [
     {
-      "path": "crates/tokenscope-core/data/model_display_catalog.json",
+      "path": "assets/app-icon.png",
       "kind": "file",
       "consumers": [
         {
-          "package": "tokenscope",
-          "mode": "acceptance"
-        },
-        {
-          "package": "tokenscope",
+          "package": "tokenscope-go",
           "mode": "default"
         }
       ]
     },
     {
-      "path": "crates/tokenscope-core/tests/fixtures/cache/schema-v3.sql",
+      "path": "build/installer.nsh",
       "kind": "file",
       "consumers": [
         {
-          "package": "tokenscope",
-          "mode": "acceptance"
-        },
-        {
-          "package": "tokenscope",
+          "package": "tokenscope-go",
           "mode": "default"
         }
       ]
@@ -34,11 +26,11 @@
       "kind": "file",
       "consumers": [
         {
-          "package": "tokenscope-app",
+          "package": "tokenscope-go",
           "mode": "acceptance"
         },
         {
-          "package": "tokenscope-app",
+          "package": "tokenscope-go",
           "mode": "default"
         }
       ]
@@ -48,49 +40,189 @@
       "kind": "file",
       "consumers": [
         {
-          "package": "tokenscope-app",
+          "package": "tokenscope-go",
           "mode": "acceptance"
         },
         {
-          "package": "tokenscope-app",
+          "package": "tokenscope-go",
           "mode": "default"
         }
       ]
     },
     {
-      "path": "src-tauri/capabilities",
+      "path": "internal/core/catalog/model_display_catalog.json",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
+      "path": "internal/core/history/sql/queries.sql",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
+      "path": "internal/core/history/sql/schema.sql",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
+      "path": "internal/shell/tray/icon.png",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
+      "path": "locales/en.json",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
+      "path": "locales/zh-Hans.json",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
+      "path": "mygo.json",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
+      "path": "resources",
       "kind": "directory",
       "consumers": [
         {
-          "package": "tokenscope-app",
-          "mode": "acceptance"
-        },
-        {
-          "package": "tokenscope-app",
+          "package": "tokenscope-go",
           "mode": "default"
         }
       ]
     },
     {
-      "path": "src-tauri/src/acceptance_csp.js",
+      "path": "resources/icons/antigravity.svg",
       "kind": "file",
       "consumers": [
         {
-          "package": "tokenscope-app",
+          "package": "tokenscope-go",
           "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
         }
       ]
     },
     {
-      "path": "src-tauri/tauri.conf.json",
+      "path": "resources/icons/claude.svg",
       "kind": "file",
       "consumers": [
         {
-          "package": "tokenscope-app",
+          "package": "tokenscope-go",
           "mode": "acceptance"
         },
         {
-          "package": "tokenscope-app",
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
+      "path": "resources/icons/openai.svg",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
+      "path": "resources/icons/workbuddy.svg",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
+      "path": "sqlc.yaml",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
           "mode": "default"
         }
       ]

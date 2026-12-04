@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 import run_rust_tests as runner
+import windows_recycle_target as recycle
 import pre_commit_checks as checks
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -111,7 +112,7 @@ class RustTempCleanupCase(unittest.TestCase):
         self.assertIn("保留", output)
 
     def test_cleanup_failure_cannot_be_reported_as_success(self):
-        with mock.patch.object(runner, "_send_to_recycle_bin",
+        with mock.patch.object(recycle, "_send_to_recycle_bin",
                                return_value="synthetic recycle failure"):
             status, observed, output = self.child("")
         self.assertNotEqual(status, 0, "子测试通过但回收失败时，门禁必须失败")
@@ -122,14 +123,14 @@ class RustTempCleanupCase(unittest.TestCase):
     def test_unconfirmed_recycle_is_not_success(self):
         # 原路径消失不等于已回收：回收站里没有对应条目时（FOF_ALLOWUNDO 被降级成
         # 永久删除就是这样），必须报失败，不能把「目录不见了」当成功。
-        with mock.patch.object(runner, "_recycle_bin_holds", return_value=False):
+        with mock.patch.object(recycle, "_recycle_bin_holds", return_value=False):
             status, observed, output = self.child("")
         self.assertNotEqual(status, 0, "无法确认已回收时门禁必须失败")
         self.assertIn("回收站", output)
         self.assertIn("永久删除", output)
 
     def test_unreadable_recycle_bin_is_not_success(self):
-        with mock.patch.object(runner, "_recycle_bin_holds", return_value=None):
+        with mock.patch.object(recycle, "_recycle_bin_holds", return_value=None):
             status, _, output = self.child("")
         self.assertNotEqual(status, 0, "读不到回收站条目时不能算成功")
         self.assertIn("无法核对回收站条目", output)
@@ -209,7 +210,7 @@ class OverlongEntryPreflightCase(unittest.TestCase):
         with mock.patch.object(runner.os, "scandir",
                                return_value=contextlib.nullcontext([entry])):
             self.assertTrue(
-                runner._has_overlong_entry(root),
+                recycle._has_overlong_entry(root),
                 "预检必须覆盖普通文件的完整路径，否则 Shell 会删一半再失败",
             )
 
@@ -218,7 +219,7 @@ class OverlongEntryPreflightCase(unittest.TestCase):
         with mock.patch.object(runner.os, "scandir",
                                side_effect=OSError("synthetic scan failure")):
             self.assertTrue(
-                runner._has_overlong_entry(root),
+                recycle._has_overlong_entry(root),
                 "枚举失败无法证明可安全回收，必须按命中处理保留现场",
             )
 
@@ -227,10 +228,10 @@ class RecycleIntentCase(unittest.TestCase):
     """回收必须走明确要求回收、能拒绝永久删除的接口路径（注入模拟，不改系统策略）。"""
 
     def test_recycle_flags_require_recycle_and_reject_permanent_delete(self):
-        flags = runner._RECYCLE_FLAGS
-        self.assertTrue(flags & runner._FOFX_RECYCLEONDELETE,
+        flags = recycle._RECYCLE_FLAGS
+        self.assertTrue(flags & recycle._FOFX_RECYCLEONDELETE,
                         "必须显式要求回收（FOFX_RECYCLEONDELETE）")
-        self.assertTrue(flags & runner._FOFX_EARLYFAILURE,
+        self.assertTrue(flags & recycle._FOFX_EARLYFAILURE,
                         "任一子操作失败必须整体停止")
         self.assertFalse(hasattr(runner, "_FOF_ALLOWUNDO"),
                          "不得依赖可静默降级成永久删除的 FOF_ALLOWUNDO")
@@ -249,10 +250,10 @@ class RecycleIntentCase(unittest.TestCase):
         deep.write_text("deep-synthetic", encoding="utf-8")
 
         # 用真实 IFileOperation 回收；核验回收站确实记载了该原路径。
-        problem = runner._send_to_recycle_bin(str(root))
+        problem = recycle._send_to_recycle_bin(str(root))
         self.assertIsNone(problem, f"真实回收应成功：{problem}")
         self.assertFalse(root.exists(), "回收后原路径应消失")
-        self.assertTrue(runner._recycle_bin_holds(str(root)),
+        self.assertTrue(recycle._recycle_bin_holds(str(root)),
                         "回收站 `$I` 必须记载本次合成目录原路径")
         # addCleanup 无需再清理：已真实进入回收站；避免二次回收不存在的路径。
 
@@ -265,7 +266,7 @@ class RecycleIntentCase(unittest.TestCase):
         self._assert_refusal(perform_hr=0, aborted=True)
 
     def test_noop_recycle_preserves_source_and_fails(self):
-        self._assert_refusal(perform_hr=runner._S_FALSE)
+        self._assert_refusal(perform_hr=recycle._S_FALSE)
 
     def test_interface_failure_preserves_source_and_fails(self):
         def broken_backend(path, flags):
@@ -285,12 +286,12 @@ class RecycleIntentCase(unittest.TestCase):
             seen["path"], seen["flags"] = path, flags
             return 0, False
 
-        self.assertIsNone(runner._send_to_recycle_bin(r"C:\synthetic", _file_operation=spy))
+        self.assertIsNone(recycle._send_to_recycle_bin(r"C:\synthetic", _file_operation=spy))
         self.assertEqual(seen["path"], r"C:\synthetic")
-        self.assertEqual(seen["flags"], runner._RECYCLE_FLAGS)
+        self.assertEqual(seen["flags"], recycle._RECYCLE_FLAGS)
 
     def _direct_send(self, path, backend):
-        return runner._send_to_recycle_bin(path, _file_operation=backend)
+        return recycle._send_to_recycle_bin(path, _file_operation=backend)
 
     def _make_source(self):
         parent = Path(tempfile.gettempdir()).resolve()
@@ -317,7 +318,7 @@ class RecycleIntentCase(unittest.TestCase):
         problem = self._direct_send(str(root), refusing_backend)
         self.assertIsNotNone(problem, "不可回收时必须返回非零")
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][1], runner._RECYCLE_FLAGS)
+        self.assertEqual(calls[0][1], recycle._RECYCLE_FLAGS)
         self.assertTrue((root / "标记 文件.txt").exists(), "源内容必须保持")
         self.assertEqual((root / "标记 文件.txt").read_text(encoding="utf-8"), "synthetic")
 
@@ -339,32 +340,12 @@ class WiringCase(unittest.TestCase):
                 self.assertNotEqual(runner.main(command), 0)
                 execute.assert_not_called()
 
-    def test_every_local_rust_test_command_uses_cleanup_without_changing_argv(self):
-        for group in ("rust-core-default", "rust-core-acceptance",
-                      "rust-shell-default", "rust-shell-acceptance"):
-            command = next(c for c in checks.expand_commands([group]) if c[:2] == ["cargo", "test"])
-            with (self.subTest(group=group),
-                  mock.patch.object(runner, "run", return_value=7) as execute,
-                  mock.patch.object(checks.subprocess, "run", return_value=subprocess.CompletedProcess(command, 0))):
-                status = checks._execute(command, ROOT)
-            self.assertEqual(status, 7)
-            execute.assert_called_once_with(command, cwd=ROOT)
-
-    def test_runner_and_its_contracts_require_full_gate(self):
-        for path in ("scripts/run_rust_tests.py", "scripts/test_run_rust_tests.py"):
-            with self.subTest(path=path):
-                self.assertTrue(checks.is_full_trigger(path))
-
-    def test_unstaged_runner_is_an_input_of_rust_checks(self):
-        self.assertEqual(checks._blocked_inputs(["rust-core-default"],
-                                               ["scripts/run_rust_tests.py"]),
-                         ["scripts/run_rust_tests.py"])
-
-    def test_ci_wraps_both_existing_workspace_rounds_and_runs_cleanup_contracts(self):
-        action = (ROOT / ".github/actions/checks/action.yml").read_text(encoding="utf-8")
-        self.assertIn("run: python -B scripts/run_rust_tests.py -- cargo test --locked --workspace\n", action)
-        self.assertIn("run: python -B scripts/run_rust_tests.py -- cargo test --locked --workspace --features acceptance\n", action)
-        self.assertIn('python -B -m unittest discover -s scripts -p "test_run_rust_tests.py" -v', action)
+    def test_legacy_runner_is_no_longer_invoked_by_go_gates(self):
+        self.assertIs(runner._cleanup, recycle.recycle_directory)
+        for argv in checks.expand_commands(checks.FULL_CHECKS):
+            self.assertNotIn("scripts/run_rust_tests.py", argv)
+            self.assertNotEqual(argv[0], "cargo")
+        self.assertTrue(checks.is_full_trigger("scripts/windows_recycle_target.py"))
 
 
 class ComApartmentBalanceCase(unittest.TestCase):
@@ -381,10 +362,10 @@ class ComApartmentBalanceCase(unittest.TestCase):
             CoUninitialize=mock.Mock(),
         )
         fake_windll = SimpleNamespace(ole32=ole, shell32=SimpleNamespace())
-        with mock.patch.object(runner.ctypes, "windll", fake_windll):
+        with mock.patch.object(recycle.ctypes, "windll", fake_windll):
             with self.assertRaises(OSError):
-                runner._default_file_operation(
-                    r"C:\synthetic-never-used", runner._RECYCLE_FLAGS)
+                recycle._default_file_operation(
+                    r"C:\synthetic-never-used", recycle._RECYCLE_FLAGS)
         return ole
 
     def test_s_ok_is_balanced(self):

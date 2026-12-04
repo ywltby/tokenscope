@@ -1,0 +1,66 @@
+import contextlib
+import io
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import run_go_tests as runner
+
+
+class GoTestRunnerCase(unittest.TestCase):
+    def test_protected_temp_is_rejected_before_allocating_a_fixture(self):
+        profile = Path(__file__).resolve().parents[1]
+        for directory in (".tokenscope", ".claude", ".codex", ".antigravity"):
+            with self.subTest(directory=directory), \
+                    patch.dict(os.environ, {"TMPDIR": str(profile / directory / "temp")}), \
+                    patch.object(runner, "real_user_profile", return_value=profile), \
+                    patch.object(runner.tempfile, "gettempdir", side_effect=AssertionError("unexpected write probe")), \
+                    patch.object(runner.tempfile, "mkdtemp") as create:
+                with self.assertRaisesRegex(OSError, "用户数据或来源目录"):
+                    runner.new_sandbox()
+                create.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows TEMP 与回收站契约")
+    def test_gcc_uses_a_private_ascii_temp_outside_the_checkout(self):
+        parent, fixture = runner.new_sandbox()
+        try:
+            self.assertEqual(parent, Path(tempfile.gettempdir()).resolve())
+            self.assertTrue(str(fixture).isascii())
+            self.assertEqual(fixture.parent, parent)
+            self.assertTrue((fixture / "home").is_dir())
+        finally:
+            runner.recycle_directory(fixture, parent)
+
+    def test_four_rounds_cannot_mix_build_tags_or_cgo(self):
+        for race in (False, True):
+            for acceptance in (False, True):
+                with self.subTest(race=race, acceptance=acceptance):
+                    cmd, env = runner.test_command(race=race, acceptance=acceptance,
+                                                   packages=["./internal/example"],
+                                                   environment={"GOFLAGS": "-modfile=wrong", "CGO_ENABLED": "9"})
+                    self.assertEqual(cmd, ["go", "test", *(["-race"] if race else []), "./internal/example"])
+                    self.assertEqual(env["CGO_ENABLED"], "1" if race else "0")
+                    self.assertEqual(env["GOFLAGS"], "-tags=mygo_nowebview" + (",acceptance" if acceptance else ""))
+
+    def test_success_recycles_and_failed_test_retains_its_own_root(self):
+        parent = Path(__file__).resolve().parents[1] / "target" / "_g"
+        fixture = parent / "r-simulated"
+        for test_status in (0, 19):
+            with self.subTest(status=test_status), contextlib.redirect_stderr(io.StringIO()), \
+                    patch.object(runner, "new_sandbox", return_value=(parent, fixture)), \
+                    patch.object(runner, "go_cache_paths", return_value={}), \
+                    patch.object(runner, "recycle_directory") as recycle, \
+                    patch.object(runner.subprocess, "run", return_value=subprocess.CompletedProcess([], test_status)) as execute:
+                self.assertEqual(runner.run(cwd=parent.parent.parent, race=False, acceptance=True), test_status)
+                env = execute.call_args.kwargs["env"]
+                for name in ("TMP", "TEMP", "TMPDIR", "GOTMPDIR"):
+                    self.assertEqual(Path(env[name]), fixture)
+                for name in ("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"):
+                    self.assertTrue(Path(env[name]).is_relative_to(fixture))
+                if test_status:
+                    recycle.assert_not_called()
+                else:
+                    recycle.assert_called_once_with(fixture, parent)

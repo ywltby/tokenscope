@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/ywltby/tokenscope"
 	"github.com/ywltby/tokenscope/internal/app/controller"
 	"github.com/ywltby/tokenscope/internal/app/privacy"
 	"github.com/ywltby/tokenscope/internal/shell/tray"
@@ -41,14 +42,15 @@ func main() {
 	}
 }
 
-// The plain Go dev and acceptance binaries have no packaged MyGo metadata.
-// Packaged releases continue to take their version from that metadata.
-const devVersion = "0.11.0"
-
 func runDesktop(p appPaths) error {
 	mygo.App.SetName("TokenScope")
 	if mygo.App.Version() == "" {
-		mygo.App.SetVersion(devVersion)
+		// Plain Go dev and acceptance builds have no packaged MyGo metadata.
+		version, err := tokenscope.Version()
+		if err != nil {
+			return fmt.Errorf("read application version: %w", err)
+		}
+		mygo.App.SetVersion(version)
 	}
 	// MyGo opens its crash file eagerly in App.Run. An existing executable
 	// cannot be a directory, so this override leaves its crash output on

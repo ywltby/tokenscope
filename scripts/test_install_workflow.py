@@ -12,8 +12,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
 import unittest
+
+try:
+    from .workflow_test_temp import workflow_directory
+except ImportError:
+    from workflow_test_temp import workflow_directory
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,6 +31,7 @@ WORKFLOWS = (
      "installer", "${{ needs.gate.outputs.version }}"),
 )
 VERSION = "1.2.3"
+SHA = "a" * 40
 OLD_URL = "https://example.invalid/旧包/old-setup.exe"
 OLD_HASH = "a" * 64
 
@@ -44,7 +49,10 @@ def installation_block(workflow: str, step: str, version_expression: str) -> str
     block = "\n".join(line[10:] for line in match[1].splitlines()) + "\n"
     if block.count(version_expression) != 1:
         raise ValueError(f"{workflow}: 缺少唯一版本输出引用")
-    block = block.replace(version_expression, VERSION)
+    sha_expression = version_expression.replace(".version", ".sha")
+    if block.count(sha_expression) != 1:
+        raise ValueError(f"{workflow}: 缺少唯一提交输出引用")
+    block = block.replace(version_expression, VERSION).replace(sha_expression, SHA)
     if "${{" in block:
         raise ValueError(f"{workflow}: 安装 run 块含未替换的表达式")
     return block
@@ -59,6 +67,7 @@ def parameter_probe() -> str:
 $payload = @{
     installer = $InstallerPath
     version = $AppVersion
+    commit = $ExpectedCommit
     extra_arguments = @($args)
 }
 [System.IO.File]::WriteAllText(
@@ -80,14 +89,17 @@ class InstallWorkflowCase(unittest.TestCase):
 
     def invoke(self, workflow, step, artifact_dir, version_expression,
                old_url, old_hash, exit_code):
-        with tempfile.TemporaryDirectory(prefix="tokenscope-workflow-") as parent:
+        with workflow_directory(prefix="tokenscope-workflow-") as parent:
             workspace = Path(parent) / "中文 影子工作区"
             scripts = workspace / "scripts"
             scripts.mkdir(parents=True)
             (scripts / "test_install.ps1").write_text(self.probe, encoding="utf-8")
-            installer = workspace / artifact_dir / "TokenScope 中文-setup.exe"
+            installer = workspace / artifact_dir / f"tokenscope-setup-{VERSION}-amd64.exe"
             installer.parent.mkdir(parents=True)
             installer.write_bytes(b"inert fixture, never executed")
+            (installer.parent / "build-metadata.json").write_text(
+                json.dumps({"installer_name": installer.name}), encoding="utf-8")
+            (installer.parent / "foreign-setup.exe").write_bytes(b"unrelated, never executed")
             runner = workspace / "invoke.ps1"
             runner.write_text(
                 '$ErrorActionPreference = "Stop"\n'
@@ -115,6 +127,7 @@ class InstallWorkflowCase(unittest.TestCase):
             self.assertTrue(actual_installer.samefile(installer), "必须调用预期安装产物")
             self.assertEqual(bound, {
                 "version": VERSION,
+                "commit": SHA,
                 "extra_arguments": [],
             })
 
@@ -139,13 +152,15 @@ class InstallWorkflowCase(unittest.TestCase):
         self.assertIsNotNone(function, "缺少生产注册项读取函数")
         probe = function[0] + r'''
 function Get-ChildItem {
-    [CmdletBinding()] param([string]$Path)
+    [CmdletBinding()] param([string]$LiteralPath)
     [pscustomobject]@{ PSPath = "foreign" }
+    [pscustomobject]@{ PSPath = "hidden" }
     [pscustomobject]@{ PSPath = "tokenscope" }
 }
 function Get-ItemProperty {
-    [CmdletBinding()] param([string]$Path)
-    if ($Path -eq "foreign") { return [pscustomobject]@{ DisplayName = "Other" } }
+    [CmdletBinding()] param([string]$LiteralPath)
+    if ($LiteralPath -eq "foreign") { return [pscustomobject]@{ DisplayName = "Other" } }
+    if ($LiteralPath -eq "hidden") { return [pscustomobject]@{ DisplayName = "TokenScope Hidden"; SystemComponent = 1 } }
     return (Get-Content $env:TOKENSCOPE_REGISTRY_INPUT -Raw | ConvertFrom-Json)
 }
 $UninstallKeyRoot = "mock-registry"
@@ -158,7 +173,7 @@ $exe = Join-Path $entry.InstallLocation "tokenscope.exe"
 )
 '''
         for quoted in (False, True):
-            with self.subTest(quoted=quoted), tempfile.TemporaryDirectory() as parent:
+            with self.subTest(quoted=quoted), workflow_directory() as parent:
                 directory = Path(parent) / "TokenScope 中文目录"
                 directory.mkdir()
                 exe = directory / "tokenscope.exe"
