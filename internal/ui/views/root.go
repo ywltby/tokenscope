@@ -20,15 +20,16 @@ import (
 // Business is allocated by the privacy initializer. A quarantined root
 // never reads these dependencies, even when its window receives a close.
 type Business struct {
-	Dashboard       *controller.Controller
-	Settings        *controller.SettingsController
-	Resources       *controller.Resources
-	Auxiliary       *Auxiliary
-	Initial         controller.QuerySpec
-	DrillLabel      string
-	Collection      func() collectionstatus.Status
-	OnQueryChange   func(report.SummaryOptions)
-	OnManualRefresh func()
+	Dashboard          *controller.Controller
+	Settings           *controller.SettingsController
+	Resources          *controller.Resources
+	Auxiliary          *Auxiliary
+	Initial            controller.QuerySpec
+	DrillLabel         string
+	Collection         func() collectionstatus.Status
+	OnQueryChange      func(report.SummaryOptions)
+	OnManualRefresh    func()
+	StartupDiagnostics func() []string
 }
 
 type RootOptions struct {
@@ -40,6 +41,7 @@ type RootOptions struct {
 	OnLanguage func(string)
 	// OnCloseChoice is called only for an explicit business close dialog.
 	OnCloseChoice func(controller.CloseAction, bool)
+	CloseError    func() error
 }
 
 type RootView struct {
@@ -218,7 +220,7 @@ func (v *RootView) renderBusiness(c *ui.Context, p theme.Tokens, m locales.Messa
 			})
 		})
 	})
-	dialogs.CloseConfirm(c.Key("close"), p, m, &v.closeOpen, func(a controller.CloseAction, remember bool) {
+	dialogs.CloseConfirmWithError(c.Key("close"), p, m, &v.closeOpen, v.opt.CloseError, func(a controller.CloseAction, remember bool) {
 		if v.opt.OnCloseChoice != nil {
 			v.opt.OnCloseChoice(a, remember)
 		}

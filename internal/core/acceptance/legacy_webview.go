@@ -112,3 +112,9 @@ func (cfg Config) checkedDescendant(path string) (string, error) {
 	}
 	return current, nil
 }
+
+// CheckedPath rechecks the validated root and one descendant immediately
+// before acceptance-only file I/O. It does not open the descendant.
+func (cfg Config) CheckedPath(path string) (string, error) {
+	return cfg.checkedDescendant(path)
+}

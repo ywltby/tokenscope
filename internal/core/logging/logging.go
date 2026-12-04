@@ -30,6 +30,8 @@ type Options struct {
 	Now       func() time.Time
 	Stderr    io.Writer
 	LookupEnv func(string) string
+	// CheckFile may reject an individual log target before it is opened or created.
+	CheckFile func(string) error
 }
 
 // Logging holds the logger and its lifetime guard. Call Close on shutdown
@@ -89,11 +91,16 @@ func (i *Initializer) InitIn(component, base string, opts Options) *Logging {
 		return stderrFallback("无法定位数据目录，文件日志不可用", opts, levels)
 	}
 	dir := filepath.Join(base, "logs")
+	date := utcDay(opts.Now())
+	if opts.CheckFile != nil {
+		if err := opts.CheckFile(dailyLogPath(dir, date)); err != nil {
+			return stderrFallback(fmt.Sprintf("日志文件路径不可用: %v", err), opts, levels)
+		}
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return stderrFallback(fmt.Sprintf("日志目录创建失败: %s（%v）", dir, err), opts, levels)
 	}
-	date := utcDay(opts.Now())
-	file, err := openDailyLog(dir, date)
+	file, err := openDailyLog(dir, date, opts.CheckFile)
 	if err != nil {
 		return stderrFallback(fmt.Sprintf("文件日志不可用: %s（%v）", dir, err), opts, levels)
 	}
@@ -116,8 +123,16 @@ func stderrFallback(reason string, opts Options, levels levelsFilter) *Logging {
 
 func utcDay(t time.Time) string { return t.UTC().Format("2006-01-02") }
 
-func openDailyLog(dir, date string) (*os.File, error) {
-	return os.OpenFile(filepath.Join(dir, "tokenscope.log."+date), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600)
+func dailyLogPath(dir, date string) string { return filepath.Join(dir, "tokenscope.log."+date) }
+
+func openDailyLog(dir, date string, check func(string) error) (*os.File, error) {
+	path := dailyLogPath(dir, date)
+	if check != nil {
+		if err := check(path); err != nil {
+			return nil, err
+		}
+	}
+	return os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600)
 }
 
 type dailyOutput struct {
@@ -161,7 +176,7 @@ func (o *dailyOutput) run(dir, date string, file *os.File, opts Options) {
 			// and report the failure to stderr without recursing through
 			// the logger. The next UTC day can try to rotate again.
 			date = next
-			rotated, err := openDailyLog(dir, date)
+			rotated, err := openDailyLog(dir, date, opts.CheckFile)
 			if err != nil {
 				fmt.Fprintf(opts.Stderr, "TokenScope 日志滚动失败: %v\n", err)
 			} else {

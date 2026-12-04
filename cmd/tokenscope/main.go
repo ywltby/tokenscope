@@ -1,86 +1,398 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
+	"github.com/ywltby/tokenscope/internal/app/controller"
+	"github.com/ywltby/tokenscope/internal/app/privacy"
+	"github.com/ywltby/tokenscope/internal/shell/tray"
+	"github.com/ywltby/tokenscope/internal/shell/windowstate"
 	"github.com/ywltby/tokenscope/internal/ui/theme"
+	"github.com/ywltby/tokenscope/internal/ui/views"
 )
 
 func main() {
-	if err := validateAcceptanceEntry(); err != nil {
+	cfg, err := validateAcceptanceEntry()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "acceptance preflight:", err)
 		os.Exit(2)
 	}
-	mygo.App.WhenReady(func() {
-		mygo.Theme.SetSource(mygo.ThemeDark)
-		mygo.NewWindow(mygo.WindowOptions{
-			Title: "TokenScope",
-			Width: 1280, Height: 820,
-			MinWidth: 980, MinHeight: 620,
-			Content: ui.View(nativePreview()),
-		})
-	})
-	if err := mygo.App.Run(); err != nil {
+	if err := configureAcceptance(cfg); err != nil {
+		fmt.Fprintln(os.Stderr, "acceptance preflight:", err)
+		os.Exit(2)
+	}
+	paths, err := resolveAppPaths(cfg)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := runDesktop(paths); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-// nativePreview is a rendering witness, not a collector. It reads no product
-// settings, prices, databases or agent data.
-func nativePreview() func(*ui.Context) {
-	var rows ui.ListState
-	refreshes := 0
-	return func(c *ui.Context) {
-		const dark = true
-		theme.Apply(c, dark)
-		p := theme.Palette(dark)
-		ui.Box(c).Fill().Background(p.Canvas).Children(func() {
-			ambient(c, 16, 0, 520, p.Ambient[0])
-			ambient(c, 384, 80, 504, p.Ambient[1])
-			ambient(c, 704, 0, 450, p.Ambient[2])
-			ui.Scroll(c.Key("preview-scroll")).Fill().Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(1200).Padding(20).Gap(20).Children(func() {
-					ui.Column(c).FillWidth().Padding(20).Gap(16).Radius(14).
-						Material(glass.Blur{Radius: 20}).Background(p.Surface).
-						Border(1, p.GlassStroke).InsetShadow(0, 1, 0, 0, p.GlassHighlight).
-						Shadow(0, 8, 32, 0, p.CardShadow).Children(func() {
-						ui.Text(c, "\u7528\u91cf\u6c47\u603b").FontSize(28).FontWeight(700).Role(ui.RoleHeading).Level(1)
-						ui.Text(c, "\u539f\u751f\u6e32\u67d3\u9884\u89c8\uff0c\u4ec5\u663e\u793a\u5408\u6210\u6570\u636e").TextColor(p.TextSecondary)
-						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-							ui.PrimaryButton(c, "\u5237\u65b0").Key("refresh-btn").OnClick(func() { refreshes++ })
-							for _, z := range []int{100, 150, 200} {
-								ui.Button(c, fmt.Sprintf("%d%%", z)).Key(fmt.Sprintf("zoom-%d", z)).
-									OnClick(func() { c.SetZoom(float32(z) / 100) })
-							}
-						})
-						ui.Textf(c, "\u5408\u6210\u8bf7\u6c42  %d", 1284+refreshes).FontSize(26).FontWeight(600).FontFeatures("tnum")
-					})
-					ui.Column(c).FillWidth().Padding(20).Gap(12).Radius(14).Background(p.SurfaceSolid).Children(func() {
-						ui.Text(c, "\u6eda\u52a8\u8868\u9884\u89c8").FontSize(17).FontWeight(600).Role(ui.RoleHeading).Level(2)
-						cols := []ui.TableColumn{
-							{Title: "\u8bb0\u5f55", ID: "sample"},
-							{Title: "Tokens", ID: "tokens", Width: 120, Align: ui.End},
-						}
-						ui.Table(c.Key("preview-table"), &rows, cols, 80, func(i, j int) {
-							if j == 0 {
-								ui.Textf(c, "\u5408\u6210\u8bb0\u5f55 %02d", i+1).FontSize(13)
-							} else {
-								ui.Textf(c, "%d", (i+1)*128).FontSize(13).FontFeatures("tnum")
-							}
-						}).FillWidth().Height(420)
-					})
-				})
-			})
-		})
+// The plain Go dev and acceptance binaries have no packaged MyGo metadata.
+// Packaged releases continue to take their version from that metadata.
+const devVersion = "0.11.0"
+
+func runDesktop(p appPaths) error {
+	mygo.App.SetName("TokenScope")
+	if mygo.App.Version() == "" {
+		mygo.App.SetVersion(devVersion)
+	}
+	// MyGo opens its crash file eagerly in App.Run. An existing executable
+	// cannot be a directory, so this override leaves its crash output on
+	// stderr and never creates a file before the privacy gate.
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	mygo.App.SetPath(mygo.PathLogs, exe)
+	mygo.App.SetPath(mygo.PathUserData, filepath.Join(p.dir, "mygo"))
+	mygo.App.SetPath(mygo.PathCache, filepath.Join(p.dir, "mygo-cache"))
+	if p.cfg != nil {
+		mygo.App.SetPath(mygo.PathTemp, p.cfg.Root)
+	}
+	// settings.toml is the only persisted language preference. MyGo's
+	// per-run language mode avoids consulting or writing its separate file.
+	if os.Getenv("MYGO_LOCALE") == "" {
+		if err := os.Setenv("MYGO_LOCALE", "zh-Hans"); err != nil {
+			return err
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := &desktop{ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1)}
+	release, owner, err := requestInstance(p.cfg, h.show)
+	if err != nil || !owner {
+		return err
+	}
+	defer release()
+	h.gate = privacy.NewGate(privacy.Options[views.Business]{SettingsPath: p.settings, CheckSettingsPath: p.checkSettings, Invalidate: h.invalidate,
+		Initialize: func(ctx context.Context) (*views.Business, error) {
+			h.initializeMu.Lock()
+			defer h.initializeMu.Unlock()
+			r, err := initializeRuntime(ctx, p, h.invalidate)
+			if err != nil {
+				return nil, err
+			}
+			h.runtime.Store(r)
+			return &r.business, nil
+		},
+	})
+	h.root = views.NewRoot(views.RootOptions{
+		Context: ctx, Gate: h.gate, Version: mygo.App.Version, OnQuit: h.quit,
+		OnTheme:    func(value string) { mygo.Theme.SetSource(mygo.ThemeSource(value)); h.refreshCanvas() },
+		OnLanguage: mygo.App.SetLocale, CloseError: func() error { return h.closeError }, OnCloseChoice: func(a controller.CloseAction, remember bool) { h.closeError = nil; h.close.choose(a, remember) },
+	})
+	h.close = closeFlow{
+		ready: h.ready, promptOpen: h.root.ClosePromptOpen,
+		prompt: func() { h.root.ShowClosePrompt(); h.invalidate() },
+		read: func() controller.CloseAction {
+			r := h.runtime.Load()
+			if r == nil {
+				return controller.CloseAsk
+			}
+			s := r.business.Settings.Snapshot().CloseAction
+			if s.Known && !s.Saving {
+				return s.Value
+			}
+			return controller.CloseAsk
+		},
+		apply: func(action controller.CloseAction) {
+			switch action {
+			case controller.CloseMinimize:
+				h.hide()
+			case controller.CloseQuit:
+				h.quit()
+			}
+		},
+		save: h.saveCloseAction,
+		failed: func(err error) {
+			h.closeError = err
+			if r := h.runtime.Load(); r != nil {
+				go r.diagnose("close action", err.Error())
+			}
+		},
+	}
+	mygo.App.WhenReady(func() { h.openWindow() })
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		if h.quitting {
+			return
+		}
+		if e.SessionEnding {
+			h.prepareExit()
+			if r := h.runtime.Load(); r != nil && h.finalState != nil {
+				r.persistState(h.sequence, *h.finalState)
+				h.finalState = nil
+			}
+			return
+		}
+		e.PreventDefault()
+		h.requestClose()
+	})
+	err = mygo.App.Run()
+	cancel()
+	h.initializeMu.Lock()
+	defer h.initializeMu.Unlock()
+	h.stateWrites.Wait()
+	if r := h.runtime.Load(); r != nil {
+		if h.finalState != nil {
+			r.persistState(h.sequence, *h.finalState)
+		}
+		r.close()
+	}
+	return err
+}
+
+type desktop struct {
+	ctx          context.Context
+	cancel       context.CancelFunc
+	initializeMu sync.Mutex
+	gate         *privacy.Gate[views.Business]
+	root         *views.RootView
+	runtime      atomic.Pointer[businessRuntime]
+	services     atomic.Pointer[ui.Services]
+	wake         chan struct{}
+	activated    atomic.Bool
+
+	// Native window and dialog state belongs to the main thread.
+	win                   *mygo.Window
+	tray                  *tray.Tray
+	close                 closeFlow
+	closeError            error
+	quitting              bool
+	raisePending          bool
+	lastState, finalState *windowstate.State
+	sequence              uint64
+	stateSaveTimer        *time.Timer
+	stateWrites           sync.WaitGroup
+}
+
+func nativeWindowOptions(dark bool) mygo.WindowOptions {
+	return mygo.WindowOptions{Title: "TokenScope", Width: 1280, Height: 820, MinWidth: 980, MinHeight: 620,
+		UseContentSize: true, BackgroundColor: canvasHex(dark)}
+}
+func canvasHex(dark bool) string {
+	c := theme.Palette(dark).Canvas
+	return fmt.Sprintf("#%02X%02X%02X", c.R, c.G, c.B)
+}
+
+func (h *desktop) openWindow() {
+	opts := nativeWindowOptions(mygo.Theme.IsDark())
+	opts.Content = ui.View(func(c *ui.Context) {
+		if h.services.Load() == nil {
+			s := c.Services()
+			h.services.Store(&s)
+		}
+		h.root.Render(c)
+	})
+	h.win = mygo.NewWindow(opts)
+	if h.raisePending {
+		h.raisePending = false
+		h.show()
+	}
+	mygo.Theme.OnUpdated(h.refreshCanvas)
+	h.win.OnClose(func(e *mygo.CloseEvent) {
+		if h.quitting {
+			return
+		}
+		e.PreventDefault()
+		h.requestClose()
+	})
+	h.win.OnShow(h.visibility)
+	h.win.OnHide(h.visibility)
+	h.win.OnMinimize(h.visibility)
+	h.win.OnRestore(h.visibility)
+	h.win.OnFocus(h.visibility)
+	h.win.OnMove(h.capture)
+	h.win.OnResize(h.capture)
+	h.win.OnMaximize(h.capture)
+	h.win.OnUnmaximize(h.capture)
+	go h.awaitReady()
+	h.root.StartBootstrap()
+}
+
+func (h *desktop) refreshCanvas() {
+	if h.win != nil && !h.win.IsDestroyed() {
+		_ = h.win.SetBackgroundColor(canvasHex(mygo.Theme.IsDark()))
 	}
 }
 
-func ambient(c *ui.Context, x, y, size float32, tint ui.Color) {
-	ui.Box(c).Absolute().Left(x).Top(y).Size(size, size*0.7).PassThrough().
-		RadialGradient(ui.RadialGradient{Radius: size / 2, Stops: []ui.GradientStop{{Color: tint, At: 0}, {Color: ui.Transparent, At: 1}}})
+func (h *desktop) invalidate() {
+	if s := h.services.Load(); s != nil {
+		s.Invalidate()
+	}
+	if !h.activated.Load() {
+		signal(h.wake)
+	}
+}
+
+func (h *desktop) requestClose() {
+	if !h.root.ClosePromptOpen() && !h.close.writing {
+		h.closeError = nil
+	}
+	h.close.request()
+}
+
+func (h *desktop) ready() bool { _, err := h.gate.RequireBusiness(); return err == nil }
+
+func (h *desktop) awaitReady() {
+	for !h.activated.Load() {
+		select {
+		case <-h.ctx.Done():
+			return
+		case <-h.wake:
+			if h.ready() {
+				mygo.RunOnMain(h.attachRuntime)
+			}
+		}
+	}
+}
+
+func (h *desktop) attachRuntime() {
+	if h.quitting || !h.ready() || h.activated.Swap(true) {
+		return
+	}
+	r := h.runtime.Load()
+	if r.restored != nil {
+		windowstate.Restore(h.win, *r.restored)
+	}
+	h.capture()
+	// The original Windows API does not surface async NIM_ADD refusal.
+	// The tray adapter reports its post-creation verification separately.
+	var err error
+	h.tray, err = tray.New(tray.Options{
+		Show: h.show, Quit: h.quit, Refresh: func() {
+			r.business.Resources.ReadSourceStatus()
+			if !h.win.IsVisible() || h.win.IsMinimized() {
+				h.show()
+			}
+			r.business.Dashboard.Refresh(controller.RefreshManual)
+		},
+		Diagnostic: func(state, detail string) {
+			if detail != "" {
+				go func() { r.diagnose("tray "+state, detail); h.invalidate() }()
+			}
+		},
+	})
+	if err != nil {
+		go func() { r.diagnose("tray", err.Error()); h.invalidate() }()
+	}
+	h.visibility()
+	r.start()
+}
+
+func (h *desktop) visibility() {
+	if r := h.runtime.Load(); r != nil && h.ready() {
+		shown := h.win.IsVisible() && !h.win.IsMinimized()
+		r.business.Dashboard.SetHostVisible(shown)
+		if shown {
+			signal(r.clockWake)
+		}
+	}
+}
+
+func (h *desktop) show() {
+	if h.quitting {
+		return
+	}
+	if h.win == nil {
+		h.raisePending = true
+		return
+	}
+	if h.win.IsMinimized() {
+		h.win.Restore()
+	}
+	h.win.Show()
+	h.win.Focus()
+	h.visibility()
+}
+
+func (h *desktop) capture() {
+	if !h.ready() || h.win == nil || h.win.IsDestroyed() {
+		return
+	}
+	if s, ok := windowstate.Capture(h.win, h.lastState); ok && (h.lastState == nil || s != *h.lastState) {
+		h.lastState = &s
+		if h.stateSaveTimer == nil {
+			h.stateSaveTimer = time.AfterFunc(time.Second, func() {
+				mygo.RunOnMain(func() {
+					h.stateSaveTimer = nil
+					if !h.quitting {
+						h.persistWindowSoon()
+					}
+				})
+			})
+		}
+	}
+}
+
+func (h *desktop) persistWindowSoon() {
+	if r, s := h.runtime.Load(), h.lastState; r != nil && s != nil && h.ready() {
+		h.sequence++
+		seq, state := h.sequence, *s
+		h.stateWrites.Go(func() { r.persistState(seq, state) })
+	}
+}
+
+func (h *desktop) hide() {
+	h.capture()
+	h.persistWindowSoon()
+	if h.tray != nil && h.tray.CanHide() {
+		h.win.Hide()
+	} else {
+		h.win.Minimize()
+	}
+	h.visibility()
+}
+
+func (h *desktop) prepareExit() {
+	if h.quitting {
+		return
+	}
+	h.capture()
+	if h.ready() && h.lastState != nil {
+		h.finalState = h.lastState
+		h.sequence++
+	}
+	h.quitting = true
+	if h.stateSaveTimer != nil {
+		h.stateSaveTimer.Stop()
+		h.stateSaveTimer = nil
+	}
+	h.gate.BeginExit()
+	h.cancel()
+	if h.tray != nil {
+		h.tray.Close()
+		h.tray = nil
+	}
+}
+
+func (h *desktop) quit() {
+	h.prepareExit()
+	mygo.App.Quit()
+}
+
+func (h *desktop) saveCloseAction(a controller.CloseAction, done func(error)) {
+	r := h.runtime.Load()
+	ch := r.business.Settings.SetCloseAction(a)
+	if ch == nil {
+		done(errors.New("关闭动作设置不可保存"))
+		return
+	}
+	go func() {
+		<-ch
+		mygo.RunOnMain(func() { done(r.business.Settings.Snapshot().CloseAction.Err) })
+	}()
 }

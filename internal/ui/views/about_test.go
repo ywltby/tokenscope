@@ -15,7 +15,7 @@ func TestAboutVersionAndOfflineLegalEntry(t *testing.T) {
 		{980, 620, true, "en", "Settings", "About", "Privacy Policy", "License Agreement", "Close"},
 		{1280, 820, false, "zh-Hans", "设置", "关于", "隐私政策", "用户许可协议", "关闭"},
 	} {
-		tt := ui.NewTesterWith(readyRoot(t, &Business{}).Render, spec.w, spec.h, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}, Dark: spec.dark})
+		tt := ui.NewTesterWith(readyRoot(t, &Business{}).Render, spec.w, spec.h, interactionTesterOptions(spec.dark))
 		tt.SetLocale(spec.tag)
 		click(t, tt, spec.settings)
 		click(t, tt, spec.about)

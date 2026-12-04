@@ -11,7 +11,10 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/acceptance"
 )
 
-func validateAcceptanceEntry() error {
-	_, err := acceptance.ValidateAcceptanceEnv(os.Getenv("TOKENSCOPE_ACCEPTANCE_ROOT"), os.Getenv("MYGO_AUTOMATION"), acceptance.AfterPluginInit)
-	return err
+func validateAcceptanceEntry() (*acceptance.Config, error) {
+	cfg, err := acceptance.ValidateAcceptanceEnv(os.Getenv("TOKENSCOPE_ACCEPTANCE_ROOT"), os.Getenv("MYGO_AUTOMATION"), acceptance.AfterPluginInit)
+	if err != nil {
+		return nil, err
+	}
+	return &cfg, nil
 }

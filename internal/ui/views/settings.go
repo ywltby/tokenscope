@@ -78,7 +78,7 @@ func (v *SettingsView) render(c *ui.Context, p theme.Tokens, m locales.Messages,
 				case sectionAppearance:
 					v.appearance(c.Key("appearance"), p, m, s, b)
 				case sectionAbout:
-					v.about(c.Key("about"), p, m, version)
+					v.about(c.Key("about"), p, m, version, b.StartupDiagnostics)
 				}
 			})
 		})

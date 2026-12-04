@@ -9,7 +9,16 @@ import (
 )
 
 func CloseConfirm(c *ui.Context, p theme.Tokens, m locales.Messages, open *bool, choose func(controller.CloseAction, bool)) {
+	CloseConfirmWithError(c, p, m, open, nil, choose)
+}
+
+func CloseConfirmWithError(c *ui.Context, p theme.Tokens, m locales.Messages, open *bool, failure func() error, choose func(controller.CloseAction, bool)) {
 	dialog(c, p, open, m.CloseTitle(), 420, func() {
+		if failure != nil {
+			if err := failure(); err != nil {
+				ui.Text(c, err.Error()).Role(ui.RoleAlert).TextColor(p.Error)
+			}
+		}
 		remember := ui.Local(ui.Box(c), "remember", func() bool { return false })
 		ui.Text(c, m.CloseNote())
 		ui.Checkbox(c, remember, m.RememberChoice())

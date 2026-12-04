@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ywltby/tokenscope/internal/core/acceptance"
 	"github.com/ywltby/tokenscope/internal/core/settings"
 )
 
@@ -44,6 +45,9 @@ type Snapshot struct {
 
 type Options[T any] struct {
 	SettingsPath string
+	// CheckSettingsPath revalidates the consent path on each I/O attempt,
+	// including after a long wait for the user's decision.
+	CheckSettingsPath func(string) error
 	// Initialize runs only after consent is read or saved, never during
 	// construction. Its successful result is published exactly once.
 	Initialize func(context.Context) (*T, error)
@@ -72,12 +76,31 @@ type Gate[T any] struct {
 }
 
 func NewGate[T any](opts Options[T]) *Gate[T] {
+	check := func() error {
+		if opts.CheckSettingsPath != nil {
+			return opts.CheckSettingsPath(opts.SettingsPath)
+		}
+		return nil
+	}
 	return &Gate[T]{
-		state:       Snapshot{Phase: Checking},
-		readConsent: func() (settings.ConsentState, error) { return settings.ReadConsent(opts.SettingsPath) },
-		saveConsent: func() error { return settings.AcceptPrivacyPolicy(opts.SettingsPath) },
-		initialize:  opts.Initialize,
-		invalidate:  opts.Invalidate,
+		state: Snapshot{Phase: Checking},
+		readConsent: func() (settings.ConsentState, error) {
+			if err := check(); err != nil {
+				return settings.ConsentUnreadable, err
+			}
+			return settings.ReadConsent(opts.SettingsPath)
+		},
+		saveConsent: func() error {
+			if err := check(); err != nil {
+				return err
+			}
+			if err := settings.AcceptPrivacyPolicy(opts.SettingsPath); err != nil {
+				return err
+			}
+			return acceptance.ConsentSaved(opts.SettingsPath)
+		},
+		initialize: opts.Initialize,
+		invalidate: opts.Invalidate,
 	}
 }
 

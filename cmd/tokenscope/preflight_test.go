@@ -60,6 +60,7 @@ func TestAcceptancePreflightDirectLaunch(t *testing.T) {
 		name, root, endpoint, diagnostic string
 	}{
 		{"missing-root-without-automation", "", "", "acceptance"},
+		{"nonexistent-root-without-automation", filepath.Join(f.root, "not-created"), "", "acceptance"},
 		{"protected-root-without-automation", f.protected, "", "acceptance"},
 		{"outside-endpoint", f.root, f.outside, "endpoint"},
 	} {
@@ -86,6 +87,7 @@ func TestAcceptancePreflightDirectLaunch(t *testing.T) {
 			}
 			assertSocketAbsent(t, f.inside)
 			if tc.endpoint == "" {
+				assertFingerprints(t, "invalid acceptance entry", baseline, f.fingerprints(t))
 				assertSocketAbsent(t, f.outside)
 			} else {
 				// The unmodified plugin can bind before main when a caller
@@ -109,10 +111,10 @@ func TestAcceptancePreflightDirectLaunch(t *testing.T) {
 // The acceptance build step creates it before this test starts.
 func acceptanceExecutable(t *testing.T, repo string) string {
 	t.Helper()
-	exe := filepath.Join(repo, "build", "poc", "tokenscope-acceptance.exe")
+	exe := filepath.Join(repo, "build", "acceptance", "tokenscope.exe")
 	info, err := buildinfo.ReadFile(exe)
 	if err != nil {
-		t.Fatalf("read acceptance build metadata (build build/poc/tokenscope-acceptance.exe first): %v", err)
+		t.Fatalf("read acceptance build metadata (build build/acceptance/tokenscope.exe first): %v", err)
 	}
 	settings := make(map[string]string, len(info.Settings))
 	for _, kv := range info.Settings {

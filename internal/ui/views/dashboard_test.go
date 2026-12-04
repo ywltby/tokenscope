@@ -72,7 +72,7 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 		{1280, 820, true, "zh-Hans", "用量汇总", "全部应用", "当前范围费用"},
 	} {
 		v := readyRoot(t, b)
-		tt := ui.NewTesterWith(v.Render, tc.w, tc.h, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}, Dark: tc.dark})
+		tt := ui.NewTesterWith(v.Render, tc.w, tc.h, interactionTesterOptions(tc.dark))
 		tt.SetLocale(tc.locale)
 		present(t, tt, tc.heading)
 		first, ok := tt.AccessByRole(ui.RoleRadio, tc.label)

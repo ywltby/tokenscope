@@ -10,8 +10,14 @@ import (
 	"github.com/ywltby/tokenscope/internal/ui/theme"
 )
 
+// Full-size interaction fixtures use the accessibility surface. The native
+// blur and its fallback have their own pixel test in internal/ui/theme.
+func interactionTesterOptions(dark bool) ui.TesterOptions {
+	return ui.TesterOptions{Dark: dark, Preferences: ui.Preferences{ReduceMotion: true, ReduceTransparency: true}}
+}
+
 func newViewTester(view func(*ui.Context), w, h int) *ui.Tester {
-	return ui.NewTesterWith(view, w, h, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	return ui.NewTesterWith(view, w, h, interactionTesterOptions(false))
 }
 
 func TestQuarantinedFirstFrameUsesSystemCanvas(t *testing.T) {

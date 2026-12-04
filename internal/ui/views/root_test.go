@@ -80,7 +80,7 @@ func TestRootPrivacyRevisionSevenMountsNoBusiness(t *testing.T) {
 			g.Bootstrap(t.Context())
 			quit := 0
 			v := NewRoot(RootOptions{Gate: g, Context: t.Context(), OnQuit: func() { quit++ }})
-			tt := ui.NewTesterWith(v.Render, 980, 620, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}, Dark: true})
+			tt := ui.NewTesterWith(v.Render, 980, 620, interactionTesterOptions(true))
 			tt.SetLocale("en")
 			present(t, tt, "Privacy Policy")
 			present(t, tt, "The Simplified Chinese legal text is authoritative.")
@@ -121,7 +121,7 @@ func TestRootAcceptanceAndCanvasFollowAppearance(t *testing.T) {
 	}})
 	g.Bootstrap(t.Context())
 	v := NewRoot(RootOptions{Gate: g, Context: t.Context()})
-	tt := ui.NewTesterWith(v.Render, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}, Dark: true})
+	tt := ui.NewTesterWith(v.Render, 1280, 820, interactionTesterOptions(true))
 	tt.SetLocale("zh-Hans")
 	present(t, tt, "隐私政策")
 	click(t, tt, "同意并继续")

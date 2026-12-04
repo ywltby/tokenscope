@@ -2,4 +2,6 @@
 
 package main
 
-func validateAcceptanceEntry() error { return nil }
+import "github.com/ywltby/tokenscope/internal/core/acceptance"
+
+func validateAcceptanceEntry() (*acceptance.Config, error) { return nil, nil }
