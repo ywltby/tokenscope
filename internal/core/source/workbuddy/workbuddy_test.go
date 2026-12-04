@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -227,6 +228,53 @@ func TestWorkBuddyReadErrorDiscardsPartialFileAndInvalidAppRefused(t *testing.T)
 	opts.App = model.Codex
 	if got, err := workbuddy.Parse(strings.NewReader(validRow(1, "never", normalUsage)), path, opts); err == nil || len(got.Events) != 0 {
 		t.Fatalf("WorkBuddy accepted a non-WorkBuddy app: %+v, %v", got, err)
+	}
+}
+
+func TestPortWorkBuddyRescanAppendAndShanghaiMillisecond(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	path := filepath.Join(root, "projects", "slug-a", "s1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	row := func(ms uint64, id string, input, output int) string {
+		return fmt.Sprintf(`{"type":"function_call","sessionId":"s1","cwd":"c:\\work\\a","timestamp":%d,"providerData":{"messageId":%q,"model":"m-a","rawUsage":{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d,"prompt_tokens_details":{"cached_tokens":0}}}}`+"\n", ms, id, input, output, input+output)
+	}
+	firstLine := row(1785601800123, "m1", 10, 2)
+	if err := os.WriteFile(path, []byte(firstLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := func(want uint64) source.FileParse {
+		t.Helper()
+		o := workbuddy.Options{App: model.WorkBuddy, ProjectsRoot: filepath.Dir(filepath.Dir(path))}
+		walk := workbuddy.Discover(o, nil, root)
+		if len(walk.Diagnostics) != 0 || !slices.Equal(walk.Files, []string{path}) {
+			t.Fatalf("workbuddy synthetic file set %v diagnostics %v", walk.Files, walk.Diagnostics)
+		}
+		got, err := workbuddy.ParseFile(path, o, root)
+		if err != nil || uint64(len(got.Events)) != want || got.Stats != (source.CollectStats{LinesSeen: want, Events: want}) {
+			t.Fatalf("scan %d events: %+v %v", want, got, err)
+		}
+		return got
+	}
+	first, again := read(1), read(1)
+	if !reflect.DeepEqual(first, again) {
+		t.Fatalf("exact parser rescan differs: %#v -> %#v", first, again)
+	}
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ts := first.Events[0].TS; ts.UTC().Format(time.RFC3339Nano) != "2026-08-01T16:30:00.123Z" || ts.In(loc).Format("2006-01-02") != "2026-08-02" {
+		t.Fatalf("exact millisecond and civil-day attribution: %v / %v", ts, ts.In(loc))
+	}
+	if err := os.WriteFile(path, []byte(firstLine+row(1785601900000, "m2", 20, 4)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newRows := read(2).Events
+	if !reflect.DeepEqual(first.Events[0], newRows[0]) || newRows[0].RecordID != "m1" || newRows[1].RecordID != "m2" || newRows[1].Line != 1 ||
+		newRows[1].Project != "C:/work/a" || newRows[1].InputTokens != 20 || newRows[1].OutputTokens != 4 {
+		t.Fatalf("appending altered the prior event or failed to attribute new event: %#v", newRows)
 	}
 }
 

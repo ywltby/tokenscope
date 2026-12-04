@@ -144,7 +144,7 @@ func (l *Loader) loadCached(paths SourcePaths, indexPath string, readFile func(s
 	}
 	var rebuildNote string
 	if indexPath != "" {
-		if index, err := LoadIndex(indexPath); err == nil && index != nil && index.Sig == meta.Signature {
+		if index, err := readCurrentIndex(indexPath); err == nil && index != nil && index.Sig == meta.Signature {
 			p, note := checkedPricingIndex(index)
 			rebuildNote = note
 			if p != nil {

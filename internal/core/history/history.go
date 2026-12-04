@@ -31,9 +31,19 @@ type DB struct {
 	db     *sql.DB
 	reader *sql.DB
 	path   string
+	clock  func() time.Time
 }
 
 func Open(ctx context.Context, path string) (*DB, error) {
+	return OpenWithClock(ctx, path, time.Now)
+}
+
+// OpenWithClock controls persisted audit timestamps, not busy timeouts,
+// retry deadlines, backup names or stored event timestamps.
+func OpenWithClock(ctx context.Context, path string, clock func() time.Time) (*DB, error) {
+	if clock == nil {
+		clock = time.Now
+	}
 	// The acceptance build rejects out-of-root paths before even resolving
 	// symlinks or inspecting any parent.
 	if err := acceptance.RecordPath("history_open", path, nil); err != nil {
@@ -54,14 +64,14 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := migrate(ctx, writer, path); err != nil {
+	if err := migrateAt(ctx, writer, path, clock); err != nil {
 		return nil, errors.Join(err, writer.Close())
 	}
 	reader, err := sqliteengine.OpenReadOnly(path, migrationBudget)
 	if err != nil {
 		return nil, errors.Join(err, writer.Close())
 	}
-	return &DB{db: writer, reader: reader, path: path}, nil
+	return &DB{db: writer, reader: reader, path: path, clock: clock}, nil
 }
 
 func preflightSchema(ctx context.Context, path string) error {
@@ -196,6 +206,13 @@ func (set *pathLockSet) lock(key string) func() {
 	}
 }
 
+func (d *DB) utcNow() string {
+	if d.clock == nil {
+		return time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	return d.clock().UTC().Format(time.RFC3339Nano)
+}
+
 func (d *DB) Close() error { return errors.Join(d.reader.Close(), d.db.Close()) }
 func (d *DB) Path() string { return d.path }
 
@@ -291,13 +308,15 @@ func (s *ReadSnapshot) ForEachRowBatchWindow(ctx context.Context, window RowWind
 	}
 	p := sqlcgen.ScanEventsPageParams{
 		WindowStart: start, WindowEnd: end,
-		AfterSecond: start, AfterNanos: startNano - 1, AfterID: math.MinInt64, BatchSize: int64(batch),
+		AfterSecond: start, AfterNanos: startNano - 1, AfterID: math.MaxInt64, BatchSize: int64(batch),
 	}
 	if window.App != nil {
 		app := window.App.String()
 		p.AppFilter = &app
 	}
 	for {
+		// Seek to the cursor second without skipping rows tied at that second.
+		p.WindowStart = max(start, p.AfterSecond)
 		rows, err := s.q.ScanEventsPage(ctx, p)
 		if err != nil || len(rows) == 0 {
 			return err

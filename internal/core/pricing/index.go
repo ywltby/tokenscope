@@ -178,9 +178,17 @@ func (e IndexEntry) normalizedPlan() PricePlan {
 
 func pricingDigest(body []byte) string { return fmt.Sprintf("%016x", legacyhash.ByteSlice(body)) }
 
-// LoadIndex treats prior index formats as disposable derived data. Check the
-// version before decoding plans so a stale wire format cannot block rebuild.
+// LoadIndex reads index data for inspection, including valid historical
+// versions. Use the version-gated loader to restore production pricing.
 func LoadIndex(path string) (*Index, error) {
+	return readIndex(path, false)
+}
+
+func readCurrentIndex(path string) (*Index, error) {
+	return readIndex(path, true)
+}
+
+func readIndex(path string, currentOnly bool) (*Index, error) {
 	body, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -189,16 +197,23 @@ func LoadIndex(path string) (*Index, error) {
 		return nil, fmt.Errorf("读价格索引失败: %s: %w", path, err)
 	}
 	var wire struct {
-		V        uint8           `json:"v"`
+		V        *uint8          `json:"v"`
 		Warnings []string        `json:"warnings"`
 		Sig      *string         `json:"sig"`
 		SyncedAt *string         `json:"synced_at"`
 		Entries  json.RawMessage `json:"entries"`
 	}
+	defaultVersion := uint8(1)
+	wire.V = &defaultVersion
 	if err := jsonv2.Unmarshal(body, &wire); err != nil {
 		return nil, fmt.Errorf("价格索引解析失败: %s: %w", path, err)
 	}
-	if wire.V != IndexVersion {
+	if wire.V == nil {
+		return nil, fmt.Errorf("价格索引版本不能为空: %s", path)
+	}
+	// Old disk formats are disposable runtime data. Skip their plans before
+	// decoding so obsolete shapes cannot interfere with a source rebuild.
+	if currentOnly && *wire.V != IndexVersion {
 		return nil, nil
 	}
 	if wire.Sig == nil || wire.SyncedAt == nil || len(wire.Entries) == 0 {
@@ -211,7 +226,7 @@ func LoadIndex(path string) (*Index, error) {
 	if entries == nil {
 		return nil, fmt.Errorf("价格索引 entries 必须是数组: %s", path)
 	}
-	return &Index{V: wire.V, Warnings: wire.Warnings, Sig: *wire.Sig, SyncedAt: *wire.SyncedAt, Entries: entries}, nil
+	return &Index{V: *wire.V, Warnings: wire.Warnings, Sig: *wire.Sig, SyncedAt: *wire.SyncedAt, Entries: entries}, nil
 }
 
 func SaveIndex(path string, index Index) error {

@@ -1,0 +1,14 @@
+[
+  {
+    "fixture": "claude_approved/alias",
+    "go": {
+      "app": "claude-code",
+      "created_generation": 0,
+      "event_id": 1,
+      "id": 3,
+      "identity_scheme": "claude-message",
+      "identity_value": "fixture-b|same"
+    },
+    "pointer": "/history/event_aliases/2"
+  }
+]

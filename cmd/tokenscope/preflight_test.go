@@ -24,6 +24,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/ywltby/tokenscope/internal/core/acceptance"
+	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
 func TestAcceptancePreflightRejectsBeforeSpawn(t *testing.T) {
@@ -247,13 +248,15 @@ func testRepoRoot(t *testing.T) string {
 
 func preflightFixture(t *testing.T, repo string) string {
 	t.Helper()
-	output := filepath.Join(repo, "target")
-	if err := os.Mkdir(output, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
-		t.Fatal(err)
-	}
-	parent, err := filepath.EvalSymlinks(output)
-	if err != nil || !strings.EqualFold(parent, output) {
-		t.Fatalf("refusing redirected fixture parent %s: %q, %v", output, parent, err)
+	parent := testutil.GoFixtureParent(repo)
+	for _, output := range []string{filepath.Dir(parent), parent} {
+		if err := os.Mkdir(output, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+			t.Fatal(err)
+		}
+		got, err := filepath.EvalSymlinks(output)
+		if err != nil || !strings.EqualFold(got, output) {
+			t.Fatalf("refusing redirected fixture parent %s: %q, %v", output, got, err)
+		}
 	}
 	dir, err := os.MkdirTemp(parent, "ts-go-preflight-")
 	if err != nil {

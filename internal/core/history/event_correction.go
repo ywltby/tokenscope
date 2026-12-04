@@ -21,8 +21,8 @@ import (
 var errNeedsCorrectionBackup = errors.New("历史库纠错必须先备份")
 
 // WriteCollected applies facts and explicit Antigravity retractions together.
-// A transaction that detects a correction rolls back in full before a VACUUM
-// backup. Only a successful backup authorizes the second transaction to merge.
+// A read-only preflight identifies which writes may correct durable facts.
+// Only one successfully completed backup authorizes those indices.
 func (d *DB) WriteCollected(ctx context.Context, writes []EventWrite, retractions []EventRetraction) (WriteSummary, error) {
 	return d.WriteCollectedWithRegistrations(ctx, writes, retractions, nil)
 }
@@ -36,7 +36,7 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err != nil {
 		return WriteSummary{}, err
 	}
-	// Serialize correction planning, backup, and retry against other
+	// Serialize correction planning, backup, and commit against other
 	// collectors, not against WAL readers or latest-version opens.
 	defer collectedWrites.lock(key)()
 	regular := make([]EventWrite, 0, len(writes))
@@ -51,47 +51,152 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 			regular = append(regular, w)
 		}
 	}
-	apply := func(allowCorrection bool) (WriteSummary, error) {
-		tx, err := d.db.BeginTx(ctx, nil)
-		if err != nil {
-			return WriteSummary{}, err
-		}
-		defer tx.Rollback()
-		q := sqlcgen.New(d.db).WithTx(tx)
-		gen, err := readGeneration(ctx, q)
-		if err != nil {
-			return WriteSummary{}, err
-		}
-		var summary WriteSummary
-		wrote, err := writeCollectedEventsInTx(ctx, q, regular, gen, allowCorrection, &summary)
-		if err != nil {
-			return WriteSummary{}, err
-		}
-		observed, err := applyObservations(ctx, q, observations, retractions, gen, &summary)
-		if err != nil {
-			return WriteSummary{}, err
-		}
-		if err := touchCollectedFilesInTx(ctx, q, files); err != nil {
-			return WriteSummary{}, err
-		}
-		if wrote || observed {
-			if err := bumpGeneration(ctx, q); err != nil {
-				return WriteSummary{}, err
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			return WriteSummary{}, err
-		}
-		return summary, nil
-	}
-	out, err := apply(false)
-	if !errors.Is(err, errNeedsCorrectionBackup) {
-		return out, err
-	}
-	if err := d.backupBeforeCorrection(ctx); err != nil {
+	allowed, err := d.collectedCorrectionPlan(ctx, regular)
+	if err != nil {
 		return WriteSummary{}, err
 	}
-	return apply(true)
+	if len(allowed) != 0 {
+		if err := d.backupBeforeCorrection(ctx); err != nil {
+			return WriteSummary{}, err
+		}
+	}
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return WriteSummary{}, err
+	}
+	defer tx.Rollback()
+	q := sqlcgen.New(d.db).WithTx(tx)
+	gen, err := readGeneration(ctx, q)
+	if err != nil {
+		return WriteSummary{}, err
+	}
+	var persistedMax *int64
+	for _, w := range regular {
+		if w.App == model.Codex && w.RecordID != nil {
+			id, err := q.MaxEventID(ctx)
+			if err != nil {
+				return WriteSummary{}, err
+			}
+			persistedMax = &id
+			break
+		}
+	}
+	var summary WriteSummary
+	wrote, err := writeCollectedEventsInTx(ctx, q, regular, gen, allowed, persistedMax, &summary)
+	if err != nil {
+		return WriteSummary{}, err
+	}
+	observed, err := applyObservations(ctx, q, observations, retractions, gen, &summary)
+	if err != nil {
+		return WriteSummary{}, err
+	}
+	if err := touchCollectedFilesInTx(ctx, q, files, d.utcNow); err != nil {
+		return WriteSummary{}, err
+	}
+	if wrote || observed {
+		if err := bumpGeneration(ctx, q); err != nil {
+			return WriteSummary{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return WriteSummary{}, err
+	}
+	return summary, nil
+}
+
+func copyProof(w EventWrite) bool {
+	for _, a := range w.Aliases {
+		if a.Scheme == "claude-copy" {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *DB) collectedCorrectionPlan(ctx context.Context, writes []EventWrite) (map[int]bool, error) {
+	for _, w := range writes {
+		if w.App == model.Codex || copyProof(w) {
+			snap, err := d.ReadSnapshot(ctx)
+			if err != nil {
+				return nil, err
+			}
+			allowed, err := pendingCollectedCorrections(ctx, snap.q, writes)
+			return allowed, errors.Join(err, snap.Close())
+		}
+	}
+	return nil, nil
+}
+
+// The Rust preflight recognizes old Codex identities and multi-row Claude
+// copy evidence. First collect all old rows that may be upgraded so a later
+// count-only write in the same batch cannot accidentally inherit a strong fact.
+func pendingCollectedCorrections(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite) (map[int]bool, error) {
+	allowed := make(map[int]bool)
+	upgraded := make(map[int64]bool)
+	for i, w := range writes {
+		codexStrong := w.App == model.Codex && w.RecordID != nil
+		copy := copyProof(w)
+		if !codexStrong && !copy {
+			continue
+		}
+		rows, _, err := readHits(ctx, q, w)
+		if err != nil {
+			return nil, err
+		}
+		if copy && len(rows) > 1 {
+			allowed[i] = true
+		}
+		if codexStrong {
+			for _, r := range rows {
+				if !sameText(r.RecordID, w.RecordID) {
+					allowed[i], upgraded[r.ID] = true, true
+				}
+			}
+		}
+	}
+	for i, w := range writes {
+		if !weakCodex(w) || allowed[i] {
+			continue
+		}
+		if ok, err := plansWeakTransfer(ctx, q, w, upgraded); err != nil {
+			return nil, err
+		} else if ok {
+			allowed[i] = true
+		}
+	}
+	return allowed, nil
+}
+
+func plansWeakTransfer(ctx context.Context, q *sqlcgen.Queries, w EventWrite, upgraded map[int64]bool) (bool, error) {
+	ownerNeedsTransfer := func(id int64, err error) (bool, error) {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if upgraded[id] {
+			return true, nil
+		}
+		r, err := q.GetEvent(ctx, id)
+		return err == nil && r.App == model.Codex.String() && nonempty(r.RecordID), err
+	}
+	need := false
+	for _, o := range w.Origins {
+		ok, err := ownerNeedsTransfer(q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: o.Kind, OriginKey: o.Key}))
+		if err != nil {
+			return false, err
+		}
+		need = need || ok
+	}
+	for _, a := range w.Aliases {
+		ok, err := ownerNeedsTransfer(q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: a.App.String(), Scheme: a.Scheme, Value: a.Value}))
+		if err != nil {
+			return false, err
+		}
+		need = need || ok
+	}
+	return need, nil
 }
 
 func (d *DB) backupBeforeCorrection(ctx context.Context) error {
@@ -135,6 +240,11 @@ func hasOverlap(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (bool, er
 }
 
 func writeEventsInTx(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite, gen uint64, allowCorrection bool, summary *WriteSummary) (bool, error) {
+	return writeEventsWithProof(ctx, q, writes, gen, allowCorrection, nil, summary)
+}
+
+func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite, gen uint64,
+	allowCorrection bool, persistedMax *int64, summary *WriteSummary) (bool, error) {
 	var changed bool
 	for _, w := range writes {
 		if err := validateWrite(w); err != nil {
@@ -143,6 +253,16 @@ func writeEventsInTx(ctx context.Context, q *sqlcgen.Queries, writes []EventWrit
 		rows, byCopy, err := readHits(ctx, q, w)
 		if err != nil {
 			return false, err
+		}
+		if persistedMax != nil && !allowCorrection && w.App == model.Codex && w.RecordID != nil {
+			for _, r := range rows {
+				// A concurrent writer might have changed hits after the
+				// snapshot. Never upgrade an unbacked durable row. Rows
+				// added inside this transaction do not represent old facts.
+				if r.ID <= *persistedMax && !sameText(r.RecordID, w.RecordID) {
+					return false, fmt.Errorf("%w: Codex event %d", errNeedsCorrectionBackup, r.ID)
+				}
+			}
 		}
 		mirror := codexMirror(w)
 		var foreign []int64
@@ -158,10 +278,7 @@ func writeEventsInTx(ctx context.Context, q *sqlcgen.Queries, writes []EventWrit
 			rows = group
 		}
 		if len(rows) > 1 || len(foreign) > 0 {
-			proven := mirror != nil
-			for _, a := range w.Aliases {
-				proven = proven || a.Scheme == "claude-copy"
-			}
+			proven := mirror != nil || copyProof(w)
 			if !proven {
 				return false, errors.New("身份冲突：没有合并不同事件的同一请求证据")
 			}

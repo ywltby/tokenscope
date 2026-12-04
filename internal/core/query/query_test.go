@@ -22,6 +22,33 @@ import (
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
+func TestQueryBudgetMessagesMatchPinnedUnitsAndAdvice(t *testing.T) {
+	for _, tc := range []struct {
+		bytes uint64
+		want  string
+	}{
+		{0, "0 字节"}, {1023, "1023 字节"}, {1024, "1.0 KiB（1024 字节）"},
+		{1536, "1.5 KiB（1536 字节）"}, {1048576, "1.00 MiB（1048576 字节）"},
+		{1572864, "1.50 MiB（1572864 字节）"},
+	} {
+		if got := displayQueryBytes(tc.bytes); got != tc.want {
+			t.Errorf("displayQueryBytes(%d) = %q, want %q", tc.bytes, got, tc.want)
+		}
+	}
+	oversize := singleSessionQuotaError(1536, 1000)
+	if want := "查询保留数据 1.5 KiB（1536 字节）（约合 0.00 MiB）超出单会话预算 1000 字节：" +
+		"可缩小时间范围后重试，或稍后重试等待闲置会话回收（不按要求截断数据）"; oversize.Error() != want || !errors.Is(oversize, ErrQueryBudget) {
+		t.Fatalf("oversize = %v, want %s and ErrQueryBudget", oversize, want)
+	}
+	m := &Manager{config: Config{BudgetBytes: 2048}, used: 1536}
+	busy := m.quotaError(1024)
+	if want := "查询保留数据 2.5 KiB（2560 字节）（本次 1.0 KiB（1024 字节），已保留 1.5 KiB（1536 字节），" +
+		"预算 2.0 KiB（2048 字节），约合 0.00244140625 MiB）：可减少同时进行的查询会话数，或稍后重试" +
+		"（闲置会话超过 600 秒自动回收）；缩小时间范围或在设置中停用暂不采集的来源目录也能降低保留量"; busy.Error() != want || !errors.Is(busy, ErrQueryBudget) {
+		t.Fatalf("busy = %v, want %s and ErrQueryBudget", busy, want)
+	}
+}
+
 func TestQuerySnapshotsFreezeRowsPricesAndRejectForeignCursors(t *testing.T) {
 	db := queryTestDB(t)
 	ts := time.Date(2026, 2, 3, 4, 5, 6, 7, time.UTC)

@@ -292,6 +292,9 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	if err != nil {
 		return nil, err
 	}
+	for _, w := range rootConflictWarnings(stage.Resolved.Roots) {
+		warn("", w)
+	}
 	for _, w := range stage.Attribution.Warnings {
 		warn("", w)
 	}

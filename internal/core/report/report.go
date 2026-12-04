@@ -15,6 +15,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/ywltby/tokenscope/internal/core/acceptance"
 	"github.com/ywltby/tokenscope/internal/core/aggregate"
 	"github.com/ywltby/tokenscope/internal/core/collectionstatus"
 	"github.com/ywltby/tokenscope/internal/core/history"
@@ -204,7 +205,7 @@ func (s *Service) openHistory(ctx context.Context, path string) (*history.DB, er
 	if db := s.history[key]; db != nil {
 		return db, nil
 	}
-	db, err := history.Open(ctx, path)
+	db, err := history.OpenWithClock(ctx, path, s.now)
 	if err == nil {
 		s.history[key] = db
 	}
@@ -376,6 +377,10 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 	covered := s.recent.agent == "" || s.recent.agent == requestedAgent
 	if collect || opts.Refresh || current == nil || key != s.recent.key || !covered || gen != current.Generation || current.RetryRequired || antigravitySelected || !prices.Cacheable {
 		tracker := start()
+		if err := acceptance.Record("collect_round_start", nil); err != nil {
+			tracker.FinishError(err.Error())
+			return pinnedCollection{}, err
+		}
 		legacy, err := migrateLegacy(ctx, db, opts.LegacyCachePath, opts.LegacyMaxBytes)
 		if err != nil {
 			tracker.FinishError(err.Error())
@@ -415,6 +420,11 @@ func collectionKey(opts SummaryOptions, priceSignature string) (string, bool) {
 		part(row.DiscoveryPath())
 		part(row.MappingPath)
 		part(fmt.Sprint(row.SelectedForCollection()))
+		// A root can stay ineligible while its warning changes. Cache reuse
+		// must freeze the resolved diagnostics as well as the parse scope.
+		fault, _ := activeRootConflict(row)
+		part(fault.Path)
+		part(fault.Peer)
 		if row.App == model.AntigravityCLI && row.SelectedForCollection() && includeAgent(opts.Agent, row.App) {
 			ag = true
 		}

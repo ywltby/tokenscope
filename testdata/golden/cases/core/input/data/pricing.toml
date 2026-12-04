@@ -1,0 +1,23 @@
+[[model]]
+prefix = "external/long-rate"
+input = 0.1234567890123456789
+output = 0.23
+cache_read = 0.03
+cache_write = 0.04
+cache_write_5m = 0.05
+cache_write_1h = 0.06
+
+[[model.segment]]
+label = "long prompt"
+min_tokens = 1000000
+input = 0.2234567890123456789
+
+[[model.schedule]]
+label = "utc morning"
+timezone = "UTC"
+output = 0.34
+
+[[model.schedule.period]]
+start_time = "05:00"
+end_time = "07:00"
+cache_write_5m = 0.07

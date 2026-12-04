@@ -29,13 +29,17 @@ const (
 // migrate runs with the caller's per-path first-open lock already held.
 // Upgrades make a recoverable backup before they take an immediate transaction.
 func migrate(ctx context.Context, db *sql.DB, path string) error {
-	if err := migrateHistory(ctx, db, path); err != nil {
+	return migrateAt(ctx, db, path, time.Now)
+}
+
+func migrateAt(ctx context.Context, db *sql.DB, path string, clock func() time.Time) error {
+	if err := migrateHistory(ctx, db, path, clock); err != nil {
 		return fmt.Errorf("历史库迁移失败（保留 %s，不执行删表重建）：%w", path, err)
 	}
 	return nil
 }
 
-func migrateHistory(ctx context.Context, db *sql.DB, path string) error {
+func migrateHistory(ctx context.Context, db *sql.DB, path string, clock func() time.Time) error {
 	var current int64
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
 		return err
@@ -95,7 +99,7 @@ WHERE key IN ('generation','parser_revision','identity_revision','created_utc','
 			return fmt.Errorf("标记历史库 v%d：%w", version, err)
 		}
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := clock().UTC().Format(time.RFC3339Nano)
 	for _, kv := range [][2]string{
 		{"generation", "0"},
 		{"parser_revision", strconv.Itoa(ParserRevision)},

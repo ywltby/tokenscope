@@ -68,6 +68,7 @@ func TestFrozenClaudeProjectAttribution(t *testing.T) {
 		{"claude-multi-session.jsonl", []string{"C:/work/alpha", "D:/other/beta", "C:/work/alpha"}, []string{"C:/work/alpha", "D:/other/beta", "C:/work/alpha"}, []string{"C:/work/alpha", "D:/other/beta", "C:/work/alpha"}},
 		{"claude-invalid-cwd.jsonl", []string{"(根目录)", "(根目录)", "(根目录)", "(根目录)"}, []string{"", "", "", ""}, []string{"", "", "", ""}},
 		{"session-switch/claude-switch.jsonl", []string{"C:/test", "C:/test", "C:/test", "C:/bee", "C:/bee"}, []string{"C:/test", "C:/test", "C:/test", "C:/test", "C:/test"}, []string{"C:/test", "C:/test/123/456", "C:/test", "C:/bee", "C:/bee/123"}},
+		{"session-switch/claude-shell-cd.jsonl", []string{"C:/test", "C:/test"}, []string{"C:/test", "C:/test"}, []string{"C:/test", "C:/test"}},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			path := filepath.Join(root, filepath.FromSlash(tc.file))
@@ -82,6 +83,9 @@ func TestFrozenClaudeProjectAttribution(t *testing.T) {
 			for i, event := range parsed.Events {
 				if event.Project != tc.project[i] || pointerText(event.SessionInitialCWD) != tc.initialCWD[i] || pointerText(event.EventCWD) != tc.eventCWD[i] {
 					t.Errorf("event %d lacks expected project and cwd context: %+v", i, event)
+				}
+				if tc.file == "claude-multi-session.jsonl" && event.RecordID != []string{"x1", "x2", "x3"}[i] {
+					t.Errorf("record reassigned across sessions: %+v", event)
 				}
 			}
 		})

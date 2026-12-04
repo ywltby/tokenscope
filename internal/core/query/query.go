@@ -11,6 +11,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -263,7 +264,7 @@ func (m *Manager) admit(s *Snapshot, charge int) error {
 	}
 	// A single oversized snapshot cannot fit even if every idle session is removed.
 	if charge > m.config.BudgetBytes {
-		err := m.quotaError(charge)
+		err := singleSessionQuotaError(charge, m.config.BudgetBytes)
 		m.mu.Unlock()
 		return err
 	}
@@ -291,8 +292,39 @@ func (m *Manager) admit(s *Snapshot, charge int) error {
 }
 
 func (m *Manager) quotaError(charge int) error {
-	return fmt.Errorf("%w（本次 %d B，已保留 %d B，预算 %d B）\n可减少同时进行的查询会话数、缩小时间范围，或等待闲置会话回收",
-		ErrQueryBudget, charge, m.used, m.config.BudgetBytes)
+	if charge < 0 {
+		return fmt.Errorf("%w（查询保留字节记账溢出）", ErrQueryBudget)
+	}
+	need := uint64(m.used) + uint64(charge)
+	return queryBudgetError(fmt.Sprintf("查询保留数据 %s（本次 %s，已保留 %s，预算 %s，约合 %s MiB）："+
+		"可减少同时进行的查询会话数，或稍后重试（闲置会话超过 %d 秒自动回收）；"+
+		"缩小时间范围或在设置中停用暂不采集的来源目录也能降低保留量",
+		displayQueryBytes(need), displayQueryBytes(uint64(charge)), displayQueryBytes(uint64(m.used)),
+		displayQueryBytes(uint64(m.config.BudgetBytes)), strconv.FormatFloat(float64(need)/queryMiB, 'f', -1, 64), IdleTTL/time.Second))
+}
+
+type queryBudgetError string
+
+func (e queryBudgetError) Error() string { return string(e) }
+func (e queryBudgetError) Unwrap() error { return ErrQueryBudget }
+
+const queryMiB = 1024 * 1024
+
+func singleSessionQuotaError(charge, budget int) error {
+	return queryBudgetError(fmt.Sprintf("查询保留数据 %s（约合 %.2f MiB）超出单会话预算 %s："+
+		"可缩小时间范围后重试，或稍后重试等待闲置会话回收（不按要求截断数据）",
+		displayQueryBytes(uint64(charge)), float64(charge)/queryMiB, displayQueryBytes(uint64(budget))))
+}
+
+func displayQueryBytes(n uint64) string {
+	switch {
+	case n >= queryMiB:
+		return fmt.Sprintf("%.2f MiB（%d 字节）", float64(n)/queryMiB, n)
+	case n >= 1024:
+		return fmt.Sprintf("%.1f KiB（%d 字节）", float64(n)/1024, n)
+	default:
+		return fmt.Sprintf("%d 字节", n)
+	}
 }
 
 func appendReleased(out []*Snapshot, s *Snapshot) []*Snapshot {

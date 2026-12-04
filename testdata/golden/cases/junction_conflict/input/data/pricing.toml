@@ -1,0 +1,6 @@
+[[model]]
+prefix = "fixture-owner-model"
+input = 0.1234567890123456789
+output = 0
+cache_write = 0
+cache_read = 0

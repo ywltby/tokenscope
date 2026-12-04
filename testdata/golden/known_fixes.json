@@ -1,0 +1,76 @@
+[
+  {
+    "id": "claude-alias-tuple",
+    "mode": "exact_pairs",
+    "fixture": "claude_approved/alias",
+    "exact_pairs": 1,
+    "notes": "按 app、scheme、value 保存副本的第二个会话别名，不增加请求。"
+  },
+  {
+    "id": "claude-pipe-copy",
+    "mode": "exact_pairs",
+    "fixture": "claude_approved/delimiter",
+    "exact_pairs": 32,
+    "notes": "含 | 的证据不建立跨会话副本键，两次请求保持独立。"
+  },
+  {
+    "id": "ccs-source-timezone-bucket",
+    "mode": "exact_pairs",
+    "fixture": "mixed_zone",
+    "exact_pairs": 26,
+    "notes": "按四元组保留来源时区，实测 2 次请求、input 40、output 60。"
+  },
+  {
+    "id": "rollup-fallback-cartesian-budget",
+    "mode": "go_regression",
+    "package": "internal/core/pricing",
+    "tests": [
+      "TestRollupFallbackScenarioCapCheckedBeforeMultiplication",
+      "TestRollupFallbackRepresentSimultaneousPeriods",
+      "TestRollupFallbackOneGlobalCapAcrossCandidatesAndSchedules"
+    ],
+    "notes": "跨时价表组合与 64/65/2^64；不执行可能挂起的旧版越界场景。"
+  },
+  {
+    "id": "ccs-unsigned-second-distance",
+    "mode": "go_regression",
+    "package": "internal/core/ccsimport",
+    "tests": [
+      "TestCCSProxyWindowInclusiveAndExtremesDoNotDonateAliases"
+    ],
+    "notes": "核对 600、601 与 i64 极值，不在旧版执行可能溢出的极值算式。"
+  },
+  {
+    "id": "ccs-zero-source-writes",
+    "mode": "go_regression",
+    "package": "internal/core/ccsimport",
+    "tests": [
+      "TestCCSStaticWALImportsLatestWithoutCreatingSHM",
+      "TestCCSRealLiveWriterFailsWithoutSourceMutationAndManualRetryWorks"
+    ],
+    "notes": "未 checkpoint WAL 完整可读且零 -shm；活跃写者返回关闭 CC Switch 后手动重试。旧版不运行会创建 -shm 的源库路径。"
+  },
+  {
+    "id": "acceptance-strict-origin",
+    "mode": "go_regression",
+    "package": "internal/core/pricinghttp",
+    "tests": [
+      "TestAcceptanceRedirectsStayOnExactOrigin",
+      "TestRedirectHopAndBodySizeBoundaries"
+    ],
+    "notes": "只允许验收同源回环、不经代理；正式默认行为不变。测试不向外部发请求。"
+  },
+  {
+    "id": "tz-embedded-data-supported-range",
+    "mode": "go_regression",
+    "package": "internal/core/timeutil",
+    "tests": [
+      "TestResolveWindowsLocalUsesSingleDefaultMapping",
+      "TestLocalTZEnvironmentShadowsWindowsKey",
+      "TestResolveLocalCompatibleGapAndFold",
+      "TestResolveQueryRangeInstantAndDSTBounds",
+      "TestResolveRollingHoursCrossDSTKeepsElapsed24Hours"
+    ],
+    "notes": "单值 CLDR、TZ 优先及现代时区同口径；约定不硬卡 1970 年前历史数据和跨年永久夏令时 POSIX 边缘规则。"
+  }
+]

@@ -152,7 +152,7 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 		return ImportOutcome{}, fmt.Errorf("历史库在本次预览之后发生了变化（generation %d → %d），请重新预览后再提交", *expectedGeneration, generation)
 	}
 
-	committed := time.Now().UTC().Format(time.RFC3339Nano)
+	committed := h.utcNow()
 	runID, err := q.InsertImportRun(ctx, sqlcgen.InsertImportRunParams{
 		LogicalSource: run.LogicalSource,
 		SourcePath:    run.SourcePath, SourceSchema: run.SourceSchema,

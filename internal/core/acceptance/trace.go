@@ -99,8 +99,11 @@ func loadTrace(cfg Config, resolved traceConfig) (*traceState, error) {
 	if err := errors.Join(err, file.Close()); err != nil {
 		return nil, err
 	}
-	if !utf8.Valid(text) || (len(text) != 0 && text[len(text)-1] != '\n') {
+	if !utf8.Valid(text) {
 		return nil, errors.New("existing acceptance trace is not complete UTF-8 JSONL")
+	}
+	if len(text) != 0 && text[len(text)-1] != '\n' {
+		return nil, errors.New("已有验收追踪缺少末尾换行，不能追加")
 	}
 	if len(text) > 0 {
 		for line := range strings.SplitSeq(string(text[:len(text)-1]), "\n") {

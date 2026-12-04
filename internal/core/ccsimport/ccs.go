@@ -109,7 +109,16 @@ type Importer struct {
 }
 
 func NewImporter(db *history.DB) *Importer {
-	return &Importer{history: db, now: time.Now, plans: make(map[string]importPlan)}
+	return NewImporterWithClock(db, time.Now)
+}
+
+// NewImporterWithClock freezes source snapshot and preview time for offline
+// replay. The standard constructor uses the process clock.
+func NewImporterWithClock(db *history.DB, clock func() time.Time) *Importer {
+	if clock == nil {
+		clock = time.Now
+	}
+	return &Importer{history: db, now: clock, plans: make(map[string]importPlan)}
 }
 
 func (i *Importer) newPlanID() (string, error) {

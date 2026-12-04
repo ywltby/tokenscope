@@ -1,0 +1,386 @@
+[
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 2,
+    "pointer": "/history/event_aliases/1/event_id",
+    "rust": 1
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": "claude-message",
+    "pointer": "/history/event_aliases/1/identity_scheme",
+    "rust": "claude-copy"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": "fixture-b|m",
+    "pointer": "/history/event_aliases/1/identity_value",
+    "rust": "m|r|q|u|b7cf8b50eecbd18d"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 2,
+    "pointer": "/history/event_origins/1/event_id",
+    "rust": 1
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": "2",
+    "pointer": "/history/history_meta/4/value",
+    "rust": "1"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": {
+      "app": "claude-code",
+      "cache_read_tokens": "4",
+      "cache_write_1h": null,
+      "cache_write_5m": null,
+      "cache_write_tokens": "3",
+      "event_cwd": null,
+      "event_key": "native|claude-code|<WORKSPACE_ROOT>/agents/claude/project/b.jsonl|0|8dd19bc040a70731",
+      "id": 2,
+      "identity_revision": 1,
+      "input_tokens": "1000000",
+      "model_identity": "fixturecopymodel",
+      "model_raw": "fixture-copy-model",
+      "observed_at_nanos": 0,
+      "observed_at_seconds": 1793520000,
+      "observed_at_utc": "2026-11-01T08:00:00Z",
+      "origin_rank": 1,
+      "output_tokens": "2",
+      "parser_revision": 3,
+      "project_key": "project",
+      "record_id": "m",
+      "session_id": "fixture-b",
+      "session_initial_cwd": null,
+      "ts_nanos": 0,
+      "ts_seconds": 1793520000
+    },
+    "pointer": "/history/usage_events/1"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": {
+      "agent": "claude-code",
+      "cache_read": 4,
+      "cache_write": 3,
+      "cost_breakdown": {
+        "basis": "prompt_tokens",
+        "basis_value": 1000007,
+        "complete": true,
+        "cost_usd": "0.1234567890123456789",
+        "excluded_candidate_warning": null,
+        "lines": [
+          {
+            "kind": "input",
+            "overflow": false,
+            "priced": true,
+            "rate_kind": "fixed",
+            "subtotal": "0.1234567890123456789",
+            "tokens": 1000000,
+            "unit_price": "0.1234567890123456789"
+          },
+          {
+            "kind": "output",
+            "overflow": false,
+            "priced": true,
+            "rate_kind": "fixed",
+            "subtotal": "0",
+            "tokens": 2,
+            "unit_price": "0"
+          },
+          {
+            "kind": "cache_write",
+            "overflow": false,
+            "priced": true,
+            "rate_kind": "fixed",
+            "subtotal": "0",
+            "tokens": 3,
+            "unit_price": "0"
+          },
+          {
+            "kind": "cache_read",
+            "overflow": false,
+            "priced": true,
+            "rate_kind": "fixed",
+            "subtotal": "0",
+            "tokens": 4,
+            "unit_price": "0"
+          }
+        ],
+        "matched": {
+          "candidate_count": 1,
+          "channel": null,
+          "complete_candidate_count": 1,
+          "incomplete_candidate_count": 0,
+          "incomplete_candidates_excluded": 0,
+          "match_mode": "full",
+          "matched_key": "fixturecopymodel",
+          "raw_key": "fixture-copy-model",
+          "reason": "highest_complete_cost",
+          "request_at": "2026-11-01T08:00:00Z",
+          "schedule_label": null,
+          "schedule_timezone": null,
+          "source": "external"
+        },
+        "segment_label": null,
+        "unknown": {
+          "cache_read": 0,
+          "cache_write": 0,
+          "cache_write_1h": 0,
+          "cache_write_5m": 0,
+          "cache_write_split_known": false,
+          "input": 0,
+          "output": 0
+        }
+      },
+      "cost_usd": "0.1234567890123456789",
+      "event_cwd": null,
+      "input": 1000000,
+      "model": "fixture-copy-model",
+      "output": 2,
+      "project": "project",
+      "record_id": "m",
+      "row_id": "event:2",
+      "session_id": "fixture-b",
+      "session_initial_cwd": null,
+      "ts": "2026-11-01 08:00:00"
+    },
+    "pointer": "/queries/copies/drills/same_day/rows/1"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 2,
+    "pointer": "/queries/copies/drills/same_day/total",
+    "rust": 1
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": {
+      "agent": "claude-code",
+      "cache_read": 4,
+      "cache_write": 3,
+      "cost_breakdown": {
+        "basis": "prompt_tokens",
+        "basis_value": 1000007,
+        "complete": true,
+        "cost_usd": "0.1234567890123456789",
+        "excluded_candidate_warning": null,
+        "lines": [
+          {
+            "kind": "input",
+            "overflow": false,
+            "priced": true,
+            "rate_kind": "fixed",
+            "subtotal": "0.1234567890123456789",
+            "tokens": 1000000,
+            "unit_price": "0.1234567890123456789"
+          },
+          {
+            "kind": "output",
+            "overflow": false,
+            "priced": true,
+            "rate_kind": "fixed",
+            "subtotal": "0",
+            "tokens": 2,
+            "unit_price": "0"
+          },
+          {
+            "kind": "cache_write",
+            "overflow": false,
+            "priced": true,
+            "rate_kind": "fixed",
+            "subtotal": "0",
+            "tokens": 3,
+            "unit_price": "0"
+          },
+          {
+            "kind": "cache_read",
+            "overflow": false,
+            "priced": true,
+            "rate_kind": "fixed",
+            "subtotal": "0",
+            "tokens": 4,
+            "unit_price": "0"
+          }
+        ],
+        "matched": {
+          "candidate_count": 1,
+          "channel": null,
+          "complete_candidate_count": 1,
+          "incomplete_candidate_count": 0,
+          "incomplete_candidates_excluded": 0,
+          "match_mode": "full",
+          "matched_key": "fixturecopymodel",
+          "raw_key": "fixture-copy-model",
+          "reason": "highest_complete_cost",
+          "request_at": "2026-11-01T08:00:00Z",
+          "schedule_label": null,
+          "schedule_timezone": null,
+          "source": "external"
+        },
+        "segment_label": null,
+        "unknown": {
+          "cache_read": 0,
+          "cache_write": 0,
+          "cache_write_1h": 0,
+          "cache_write_5m": 0,
+          "cache_write_split_known": false,
+          "input": 0,
+          "output": 0
+        }
+      },
+      "cost_usd": "0.1234567890123456789",
+      "event_cwd": null,
+      "input": 1000000,
+      "model": "fixture-copy-model",
+      "output": 2,
+      "project": "project",
+      "record_id": "m",
+      "row_id": "event:2",
+      "session_id": "fixture-b",
+      "session_initial_cwd": null,
+      "ts": "2026-11-01 08:00:00"
+    },
+    "pointer": "/queries/copies/events/rows/1"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 2,
+    "pointer": "/queries/copies/events/total",
+    "rust": 1
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": "0.2469135780246913578",
+    "pointer": "/queries/copies/summary/groups/0/cost_usd",
+    "rust": "0.1234567890123456789"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 2,
+    "pointer": "/queries/copies/summary/groups/0/requests",
+    "rust": 1
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 8,
+    "pointer": "/queries/copies/summary/groups/0/tokens/cache_read",
+    "rust": 4
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 6,
+    "pointer": "/queries/copies/summary/groups/0/tokens/cache_write",
+    "rust": 3
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 2000000,
+    "pointer": "/queries/copies/summary/groups/0/tokens/input",
+    "rust": 1000000
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 4,
+    "pointer": "/queries/copies/summary/groups/0/tokens/output",
+    "rust": 2
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": "0.2469135780246913578",
+    "pointer": "/queries/copies/summary/groups/0/total_cost_usd",
+    "rust": "0.1234567890123456789"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": "0.2469135780246913578",
+    "pointer": "/queries/copies/summary/groups/1/cost_usd",
+    "rust": "0.1234567890123456789"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 2,
+    "pointer": "/queries/copies/summary/groups/1/requests",
+    "rust": 1
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 8,
+    "pointer": "/queries/copies/summary/groups/1/tokens/cache_read",
+    "rust": 4
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 6,
+    "pointer": "/queries/copies/summary/groups/1/tokens/cache_write",
+    "rust": 3
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 2000000,
+    "pointer": "/queries/copies/summary/groups/1/tokens/input",
+    "rust": 1000000
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 4,
+    "pointer": "/queries/copies/summary/groups/1/tokens/output",
+    "rust": 2
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": "0.2469135780246913578",
+    "pointer": "/queries/copies/summary/groups/1/total_cost_usd",
+    "rust": "0.1234567890123456789"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 2,
+    "pointer": "/queries/copies/summary/sources/0/stats/events",
+    "rust": 1
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": "0.2469135780246913578",
+    "pointer": "/queries/copies/summary/totals/cost_usd",
+    "rust": "0.1234567890123456789"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 2,
+    "pointer": "/queries/copies/summary/totals/requests",
+    "rust": 1
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 8,
+    "pointer": "/queries/copies/summary/totals/tokens/cache_read",
+    "rust": 4
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 6,
+    "pointer": "/queries/copies/summary/totals/tokens/cache_write",
+    "rust": 3
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 2000000,
+    "pointer": "/queries/copies/summary/totals/tokens/input",
+    "rust": 1000000
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": 4,
+    "pointer": "/queries/copies/summary/totals/tokens/output",
+    "rust": 2
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": "0.2469135780246913578",
+    "pointer": "/queries/copies/summary/totals/total_cost_usd",
+    "rust": "0.1234567890123456789"
+  }
+]

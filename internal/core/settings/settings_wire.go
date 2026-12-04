@@ -159,9 +159,13 @@ func decodeSource(raw fieldTable) (SourceConfig, error) {
 	if err := raw.readAll(field{"enabled", &c.Enabled}, field{"dir", &c.Dir}); err != nil {
 		return SourceConfig{}, err
 	}
-	auto, err := raw.read("auto_discover", &c.AutoDiscover)
+	var autoValue *bool
+	auto, err := raw.read("auto_discover", &autoValue)
 	if err != nil {
 		return SourceConfig{}, err
+	}
+	if autoValue != nil {
+		c.AutoDiscover = *autoValue
 	}
 	excluded, err := raw.read("excluded_auto_paths", &c.ExcludedAutoPaths)
 	if err != nil {

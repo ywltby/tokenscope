@@ -48,9 +48,11 @@ func (s *ReadSnapshot) StreamQueryRows(ctx context.Context, window RowWindow, vi
 	}
 	p := sqlcgen.ScanQueryRowIndexParams{
 		AppFilter: queryAppFilter(window.App), WindowStart: start, WindowEnd: end,
-		AfterSecond: start, AfterNanos: startNano - 1, AfterID: math.MinInt64, BatchSize: queryReadBatch,
+		AfterSecond: start, AfterNanos: startNano - 1, AfterID: math.MaxInt64, BatchSize: queryReadBatch,
 	}
 	for {
+		// Seek to the cursor second without skipping rows tied at that second.
+		p.WindowStart = max(start, p.AfterSecond)
 		rows, err := s.q.ScanQueryRowIndex(ctx, p)
 		if err != nil {
 			return err

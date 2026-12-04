@@ -24,7 +24,7 @@ import (
 
 func legacyWALFixture(t *testing.T, root string) (main, wal []byte) {
 	t.Helper()
-	checkout := filepath.Dir(filepath.Dir(root))
+	checkout := testutil.CheckoutRoot(t)
 	path := filepath.Join(root, "writer", "cache.db")
 	cmd := exec.Command("python", "-B", "-X", "utf8", filepath.Join(checkout, "scripts", "make_legacy_cache.py"), path)
 	if output, err := cmd.CombinedOutput(); err != nil {

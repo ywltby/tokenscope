@@ -2,7 +2,11 @@ package history
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
+
+	"github.com/ywltby/tokenscope/internal/core/history/sqlcgen"
 )
 
 // ImportClasses describes one read-only history snapshot. The generation
@@ -46,6 +50,12 @@ func (h *DB) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []
 				return errors.New("事件身份指向其他应用")
 			}
 			if hit != 0 && id != hit {
+				// The pinned preview resolves an exact primary key before
+				// testing donated evidence. A conflicting origin is a
+				// more useful diagnosis than a generic identity mismatch.
+				if err := previewPrimaryOriginConflict(ctx, s.q, w, rows, states, keys, origins); err != nil {
+					return err
+				}
 				return errors.New("身份冲突：多个身份分别指向不同事件")
 			}
 			hit = id
@@ -114,6 +124,50 @@ func (h *DB) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []
 		out.Rollups = append(out.Rollups, class)
 	}
 	return out, nil
+}
+
+// previewPrimaryOriginConflict improves only diagnostics for a conflict the
+// caller already found. An exact primary key plus a different origin owner
+// must be present. No alternative hit, class or simulated write is admitted.
+func previewPrimaryOriginConflict(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows []Row,
+	states map[int64]Row, keys map[string]int64, origins map[[2]string]int64) error {
+	primary := keys[w.EventKey]
+	if row := states[primary]; primary == 0 || row.EventKey != w.EventKey || !writeAllowed(row, w) {
+		primary = 0
+		for _, row := range rows {
+			if current, ok := states[row.ID]; ok {
+				row = current
+			}
+			if row.EventKey == w.EventKey && writeAllowed(row, w) {
+				primary = row.ID
+				break
+			}
+		}
+	}
+	if primary == 0 {
+		return nil
+	}
+	mirror := codexMirror(w)
+	for _, origin := range w.Origins {
+		if mirror != nil && mirror.Kind == origin.Kind && mirror.Key == origin.Key {
+			continue
+		}
+		owner := origins[[2]string{origin.Kind, origin.Key}]
+		if owner == 0 {
+			var err error
+			owner, err = q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: origin.Kind, OriginKey: origin.Key})
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				continue
+			case err != nil:
+				return err
+			}
+		}
+		if owner != primary {
+			return fmt.Errorf("来源记录冲突：o|%s|%s 已绑定其他事实，提交将整批失败", origin.Kind, origin.Key)
+		}
+	}
+	return nil
 }
 
 func simulateImportRow(id int64, key string, w EventWrite) Row {

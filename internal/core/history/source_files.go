@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
-	"time"
 
 	"github.com/ywltby/tokenscope/internal/core/history/sqlcgen"
 	"github.com/ywltby/tokenscope/internal/core/model"
@@ -120,14 +119,13 @@ func (d *DB) SourceFileCount(ctx context.Context) (uint64, error) {
 }
 
 func (d *DB) TouchSourceFile(ctx context.Context, rec SourceFileRecord) error {
-	return touchSourceFile(ctx, sqlcgen.New(d.db), rec)
+	return touchSourceFile(ctx, sqlcgen.New(d.db), rec, d.utcNow())
 }
 
-func touchSourceFile(ctx context.Context, q *sqlcgen.Queries, rec SourceFileRecord) error {
+func touchSourceFile(ctx context.Context, q *sqlcgen.Queries, rec SourceFileRecord, now string) error {
 	if _, err := model.ParseAgentKind(rec.Key.App.String()); err != nil {
 		return err
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
 	return q.UpsertSourceFile(ctx, sqlcgen.UpsertSourceFileParams{
 		App: rec.Key.App.String(), Root: rec.Key.Root, Path: rec.Key.Path,
 		Fingerprint: rec.Fingerprint, SizeBytes: int64(rec.SizeBytes), MtimeMs: rec.MTimeMS,
@@ -143,7 +141,7 @@ func touchSourceFile(ctx context.Context, q *sqlcgen.Queries, rec SourceFileReco
 // retractions. Antigravity's physical file may be observed through more than
 // one context. A stable new observation invalidates another root's cache
 // only when the captured byte fingerprint or context no longer matches.
-func touchCollectedFilesInTx(ctx context.Context, q *sqlcgen.Queries, registrations []SourceFileRecord) error {
+func touchCollectedFilesInTx(ctx context.Context, q *sqlcgen.Queries, registrations []SourceFileRecord, clock func() string) error {
 	const app = model.AntigravityCLI
 	roots := make(map[string]struct{})
 	for _, rec := range registrations {
@@ -174,7 +172,7 @@ func touchCollectedFilesInTx(ctx context.Context, q *sqlcgen.Queries, registrati
 	}
 	slices.Sort(ordered)
 	for _, rec := range registrations {
-		if err := touchSourceFile(ctx, q, rec); err != nil {
+		if err := touchSourceFile(ctx, q, rec, clock()); err != nil {
 			return err
 		}
 		if rec.Key.App != app {
@@ -199,7 +197,7 @@ func touchCollectedFilesInTx(ctx context.Context, q *sqlcgen.Queries, registrati
 // MarkSourcesMissing updates source registration state without touching usage.
 func (d *DB) MarkSourcesMissing(ctx context.Context, keys []SourceFileKey) (uint64, error) {
 	q := sqlcgen.New(d.db)
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := d.utcNow()
 	var changed uint64
 	for _, key := range keys {
 		if _, err := model.ParseAgentKind(key.App.String()); err != nil {

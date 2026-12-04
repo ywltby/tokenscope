@@ -143,8 +143,8 @@ func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, rows [
 	}
 
 	for _, row := range active {
-		if row.ConflictWith != "" {
-			out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultRootConflict, Path: row.DisplayPath, Peer: row.ConflictWith})
+		if fault, ok := activeRootConflict(*row); ok {
+			out.Diagnostics = append(out.Diagnostics, fault)
 		}
 		switch row.State {
 		case discovery.NoPermission:
@@ -272,4 +272,37 @@ func ArbitrateSourceClaims(resolved discovery.ResolvedSources, claims []SourceFi
 		}
 	}
 	return out
+}
+
+// activeRootConflict is the resolved fault common to both the structured
+// source status and the collection warning. Neither has to probe an excluded
+// root to present it.
+func activeRootConflict(row discovery.ResolvedRoot) (SourceFault, bool) {
+	if !row.EffectiveEnabled || row.ConflictWith == "" {
+		return SourceFault{}, false
+	}
+	return SourceFault{Kind: FaultRootConflict, Path: row.DisplayPath, Peer: row.ConflictWith}, true
+}
+
+func rootConflictWarnings(roots []discovery.ResolvedRoot) []string {
+	seen := make(map[[2]string]bool)
+	var warnings []string
+	for _, row := range roots {
+		fault, ok := activeRootConflict(row)
+		if !ok {
+			continue
+		}
+		key := [2]string{fault.Path, fault.Peer}
+		if key[0] > key[1] {
+			key[0], key[1] = key[1], key[0]
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		warnings = append(warnings, fmt.Sprintf(
+			"跨应用来源根重叠：%s 与 %s 相同或互为父子，本轮双方都不读取", key[0], key[1],
+		))
+	}
+	return warnings
 }
