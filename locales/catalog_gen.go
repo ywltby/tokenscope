@@ -1749,3 +1749,75 @@ func MixedEstimate() string { return In(i18n.Locale()).MixedEstimate() }
 func (msgs Messages) MixedEstimate() string {
 	return Catalog.Format(msgs.locale, "mixedEstimate", nil)
 }
+
+// CacheWriteTierUnknown says "写入分档未知"
+// in the language the app shows.
+func CacheWriteTierUnknown() string { return In(i18n.Locale()).CacheWriteTierUnknown() }
+
+// CacheWriteTierUnknown says "写入分档未知"
+// in the language of msgs.
+func (msgs Messages) CacheWriteTierUnknown() string {
+	return Catalog.Format(msgs.locale, "cacheWriteTierUnknown", nil)
+}
+
+// CacheWriteTierEstimate says "按写入总量单价估算。"
+// in the language the app shows.
+func CacheWriteTierEstimate() string { return In(i18n.Locale()).CacheWriteTierEstimate() }
+
+// CacheWriteTierEstimate says "按写入总量单价估算。"
+// in the language of msgs.
+func (msgs Messages) CacheWriteTierEstimate() string {
+	return Catalog.Format(msgs.locale, "cacheWriteTierEstimate", nil)
+}
+
+// PriceRuleDetails says "{model} 档位计价明细"
+// in the language the app shows.
+func PriceRuleDetails(model string) string { return In(i18n.Locale()).PriceRuleDetails(model) }
+
+// PriceRuleDetails says "{model} 档位计价明细"
+// in the language of msgs.
+func (msgs Messages) PriceRuleDetails(model string) string {
+	return Catalog.Format(msgs.locale, "priceRuleDetails", map[string]any{"model": model})
+}
+
+// PriceSegment says "分段"
+// in the language the app shows.
+func PriceSegment() string { return In(i18n.Locale()).PriceSegment() }
+
+// PriceSegment says "分段"
+// in the language of msgs.
+func (msgs Messages) PriceSegment() string {
+	return Catalog.Format(msgs.locale, "priceSegment", nil)
+}
+
+// PriceSchedule says "峰谷"
+// in the language the app shows.
+func PriceSchedule() string { return In(i18n.Locale()).PriceSchedule() }
+
+// PriceSchedule says "峰谷"
+// in the language of msgs.
+func (msgs Messages) PriceSchedule() string {
+	return Catalog.Format(msgs.locale, "priceSchedule", nil)
+}
+
+// PriceTokenRange says "{min} 至不足 {max} token"
+// in the language the app shows.
+func PriceTokenRange(min string, max string) string {
+	return In(i18n.Locale()).PriceTokenRange(min, max)
+}
+
+// PriceTokenRange says "{min} 至不足 {max} token"
+// in the language of msgs.
+func (msgs Messages) PriceTokenRange(min string, max string) string {
+	return Catalog.Format(msgs.locale, "priceTokenRange", map[string]any{"min": min, "max": max})
+}
+
+// PriceTokenMin says "{min} token 及以上"
+// in the language the app shows.
+func PriceTokenMin(min string) string { return In(i18n.Locale()).PriceTokenMin(min) }
+
+// PriceTokenMin says "{min} token 及以上"
+// in the language of msgs.
+func (msgs Messages) PriceTokenMin(min string) string {
+	return Catalog.Format(msgs.locale, "priceTokenMin", map[string]any{"min": min})
+}

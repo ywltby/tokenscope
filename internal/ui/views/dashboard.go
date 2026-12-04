@@ -355,10 +355,13 @@ func chartColors(p theme.Tokens, pref [4]string) [4]ui.Color {
 	return out
 }
 
-func textMetric(c *ui.Context, p theme.Tokens, label, value string) {
+func textMetric(c *ui.Context, p theme.Tokens, label, value string, notes ...string) {
 	ui.Column(c).Grow(1).Gap(4).Children(func() {
 		ui.Text(c, label).FontSize(12).TextColor(p.TextSecondary)
-		ui.Text(c, value).FontSize(26).FontWeight(600).FontFeatures("tnum")
+		metric := ui.Text(c, value).FontSize(26).FontWeight(600).FontFeatures("tnum")
+		if len(notes) > 0 && notes[0] != "" {
+			metric.Tooltip(notes[0])
+		}
 	})
 }
 func percentage(num, den bigint.BigUint) float64 {
@@ -373,9 +376,11 @@ func (v *DashboardView) hero(c *ui.Context, p theme.Tokens, m locales.Messages, 
 	g := d.Summary.Totals
 	hasResult := d.Query.QueryID != ""
 	tokenText, requestText, rate := "—", "—", "—"
+	var tokenUnit string
 	prompt := g.Tokens.Input.Add(g.Tokens.CacheWrite).Add(g.Tokens.CacheRead)
 	if hasResult {
-		tokenText = format.SummaryTokenUnit(g.Tokens.Total().String(), displayLocale(lang))
+		tokenText = g.Tokens.Total().String()
+		tokenUnit = format.SummaryTokenUnit(tokenText, displayLocale(lang))
 		requestText = count(g.Requests)
 		if !prompt.IsZero() {
 			rate = fmt.Sprintf("%.1f%%", 100*percentage(g.Tokens.CacheRead, prompt))
@@ -394,7 +399,7 @@ func (v *DashboardView) hero(c *ui.Context, p theme.Tokens, m locales.Messages, 
 				}
 			})
 			metricDivider(c, p)
-			textMetric(c, p, m.TotalTokens(), tokenText)
+			textMetric(c, p, m.TotalTokens(), tokenText, tokenUnit)
 			metricDivider(c, p)
 			textMetric(c, p, m.Requests(), requestText)
 			metricDivider(c, p)

@@ -228,6 +228,9 @@ func eventCost(row query.EventRow, m locales.Messages, lang string) components.C
 	o := components.CostPopoverOptions{Amount: decimalText(row.CostUSD), Locale: displayLocale(lang)}
 	if d := row.CostBreakdown; d != nil {
 		o.Partial = !d.Complete && row.CostUSD != nil
+		if d.CacheWriteSplitEstimated {
+			o.Details = append(o.Details, m.CacheWriteTierUnknown(), m.CacheWriteTierEstimate())
+		}
 		if x := d.Matched; x != nil {
 			o.Details = append(o.Details, x.RawKey+" · "+x.Source, x.Reason)
 			for _, p := range []*string{x.Channel, x.ScheduleLabel, x.ScheduleTimezone, d.SegmentLabel, d.ExcludedCandidateWarning} {
@@ -256,6 +259,9 @@ func eventCost(row query.EventRow, m locales.Messages, lang string) components.C
 			if !line.Priced {
 				o.Details = append(o.Details, label+" · "+m.Unknown())
 				continue
+			}
+			if line.RateKind == pricing.RateSameAsInput {
+				o.Details = append(o.Details, label+" · "+m.SameAsInput())
 			}
 			o.Formulas = append(o.Formulas, components.CostFormula{Label: label, Tokens: line.Tokens.String(), UnitPrice: decimalText(line.UnitPrice), Subtotal: line.Subtotal.String()})
 		}

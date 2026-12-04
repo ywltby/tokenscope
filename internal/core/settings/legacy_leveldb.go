@@ -2,6 +2,7 @@ package settings
 
 import (
 	"bytes"
+
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -17,6 +18,8 @@ import (
 	"unicode/utf16"
 
 	"github.com/klauspost/compress/snappy"
+
+	"github.com/ywltby/tokenscope/internal/core/acceptance"
 )
 
 const (
@@ -81,6 +84,9 @@ func readLegacyLocalStorage(dir string) (map[string]string, error) {
 		return nil, err
 	}
 	defer snap.close()
+	if err := acceptance.RecordPath("legacy_prefs_open", dir, map[string]any{"entry": "CURRENT"}); err != nil {
+		return nil, err
+	}
 
 	current, err := snap.open("CURRENT")
 	if err != nil {

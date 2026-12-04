@@ -33,6 +33,19 @@ class RecordAcceptanceBuildCase(unittest.TestCase):
         cls.workflow = WORKFLOW.read_text(encoding="utf-8")
         cls.driver = DRIVER.read_text(encoding="utf-8")
 
+    def test_default_go_build_uses_both_tags_and_no_cgo(self):
+        self.assertIn("go build -tags mygo_nowebview,acceptance -o build/acceptance/tokenscope.exe ./cmd/tokenscope", self.recorder)
+        self.assertIn("$env:CGO_ENABLED = '0'", self.recorder)
+        self.assertIn("tags            = @('mygo_nowebview', 'acceptance')", self.recorder)
+        self.assertIn("./scripts/record-acceptance-build.ps1 -Legacy", self.workflow)
+
+    def test_native_tray_owner_probe_targets_mygo_hidden_window_and_named_id(self):
+        probe = (ROOT / "scripts/read-tray-icon-owner.ps1").read_text(encoding="utf-8")
+        driver = (ROOT / "internal/e2e/scenarios_single_instance.go").read_text(encoding="utf-8")
+        for required in ("[switch]$MyGo", "MyGoApp", "main-tray", "16777619", "0x80000000"):
+            self.assertIn(required, probe)
+        self.assertIn('"-MyGo"', driver)
+
     def test_build_command_matches_across_js_and_recorder(self):
         self.assertEqual(js_constant(self.lib, "ACCEPTANCE_BUILD_COMMAND"), CARGO)
         self.assertIn(f"$buildCommand = '{CARGO}'", self.recorder)

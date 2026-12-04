@@ -1,0 +1,112 @@
+package views
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/ywltby/tokenscope/internal/core/bigint"
+	"github.com/ywltby/tokenscope/internal/core/decimal"
+	"github.com/ywltby/tokenscope/internal/core/pricing"
+	"github.com/ywltby/tokenscope/internal/core/query"
+	"github.com/ywltby/tokenscope/internal/core/report"
+	"github.com/ywltby/tokenscope/locales"
+)
+
+func TestAggregatedCostPopoversDoNotDrillOnClick(t *testing.T) {
+	b, data := testUsage(t)
+	tt := newViewTester(readyRoot(t, b).Render, 1280, 820)
+	tt.SetLocale("en")
+	row, ok := tt.AccessByRole(ui.RoleRow, "Confirmed model")
+	for i := 0; (!ok || row.Bounds.Y > 780) && i < 8; i++ {
+		tt.Scroll(18, 755, 0, 275)
+		row, ok = tt.AccessByRole(ui.RoleRow, "Confirmed model")
+	}
+	if !ok || row.Bounds.Y > 780 {
+		t.Fatalf("native table row is not visible: %+v", row)
+	}
+	var cost ui.Rect
+	for _, node := range tt.AccessAll() {
+		if node.Name == "$1.01" && node.Role == ui.RoleButton &&
+			node.Bounds.Y >= row.Bounds.Y && node.Bounds.Y+node.Bounds.H <= row.Bounds.Y+row.Bounds.H {
+			cost = node.Bounds
+			break
+		}
+	}
+	if cost.W == 0 {
+		t.Fatal("row cost button is missing")
+	}
+	tt.ClickAt(cost.X+cost.W/2, cost.Y+cost.H/2)
+	present(t, tt, "Row cost")
+	if v := strings.Join(tt.Texts(), " "); strings.Contains(v, "Clear drilldown") {
+		t.Fatalf("row drill-down activated from amount: %s", v)
+	}
+	data.mu.Lock()
+	defer data.mu.Unlock()
+	if data.filter.Model != nil {
+		t.Fatalf("row drill-down reached backend: %+v", data.filter)
+	}
+}
+
+func TestEventCostDisclosesEstimatedWriteAndSameAsInput(t *testing.T) {
+	m := locales.In("en")
+	tokens := bigint.FromUint64(2000000)
+	rate, err := decimal.ParseInput("3.75")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subtotal, err := decimal.ParseInput("7.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := query.EventRow{CostUSD: &subtotal, CostBreakdown: &query.EventCostBreakdown{
+		CacheWriteSplitEstimated: true,
+		Lines: []query.EventCostLine{
+			{Kind: pricing.CostCacheWrite, Tokens: tokens, UnitPrice: &rate, Subtotal: subtotal, Priced: true},
+			{Kind: pricing.CostCacheRead, Tokens: tokens, UnitPrice: &rate, Subtotal: subtotal, RateKind: pricing.RateSameAsInput, Priced: true},
+		},
+	}}
+	got := eventCost(row, m, "en")
+	for _, want := range []string{"Cache write tier unknown", "Estimated using the overall cache write rate.", "Cache hit · Same as input"} {
+		if !slices.Contains(got.Details, want) {
+			t.Errorf("missing %q from %v", want, got.Details)
+		}
+	}
+	if len(got.Formulas) != 2 || got.Formulas[0].Tokens != "2000000" ||
+		got.Formulas[0].UnitPrice != "3.75" || got.Formulas[0].Subtotal != "7.5" {
+		t.Fatalf("estimated cache write lost exact calculation: %+v", got)
+	}
+	row.CostBreakdown.CacheWriteSplitEstimated = false
+	if slices.Contains(eventCost(row, m, "en").Details, "Cache write tier unknown") {
+		t.Fatal("known cache tier was marked estimated")
+	}
+}
+
+func TestPricesExposeExactSegmentAndScheduleRuleDetails(t *testing.T) {
+	rate, err := decimal.ParseInput("0.1234567890123456789")
+	if err != nil {
+		t.Fatal(err)
+	}
+	label, zone, high := "Long context", "Asia/Shanghai", uint64(272001)
+	entry := pricing.PricingEntry{Prefix: "example/pricing", Source: "external", HasTieredPricing: true,
+		Segments: []pricing.PriceSegment{{Label: &label, MinTokens: 0, MaxTokens: &high,
+			Prices: pricing.PriceRates{Input: pricing.FixedRate(rate)}}},
+		Schedules: []pricing.PriceSchedule{{Timezone: &zone, Periods: []pricing.SchedulePeriod{
+			{StartTime: "09:00", EndTime: "18:00", Weekdays: []string{"mon"}, Prices: pricing.PriceRates{Input: pricing.FixedRate(rate)}},
+		}}},
+	}
+	view := &SettingsView{}
+	tt := newViewTester(func(c *ui.Context) {
+		view.priceRows(c, locales.In("en"), "en", false,
+			Result[report.PricingView]{Value: report.PricingView{Entries: []pricing.PricingEntry{entry}}}, 360)
+	}, 980, 620)
+	tt.SetLocale("en")
+	click(t, tt, "Segment · Schedule")
+	for _, label := range []string{"Long context", "0 to below 272001 tokens", "Asia/Shanghai", "09:00–18:00 · mon",
+		"Input · $0.1234567890123456789"} {
+		present(t, tt, label)
+	}
+	tt.Key(0, ui.KeyEscape)
+	absent(t, tt, "Long context")
+}

@@ -168,5 +168,12 @@
   "emptyDetail": "当前筛选没有请求明细",
   "priceSource": "来源",
   "sameAsInput": "同输入价",
-  "mixedEstimate": "请求明细与适用的日汇总估算"
+  "mixedEstimate": "请求明细与适用的日汇总估算",
+  "cacheWriteTierUnknown": "写入分档未知",
+  "cacheWriteTierEstimate": "按写入总量单价估算。",
+  "priceRuleDetails": "{model} 档位计价明细",
+  "priceSegment": "分段",
+  "priceSchedule": "峰谷",
+  "priceTokenRange": "{min} 至不足 {max} token",
+  "priceTokenMin": "{min} token 及以上"
 }

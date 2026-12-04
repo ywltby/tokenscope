@@ -168,5 +168,12 @@
   "emptyDetail": "No request details for this selection",
   "priceSource": "Source",
   "sameAsInput": "Same as input",
-  "mixedEstimate": "Request and applicable daily estimates"
+  "mixedEstimate": "Request and applicable daily estimates",
+  "cacheWriteTierUnknown": "Cache write tier unknown",
+  "cacheWriteTierEstimate": "Estimated using the overall cache write rate.",
+  "priceRuleDetails": "Pricing rules for {model}",
+  "priceSegment": "Segment",
+  "priceSchedule": "Schedule",
+  "priceTokenRange": "{min} to below {max} tokens",
+  "priceTokenMin": "{min} tokens and above"
 }

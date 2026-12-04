@@ -2,6 +2,7 @@ package views
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -185,35 +186,119 @@ func (v *SettingsView) priceRows(c *ui.Context, m locales.Messages, lang string,
 	for _, label := range labels {
 		columns = append(columns, label+" ($/M)")
 	}
+	cell := func(r, col int) string {
+		e := entries[r]
+		switch col {
+		case 0:
+			if e.Name != nil {
+				return *e.Name + " · " + e.Prefix
+			}
+			return e.Prefix
+		case 1:
+			return e.Source
+		default:
+			rate := [4]pricing.RateSpec{e.Input, e.Output, e.CacheWrite, e.CacheRead}[col-2]
+			return priceRateText(m, lang, rate)
+		}
+	}
+	p := theme.Palette(dark)
 	components.ScrollTable(c, &v.priceTable, components.ScrollTableOptions{
 		Key: "prices", Revision: count(result.Revision), Label: m.PriceTable(), Columns: columns, Rows: len(entries), Dark: dark, MaxHeight: height,
 		RowKey: func(i int) string {
 			e := entries[i]
 			return strings.Join([]string{e.Source, e.Prefix, valueOrEmpty(e.Channel)}, "\x1f")
 		},
-		CellText: func(r, col int) string {
-			e := entries[r]
-			switch col {
-			case 0:
-				if e.Name != nil {
-					return *e.Name + " · " + e.Prefix
-				}
-				return e.Prefix
-			case 1:
-				return e.Source
-			default:
-				rate := [4]pricing.RateSpec{e.Input, e.Output, e.CacheWrite, e.CacheRead}[col-2]
-				if rate.IsUnknown() {
-					return m.Unknown()
-				}
-				if rate.Kind == pricing.RateSameAsInput {
-					return m.SameAsInput()
-				}
-				return format.Money(rate.Value.String(), format.Unit, displayLocale(lang))
+		CellText: cell,
+		Cell: func(r, col int) {
+			ui.Text(c, cell(r, col))
+			if col == 0 && entries[r].HasTieredPricing {
+				priceRuleDetails(c.Key("rules"), p, m, lang, entries[r])
 			}
 		},
 	})
 }
+
+func priceRateText(m locales.Messages, lang string, rate pricing.RateSpec) string {
+	if rate.IsUnknown() {
+		return m.Unknown()
+	}
+	if rate.Kind == pricing.RateSameAsInput {
+		return m.SameAsInput()
+	}
+	return format.Money(rate.Value.String(), format.Unit, displayLocale(lang))
+}
+
+func priceRuleDetails(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, e pricing.PricingEntry) {
+	tags := make([]string, 0, 2)
+	if len(e.Segments) > 0 {
+		tags = append(tags, m.PriceSegment())
+	}
+	if len(e.Schedules) > 0 {
+		tags = append(tags, m.PriceSchedule())
+	}
+	if len(tags) == 0 {
+		return
+	}
+	rates := func(r pricing.PriceRates) {
+		names := bucketLabels(m)
+		for i, rate := range [4]pricing.RateSpec{r.Input, r.Output, r.CacheWrite, r.CacheRead} {
+			if !rate.IsUnknown() {
+				ui.Text(c, names[i]+" · "+priceRateText(m, lang, rate))
+			}
+		}
+		if t := r.CacheWriteTiers; t != nil {
+			if !t.FiveMin.IsUnknown() {
+				ui.Text(c, m.CacheWrite()+" (5m) · "+priceRateText(m, lang, t.FiveMin))
+			}
+			if !t.OneHour.IsUnknown() {
+				ui.Text(c, m.CacheWrite()+" (1h) · "+priceRateText(m, lang, t.OneHour))
+			}
+		}
+	}
+	segments := func(list []pricing.PriceSegment) {
+		for _, tier := range list {
+			if tier.Label != nil {
+				ui.Text(c, *tier.Label).FontWeight(600)
+			}
+			minimum := strconv.FormatUint(tier.MinTokens, 10)
+			rng := m.PriceTokenMin(minimum)
+			if tier.MaxTokens != nil {
+				rng = m.PriceTokenRange(minimum, strconv.FormatUint(*tier.MaxTokens, 10))
+			}
+			ui.Text(c, rng)
+			rates(tier.Prices)
+		}
+	}
+	helpPopover(c, p, strings.Join(tags, " · "), m.PriceRuleDetails(e.Prefix), 11, func() {
+		ui.Text(c, m.PriceRuleDetails(e.Prefix)).FontWeight(700)
+		ui.Text(c, m.UnitPrice()).TextColor(p.TextSecondary)
+		segments(e.Segments)
+		for _, schedule := range e.Schedules {
+			if schedule.Label != nil {
+				ui.Text(c, *schedule.Label).FontWeight(600)
+			}
+			zone := "UTC"
+			if schedule.Timezone != nil {
+				zone = *schedule.Timezone
+			}
+			ui.Text(c, zone)
+			rates(schedule.Prices)
+			for _, period := range schedule.Periods {
+				if period.Label != nil {
+					ui.Text(c, *period.Label).FontWeight(600)
+				}
+				hours := period.StartTime + "–" + period.EndTime
+				if len(period.Weekdays) != 0 {
+					hours += " · " + strings.Join(period.Weekdays, ", ")
+				}
+				ui.Text(c, hours)
+				rates(period.Prices)
+			}
+			segments(schedule.Segments)
+		}
+	})
+}
+
 func valueOrEmpty(s *string) string {
 	if s == nil {
 		return ""

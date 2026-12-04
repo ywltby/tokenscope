@@ -47,6 +47,7 @@ type RootOptions struct {
 type RootView struct {
 	opt                        RootOptions
 	page                       int
+	settingsVisited            bool
 	legalTab                   int
 	privacyExitOpen, closeOpen bool
 	checkingSince              time.Time
@@ -228,6 +229,13 @@ func (v *RootView) renderBusiness(c *ui.Context, p theme.Tokens, m locales.Messa
 }
 
 func (v *RootView) changePage(page int) {
+	// The segmented control stores its new selection before this callback.
+	if page == 1 && v.business != nil {
+		if v.settingsVisited && v.business.Settings != nil {
+			v.business.Settings.Refresh()
+		}
+		v.settingsVisited = true
+	}
 	v.page = page
 	if v.business != nil && v.business.Dashboard != nil {
 		v.business.Dashboard.SetSummaryVisible(page == 0)

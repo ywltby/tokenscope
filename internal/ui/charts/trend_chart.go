@@ -422,10 +422,11 @@ func (s *State) plot(c *ui.Context, area ui.Element, l chartLayout, o Options, p
 				painter.Line(x, box.Y, x, box.Y+box.H, 1, p.Separator)
 			}
 		}
+		observe := observeChartPaint(o.By, o.Revision, progress)
 		for i, mark := range l.marks {
 			from := s.previous[s.data[l.first+i].key]
 			band := l.bands.Band(i)
-			drawStack(painter, box, day, band, mark, from, progress, o.Colors)
+			drawStack(painter, box, day, band, mark, from, progress, o.Colors, observe)
 		}
 	})
 	if selected >= 0 {
@@ -497,7 +498,9 @@ func (s *State) selectGroup(area ui.Element, l chartLayout, day bool) int {
 	return s.hover
 }
 
-func drawStack(p *ui.Painter, box ui.Rect, day bool, band chart.Span, mark, from [4]chart.Span, progress float32, palette [4]ui.Color) {
+type chartPaintObserver func(before, painted, target float32)
+
+func drawStack(p *ui.Painter, box ui.Rect, day bool, band chart.Span, mark, from [4]chart.Span, progress float32, palette [4]ui.Color, observe chartPaintObserver) {
 	var last int
 	for i, span := range mark {
 		if span.Hi > span.Lo {
@@ -528,6 +531,13 @@ func drawStack(p *ui.Painter, box ui.Rect, day bool, band chart.Span, mark, from
 			}
 		}
 		p.FillRadii(r, radii, palette[i])
+		if observe != nil {
+			extent, painted := box.W, r.W
+			if day {
+				extent, painted = box.H, r.H
+			}
+			observe((from[i].Hi-from[i].Lo)*extent, painted, (mark[i].Hi-mark[i].Lo)*extent)
+		}
 	}
 }
 

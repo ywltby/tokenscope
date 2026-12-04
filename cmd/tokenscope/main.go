@@ -72,13 +72,17 @@ func runDesktop(p appPaths) error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	h := &desktop{ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1)}
+	probe, err := readDesktopProbe()
+	if err != nil {
+		return err
+	}
+	h := &desktop{ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), probe: probe}
 	release, owner, err := requestInstance(p.cfg, h.show)
 	if err != nil || !owner {
 		return err
 	}
 	defer release()
-	h.gate = privacy.NewGate(privacy.Options[views.Business]{SettingsPath: p.settings, CheckSettingsPath: p.checkSettings, Invalidate: h.invalidate,
+	h.gate = privacy.NewGate(privacy.Options[views.Business]{SettingsPath: p.settings, CheckSettingsPath: probe.consentRead(ctx, p.checkSettings), Invalidate: h.invalidate,
 		Initialize: func(ctx context.Context) (*views.Business, error) {
 			h.initializeMu.Lock()
 			defer h.initializeMu.Unlock()
@@ -165,6 +169,7 @@ type desktop struct {
 	services     atomic.Pointer[ui.Services]
 	wake         chan struct{}
 	activated    atomic.Bool
+	probe        desktopProbe
 
 	// Native window and dialog state belongs to the main thread.
 	win                   *mygo.Window
@@ -191,9 +196,13 @@ func canvasHex(dark bool) string {
 func (h *desktop) openWindow() {
 	opts := nativeWindowOptions(mygo.Theme.IsDark())
 	opts.Content = ui.View(func(c *ui.Context) {
+		h.probe.apply(c)
 		if h.services.Load() == nil {
 			s := c.Services()
 			h.services.Store(&s)
+		}
+		if h.ready() && h.probe.render(c) {
+			return
 		}
 		h.root.Render(c)
 	})

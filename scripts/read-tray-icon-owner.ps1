@@ -23,7 +23,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][int]$ProcessId,
-    [int]$MaxUid = 64
+    [ValidateRange(0, 512)][int]$MaxUid = 64,
+    [switch]$MyGo
 )
 
 $ErrorActionPreference = 'Stop'
@@ -64,7 +65,7 @@ namespace TokenScopeTrayOwner {
     }
 
     public static class Probe {
-        public static string ProbeProcess(int pid, int maxUid) {
+        public static string ProbeProcess(int pid, int maxUid, bool mygo) {
             var sb = new StringBuilder();
             bool ok = false;
             int windows = 0;
@@ -77,7 +78,7 @@ namespace TokenScopeTrayOwner {
                 var hwnds = new List<IntPtr>();
                 IntPtr after = IntPtr.Zero;
                 while (true) {
-                    IntPtr hwnd = Native.FindWindowExW(IntPtr.Zero, after, "tray_icon_app", "");
+                    IntPtr hwnd = Native.FindWindowExW(IntPtr.Zero, after, mygo ? "MyGoApp" : "tray_icon_app", "");
                     if (hwnd == IntPtr.Zero) break;
                     after = hwnd;
                     uint ownerPid;
@@ -85,8 +86,17 @@ namespace TokenScopeTrayOwner {
                     if (ownerPid == (uint)pid) hwnds.Add(hwnd);
                 }
                 windows = hwnds.Count;
+                var ids = new List<uint>();
+                for (uint uid = 0; uid <= (uint)maxUid; uid++) ids.Add(uid);
+                if (mygo) {
+                    // Upstream v0.11.1 trayNumber uses FNV-1a with its high bit set.
+                    uint hash = 2166136261u;
+                    foreach (byte value in Encoding.UTF8.GetBytes("main-tray"))
+                        hash = unchecked((hash ^ value) * 16777619u);
+                    ids.Add(hash | 0x80000000u);
+                }
                 foreach (IntPtr hwnd in hwnds) {
-                    for (int uid = 0; uid <= maxUid; uid++) {
+                    foreach (uint uid in ids) {
                         var ident = new NOTIFYICONIDENTIFIER();
                         ident.cbSize = (uint)Marshal.SizeOf(typeof(NOTIFYICONIDENTIFIER));
                         ident.hWnd = hwnd;
@@ -124,7 +134,7 @@ namespace TokenScopeTrayOwner {
 . (Join-Path $PSScriptRoot 'tray-ui-observation.ps1')
 $guarded = Invoke-TrayUiObservation -Open ${function:Open-TrayUiPanel} -Restore ${function:Restore-TrayUiPanel} -Observe {
     param($panel)
-    return ([TokenScopeTrayOwner.Probe]::ProbeProcess($ProcessId, $MaxUid) | ConvertFrom-Json)
+    return ([TokenScopeTrayOwner.Probe]::ProbeProcess($ProcessId, $MaxUid, $MyGo.IsPresent) | ConvertFrom-Json)
 }
 if (-not $guarded.ok) {
     [pscustomobject]@{

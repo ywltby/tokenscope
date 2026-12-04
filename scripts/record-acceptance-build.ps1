@@ -7,7 +7,7 @@
     追加标记都可以通过预筛，但无法伪造"由哪条命令、在哪个提交上构建出来的这个
     字节序列"。本脚本就是那个受控构建来源：
 
-      1. 以固定命令构建（--features acceptance,tauri/custom-protocol）；
+      1. 以固定 Go 命令构建（CGO_ENABLED=0 和 mygo_nowebview,acceptance）；-Legacy 只供尚未切流的旧工作流。
       2. 记录产物绝对路径、SHA-256、构建命令、features 与 `git rev-parse HEAD`，
          以及源树干净标志（git status --porcelain）；
       3. 写出 qa-artifacts/acceptance-build/build-record.json。
@@ -39,7 +39,8 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Exe = 'target/release/tokenscope.exe',
+    [string]$Exe,
+    [switch]$Legacy,
     [string]$OutDir = 'qa-artifacts/acceptance-build',
     # 兼容旧调用形态；受控命令始终执行（增量下为 no-op），见来源证明边界。
     [switch]$SkipBuild
@@ -52,10 +53,15 @@ $repo = Split-Path -Parent $PSScriptRoot
 # 逐字一致（scripts/test_record_acceptance_build.py 会核对，改一处必须同步另一处）。
 $buildCommand = 'cargo build --locked -p tokenscope-app --release --features acceptance,tauri/custom-protocol --bin tokenscope'
 $controlledArtifact = Join-Path $repo 'target/release/tokenscope.exe'
+if (-not $Legacy) {
+    $buildCommand = 'go build -tags mygo_nowebview,acceptance -o build/acceptance/tokenscope.exe ./cmd/tokenscope'
+    $controlledArtifact = Join-Path $repo 'build/acceptance/tokenscope.exe'
+}
+if ([string]::IsNullOrWhiteSpace($Exe)) { $Exe = $controlledArtifact }
 
 # 一致性的第 1 步：登记路径必须是受控命令的实际产物。-Exe 指向别处时，登记的
 # 哈希无法与受控命令关联（任何普通 PE 都能被登记），直接失败。
-$exeFull = [System.IO.Path]::GetFullPath((Join-Path $repo $Exe))
+$exeFull = [System.IO.Path]::GetFullPath($(if ([System.IO.Path]::IsPathRooted($Exe)) { $Exe } else { Join-Path $repo $Exe }))
 $controlledFull = [System.IO.Path]::GetFullPath($controlledArtifact)
 if ($exeFull -ne $controlledFull) {
     throw "-Exe 只接受受控构建的实际产物 $controlledFull（收到 $exeFull）。" +
@@ -67,9 +73,20 @@ if ($exeFull -ne $controlledFull) {
 # 自述失去最小前提。
 Write-Host "[record-acceptance-build] $buildCommand"
 $parts = $buildCommand -split ' '
-$cargoProgram = $parts[0]
-$cargoArguments = $parts[1..($parts.Count - 1)]
-& $cargoProgram @cargoArguments
+Push-Location -LiteralPath $repo
+try {
+    if ($Legacy) {
+        $cargoProgram = $parts[0]
+        $cargoArguments = $parts[1..($parts.Count - 1)]
+        & $cargoProgram @cargoArguments
+    } else {
+        $env:CGO_ENABLED = '0'
+        $env:GOFLAGS = '-tags=mygo_nowebview'
+        & go build -tags 'mygo_nowebview,acceptance' -o build/acceptance/tokenscope.exe ./cmd/tokenscope
+    }
+} finally {
+    Pop-Location
+}
 if ($LASTEXITCODE -ne 0) { throw "acceptance 构建失败（退出码 $LASTEXITCODE）" }
 
 if (-not (Test-Path -LiteralPath $exeFull -PathType Leaf)) {
@@ -108,6 +125,14 @@ $record = [ordered]@{
     builder         = $builder
     built_at        = (Get-Date).ToString('o')
     recorder        = 'scripts/record-acceptance-build.ps1'
+}
+if (-not $Legacy) {
+    $record.Remove('features')
+    $goFields = [ordered]@{
+        tags            = @('mygo_nowebview', 'acceptance')
+        cgo_enabled     = 0
+    }
+    foreach ($key in $goFields.Keys) { $record[$key] = $goFields[$key] }
 }
 if ($isCi) {
     $record.ci = [ordered]@{

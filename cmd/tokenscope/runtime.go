@@ -81,6 +81,7 @@ func (p appPaths) checkSettings(path string) error {
 }
 
 type businessRuntime struct {
+	probe                  *runtimeProbe
 	ctx                    context.Context
 	cancel                 context.CancelFunc
 	paths                  appPaths
@@ -119,8 +120,12 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 	if err != nil {
 		return nil, err
 	}
+	probe, err := newRuntimeProbe(p.cfg)
+	if err != nil {
+		return nil, err
+	}
 	work, stop := context.WithCancel(ctx)
-	r := &businessRuntime{ctx: work, cancel: stop, paths: p, collectWake: make(chan struct{}, 1), clockWake: make(chan struct{}, 1)}
+	r := &businessRuntime{probe: probe, ctx: work, cancel: stop, paths: p, collectWake: make(chan struct{}, 1), clockWake: make(chan struct{}, 1)}
 	if err := acceptance.Record("business_init", nil); err != nil {
 		stop()
 		return nil, err
@@ -164,7 +169,7 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 	r.business.OnQueryChange = func(o report.SummaryOptions) { r.clockOpts.Store(&o) }
 	r.business.Dashboard = controller.New(controller.Deps{Context: work, Query: r, Initial: spec, Invalidate: invalidate})
 	r.business.Settings = controller.NewSettingsController(controller.SettingsDeps{
-		Load: r.load, Save: r.saveSettings, ResetSource: func(agent model.AgentKind) error {
+		Load: probe.settingsLoad(work, r.load), Save: r.saveSettings, ResetSource: func(agent model.AgentKind) error {
 			if err := r.ctx.Err(); err != nil {
 				return err
 			}
@@ -182,6 +187,11 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 	r.business.Resources = controller.NewResources(controller.ResourcesDeps{
 		Context: work,
 		ReadSourceStatus: func(ctx context.Context) ([]report.SourceStatus, error) {
+			if probe.name == "source-status-error" {
+				if err := probe.reject("source-status-fail", "source_status_rejected", "Synthetic source status failure"); err != nil {
+					return nil, err
+				}
+			}
 			o, err := r.options(r.base)
 			if err != nil {
 				return nil, err
@@ -189,6 +199,11 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 			return report.SourceStatuses(ctx, o)
 		},
 		ReadPricingStatus: func(ctx context.Context) (pricing.PricingStatus, error) {
+			if probe.name == "pricing-status-error" {
+				if err := probe.reject("pricing-status-fail", "pricing_status_rejected", "Synthetic pricing status failure"); err != nil {
+					return pricing.PricingStatus{}, err
+				}
+			}
 			if err := ctx.Err(); err != nil {
 				return pricing.PricingStatus{}, err
 			}
@@ -247,9 +262,16 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 			o.Trigger = report.Manual
 			return r.service.RebuildCache(ctx, o)
 		},
-		ReadPaths:      r.activePaths,
-		ReadPriceTable: func(ctx context.Context) (report.PricingView, error) { return report.PricingViewFor(ctx, r.base) },
-		ReadAutostart:  autoStatus, SetAutostart: autoSet,
+		ReadPaths: r.activePaths,
+		ReadPriceTable: func(ctx context.Context) (report.PricingView, error) {
+			if probe.name == "pricing-view-gate" {
+				if err := probe.wait(ctx, "pricing-view-hold", "pricing_view_waiting"); err != nil {
+					return report.PricingView{}, err
+				}
+			}
+			return report.PricingViewFor(ctx, r.base)
+		},
+		ReadAutostart: autoStatus, SetAutostart: autoSet,
 		CCSPath: ccsPath, PricingPath: r.base.PricingPaths.External, OpenPath: r.openPricing,
 		PreviewCCS: func(ctx context.Context, zone string) (ccsimport.ImportPreview, error) {
 			if ccsPath == "" {
@@ -401,12 +423,24 @@ func (r *businessRuntime) QueryBegin(ctx context.Context, o report.SummaryOption
 	if !r.firstQuery.Swap(true) {
 		o.Trigger = report.Startup
 	}
-	return r.service.QueryBegin(ctx, o, collect)
+	result, err := r.service.QueryBegin(ctx, o, collect)
+	if err == nil && r.probe != nil && r.probe.name == "expired-query" {
+		err = acceptance.Record("query_began", map[string]any{"id": result.QueryID})
+	}
+	return result, err
 }
 func (r *businessRuntime) QuerySummary(ctx context.Context, id string) (report.SummaryReport, error) {
 	return r.service.QuerySummary(ctx, id)
 }
 func (r *businessRuntime) QueryEvents(ctx context.Context, id string, f query.EventFilter) (query.EventList, error) {
+	if r.probe != nil && r.probe.name == "expired-query" && (f.Before != nil || f.Model != nil) && r.probe.expired.CompareAndSwap(false, true) {
+		if !r.service.Release(id) {
+			return query.EventList{}, errors.New("isolated query probe lost its live snapshot")
+		}
+		if err := acceptance.Record("query_expired", map[string]any{"id": id}); err != nil {
+			return query.EventList{}, err
+		}
+	}
 	return r.service.QueryEvents(ctx, id, f)
 }
 func (r *businessRuntime) QueryEventsWithLegacyModel(ctx context.Context, id string, f query.EventFilter) (query.EventList, error) {
