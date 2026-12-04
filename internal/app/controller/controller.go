@@ -1,0 +1,357 @@
+// Package controller owns application state and performs business calls off the
+// native UI thread. Views consume published snapshots, not the files or DB.
+package controller
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+
+	"github.com/ywltby/tokenscope/internal/core/query"
+	"github.com/ywltby/tokenscope/internal/core/report"
+)
+
+type QueryBackend interface {
+	QueryBegin(context.Context, report.SummaryOptions, bool) (query.QueryHandle, error)
+	QuerySummary(context.Context, string) (report.SummaryReport, error)
+	QueryEvents(context.Context, string, query.EventFilter) (query.EventList, error)
+	Release(string) bool
+}
+
+type QuerySpec struct {
+	Options report.SummaryOptions
+	Events  query.EventFilter
+}
+
+type Deps struct {
+	Context    context.Context
+	Query      QueryBackend
+	Initial    QuerySpec
+	Invalidate func()
+}
+
+type RefreshKind uint8
+
+const (
+	RefreshAuto RefreshKind = iota + 1
+	RefreshFilter
+	RefreshManual
+)
+
+// Dashboard is an immutable snapshot. Its reports and their slices must not be
+// modified by the rendering code.
+type Dashboard struct {
+	Summary        report.SummaryReport
+	Events         query.EventList
+	Query          query.QueryHandle
+	SummaryError   error
+	EventsError    error
+	Busy           bool
+	LoadingMore    bool
+	QueryExpired   bool
+	RefreshPending bool
+	RefreshHint    bool
+}
+
+type work struct {
+	spec      QuerySpec
+	selection uint64
+	kind      RefreshKind
+	id        string
+	pricing   string
+	before    string
+}
+
+type workResult struct {
+	handle       query.QueryHandle
+	summary      report.SummaryReport
+	events       query.EventList
+	summaryError error
+	eventsError  error
+}
+
+type Controller struct {
+	mu             sync.Mutex
+	ctx            context.Context
+	cancel         context.CancelFunc
+	query          QueryBackend
+	invalidate     func()
+	closed         bool
+	summaryVisible bool
+	hostVisible    bool
+	state          Dashboard
+	spec           QuerySpec
+	selection      uint64
+	liveSelection  uint64
+	paged          bool
+	failedAppend   bool
+	cachedID       string
+	pending        RefreshKind
+	latest         uint64
+	inFlight       chan struct{}
+}
+
+func New(d Deps) *Controller {
+	if d.Context == nil {
+		d.Context = context.Background()
+	}
+	ctx, cancel := context.WithCancel(d.Context)
+	return &Controller{
+		ctx: ctx, cancel: cancel, query: d.Query, invalidate: d.Invalidate,
+		spec: d.Initial, summaryVisible: true, hostVisible: true,
+	}
+}
+
+func (c *Controller) Snapshot() Dashboard {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.state
+}
+
+func (c *Controller) Refresh(kind RefreshKind) <-chan struct{} {
+	c.mu.Lock()
+	c.queueLocked(kind)
+	done := c.startLocked()
+	c.mu.Unlock()
+	c.changed()
+	return done
+}
+
+func (c *Controller) SetQuery(spec QuerySpec) <-chan struct{} {
+	c.mu.Lock()
+	c.spec = spec
+	c.selection++
+	c.queueLocked(RefreshFilter)
+	done := c.startLocked()
+	c.mu.Unlock()
+	c.changed()
+	return done
+}
+
+func (c *Controller) SetSummaryVisible(visible bool) <-chan struct{} {
+	return c.setVisibility(&c.summaryVisible, visible)
+}
+
+func (c *Controller) SetHostVisible(visible bool) <-chan struct{} {
+	return c.setVisibility(&c.hostVisible, visible)
+}
+
+func (c *Controller) setVisibility(field *bool, visible bool) <-chan struct{} {
+	c.mu.Lock()
+	*field = visible
+	done := c.startLocked()
+	c.mu.Unlock()
+	c.changed()
+	return done
+}
+
+// NotifyUsageUpdated only requests a refresh for a generation not already
+// covered by the retained transaction, and coalesces while hidden or busy.
+func (c *Controller) NotifyUsageUpdated(generation uint64) <-chan struct{} {
+	c.mu.Lock()
+	if generation <= c.latest || generation <= c.state.Query.Generation {
+		c.mu.Unlock()
+		return nil
+	}
+	c.latest = generation
+	c.queueLocked(RefreshAuto)
+	done := c.startLocked()
+	c.mu.Unlock()
+	c.changed()
+	return done
+}
+
+func (c *Controller) LoadMore() <-chan struct{} {
+	c.mu.Lock()
+	done := c.appendLocked(false)
+	c.mu.Unlock()
+	if done != nil {
+		c.changed()
+	}
+	return done
+}
+
+// RetryEvents retries a failed continuation in its own session unless the
+// session is gone. Expiry requires one new transaction, summary and first page.
+func (c *Controller) RetryEvents() <-chan struct{} {
+	c.mu.Lock()
+	if c.closed || c.inFlight != nil || (c.state.EventsError == nil && c.state.SummaryError == nil) {
+		c.mu.Unlock()
+		return nil
+	}
+	var done <-chan struct{}
+	if c.failedAppend && !c.state.QueryExpired {
+		done = c.appendLocked(true)
+	} else {
+		c.queueLocked(RefreshFilter)
+		done = c.startLocked()
+	}
+	c.mu.Unlock()
+	c.changed()
+	return done
+}
+
+func (c *Controller) queueLocked(kind RefreshKind) {
+	if c.closed || c.query == nil {
+		return
+	}
+	if kind > c.pending {
+		c.pending = kind
+	}
+	c.state.RefreshPending = c.pending != 0
+}
+
+func (c *Controller) nextLocked() (work, bool) {
+	if c.closed || c.pending == 0 || !c.summaryVisible || !c.hostVisible {
+		return work{}, false
+	}
+	kind := c.pending
+	c.pending, c.state.RefreshPending = 0, false
+	if kind == RefreshAuto && c.paged {
+		c.state.RefreshHint = true
+		return work{}, false
+	}
+	c.state.Busy, c.state.LoadingMore, c.state.RefreshHint = true, false, false
+	c.state.SummaryError, c.state.EventsError = nil, nil
+	c.failedAppend = false
+	return work{spec: c.spec, selection: c.selection, kind: kind}, true
+}
+
+func (c *Controller) startLocked() <-chan struct{} {
+	if c.inFlight != nil {
+		return nil
+	}
+	w, ok := c.nextLocked()
+	if !ok {
+		return nil
+	}
+	return c.dispatchLocked(w)
+}
+
+func (c *Controller) appendLocked(isRetry bool) <-chan struct{} {
+	s := &c.state
+	if c.closed || !c.summaryVisible || !c.hostVisible || c.inFlight != nil ||
+		c.pending != 0 || c.selection != c.liveSelection || s.QueryExpired || c.cachedID == "" ||
+		s.SummaryError != nil || (!isRetry && s.EventsError != nil) || len(s.Events.Rows) == 0 ||
+		uint64(len(s.Events.Rows)) >= s.Events.Total {
+		return nil
+	}
+	before := s.Events.Rows[len(s.Events.Rows)-1].Cursor
+	if before == "" {
+		return nil
+	}
+	s.Busy, s.LoadingMore, s.EventsError = true, true, nil
+	return c.dispatchLocked(work{
+		spec: c.spec, selection: c.selection,
+		id: c.cachedID, pricing: s.Query.PricingRevision, before: before,
+	})
+}
+
+func (c *Controller) dispatchLocked(first work) <-chan struct{} {
+	done := make(chan struct{})
+	c.inFlight = done
+	go c.run(first, done)
+	return done
+}
+
+func (c *Controller) run(w work, done chan struct{}) {
+	defer close(done)
+	for {
+		r := c.queryWork(w)
+		c.mu.Lock()
+		release := c.applyLocked(w, r)
+		next, again := c.nextLocked()
+		if !again {
+			c.inFlight = nil
+			c.state.Busy, c.state.LoadingMore = false, false
+		}
+		c.mu.Unlock()
+		if release != "" {
+			c.query.Release(release)
+		}
+		c.changed()
+		if !again {
+			return
+		}
+		w = next
+	}
+}
+
+func (c *Controller) queryWork(w work) (r workResult) {
+	f := w.spec.Events
+	f.Before = nil
+	if w.id != "" {
+		f.Before = &w.before
+		r.events, r.eventsError = c.query.QueryEvents(c.ctx, w.id, f)
+		if r.eventsError == nil && (r.events.QueryID != w.id || r.events.PricingRevision != w.pricing) {
+			r.eventsError = query.ErrQueryExpired
+		}
+		return
+	}
+
+	if w.kind == RefreshAuto {
+		w.spec.Options.Trigger = report.Auto
+	}
+	r.handle, r.summaryError = c.query.QueryBegin(c.ctx, w.spec.Options, w.kind == RefreshManual)
+	if r.summaryError != nil {
+		return
+	}
+	id := r.handle.QueryID
+	r.summary, r.summaryError = c.query.QuerySummary(c.ctx, id)
+	r.events, r.eventsError = c.query.QueryEvents(c.ctx, id, f)
+	if (r.summaryError == nil && (r.summary.QueryID != id || r.summary.PricingRevision != r.handle.PricingRevision)) ||
+		(r.eventsError == nil && (r.events.QueryID != id || r.events.PricingRevision != r.handle.PricingRevision)) {
+		r.eventsError = query.ErrQueryExpired
+	}
+	return
+}
+
+func (c *Controller) applyLocked(w work, r workResult) (release string) {
+	if c.closed || w.selection != c.selection {
+		return r.handle.QueryID
+	}
+	s := &c.state
+	s.SummaryError, s.EventsError = r.summaryError, r.eventsError
+	s.QueryExpired = errors.Is(r.summaryError, query.ErrQueryExpired) || errors.Is(r.eventsError, query.ErrQueryExpired)
+	c.failedAppend = w.id != "" && r.eventsError != nil
+	if w.id != "" {
+		if r.eventsError == nil {
+			r.events.Rows = append(slices.Clone(s.Events.Rows), r.events.Rows...)
+			s.Events = r.events
+			c.paged = true
+		}
+		return ""
+	}
+	if r.summaryError != nil || r.eventsError != nil {
+		return r.handle.QueryID
+	}
+
+	release = c.cachedID
+	c.cachedID, c.liveSelection = r.handle.QueryID, w.selection
+	c.paged = false
+	s.Query, s.Summary, s.Events = r.handle, r.summary, r.events
+	if c.pending == RefreshAuto && c.latest != 0 && c.latest <= r.handle.Generation {
+		c.pending, s.RefreshPending = 0, false
+	}
+	return release
+}
+
+func (c *Controller) Close() {
+	c.mu.Lock()
+	c.closed = true
+	c.pending, c.state.RefreshPending = 0, false
+	id := c.cachedID
+	c.cachedID = ""
+	c.cancel()
+	c.mu.Unlock()
+	if id != "" {
+		c.query.Release(id)
+	}
+}
+
+func (c *Controller) changed() {
+	if c.invalidate != nil {
+		c.invalidate()
+	}
+}

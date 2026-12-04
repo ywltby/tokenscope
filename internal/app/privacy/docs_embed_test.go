@@ -1,0 +1,54 @@
+package privacy
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+func TestEmbeddedRevisionSevenDocuments(t *testing.T) {
+	for _, doc := range []struct {
+		name  string
+		title string
+		text  string
+	}{
+		{"privacy", "# TokenScope 隐私政策", PolicyMarkdown()},
+		{"terms", "# TokenScope 最终用户许可与免责协议", TermsMarkdown()},
+	} {
+		t.Run(doc.name, func(t *testing.T) {
+			staged, err := os.ReadFile("docs/" + doc.name + ".md")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !utf8.Valid(staged) || doc.text != string(staged) {
+				t.Fatal("正文必须按原始 UTF-8 字节嵌入")
+			}
+			lines := strings.Split(doc.text, "\n")
+			if len(lines) < 5 || strings.TrimSpace(lines[0]) != doc.title ||
+				!strings.HasPrefix(lines[2], "更新日期：") ||
+				!strings.HasPrefix(lines[3], "生效日期：") ||
+				!strings.HasPrefix(lines[4], "适用范围：") ||
+				!strings.Contains(lines[4], "共同同意修订号：7") {
+				t.Fatalf("共同同意修订 7 文档标题或头信息不完整")
+			}
+			for _, requirement := range []string{
+				"原生 GPU", "不依赖 WebView2 运行时", "同意修订 7 后",
+				"一次性只读迁移", "主题", "四桶配色", "筛选偏好", "tokenscope-tz",
+				"~/.tokenscope/settings.toml", "不修改或删除旧目录", "不读取其他应用",
+				"修订 1–6", "v0.11.0", "明确同意",
+			} {
+				if !strings.Contains(doc.text, requirement) {
+					t.Errorf("缺少修订 7 披露 %q", requirement)
+				}
+			}
+			for _, obsolete := range []string{
+				"基于微软 WebView2", "Microsoft WebView2", "共同同意修订号：6",
+			} {
+				if strings.Contains(doc.text, obsolete) {
+					t.Errorf("残留过时表述 %q", obsolete)
+				}
+			}
+		})
+	}
+}
