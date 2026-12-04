@@ -13,9 +13,10 @@ import (
 // settings.Update does. Invalidate may be called from any goroutine and must
 // not block. It may freely call Snapshot.
 type SettingsDeps struct {
-	Load       func() (settings.Settings, error)
-	Save       func(func(*settings.Settings) error) error
-	Invalidate func()
+	ResetSource func(model.AgentKind) error
+	Load        func() (settings.Settings, error)
+	Save        func(func(*settings.Settings) error) error
+	Invalidate  func()
 }
 
 type CloseAction string
@@ -38,17 +39,22 @@ type SettingState[T any] struct {
 type SourceSettingState struct {
 	Enabled         SettingState[bool]
 	HasLegacyCustom bool
+	Resetting       bool
+	ResetError      error
 }
 
 // SettingsSnapshot can be used after the controller lock is released. Source
 // entries are copied, not backed by mutable controller state.
 type SettingsSnapshot struct {
-	Loading         bool
-	ReadError       error
-	CloseAction     SettingState[CloseAction]
-	PriceAutoSync   SettingState[bool]
-	CollectInterval SettingState[uint32]
-	Sources         map[model.AgentKind]SourceSettingState
+	Loading                   bool
+	ReadError                 error
+	CloseAction               SettingState[CloseAction]
+	PriceAutoSync             SettingState[bool]
+	CollectInterval           SettingState[uint32]
+	Sources                   map[model.AgentKind]SourceSettingState
+	Theme, Language, Timezone SettingState[string]
+	TokenColors               SettingState[[4]string]
+	ViewFilters               *settings.ViewFilters
 }
 
 type settingField[T any] struct {
@@ -69,11 +75,15 @@ func (f *settingField[T]) adopt(value T, revision uint64) {
 type sourceSetting struct {
 	enabled         settingField[bool]
 	hasLegacyCustom bool
+	resetDone       chan struct{}
+	resetError      error
+	resetRevision   uint64
 }
 
 type settingsReadFence struct {
 	epoch, closeAction, priceAutoSync, interval uint64
-	sources                                     map[model.AgentKind]uint64
+	sources                                     map[model.AgentKind][2]uint64
+	theme, language, timezone, colors, filters  uint64
 }
 
 type SettingsController struct {
@@ -89,8 +99,11 @@ type SettingsController struct {
 	interval    settingField[uint32]
 	// Like the original interval composable, once changed by the user it
 	// keeps its queue's value until this app session ends.
-	intervalTouched bool
-	sources         map[model.AgentKind]*sourceSetting
+	intervalTouched           bool
+	sources                   map[model.AgentKind]*sourceSetting
+	theme, language, timezone settingField[string]
+	colors                    settingField[[4]string]
+	filters                   settingField[*settings.ViewFilters]
 }
 
 func NewSettingsController(deps SettingsDeps) *SettingsController {
@@ -118,10 +131,11 @@ func (c *SettingsController) Snapshot() SettingsSnapshot {
 	s := SettingsSnapshot{
 		Loading: c.readDone != nil, ReadError: c.readError,
 		CloseAction: c.closeAction.state, PriceAutoSync: c.autoSync.state,
+		Theme: c.theme.state, Language: c.language.state, Timezone: c.timezone.state, TokenColors: c.colors.state, ViewFilters: cloneViewFilters(c.filters.state.Value),
 		CollectInterval: c.interval.state, Sources: make(map[model.AgentKind]SourceSettingState, len(c.sources)),
 	}
 	for agent, source := range c.sources {
-		s.Sources[agent] = SourceSettingState{Enabled: source.enabled.state, HasLegacyCustom: source.hasLegacyCustom}
+		s.Sources[agent] = SourceSettingState{Enabled: source.enabled.state, HasLegacyCustom: source.hasLegacyCustom, Resetting: source.resetDone != nil, ResetError: source.resetError}
 	}
 	return s
 }
@@ -148,10 +162,11 @@ func (c *SettingsController) Refresh() <-chan struct{} {
 func (c *SettingsController) readFenceLocked() settingsReadFence {
 	fence := settingsReadFence{
 		epoch: c.epoch, closeAction: c.closeAction.revision, priceAutoSync: c.autoSync.revision,
-		interval: c.interval.revision, sources: make(map[model.AgentKind]uint64, len(c.sources)),
+		theme: c.theme.revision, language: c.language.revision, timezone: c.timezone.revision, colors: c.colors.revision, filters: c.filters.revision,
+		interval: c.interval.revision, sources: make(map[model.AgentKind][2]uint64, len(c.sources)),
 	}
 	for agent, source := range c.sources {
-		fence.sources[agent] = source.enabled.revision
+		fence.sources[agent] = [2]uint64{source.enabled.revision, source.resetRevision}
 	}
 	return fence
 }
@@ -193,15 +208,18 @@ func (c *SettingsController) adoptSettingsLocked(value settings.Settings, fence 
 	}
 	c.closeAction.adopt(action, fence.closeAction)
 	c.autoSync.adopt(value.PriceAutoSync, fence.priceAutoSync)
+	c.adoptPreferences(value, fence)
 	if !c.intervalTouched {
 		interval, _ := settings.ResolveCollectIntervalSecs(value.CollectIntervalSecs)
 		c.interval.adopt(interval, fence.interval)
 	}
 	for agent, source := range c.sources {
 		config := value.SourceConfig(agent)
-		source.enabled.adopt(config.Enabled, fence.sources[agent])
-		source.hasLegacyCustom = !config.AutoDiscover || len(config.ExcludedAutoPaths) != 0 ||
-			len(config.AdditionalPaths) != 0 || (config.Dir != nil && strings.TrimSpace(*config.Dir) != "")
+		source.enabled.adopt(config.Enabled, fence.sources[agent][0])
+		if source.resetRevision == fence.sources[agent][1] && source.resetDone == nil {
+			source.hasLegacyCustom = !config.AutoDiscover || len(config.ExcludedAutoPaths) != 0 ||
+				len(config.AdditionalPaths) != 0 || (config.Dir != nil && strings.TrimSpace(*config.Dir) != "")
+		}
 	}
 }
 

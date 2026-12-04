@@ -1,0 +1,222 @@
+package views
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/ywltby/tokenscope/internal/app/controller"
+	"github.com/ywltby/tokenscope/internal/app/format"
+	"github.com/ywltby/tokenscope/internal/core/pricing"
+	"github.com/ywltby/tokenscope/internal/core/report"
+	"github.com/ywltby/tokenscope/internal/ui/components"
+	"github.com/ywltby/tokenscope/internal/ui/dialogs"
+	"github.com/ywltby/tokenscope/internal/ui/theme"
+	"github.com/ywltby/tokenscope/locales"
+)
+
+func (v *SettingsView) usage(c *ui.Context, p theme.Tokens, m locales.Messages, s controller.SettingsSnapshot, b *Business) {
+	a := b.Auxiliary
+	var cache Result[report.CacheInfo]
+	if a != nil {
+		cache = snapshot(a, &a.cache)
+	}
+	components.Card(c.Key("history"), p, components.CardOptions{Title: m.UsageData(), Subtitle: m.HistoryNote()}, func() {
+		f, e := "—", "—"
+		if cache.Known {
+			f, e = count(cache.Value.Files), count(cache.Value.Events)
+		}
+		settingRow(c.Key("files"), p, m.CacheFiles(), true, func() { ui.Text(c, f).FontFeatures("tnum") })
+		settingRow(c.Key("requests"), p, m.CacheEvents(), true, func() { ui.Text(c, e).FontFeatures("tnum") })
+		if a != nil {
+			if cache.Err != nil {
+				inlineError(c.Key("cache-error"), p, m, cache.Err, func() { a.LoadCache() })
+			}
+			ui.Row(c).Gap(8).Children(func() {
+				components.Button(c, p, components.ButtonOptions{Label: m.Refresh(), Disabled: cache.Busy, OnClick: func() {
+					a.LoadCache()
+					if b.Dashboard != nil {
+						b.Dashboard.Refresh(controller.RefreshManual)
+					}
+					if b.Resources != nil {
+						b.Resources.ReadSourceStatus()
+					}
+				}})
+				components.Button(c, p, components.ButtonOptions{Label: m.Rebuild(), Disabled: cache.Busy || a.opts.Rebuild == nil, OnClick: func() { a.Rebuild() }})
+				components.Button(c, p, components.ButtonOptions{Label: m.Technical(), Kind: components.Text, OnClick: func() {
+					v.technical = !v.technical
+					if v.technical {
+						a.LoadPaths()
+					}
+				}}).Expanded(v.technical)
+			})
+			if v.technical {
+				info := snapshot(a, &a.paths)
+				if cache.Value.Path != "" {
+					ui.Text(c, cache.Value.Path).Selectable().FillWidth()
+				}
+				inlineError(c.Key("paths-error"), p, m, info.Err, func() { a.LoadPaths() })
+				if info.Busy {
+					ui.Text(c, m.Loading()).Role(ui.RoleStatus)
+				}
+				if info.Known && len(info.Value) == 0 {
+					ui.Text(c, m.NoPaths())
+				}
+				for _, path := range info.Value {
+					ui.Text(c, path.App).FontWeight(600)
+					ui.Text(c, path.Path).Selectable().FillWidth()
+				}
+			}
+		}
+	})
+	if a != nil {
+		v.ccs(c.Key("ccs"), p, m, a)
+	}
+}
+
+func (v *SettingsView) ccs(c *ui.Context, p theme.Tokens, m locales.Messages, a *Auxiliary) {
+	pre := snapshot(a, &a.preview)
+	done := snapshot(a, &a.imported)
+	components.Card(c, p, components.CardOptions{Title: m.CcsImport()}, func() {
+		ui.Text(c, m.CcsPath()).FontSize(12).TextColor(p.TextSecondary)
+		ui.Text(c, fallbackText(a.opts.CCSPath)).Selectable()
+		if pre.Known {
+			dialogs.CCSImport(c.Key("preview"), p, m, pre.Value, done.Busy, &v.ccsUseSource, &v.ccsOverlap,
+				func() { a.Import(v.ccsUseSource, v.ccsOverlap) }, a.DiscardPreview)
+			return
+		}
+		if done.Known && done.Err == nil {
+			out := done.Value
+			ui.Text(c, m.CcsDone(count(out.RequestsInserted), count(out.RequestsUpdated), count(out.RollupsSnapshotted))).Role(ui.RoleStatus)
+		}
+		inlineError(c.Key("preview-error"), p, m, pre.Err, nil)
+		inlineError(c.Key("commit-error"), p, m, done.Err, nil)
+		if v.ccsZone == "" {
+			v.ccsZone = "local"
+		}
+		settingRow(c.Key("source-zone"), p, m.CcsZone(), false, func() {
+			selectChoice(c, m.CcsZone(), v.ccsZone, zoneChoices(m, v.ccsZone), pre.Busy || done.Busy, func(z string) { v.ccsZone = z })
+		})
+		ui.Text(c, m.CcsZoneNote()).FontSize(12).TextColor(p.TextSecondary)
+		label := m.CcsImport()
+		if pre.Busy || done.Busy {
+			label = m.Loading()
+		}
+		components.Button(c, p, components.ButtonOptions{Label: label, Kind: components.Primary,
+			Disabled: pre.Busy || done.Busy || a.opts.PreviewCCS == nil, OnClick: func() {
+				v.ccsUseSource, v.ccsOverlap = false, false
+				a.StartPreview(v.ccsZone)
+			},
+		}).AlignSelf(ui.End)
+	})
+}
+
+func (v *SettingsView) prices(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, dark bool, s controller.SettingsSnapshot, b *Business, height float32) {
+	a := b.Auxiliary
+	res := b.Resources
+	var resource controller.PricingSnapshot
+	var view Result[report.PricingView]
+	if res != nil {
+		resource = res.PricingSnapshot()
+	}
+	if a != nil {
+		view = snapshot(a, &a.price)
+		if view.Known && !view.Busy && resource.SyncRevision != v.priceSync && a.LoadPrices() {
+			v.priceSync = resource.SyncRevision
+		}
+	}
+	components.Card(c, p, components.CardOptions{}, func() {
+		settingRow(c.Key("auto-sync"), p, m.AutoPricing(), true, func() {
+			switchControl(c, p, m.AutoPricing(), s.PriceAutoSync.Value, !s.PriceAutoSync.Known || s.PriceAutoSync.Saving, func(on bool) { b.Settings.SetPriceAutoSync(on) })
+		})
+		writeFeedback(c.Key("auto-sync-write"), p, m, s.PriceAutoSync.Saving, s.PriceAutoSync.Err)
+		ui.Row(c).FillWidth().Gap(12).Children(func() {
+			var availability [3]bool
+			var counts [3]int
+			if x := resource.Status; x != nil {
+				availability = [3]bool{x.ExternalValidCount > 0, x.ModelsDevAvailable, x.OpenRouterAvailable}
+				counts = [3]int{x.ExternalValidCount, x.ModelsDevValidCount, x.OpenRouterValidCount}
+			}
+			for i, label := range []string{m.External(), "models.dev", "OpenRouter"} {
+				state, col := m.Unknown(), p.TextSecondary
+				if resource.Status != nil {
+					state = m.Unavailable()
+					if availability[i] {
+						state, col = m.Available(), p.Success
+					}
+					state = fmt.Sprintf("%s · %d", state, counts[i])
+				}
+				ui.Column(c).Grow(1).Gap(4).Children(func() {
+					ui.Text(c, label).FontWeight(600)
+					ui.Text(c, state).TextColor(col).FontSize(12)
+				})
+			}
+		})
+		ui.Row(c).Gap(8).Children(func() {
+			if res != nil {
+				components.Button(c, p, components.ButtonOptions{Label: m.SyncPricing(), Disabled: resource.Syncing, OnClick: func() { res.SyncPricing() }})
+			}
+			if a != nil {
+				components.Button(c, p, components.ButtonOptions{Label: m.OpenPricing(), Disabled: a.opts.OpenPath == nil, OnClick: a.OpenPricing})
+				components.Button(c, p, components.ButtonOptions{Label: m.Refresh(), Disabled: view.Busy, OnClick: func() { a.LoadPrices() }})
+			}
+		})
+		components.NoticeBar(c.Key("price-warnings"), p, noticeOpts(m, priceNotice(m, resource, res), true))
+		if a != nil {
+			inlineError(c.Key("price-file-error"), p, m, snapshot(a, &a.open).Err, nil)
+			inlineError(c.Key("price-table-error"), p, m, view.Err, func() { a.LoadPrices() })
+		}
+		if view.Known || view.Busy {
+			ui.Text(c, m.PriceTable()).FontSize(17).Role(ui.RoleHeading).Level(2).FontWeight(600)
+			ui.Text(c, m.UnitPrice()).FontSize(12).TextColor(p.TextSecondary)
+			if !view.Known {
+				ui.Text(c, m.Loading()).Role(ui.RoleStatus)
+				return
+			}
+			v.priceRows(c.Key("price-table"), m, lang, dark, view, max(96, height-310))
+		}
+	})
+}
+
+func (v *SettingsView) priceRows(c *ui.Context, m locales.Messages, lang string, dark bool, result Result[report.PricingView], height float32) {
+	entries := result.Value.Entries
+	labels := bucketLabels(m)
+	columns := []string{m.Model(), m.PriceSource()}
+	for _, label := range labels {
+		columns = append(columns, label+" ($/M)")
+	}
+	components.ScrollTable(c, &v.priceTable, components.ScrollTableOptions{
+		Key: "prices", Revision: count(result.Revision), Label: m.PriceTable(), Columns: columns, Rows: len(entries), Dark: dark, MaxHeight: height,
+		RowKey: func(i int) string {
+			e := entries[i]
+			return strings.Join([]string{e.Source, e.Prefix, valueOrEmpty(e.Channel)}, "\x1f")
+		},
+		CellText: func(r, col int) string {
+			e := entries[r]
+			switch col {
+			case 0:
+				if e.Name != nil {
+					return *e.Name + " · " + e.Prefix
+				}
+				return e.Prefix
+			case 1:
+				return e.Source
+			default:
+				rate := [4]pricing.RateSpec{e.Input, e.Output, e.CacheWrite, e.CacheRead}[col-2]
+				if rate.IsUnknown() {
+					return m.Unknown()
+				}
+				if rate.Kind == pricing.RateSameAsInput {
+					return m.SameAsInput()
+				}
+				return format.Money(rate.Value.String(), format.Unit, displayLocale(lang))
+			}
+		},
+	})
+}
+func valueOrEmpty(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}

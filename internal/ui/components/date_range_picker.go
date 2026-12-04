@@ -13,6 +13,7 @@ import (
 
 type DateRangePickerOptions struct {
 	Range timeutil.QueryRangeOptions
+	State *DatePickerState
 	// Resolved describes the frozen result of the committed Range.
 	Resolved *query.RangeView
 	Location *time.Location
@@ -66,7 +67,8 @@ type dateDraft struct {
 	err        string
 }
 
-type datePickerState struct {
+// DatePickerState retains the open editor and draft across page unmounts.
+type DatePickerState struct {
 	open       bool
 	draft      dateDraft
 	scroll     ui.ScrollState
@@ -100,7 +102,10 @@ func DateRangePicker(c *ui.Context, p theme.Tokens, o DateRangePickerOptions) ui
 			})
 		},
 	}).MaxWidth(220)
-	s := ui.Local(trigger, "date-range", func() datePickerState { return datePickerState{} })
+	s := o.State
+	if s == nil {
+		s = ui.Local(trigger, "date-range", func() DatePickerState { return DatePickerState{} })
+	}
 	if trigger.Clicked() {
 		s.open = !s.open
 		if s.open {

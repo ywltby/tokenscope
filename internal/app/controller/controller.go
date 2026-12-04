@@ -20,8 +20,9 @@ type QueryBackend interface {
 }
 
 type QuerySpec struct {
-	Options report.SummaryOptions
-	Events  query.EventFilter
+	Options     report.SummaryOptions
+	Events      query.EventFilter
+	LegacyModel bool
 }
 
 type Deps struct {
@@ -52,6 +53,7 @@ type Dashboard struct {
 	QueryExpired   bool
 	RefreshPending bool
 	RefreshHint    bool
+	ClockHint      bool
 }
 
 type work struct {
@@ -88,6 +90,7 @@ type Controller struct {
 	failedAppend   bool
 	cachedID       string
 	pending        RefreshKind
+	pendingClock   bool
 	latest         uint64
 	inFlight       chan struct{}
 }
@@ -162,6 +165,21 @@ func (c *Controller) NotifyUsageUpdated(generation uint64) <-chan struct{} {
 	return done
 }
 
+// NotifyClockAdvanced requests a query-only refresh at a range boundary.
+func (c *Controller) NotifyClockAdvanced() <-chan struct{} {
+	c.mu.Lock()
+	if c.closed || c.query == nil {
+		c.mu.Unlock()
+		return nil
+	}
+	c.pendingClock = true
+	c.queueLocked(RefreshAuto)
+	done := c.startLocked()
+	c.mu.Unlock()
+	c.changed()
+	return done
+}
+
 func (c *Controller) LoadMore() <-chan struct{} {
 	c.mu.Lock()
 	done := c.appendLocked(false)
@@ -208,11 +226,15 @@ func (c *Controller) nextLocked() (work, bool) {
 	}
 	kind := c.pending
 	c.pending, c.state.RefreshPending = 0, false
+	clock := c.pendingClock
+	c.pendingClock = false
 	if kind == RefreshAuto && c.paged {
 		c.state.RefreshHint = true
+		c.state.ClockHint = c.state.ClockHint || clock
 		return work{}, false
 	}
 	c.state.Busy, c.state.LoadingMore, c.state.RefreshHint = true, false, false
+	c.state.ClockHint = false
 	c.state.SummaryError, c.state.EventsError = nil, nil
 	c.failedAppend = false
 	return work{spec: c.spec, selection: c.selection, kind: kind}, true
@@ -299,7 +321,14 @@ func (c *Controller) queryWork(w work) (r workResult) {
 	}
 	id := r.handle.QueryID
 	r.summary, r.summaryError = c.query.QuerySummary(c.ctx, id)
-	r.events, r.eventsError = c.query.QueryEvents(c.ctx, id, f)
+	legacy, ok := c.query.(interface {
+		QueryEventsWithLegacyModel(context.Context, string, query.EventFilter) (query.EventList, error)
+	})
+	if w.spec.LegacyModel && f.Model != nil && ok {
+		r.events, r.eventsError = legacy.QueryEventsWithLegacyModel(c.ctx, id, f)
+	} else {
+		r.events, r.eventsError = c.query.QueryEvents(c.ctx, id, f)
+	}
 	if (r.summaryError == nil && (r.summary.QueryID != id || r.summary.PricingRevision != r.handle.PricingRevision)) ||
 		(r.eventsError == nil && (r.events.QueryID != id || r.events.PricingRevision != r.handle.PricingRevision)) {
 		r.eventsError = query.ErrQueryExpired
@@ -331,7 +360,11 @@ func (c *Controller) applyLocked(w work, r workResult) (release string) {
 	c.cachedID, c.liveSelection = r.handle.QueryID, w.selection
 	c.paged = false
 	s.Query, s.Summary, s.Events = r.handle, r.summary, r.events
-	if c.pending == RefreshAuto && c.latest != 0 && c.latest <= r.handle.Generation {
+	if migration := r.events.ModelFilterMigration; c.spec.LegacyModel && migration != nil {
+		c.spec.Events.Model = migration.To
+		c.spec.LegacyModel = false
+	}
+	if c.pending == RefreshAuto && !c.pendingClock && c.latest != 0 && c.latest <= r.handle.Generation {
 		c.pending, s.RefreshPending = 0, false
 	}
 	return release

@@ -1,0 +1,472 @@
+package views
+
+import (
+	"fmt"
+	"math/big"
+	"strconv"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/ywltby/tokenscope/internal/app/controller"
+	"github.com/ywltby/tokenscope/internal/app/format"
+	"github.com/ywltby/tokenscope/internal/core/aggregate"
+	"github.com/ywltby/tokenscope/internal/core/bigint"
+	"github.com/ywltby/tokenscope/internal/core/collectionstatus"
+	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/settings"
+	"github.com/ywltby/tokenscope/internal/core/timeutil"
+	"github.com/ywltby/tokenscope/internal/ui/charts"
+	"github.com/ywltby/tokenscope/internal/ui/components"
+	"github.com/ywltby/tokenscope/internal/ui/theme"
+	"github.com/ywltby/tokenscope/locales"
+	"github.com/ywltby/tokenscope/resources/icons"
+)
+
+var agentIDs = [6]model.AgentKind{"", model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI}
+var agentSVG = [6]*ui.SVG{
+	lineIcon(`<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>`),
+	icons.Claude, icons.OpenAI, icons.WorkBuddy, icons.WorkBuddy, icons.Antigravity,
+}
+var dimensions = [4]aggregate.GroupBy{aggregate.ByDay, aggregate.ByModel, aggregate.ByProject, aggregate.ByAgent}
+
+func appName(id model.AgentKind) string {
+	switch id {
+	case model.ClaudeCode:
+		return "Claude Code"
+	case model.Codex:
+		return "Codex"
+	case model.WorkBuddy:
+		return "WorkBuddy"
+	case model.WorkBuddyAI:
+		return "WorkBuddy AI"
+	case model.AntigravityCLI:
+		return "Antigravity CLI"
+	default:
+		return string(id)
+	}
+}
+
+type DashboardView struct {
+	scroll                 pageScroll
+	trend                  charts.State
+	groupTable, eventTable components.ScrollTableState
+	date                   components.DatePickerState
+	spec                   controller.QuerySpec
+	drillLabel             string
+	selection              uint64
+	readUntil              time.Time
+	lastRead               collectionstatus.Status
+	lastTimezone           string
+}
+
+func (v *DashboardView) syncPreferences(b *Business, pref controller.SettingsSnapshot) {
+	if pref.Timezone.Known && v.lastTimezone != pref.Timezone.Value {
+		v.lastTimezone = pref.Timezone.Value
+		if v.spec.Options.Timezone == nil || *v.spec.Options.Timezone != pref.Timezone.Value {
+			tz := pref.Timezone.Value
+			v.spec.Options.Timezone = &tz
+			v.updateQuery(b, false)
+		}
+	}
+}
+
+func (v *DashboardView) render(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, dark bool, prefs controller.SettingsSnapshot, b *Business, sourceSettings func()) {
+	var dash controller.Dashboard
+	var sources controller.SourceSnapshot
+	var prices controller.PricingSnapshot
+	if b.Dashboard != nil {
+		dash = b.Dashboard.Snapshot()
+	}
+	if b.Resources != nil {
+		sources = b.Resources.SourceSnapshot()
+		prices = b.Resources.PricingSnapshot()
+	}
+	if migration := dash.Events.ModelFilterMigration; v.spec.LegacyModel && migration != nil && v.spec.Events.Model != nil && migration.From == *v.spec.Events.Model {
+		v.spec.LegacyModel = false
+		v.spec.Events.Model = migration.To
+		v.drillLabel = ""
+		if migration.To != nil {
+			v.drillLabel = *migration.To
+			if dash.Summary.By == aggregate.ByModel {
+				for _, g := range dash.Summary.Groups {
+					if g.Key == *migration.To {
+						v.drillLabel = groupLabel(g, aggregate.ByModel)
+						break
+					}
+				}
+			}
+		}
+		v.storeFilters(b)
+	}
+	width, height := c.Size()
+	margin := float32(32)
+	if width <= 1100 {
+		margin = 20
+	}
+	v.scroll.element(c.Key("scroll")).Label(m.UsageSummary()).Children(func() {
+		ui.Column(c).Width(min(1200, width-2*margin)).AlignSelf(ui.Center).Padding(72, 0, 20).Gap(20).Children(func() {
+			ui.Row(c.Key("headline")).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
+				ui.Text(c, m.UsageSummary()).Grow(1).FontSize(28).FontWeight(700).Role(ui.RoleHeading).Level(1)
+				v.capsule(c.Key("capsule"), p, m, prefs, dash, b)
+				components.Button(c, p, components.ButtonOptions{Label: m.Refresh(), Disabled: dash.Busy && !dash.LoadingMore, OnClick: func() { v.refresh(b) }})
+			})
+			v.filters(c.Key("filters"), p, m, lang, dash, b)
+			v.notices(c.Key("notices"), p, m, dash, b, sources, prices, sourceSettings)
+			colors := chartColors(p, prefs.TokenColors.Value)
+			v.hero(c.Key("hero"), p, m, lang, dash, colors)
+			if len(dash.Summary.Groups) != 0 {
+				by := dash.Summary.By
+				title := m.Trend()
+				switch by {
+				case aggregate.ByModel:
+					title = m.ModelChart()
+				case aggregate.ByProject:
+					title = m.ProjectChart()
+				case aggregate.ByAgent:
+					title = m.AppChart()
+				}
+				components.Card(c.Key("chart"), p, components.CardOptions{Title: title}, func() {
+					ui.Column(c).FillWidth().Background(p.SurfaceSolid).Padding(8).Children(func() {
+						charts.TrendChart(c, &v.trend, charts.Options{By: by, Groups: dash.Summary.Groups, Revision: dash.Query.QueryID, Label: title,
+							Locale: displayLocale(lang), ZoomLabel: m.ChartZoom(), ResetLabel: m.ShowAll(), SeriesLabels: bucketLabels(m), Colors: colors, Dark: dark,
+							GroupLabel: func(g aggregate.Group) string { return groupLabel(g, by) },
+						})
+					})
+				})
+				v.aggregation(c.Key("aggregation"), p, m, lang, dark, dash, b, height)
+			} else if dash.Query.QueryID != "" && dash.SummaryError == nil {
+				components.Card(c.Key("empty"), p, components.CardOptions{}, func() {
+					ui.Text(c, m.EmptyUsage()).FontSize(16).TextAlign(ui.Center).FillWidth()
+					ui.Text(c, m.EmptyHint()).FontSize(12).TextAlign(ui.Center).FillWidth().TextColor(p.TextSecondary)
+				})
+			}
+			if dash.Query.QueryID != "" || dash.EventsError != nil {
+				v.details(c.Key("details"), p, m, lang, dark, dash, b, height)
+			}
+		})
+	})
+}
+
+func (v *DashboardView) refresh(b *Business) {
+	if b.OnManualRefresh != nil {
+		b.OnManualRefresh()
+	}
+	if b.Resources != nil {
+		b.Resources.ReadSourceStatus()
+	}
+	if b.Dashboard != nil {
+		b.Dashboard.Refresh(controller.RefreshManual)
+	}
+}
+
+func (v *DashboardView) capsule(c *ui.Context, p theme.Tokens, m locales.Messages, prefs controller.SettingsSnapshot, d controller.Dashboard, b *Business) {
+	var s collectionstatus.Status
+	if b.Collection != nil {
+		s = b.Collection()
+	}
+	now := c.Now()
+	if s.Phase == collectionstatus.Running && (v.lastRead.Phase != s.Phase || s.RunID != v.lastRead.RunID) ||
+		v.lastRead.Phase != "" && s.RunID != v.lastRead.RunID {
+		v.readUntil = now.Add(time.Second)
+	}
+	v.lastRead = s
+	reading := s.Phase == collectionstatus.Running || now.Before(v.readUntil)
+	if now.Before(v.readUntil) {
+		c.After(v.readUntil.Sub(now))
+	}
+	label, ink := m.Updated(), p.Success
+	spinner := false
+	switch {
+	case d.Busy && !d.LoadingMore:
+		label, ink, spinner = m.Refreshing(), p.Info, true
+	case reading:
+		label, ink, spinner = m.Reading(), p.Info, true
+	case s.Phase == collectionstatus.Failed:
+		label, ink = m.ReadFailed(), p.Error
+	case d.SummaryError != nil:
+		label, ink = m.RefreshFailed(), p.Error
+		if d.Query.QueryID != "" {
+			label, ink = m.Stale(), p.Warning
+		}
+	case d.RefreshHint:
+		label = m.RefreshHint()
+		if d.ClockHint {
+			label = m.RangeHint()
+		}
+		components.Button(c, p, components.ButtonOptions{Label: label, Kind: components.Text, OnClick: func() { v.refresh(b) }})
+		return
+	case s.HasWarnings:
+		label, ink = m.PartialRead(), p.Warning
+	case b.Collection == nil || s.Phase == "":
+		label, ink = m.ReadUnknown(), p.TextMuted
+	case d.Query.QueryID == "" && s.Phase == collectionstatus.Idle:
+		label, ink = m.Loading(), p.TextMuted
+	}
+	interval := prefs.CollectInterval.Value
+	if interval == 0 {
+		interval = settings.DefaultCollectIntervalSecs
+	}
+	hint := m.AutoReadHint(count(uint64(interval)))
+	ui.Row(c).Role(ui.RoleStatus).Label(label).Description(hint).Tooltip(hint).Radius(999).Background(p.Fill).Height(28).
+		Padding(0, 8).AlignItems(ui.Center).Gap(6).Children(func() {
+		if spinner && !c.Preferences().ReduceMotion {
+			ui.Spinner(c).Size(14, 14).TextColor(ink).AccessHidden(true)
+		} else {
+			ui.Box(c).Size(8, 8).Radius(4).Background(ink).AccessHidden(true)
+		}
+		ui.Text(c, label).SingleLine().TextColor(p.Text).FontSize(12)
+	})
+}
+
+func (v *DashboardView) filters(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, d controller.Dashboard, b *Business) {
+	selectedApp, selectedDim := 0, 0
+	appItems := make([]components.Segment, len(agentIDs))
+	for i, id := range agentIDs {
+		label := appName(id)
+		if i == 0 {
+			label = m.AllApps()
+		}
+		symbol := agentSVG[i]
+		appItems[i] = components.Segment{Label: label, Icon: func(c *ui.Context, ink ui.Color) {
+			if id == model.Codex && c.Theme().Dark {
+				ui.Box(c).Size(21, 21).Radius(4).Background(ui.LightTheme().Background).Center().
+					Children(func() { ui.Icon(c, symbol).Size(17, 17).AccessHidden(true) })
+			} else {
+				ui.Icon(c, symbol).Size(18, 18).TextColor(ink).AccessHidden(true)
+			}
+		}}
+		if v.spec.Options.Agent != nil && *v.spec.Options.Agent == id {
+			selectedApp = i
+		}
+	}
+	dimLabels := [4]string{m.ByDay(), m.ByModel(), m.ByProject(), m.ByApp()}
+	dimItems := make([]components.Segment, 4)
+	for i, d := range dimensions {
+		dimItems[i] = components.Segment{Label: dimLabels[i]}
+		if d == v.spec.Options.By {
+			selectedDim = i
+		}
+	}
+	ui.Column(c).Gap(6).FillWidth().Children(func() {
+		components.Segmented(c.Key("apps"), p, components.SegmentedOptions{Label: m.Apps(), Selected: &selectedApp, Items: appItems, OnChange: func(i int) {
+			v.spec.Options.Agent = nil
+			if i != 0 {
+				id := agentIDs[i]
+				v.spec.Options.Agent = &id
+			}
+			v.clearDrill()
+			v.updateQuery(b, true)
+		}})
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			loc, _, err := timeutil.ResolveTZ(v.spec.Options.Timezone)
+			if err != nil {
+				loc = time.UTC
+			}
+			components.DateRangePicker(c.Key("date"), p, components.DateRangePickerOptions{
+				State: &v.date, Range: v.spec.Options.Range, Resolved: d.Summary.Range, Location: loc, Locale: displayLocale(lang),
+				OnChange: func(r timeutil.QueryRangeOptions) { v.spec.Options.Range = r; v.clearDrill(); v.updateQuery(b, true) },
+			})
+			components.Segmented(c.Key("dimensions"), p, components.SegmentedOptions{Label: m.Dimensions(), Selected: &selectedDim, Items: dimItems, OnChange: func(i int) {
+				v.spec.Options.By = dimensions[i]
+				v.clearDrill()
+				v.updateQuery(b, true)
+			}})
+		})
+	})
+}
+
+func (v *DashboardView) clearDrill() {
+	v.spec.Events.Model, v.spec.Events.Project, v.spec.Events.Day = nil, nil, nil
+	v.spec.LegacyModel = false
+	v.drillLabel = ""
+}
+
+func (v *DashboardView) updateQuery(b *Business, save bool) {
+	v.selection++
+	if b.Dashboard != nil {
+		b.Dashboard.SetQuery(v.spec)
+	}
+	if b.OnQueryChange != nil {
+		b.OnQueryChange(v.spec.Options)
+	}
+	if save {
+		v.storeFilters(b)
+	}
+}
+
+func (v *DashboardView) storeFilters(b *Business) {
+	if b.Settings == nil {
+		return
+	}
+	s := v.spec
+	ver := uint32(1)
+	saved := settings.ViewFilters{By: string(s.Options.By), Agent: "all", RollupsMode: string(s.Options.Rollups), ModelKeyVersion: &ver}
+	if s.LegacyModel {
+		saved.ModelKeyVersion = nil
+	}
+	if s.Options.Agent != nil {
+		saved.Agent = string(*s.Options.Agent)
+	}
+	if r := s.Options.Range; r.Days != nil {
+		saved.Preset = &settings.RangePreset{Kind: "days", Days: *r.Days}
+	} else if r.RollingHours != nil {
+		saved.Preset = &settings.RangePreset{Kind: "rolling", Hours: *r.RollingHours}
+	} else if r.StartAt != nil {
+		saved.Preset = &settings.RangePreset{Kind: "custom", Start: *r.StartAt, End: "now"}
+		if r.EndAt != nil {
+			saved.Preset.End = *r.EndAt
+		}
+	} else if r.From != nil && r.To != nil {
+		saved.Preset = &settings.RangePreset{Kind: "custom", Start: *r.From + "T00:00", End: *r.To + "T23:59"}
+	}
+	for _, drill := range []struct {
+		key    string
+		target *string
+	}{{"model", s.Events.Model}, {"project", s.Events.Project}, {"day", s.Events.Day}} {
+		if drill.target != nil {
+			saved.Drill = &settings.EventDrill{Type: drill.key, Key: *drill.target, Label: v.drillLabel}
+			break
+		}
+	}
+	b.Settings.SetViewFilters(saved)
+}
+
+func groupLabel(g aggregate.Group, by aggregate.GroupBy) string {
+	if g.Label != nil && *g.Label != "" {
+		return *g.Label
+	}
+	if by == aggregate.ByAgent {
+		return appName(model.AgentKind(g.Key))
+	}
+	return g.Key
+}
+
+func count(v uint64) string { return strconv.FormatUint(v, 10) }
+func bucketLabels(m locales.Messages) [4]string {
+	return [4]string{m.Input(), m.Output(), m.CacheWrite(), m.CacheRead()}
+}
+func chartColors(p theme.Tokens, pref [4]string) [4]ui.Color {
+	out := p.Chart
+	for i, raw := range pref {
+		if raw != "" {
+			out[i] = ui.Hex(raw)
+		}
+	}
+	return out
+}
+
+func textMetric(c *ui.Context, p theme.Tokens, label, value string) {
+	ui.Column(c).Grow(1).Gap(4).Children(func() {
+		ui.Text(c, label).FontSize(12).TextColor(p.TextSecondary)
+		ui.Text(c, value).FontSize(26).FontWeight(600).FontFeatures("tnum")
+	})
+}
+func percentage(num, den bigint.BigUint) float64 {
+	if den.IsZero() {
+		return 0
+	}
+	value, _ := new(big.Rat).SetFrac(num.BigInt(), den.BigInt()).Float64()
+	return value
+}
+
+func (v *DashboardView) hero(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, d controller.Dashboard, colors [4]ui.Color) {
+	g := d.Summary.Totals
+	hasResult := d.Query.QueryID != ""
+	tokenText, requestText, rate := "—", "—", "—"
+	prompt := g.Tokens.Input.Add(g.Tokens.CacheWrite).Add(g.Tokens.CacheRead)
+	if hasResult {
+		tokenText = format.SummaryTokenUnit(g.Tokens.Total().String(), displayLocale(lang))
+		requestText = count(g.Requests)
+		if !prompt.IsZero() {
+			rate = fmt.Sprintf("%.1f%%", 100*percentage(g.Tokens.CacheRead, prompt))
+		}
+	}
+	components.Card(c, p, components.CardOptions{}, func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(20).Children(func() {
+			ui.Column(c).MinWidth(155).Grow(1.3).Gap(4).Children(func() {
+				ui.Text(c, m.EstimatedCost()).FontSize(12).TextColor(p.TextSecondary)
+				if !hasResult {
+					ui.Text(c, "—").FontSize(44).FontWeight(600)
+				} else {
+					cost := groupCost(g, m, lang)
+					cost.Scope, cost.FontSize = components.CostRange, 44
+					components.CostPopover(c.Key("total-cost"), p, cost).AlignSelf(ui.Start)
+				}
+			})
+			metricDivider(c, p)
+			textMetric(c, p, m.TotalTokens(), tokenText)
+			metricDivider(c, p)
+			textMetric(c, p, m.Requests(), requestText)
+			metricDivider(c, p)
+			ui.Column(c).Grow(1).Gap(4).Children(func() {
+				ui.Text(c, m.HitRate()).FontSize(12).TextColor(p.TextSecondary)
+				helpPopover(c.Key("hit-rate"), p, rate, m.HitRateHelp(), 26, func() { ui.Text(c, m.HitRateHelp()).FontSize(13) })
+			})
+		})
+		if hasResult {
+			buckets := [4]bigint.BigUint{g.Tokens.Input, g.Tokens.Output, g.Tokens.CacheWrite, g.Tokens.CacheRead}
+			total := g.Tokens.Total()
+			ui.Box(c).FillWidth().Height(6).Radius(3).Clip().Background(p.Fill).AccessHidden(true).
+				Draw(func(painter *ui.Painter, r ui.Rect) {
+					x := r.X
+					for i, b := range buckets {
+						w := r.W * float32(percentage(b, total))
+						if w > 0 {
+							painter.Fill(ui.Rect{X: x, Y: r.Y, W: w, H: r.H}, colors[i], 0)
+							x += w
+						}
+					}
+				})
+			labels := bucketLabels(m)
+			ui.Row(c).FillWidth().Gap(12).Children(func() {
+				for i, b := range buckets {
+					ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(6).Children(func() {
+						ui.Box(c).Size(8, 8).Radius(4).Background(colors[i]).AccessHidden(true)
+						ui.Text(c, labels[i]+" "+format.SummaryTokenUnit(b.String(), displayLocale(lang))).FontSize(12).FontFeatures("tnum")
+					})
+				}
+			})
+		}
+	})
+}
+
+func metricDivider(c *ui.Context, p theme.Tokens) { ui.Box(c).Size(1, 42).Background(p.Separator) }
+
+type helpState struct{ pinned, open, ignoreHover, ignoreFocus bool }
+
+func helpPopover(c *ui.Context, p theme.Tokens, label, description string, size float32, body func()) {
+	anchor := ui.ButtonBase(c).Label(label).Description(description).KeepFocus().FocusRingColor(p.Accent)
+	anchor.Children(func() { ui.Text(c, label).FontSize(size).FontWeight(600) })
+	s := ui.Local(anchor, "help", func() helpState { return helpState{} })
+	h, f := anchor.Hovered(), anchor.Focused()
+	s.ignoreHover = s.ignoreHover && h
+	s.ignoreFocus = s.ignoreFocus && f
+	dismiss := func() { *s = helpState{ignoreHover: h, ignoreFocus: f} }
+	if anchor.Clicked() {
+		if s.pinned {
+			dismiss()
+			return
+		}
+		s.pinned = true
+	}
+	want := s.pinned || h && !s.ignoreHover || f && !s.ignoreFocus
+	open := true
+	if !want && !s.open {
+		return
+	}
+	w, height := c.Size()
+	panel := ui.PopoverBase(c, anchor, &open, func(e ui.Element) {
+		e.Width(min(w-16, 480)).MaxHeight(height*.6).Radius(12).Material(theme.GlassSurface(p.SurfaceElevated, 16)).
+			Border(1, p.PopoverStroke).Shadow(0, 12, 48, 0, p.CardShadow)
+		ui.Scroll(c).Padding(12).Focusable().Label(description).MaxHeight(height * .6).Children(func() {
+			ui.Column(c).FillWidth().Gap(8).Children(body)
+		})
+	})
+	if !open || !want && !panel.Hovered() && !panel.FocusWithin() {
+		dismiss()
+		c.Invalidate()
+		return
+	}
+	s.open = true
+	anchor.Expanded(true).DescribedBy(panel)
+}

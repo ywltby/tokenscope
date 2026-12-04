@@ -36,6 +36,7 @@ type PricingSnapshot struct {
 	ReadError    error
 	Syncing      bool
 	SyncOutcomes []PriceSyncOutcome
+	SyncRevision uint64
 }
 
 // SyncPartiallyFailed is true only when a sync error accompanies known,
@@ -74,6 +75,7 @@ type Resources struct {
 	pricingErr    error
 	syncDone      chan struct{}
 	syncOutcomes  []PriceSyncOutcome
+	syncRevision  uint64
 
 	sourceRead resourceFlight
 	sourceRows []report.SourceStatus
@@ -95,7 +97,7 @@ func (c *Resources) PricingSnapshot() PricingSnapshot {
 	defer c.mu.Unlock()
 	out := PricingSnapshot{
 		Loading: c.pricingRead.done != nil, ReadError: c.pricingErr, Syncing: c.syncDone != nil,
-		SyncOutcomes: slices.Clone(c.syncOutcomes),
+		SyncOutcomes: slices.Clone(c.syncOutcomes), SyncRevision: c.syncRevision,
 	}
 	if c.pricingStatus != nil {
 		status := clonePricingStatus(*c.pricingStatus)
@@ -183,6 +185,12 @@ func (c *Resources) syncPricing(done chan struct{}) {
 	c.mu.Lock()
 	if ctx.Err() == nil {
 		c.syncOutcomes = outcomes
+		for _, out := range outcomes {
+			if out.Err == nil {
+				c.syncRevision++
+				break
+			}
+		}
 	}
 	c.syncDone = nil
 	c.mu.Unlock()
