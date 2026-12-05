@@ -3,7 +3,11 @@
 package e2e
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,8 +18,10 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/ywltby/tokenscope/internal/core/aggregate"
+	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
+	"github.com/ywltby/tokenscope/internal/core/settings"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
@@ -178,5 +184,119 @@ func TestLegacyDrillFixtureCrossesNativePageBoundary(t *testing.T) {
 	second, err := service.QueryEvents(t.Context(), handle.QueryID, filter)
 	if err != nil || len(second.Rows) != 16 || second.Rows[15].RecordID != "legacy-model-000" {
 		t.Fatalf("oldest model request must arrive in page two: %+v, %v", second, err)
+	}
+}
+
+func TestIdentitySourceDisableWaitsForSavedSwitchBeforeReadingDisk(t *testing.T) {
+	dir := testutil.RecycledTempDir(t)
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	c := &Case{Ctx: ctx, Data: dir}
+	path := uiSettingsPath(c)
+	if err := writeBusinessFixtureFile(path, []byte("[sources.claude]\nenabled = true\n")); err != nil {
+		t.Fatal(err)
+	}
+	wide, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := filepath.Join(dir, "a.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: endpoint, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.SetUnlinkOnClose(false)
+	done := make(chan error, 1)
+	go func() {
+		var held windows.Handle
+		defer func() {
+			if held != 0 {
+				_ = windows.CloseHandle(held)
+			}
+		}()
+		pressed, observedSaving := false, false
+		node := Node{ID: "claude", Role: "switch", Label: "Claude Code", Actions: []string{"press"},
+			Bounds: Rect{X: 100, Y: 100, Width: 40, Height: 22}}
+		window := Window{ID: 1, Kind: "content", Visible: true, ContentBounds: Rect{Width: 1280, Height: 820}}
+		handle := func(conn net.Conn) error {
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+				return err
+			}
+			var req struct {
+				ID     uint64
+				Method string
+				Params map[string]any
+			}
+			if err := json.NewDecoder(conn).Decode(&req); err != nil {
+				return err
+			}
+			var result any = struct{}{}
+			switch req.Method {
+			case "windows":
+				result = map[string]any{"windows": []Window{window}}
+			case "input", "act":
+				if pressed || req.Method == "act" && (req.Params["id"] != node.ID || req.Params["action"] != "press") {
+					return fmt.Errorf("unexpected switch request: %+v", req)
+				}
+				lock, err := windows.CreateFile(wide, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+				if err != nil {
+					return err
+				}
+				held, pressed = lock, true
+			case "tree":
+				switch {
+				case !pressed:
+					node.States = []string{"checked"}
+				case !observedSaving:
+					// The new value is visible optimistically, but reading
+					// settings while saving would contend with replacement.
+					node.States = []string{"disabled"}
+					observedSaving = true
+				case held != 0:
+					if err := windows.CloseHandle(held); err != nil {
+						return err
+					}
+					held = 0
+					if err := settings.Update(path, func(p *settings.Settings) error {
+						claude := p.SourceConfig(model.ClaudeCode)
+						claude.Enabled = false
+						p.Sources.Claude = &claude
+						return nil
+					}); err != nil {
+						return err
+					}
+					node.States = nil
+				}
+				result = Tree{Window: window.ID, Nodes: []Node{node}}
+			default:
+				return fmt.Errorf("unexpected automation method: %s", req.Method)
+			}
+			return json.NewEncoder(conn).Encode(map[string]any{"id": req.ID, "result": result})
+		}
+		for {
+			conn, err := listener.Accept()
+			if err == nil {
+				err = handle(conn)
+			}
+			if err != nil {
+				if errors.Is(err, net.ErrClosed) {
+					err = nil
+				}
+				done <- err
+				return
+			}
+		}
+	}()
+	defer func() {
+		_ = listener.Close()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+
+	s := &Session{Client: NewClient(endpoint, time.Second), Case: c, Window: 1}
+	if err := businessDisableClaudeSource(s); err != nil {
+		t.Fatalf("source toggle must first await the enabled unchecked switch, then inspect the durable value: %v", err)
 	}
 }

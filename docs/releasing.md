@@ -36,7 +36,7 @@ pwsh -NoProfile -File scripts/verify_go_package.ps1 -InstallerPath build/windows
 ## 防降级与修订 7 取证
 
 - Go 安装器在静默和交互模式下都拒绝自身降级。Hosted 验收用同一正式安装包以 /S 分别面对更高版本的原生键、历史护栏键及双键，要求退出码 2。回执记录受保护文件、已安装主程序与注册状态的前后指纹，以及还原合成版本后的复核。
-- Go 安装保留无 DisplayName 的历史护栏键，记录 SystemComponent=1、当前 DisplayVersion、InstallLocation 与 UninstallString。v0.2.0–v0.11.0 的交互维护页据此识别已安装较新版本并禁用「不卸载继续安装」。v0.2.0 和 v0.11.0 使用原版真实安装包做 UIA 复核，只进入维护页并取消，不执行安装或卸载。回执将界面的「已安装较新版本」与同一场景的护栏版本及前后指纹对应。
+- Go 安装保留无 DisplayName 的历史护栏键，记录 SystemComponent=1、当前 DisplayVersion、InstallLocation 与 UninstallString。v0.2.0–v0.11.0 的交互维护页据此识别已安装较新版本并禁用「不卸载继续安装」。v0.2.0 和 v0.11.0 使用原版真实安装包做 UIA 复核，只进入维护页并取消，不执行安装或卸载。若 Runner 的 UIA 将标准控件报告为 Pane，仍按 PID、窗口句柄、文案和状态绑定控件，并用原生辅助功能核对其真实角色；回执记录实际执行的辅助功能动作。回执将界面的「已安装较新版本」与同一场景的护栏版本及前后指纹对应。
 - v0.1.0 未启用禁止降级。已发布的 Tauri CLI ≤ 2.12.1 二进制在 /S 跳过版本比较，护栏不保证旧包静默拒绝，也不以旧包的静默退出码核销防降级。[Tauri 上游 #16221](https://github.com/tauri-apps/tauri/issues/16221)
 - 对 v0.11.0 的修订 6→7 重同意，Windows Security 4663 必须在同一正式包 PID 上证明点击前零内容读取、点击后精确读取历史库和三份 LevelDB 文件。审计校验已生效，轮询更新查询截止时刻，按真实卷映射统一设备路径和盘符。缺失阳性对照仍阻断。
 

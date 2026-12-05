@@ -81,6 +81,12 @@ $spliced = @(New-Frame $en -Reinstall)
 ($spliced | Where-Object Hwnd -eq 104).ParentHwnd = 100
 Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $spliced -ProcessId 407 -Phase observe } '*same PageReinstall*'
 
+$creatingChildren = @(New-Frame $en -Reinstall | Where-Object Hwnd -ne 104)
+$notReady = Get-LegacyNsisDecision -Nodes $creatingChildren -ProcessId 407 -Phase observe -AwaitPageControls
+Assert-LegacyFixture ($null -eq $notReady) 'native snapshots taken while nsDialogs creates controls authorize no action'
+Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $spliced -ProcessId 407 -Phase observe -AwaitPageControls } '*same PageReinstall*'
+Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $enabled -ProcessId 407 -Phase observe -AwaitPageControls } '*disabled*'
+
 $changedWizard = @(New-Frame $en -Reinstall)
 Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $changedWizard -ProcessId 407 -Phase observe -WizardHwnd 999 } '*wizard HWND changed*'
 
@@ -108,6 +114,75 @@ Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $foreign -ProcessId 407 -Ph
     } '*synthetic hosted guard*'
 }
 
+Initialize-LegacyNsisNative
+$uia = [TokenScopeLegacyNsis.UiaWitness]::new()
+$uia.Hwnd = 393584
+$uia.ProcessId = 2012
+$uia.ControlType = 50033
+$uia.Name = 'Next >'
+$uia.Enabled = $true
+$msaa = [TokenScopeLegacyNsis.MsaaWitness]::new()
+$msaa.Hwnd = 393584
+$msaa.ProcessId = 2012
+$msaa.Role = 0x2b
+$msaa.Name = '&Next >'
+$msaa.DefaultAction = 'Press'
+$msaa.Source = 'AccessibleObjectFromWindow(OBJID_CLIENT)'
+$selectButton = {
+    param([bool]$HasInvoke,[bool]$HasBoundLegacy)
+    [TokenScopeLegacyNsis.Accessibility]::SelectVerifiedRoute($uia,$msaa,393584,2012,'&Next >',50000,$true,$HasInvoke,$HasBoundLegacy)
+}
+Assert-LegacyFixture ((& $selectButton $false $false) -ceq 'MSAA.accDoDefaultAction') 'Runner Pane can fall back only with a matching native MSAA pushbutton and actual default action'
+Assert-LegacyFixture ((& $selectButton $false $true) -ceq 'UIA.LegacyIAccessiblePattern.DoDefaultAction') 'genuine bound LegacyIAccessiblePattern is preferred when present'
+$uia.ControlType = 50000
+Assert-LegacyFixture ((& $selectButton $true $true) -ceq 'UIA.InvokePattern') 'native UIA Button+InvokePattern remains preferred'
+$uia.ControlType = 50033
+$uia.ProcessId = 9999
+Assert-LegacyBlocked { & $selectButton $false $false } '*CUIAutomation*pid=9999/2012*'
+$uia.ProcessId = 2012
+$uia.Hwnd = 19288
+Assert-LegacyBlocked { & $selectButton $false $false } '*CUIAutomation*HWND=19288/393584*'
+$uia.Hwnd = 393584
+$uia.Offscreen = $true
+Assert-LegacyBlocked { & $selectButton $false $false } '*CUIAutomation*offscreen=True*'
+$uia.Offscreen = $false
+$uia.ControlType = 50007
+Assert-LegacyBlocked { & $selectButton $false $false } '*CUIAutomation*role=50007/50000*'
+$uia.ControlType = 50033
+$msaa.ProcessId = 9999
+Assert-LegacyBlocked { & $selectButton $false $true } '*MSAA*pid=9999/2012*'
+$msaa.ProcessId = 2012
+$msaa.Hwnd = 19288
+Assert-LegacyBlocked { & $selectButton $false $false } '*MSAA*HWND=19288/393584*'
+$msaa.Hwnd = 393584
+$msaa.Name = 'Install'
+Assert-LegacyBlocked { & $selectButton $false $false } '*MSAA*name=Install*'
+$msaa.Name = '&Next >'
+$msaa.DefaultAction = ''
+Assert-LegacyBlocked { & $selectButton $false $true } '*MSAA*default action*'
+$msaa.DefaultAction = 'Press'
+$msaa.Role = 0x2d
+Assert-LegacyBlocked { & $selectButton $false $false } '*MSAA*role=45/43*'
+$msaa.Role = 0x2b
+$msaa.State = 0x10000
+Assert-LegacyBlocked { & $selectButton $false $false } '*MSAA*state=0x10000*'
+
+$uia.Name = $en.no_uninstall
+$uia.Enabled = $false
+$msaa.Name = $en.no_uninstall
+$msaa.Role = 0x2d
+$msaa.State = 1
+$msaa.DefaultAction = $null
+$selectRadio = {
+    [TokenScopeLegacyNsis.Accessibility]::SelectVerifiedRoute($uia,$msaa,393584,2012,$en.no_uninstall,50013,$false,$false,$false)
+}
+Assert-LegacyFixture ((& $selectRadio) -ceq 'UIA+MSAA.ControlState') 'raw Pane can corroborate a disabled MSAA radio without invoking it'
+$msaa.State = 0
+Assert-LegacyBlocked { & $selectRadio } '*MSAA*state=0x0*'
+$msaa.State = 1
+$uia.Enabled = $true
+Assert-LegacyBlocked { & $selectRadio } '*CUIAutomation*enabled=True*'
+
 Write-Output 'PASS legacy interactive downgrade read-only contracts'
 
 if ($SyntheticNsis) {
@@ -120,7 +195,8 @@ if ($SyntheticNsis) {
     try {
         foreach ($case in @(
             @{ name='English'; suffix='cancel'; text=$en; abort=''; enabled='0'; extension=''; failure='' },
-            @{ name='SimpChinese'; suffix='confirm'; text=$zh; abort='!define MUI_ABORTWARNING'; enabled='0'; extension=''; failure='' },
+            @{ name='English'; suffix='msaa-cancel'; text=$en; abort=''; enabled='0'; extension=''; failure=''; msaa=$true },
+            @{ name='SimpChinese'; suffix='msaa-confirm'; text=$zh; abort='!define MUI_ABORTWARNING'; enabled='0'; extension=''; failure=''; msaa=$true },
             @{
                 name='English'; suffix='wrong-exit'; text=$en; abort='!define MUI_CUSTOMFUNCTION_ABORT FixtureAbort';
                 enabled='0'; extension=('Function FixtureAbort' + [char]10 + '  SetErrorLevel 0' + [char]10 + 'FunctionEnd');
@@ -181,18 +257,49 @@ __EXTRA__
                     Assert-LegacyFixture ($null -ne $failure -and $failure.Message -like $case.failure) "$stem 在真实原生向导中阻断"
                     $observation = $failure.Data['legacy_interactive_observation']
                     Assert-LegacyFixture ($process.HasExited -and $null -ne $observation -and $false -eq $observation.pass -and
-                        $observation.pid -eq $process.Id -and @($observation.observed_controls).Count -gt 0) "$stem 仅停止所启动进程且保留观测"
+                        $observation.pid -eq $process.Id -and @($observation.observed_controls).Count -gt 0) (
+                        "$stem 仅停止所启动进程且保留观测 " +
+                        "(exited=$($process.HasExited), observed=$($null -ne $observation), pass=$($observation.pass), " +
+                        "probed=$($process.Id)/$($observation.pid), controls=$(@($observation.observed_controls).Count))")
                     continue
                 }
-                $result = Invoke-LegacyNsisWizardProcess -Process $process -Path $exe
+                $result = Invoke-LegacyNsisWizardProcess -Process $process -Path $exe -ExerciseMsaa:([bool]$case.msaa)
             } finally { $process.Dispose() }
             Assert-LegacyFixture ($result.pass -and $result.exit_confirmed -and $result.pid -gt 0 -and $result.wizard_hwnd -gt 0 -and
                 $result.newer_notice -ceq $case.text.newer -and -not $result.no_uninstall_radio.enabled -and
                 $result.no_uninstall_radio.ws_disabled -and $result.no_uninstall_radio.uia_enabled -ceq $false -and
-                $result.no_uninstall_radio.uia_control_type -eq 50013) "$($case.name) 实窗验证了同 PID、原生文案与禁用 radio"
+                $result.no_uninstall_radio.uia_pid -eq $result.pid -and
+                $result.no_uninstall_radio.uia_hwnd -eq $result.no_uninstall_radio.hwnd -and
+                $result.no_uninstall_radio.uia_offscreen -ceq $false -and
+                $result.no_uninstall_radio.uia_name -ceq $case.text.no_uninstall -and
+                $result.no_uninstall_radio.uia_control_type -in @(50013,50033)) "$stem 实窗验证了同 PID、原生文案与禁用 radio"
+            $unboundActions = @($result.actions | Where-Object {
+                $_.uia_pid -ne $result.pid -or $_.uia_hwnd -ne $_.hwnd -or -not $_.uia_enabled -or
+                $_.uia_offscreen -cne $false -or
+                (ConvertTo-LegacyNsisButtonName $_.uia_name) -cne (ConvertTo-LegacyNsisButtonName $_.text)
+            })
+            Assert-LegacyFixture ($unboundActions.Count -eq 0 -and $result.actions.Count -gt 0) "$stem 所有动作带真实 UIA PID、HWND、文案、Enabled 与 Offscreen"
+            if ($case.msaa -or $result.no_uninstall_radio.uia_control_type -eq 50033) {
+                $radio = $result.no_uninstall_radio
+                Assert-LegacyFixture ($radio.accessibility_method -ceq 'UIA+MSAA.ControlState' -and
+                    $radio.msaa.Role -eq 0x2d -and ($radio.msaa.State -band 1) -ne 0 -and
+                    $radio.msaa.ProcessId -eq $result.pid -and $radio.msaa.Hwnd -eq $radio.hwnd) "$stem 真实 MSAA 独立证实同一 HWND radio 为 0x2D 且 unavailable"
+            }
+            if ($case.msaa) {
+                $invalidReceipts = @($result.actions | Where-Object {
+                    $_.method -cne 'MSAA.accDoDefaultAction' -or $_.uia_control_type -notin @(50000,50033) -or
+                    $_.msaa.Role -ne 0x2b -or $_.msaa.Hwnd -ne $_.hwnd -or $_.msaa.ProcessId -ne $result.pid -or
+                    -not $_.msaa.DefaultAction -or -not $_.msaa.Source
+                })
+                Assert-LegacyFixture ($invalidReceipts.Count -eq 0 -and $result.actions.Count -gt 0) "$stem 真实 MSAA 按钮回执与同 HWND/PID 的原始 UIA 证据一致"
+                $actionReceipt = @($result.actions | ForEach-Object {
+                    "$($_.kind):UIA=$($_.uia_control_type)/MSAA=$($_.msaa.Role)/$($_.msaa.Source)"
+                }) -join ','
+                Write-Output $actionReceipt
+            }
             $actionNames = @($result.actions | ForEach-Object kind) -join ','
             $expected = if ($case.abort) { 'welcome-next,wizard-cancel,confirm-quit' } else { 'welcome-next,wizard-cancel' }
-            Assert-LegacyFixture ($actionNames -ceq $expected -and $result.exit_code -eq 1) "$($case.name) 实际 UIA 只执行受控动作：$actionNames；取消退出码 $($result.exit_code)"
+            Assert-LegacyFixture ($actionNames -ceq $expected -and $result.exit_code -eq 1) "$stem 原生辅助功能只执行受控动作 $actionNames，取消退出码 $($result.exit_code)"
         }
         $success = $true
     } finally {

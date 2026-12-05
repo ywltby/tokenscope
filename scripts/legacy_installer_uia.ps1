@@ -39,7 +39,7 @@ function Get-LegacyNsisDecision {
     param(
         [object[]]$Nodes, [int]$ProcessId,
         [ValidateSet('observe','cancelling')][string]$Phase,
-        [long]$WizardHwnd=0, [switch]$WelcomeAdvanced
+        [long]$WizardHwnd=0, [switch]$WelcomeAdvanced, [switch]$AwaitPageControls
     )
     $templates = Get-LegacyNsisTemplates
     $visible = @($Nodes | Where-Object { $_.ProcessId -eq $ProcessId -and $_.Visible })
@@ -83,6 +83,10 @@ function Get-LegacyNsisDecision {
         if ($newer.Count -ne 1) { throw 'PageReinstall newer notice is ambiguous' }
         $noUninstall = @($visible | Where-Object { $_.ClassName -ieq 'Button' -and $_.Text -ceq $template.no_uninstall })
         $uninstall = @($visible | Where-Object { $_.ClassName -ieq 'Button' -and $_.Text -ceq $template.uninstall })
+        # nsDialogs makes the label and radio HWNDs visible one at a time.
+        # The bounded observer may await a complete frame, but cannot act on a partial frame.
+        if ($AwaitPageControls -and ($noUninstall.Count -eq 0 -or $uninstall.Count -eq 0) -and
+            $noUninstall.Count -le 1 -and $uninstall.Count -le 1) { return }
         if ($noUninstall.Count -ne 1 -or $uninstall.Count -ne 1 -or
             ($noUninstall[0].Style -band 15) -ne 9 -or ($uninstall[0].Style -band 15) -ne 9) {
             throw 'Expected two identifiable NSIS PageReinstall radio buttons'
@@ -198,6 +202,70 @@ namespace TokenScopeLegacyNsis {
     interface IInvoke {
         void Invoke();
     }
+    // IAccessible extends IDispatch. Keep all intervening SDK OleAcc.idl slots;
+    // this uses the direct ABI, not dynamic dispatch or late-bound property names.
+    [ComImport, Guid("618736e0-3c3d-11cf-810c-00aa00389b71"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAccessible {
+        void ReservedGetTypeInfoCount();
+        void ReservedGetTypeInfo();
+        void ReservedGetIDsOfNames();
+        void ReservedDispatchInvoke();
+        void ReservedGetParent();
+        void ReservedGetChildCount();
+        void ReservedGetChild();
+        [PreserveSig] int GetName([MarshalAs(UnmanagedType.Struct)] object child, [MarshalAs(UnmanagedType.BStr)] out string name);
+        void ReservedGetValue();
+        void ReservedGetDescription();
+        [PreserveSig] int GetRole([MarshalAs(UnmanagedType.Struct)] object child, [MarshalAs(UnmanagedType.Struct)] out object role);
+        [PreserveSig] int GetState([MarshalAs(UnmanagedType.Struct)] object child, [MarshalAs(UnmanagedType.Struct)] out object state);
+        void ReservedGetHelp();
+        void ReservedGetHelpTopic();
+        void ReservedGetKeyboardShortcut();
+        void ReservedGetFocus();
+        void ReservedGetSelection();
+        [PreserveSig] int GetDefaultAction([MarshalAs(UnmanagedType.Struct)] object child, [MarshalAs(UnmanagedType.BStr)] out string action);
+        void ReservedSelect();
+        void ReservedLocation();
+        void ReservedNavigate();
+        void ReservedHitTest();
+        [PreserveSig] int DoDefaultAction([MarshalAs(UnmanagedType.Struct)] object child);
+    }
+    [ComImport, Guid("828055ad-355b-4435-86d5-3b51c14a9b1b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface ILegacyPattern {
+        void ReservedSelect();
+        void DoDefaultAction();
+        void ReservedSetValue();
+        int GetCurrentChildId();
+        void ReservedGetCurrentName();
+        void ReservedGetCurrentValue();
+        void ReservedGetCurrentDescription();
+        void ReservedGetCurrentRole();
+        void ReservedGetCurrentState();
+        void ReservedGetCurrentHelp();
+        void ReservedGetCurrentKeyboardShortcut();
+        void ReservedGetCurrentSelection();
+        void ReservedGetCurrentDefaultAction();
+        void ReservedGetCachedChildId();
+        void ReservedGetCachedName();
+        void ReservedGetCachedValue();
+        void ReservedGetCachedDescription();
+        void ReservedGetCachedRole();
+        void ReservedGetCachedState();
+        void ReservedGetCachedHelp();
+        void ReservedGetCachedKeyboardShortcut();
+        void ReservedGetCachedSelection();
+        void ReservedGetCachedDefaultAction();
+        IAccessible GetIAccessible();
+    }
+    public sealed class MsaaWitness {
+        public long Hwnd { get; set; }
+        public int ProcessId { get; set; }
+        public int Role { get; set; }
+        public int State { get; set; }
+        public string Name { get; set; }
+        public string DefaultAction { get; set; }
+        public string Source { get; set; }
+    }
     public sealed class UiaWitness {
         public long Hwnd { get; set; }
         public int ProcessId { get; set; }
@@ -205,26 +273,100 @@ namespace TokenScopeLegacyNsis {
         public string Name { get; set; }
         public bool Enabled { get; set; }
         public bool Offscreen { get; set; }
+        public string Method { get; set; }
+        public MsaaWitness Msaa { get; set; }
     }
 
     public static class Accessibility {
         const int ProcessId = 30002, ControlType = 30003, Name = 30005;
         const int IsEnabled = 30010, NativeWindowHandle = 30020, IsOffscreen = 30022;
-        const int Button = 50000, RadioButton = 50013, InvokePattern = 10000;
+        const int HasInvokePattern = 30031, HasLegacyPattern = 30090;
+        const int Button = 50000, RadioButton = 50013, Pane = 50033;
+        const int InvokePattern = 10000, LegacyPattern = 10018;
+        const int ClientObject = -4, ChildIdSelf = 0;
+        const int PushButtonRole = 0x2B, RadioButtonRole = 0x2D;
+        const int Unavailable = 0x1, InvisibleOrOffscreen = 0x18000;
+
+        [DllImport("oleacc.dll")]
+        static extern int AccessibleObjectFromWindow(IntPtr hwnd, int id, ref Guid iid,
+            [MarshalAs(UnmanagedType.Interface)] out IAccessible accessible);
+        [DllImport("oleacc.dll")]
+        static extern int CreateStdAccessibleObject(IntPtr hwnd, int id, ref Guid iid,
+            [MarshalAs(UnmanagedType.Interface)] out IAccessible accessible);
+        [DllImport("oleacc.dll")]
+        static extern int WindowFromAccessibleObject([MarshalAs(UnmanagedType.Interface)] IAccessible accessible, out IntPtr hwnd);
+        [DllImport("user32.dll")]
+        static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int processId);
 
         static string Caption(string text) {
-            return Regex.Replace(text, @"\(&?[A-Za-z]\)", "").Replace("&", "").Trim();
+            return Regex.Replace(text ?? "", @"\(&?[A-Za-z]\)", "").Replace("&", "").Trim();
         }
+        static long NativeHandle(long hwnd) { return hwnd & 0xFFFFFFFFL; }
         static void Release(object value) {
             if (value != null && Marshal.IsComObject(value)) Marshal.ReleaseComObject(value);
         }
-        static UiaWitness Visit(long hwnd, int pid, string name, int type, bool enabled, bool invoke) {
-            // The Windows native client supplies the stock Win32/MSAA proxies.
-            // No provider registration, coordinates, raw clicks, or input hooks.
+        static void RequireSuccess(int result, string operation) {
+            if (result != 0) throw new InvalidOperationException(operation + " returned HRESULT 0x" + result.ToString("X8"));
+        }
+        static void VerifyUia(UiaWitness seen, long hwnd, int pid, string name, int type, bool enabled) {
+            if (hwnd == 0 || pid <= 0 || String.IsNullOrWhiteSpace(name) ||
+                NativeHandle(seen.Hwnd) != NativeHandle(hwnd) || seen.ProcessId != pid ||
+                (seen.ControlType != type && seen.ControlType != Pane) || seen.Enabled != enabled || seen.Offscreen ||
+                !String.Equals(Caption(seen.Name), Caption(name), StringComparison.Ordinal)) {
+                throw new InvalidOperationException(
+                    "CUIAutomation did not identify the exact owned NSIS control: pid=" + seen.ProcessId + "/" + pid +
+                    " HWND=" + seen.Hwnd + "/" + hwnd + " role=" + seen.ControlType + "/" + type +
+                    " enabled=" + seen.Enabled + " offscreen=" + seen.Offscreen + " name=" + seen.Name);
+            }
+        }
+        public static string SelectVerifiedRoute(UiaWitness uia, MsaaWitness msaa, long hwnd, int pid,
+            string name, int type, bool enabled, bool hasInvoke, bool hasBoundLegacy) {
+            if ((type != Button || !enabled) && (type != RadioButton || enabled))
+                throw new InvalidOperationException("Unexpected NSIS accessibility operation");
+            VerifyUia(uia, hwnd, pid, name, type, enabled);
+            if (uia.ControlType == Button && hasInvoke) return "UIA.InvokePattern";
+            if (uia.ControlType == RadioButton && msaa == null) return "UIA.ControlState";
+
+            if (msaa == null) throw new InvalidOperationException("MSAA proof is required for the NSIS control");
+            int role = type == Button ? PushButtonRole : RadioButtonRole;
+            if (NativeHandle(msaa.Hwnd) != NativeHandle(hwnd) || msaa.ProcessId != pid || msaa.Role != role ||
+                (((msaa.State & Unavailable) == 0) != enabled) || (msaa.State & InvisibleOrOffscreen) != 0 ||
+                !String.Equals(Caption(msaa.Name), Caption(name), StringComparison.Ordinal)) {
+                throw new InvalidOperationException(
+                    "MSAA did not corroborate the exact owned NSIS control: pid=" + msaa.ProcessId + "/" + pid +
+                    " HWND=" + msaa.Hwnd + "/" + hwnd + " role=" + msaa.Role + "/" + role +
+                    " state=0x" + msaa.State.ToString("X") + " name=" + msaa.Name + " source=" + msaa.Source);
+            }
+            if (type == RadioButton) return "UIA+MSAA.ControlState";
+            if (String.IsNullOrWhiteSpace(msaa.DefaultAction)) {
+                throw new InvalidOperationException("MSAA NSIS pushbutton does not provide a default action");
+            }
+            return hasBoundLegacy ? "UIA.LegacyIAccessiblePattern.DoDefaultAction" : "MSAA.accDoDefaultAction";
+        }
+
+        static MsaaWitness ReadMsaa(IAccessible accessible, string source, bool inspectAction) {
+            RequireSuccess(WindowFromAccessibleObject(accessible, out IntPtr hwnd), "MSAA WindowFromAccessibleObject");
+            if (hwnd == IntPtr.Zero || GetWindowThreadProcessId(hwnd, out int pid) == 0)
+                throw new InvalidOperationException("MSAA object did not reverse-bind to an owned window");
+            RequireSuccess(accessible.GetName(ChildIdSelf, out string name), "MSAA accName(CHILDID_SELF)");
+            RequireSuccess(accessible.GetRole(ChildIdSelf, out object role), "MSAA accRole(CHILDID_SELF)");
+            RequireSuccess(accessible.GetState(ChildIdSelf, out object state), "MSAA accState(CHILDID_SELF)");
+            if (!(role is int) || !(state is int))
+                throw new InvalidOperationException("MSAA did not return the numeric role and state of the NSIS control");
+            string action = null;
+            if (inspectAction && accessible.GetDefaultAction(ChildIdSelf, out action) != 0) action = null;
+            return new MsaaWitness { Hwnd = hwnd.ToInt64(), ProcessId = pid, Name = name, Role = (int)role,
+                State = (int)state, DefaultAction = action, Source = source };
+        }
+
+        static UiaWitness Visit(long hwnd, int pid, string name, int type, bool enabled, bool exerciseMsaa) {
+            // Standard UI Automation and Microsoft Active Accessibility providers only.
+            // Never use raw control commands or try a second action after an invocation.
             var cls = Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e"));
             var automation = (IAutomation)Activator.CreateInstance(cls);
             IElement element = null;
             object pattern = null;
+            IAccessible accessible = null;
             try {
                 element = automation.ElementFromHandle((IntPtr)hwnd);
                 if (element == null) throw new InvalidOperationException("Owned NSIS control has no UI Automation element");
@@ -236,32 +378,76 @@ namespace TokenScopeLegacyNsis {
                     Enabled = (bool)element.GetCurrentPropertyValue(IsEnabled),
                     Offscreen = (bool)element.GetCurrentPropertyValue(IsOffscreen),
                 };
-                if ((seen.Hwnd & 0xFFFFFFFFL) != (hwnd & 0xFFFFFFFFL) || seen.ProcessId != pid ||
-                    seen.ControlType != type || seen.Enabled != enabled || seen.Offscreen ||
-                    !String.Equals(Caption(seen.Name), Caption(name), StringComparison.Ordinal)) {
-                    throw new InvalidOperationException(
-                        "CUIAutomation did not identify the exact owned NSIS control: pid=" + seen.ProcessId + "/" + pid +
-                        " HWND=" + seen.Hwnd + "/" + hwnd + " role=" + seen.ControlType + "/" + type +
-                        " enabled=" + seen.Enabled + " offscreen=" + seen.Offscreen + " name=" + seen.Name);
+                VerifyUia(seen, hwnd, pid, name, type, enabled);
+                if (!exerciseMsaa && seen.ControlType == type) {
+                    if (type == RadioButton) {
+                        seen.Method = SelectVerifiedRoute(seen, null, hwnd, pid, name, type, enabled, false, false);
+                        return seen;
+                    }
+                    if (element.GetCurrentPropertyValue(HasInvokePattern) is bool canInvoke && canInvoke) {
+                        pattern = element.GetCurrentPattern(InvokePattern);
+                        var button = pattern as IInvoke;
+                        if (button != null) {
+                            seen.Method = SelectVerifiedRoute(seen, null, hwnd, pid, name, type, enabled, true, false);
+                            button.Invoke();
+                            return seen;
+                        }
+                        Release(pattern);
+                        pattern = null;
+                    }
                 }
-                if (invoke) {
-                    pattern = element.GetCurrentPattern(InvokePattern);
-                    var button = pattern as IInvoke;
-                    if (button == null) throw new InvalidOperationException("NSIS push button does not provide UIA InvokePattern");
-                    button.Invoke();
+
+                // The native client may expose an NSIS Button HWND only as a Pane.
+                // Use its actual Legacy pattern only if backed by the checked object itself.
+                // A standard Oleacc proxy cannot be reverse-bridged by ElementFromIAccessible.
+                ILegacyPattern legacy = null;
+                string source = null;
+                if (!exerciseMsaa && element.GetCurrentPropertyValue(HasLegacyPattern) is bool hasLegacy && hasLegacy) {
+                    pattern = element.GetCurrentPattern(LegacyPattern);
+                    legacy = pattern as ILegacyPattern;
+                    if (legacy != null) {
+                        // GetIAccessible returns null for an Oleacc/UIA bridge proxy.
+                        accessible = legacy.GetIAccessible();
+                        if (accessible != null && legacy.GetCurrentChildId() != ChildIdSelf)
+                            throw new InvalidOperationException("UIA LegacyIAccessiblePattern does not identify CHILDID_SELF");
+                        source = "IUIAutomationLegacyIAccessiblePattern.GetIAccessible";
+                    }
+                }
+                if (accessible == null) {
+                    legacy = null;
+                    var iid = typeof(IAccessible).GUID;
+                    int result = AccessibleObjectFromWindow((IntPtr)hwnd, ClientObject, ref iid, out accessible);
+                    source = "AccessibleObjectFromWindow(OBJID_CLIENT)";
+                    if (result != 0 || accessible == null) {
+                        Release(accessible);
+                        accessible = null;
+                        int proxyResult = CreateStdAccessibleObject((IntPtr)hwnd, ClientObject, ref iid, out accessible);
+                        source = "CreateStdAccessibleObject(OBJID_CLIENT)";
+                        if (proxyResult != 0 || accessible == null)
+                            throw new InvalidOperationException("No MSAA object for UIA role " + seen.ControlType +
+                                " HWND " + hwnd + ": AccessibleObjectFromWindow=0x" + result.ToString("X8") +
+                                " CreateStdAccessibleObject=0x" + proxyResult.ToString("X8"));
+                    }
+                }
+                seen.Msaa = ReadMsaa(accessible, source, type == Button);
+                seen.Method = SelectVerifiedRoute(seen, seen.Msaa, hwnd, pid, name, type, enabled, false, legacy != null);
+                if (type == Button) {
+                    if (legacy != null) legacy.DoDefaultAction();
+                    else RequireSuccess(accessible.DoDefaultAction(ChildIdSelf), "MSAA accDoDefaultAction(CHILDID_SELF)");
                 }
                 return seen;
             } finally {
+                Release(accessible);
                 Release(pattern);
                 Release(element);
                 Release(automation);
             }
         }
-        public static UiaWitness ReadDisabledRadio(long hwnd, int pid, string name) {
-            return Visit(hwnd, pid, name, RadioButton, false, false);
+        public static UiaWitness ReadDisabledRadio(long hwnd, int pid, string name, bool exerciseMsaa) {
+            return Visit(hwnd, pid, name, RadioButton, false, exerciseMsaa);
         }
-        public static UiaWitness InvokeButton(long hwnd, int pid, string name) {
-            return Visit(hwnd, pid, name, Button, true, true);
+        public static UiaWitness InvokeButton(long hwnd, int pid, string name, bool exerciseMsaa) {
+            return Visit(hwnd, pid, name, Button, true, exerciseMsaa);
         }
     }
 
@@ -360,7 +546,7 @@ function Assert-LegacyNsisProcessIdentity {
 
 function Invoke-LegacyNsisUiaAction {
     param([int]$ProcessId,[string]$Path,[long]$StartTicks,[string]$Kind,
-        [long]$WizardHwnd,[long]$ButtonHwnd)
+        [long]$WizardHwnd,[long]$ButtonHwnd,[switch]$ExerciseMsaa)
     $process = [Diagnostics.Process]::GetProcessById($ProcessId)
     try {
         Assert-LegacyNsisProcessIdentity -Process $process -Path $Path -StartTicks $StartTicks
@@ -372,29 +558,31 @@ function Invoke-LegacyNsisUiaAction {
         }
 
         $radioUia = if ($Kind -ceq 'wizard-cancel') {
-            [TokenScopeLegacyNsis.Accessibility]::ReadDisabledRadio($decision.Radio.Hwnd,$ProcessId,$decision.Radio.Text)
+            [TokenScopeLegacyNsis.Accessibility]::ReadDisabledRadio($decision.Radio.Hwnd,$ProcessId,$decision.Radio.Text,$ExerciseMsaa.IsPresent)
         }
-        $uia = [TokenScopeLegacyNsis.Accessibility]::InvokeButton($ButtonHwnd,$ProcessId,$decision.Button.Text)
-        [pscustomobject]@{ kind=$Kind; method='UIA.InvokePattern'; provider='CUIAutomation'; pid=$ProcessId; hwnd=$ButtonHwnd;
+        $uia = [TokenScopeLegacyNsis.Accessibility]::InvokeButton($ButtonHwnd,$ProcessId,$decision.Button.Text,$ExerciseMsaa.IsPresent)
+        [pscustomobject]@{ kind=$Kind; method=$uia.Method; provider='CUIAutomation'; pid=$ProcessId; hwnd=$ButtonHwnd;
             dialog_hwnd=$decision.DialogHwnd; control_id=$decision.Button.ControlId; text=$decision.Button.Text;
-            uia_name=$uia.Name; uia_control_type=$uia.ControlType; radio_uia=$radioUia;
+            uia_name=$uia.Name; uia_control_type=$uia.ControlType; uia_hwnd=$uia.Hwnd; uia_pid=$uia.ProcessId;
+            uia_enabled=$uia.Enabled; uia_offscreen=$uia.Offscreen; msaa=$uia.Msaa; radio_uia=$radioUia;
             quit_prompt=$(if ($Kind -ceq 'confirm-quit') { $decision.Notice.Text }) }
     } finally { $process.Dispose() }
 }
 
 function Start-LegacyNsisUiaAction {
-    param($Decision,[int]$ProcessId,[string]$Path,[long]$StartTicks)
-    # InvokePattern may block while the provider opens a modal dialog. Keep the
+    param($Decision,[int]$ProcessId,[string]$Path,[long]$StartTicks,[switch]$ExerciseMsaa)
+    # An accessible action may block while its provider opens a modal dialog. Keep the
     # observer able to read and bind that owned dialog while the invoke runs.
     $pipeline = [PowerShell]::Create()
     try {
         $null = $pipeline.AddScript(@'
-param($Helper,$ActionPid,$Image,$Created,$Kind,$Wizard,$Button)
+param($Helper,$ActionPid,$Image,$Created,$Kind,$Wizard,$Button,$DirectMsaa)
 $ErrorActionPreference = 'Stop'
 . $Helper
-Invoke-LegacyNsisUiaAction -ProcessId $ActionPid -Path $Image -StartTicks $Created -Kind $Kind -WizardHwnd $Wizard -ButtonHwnd $Button
+Invoke-LegacyNsisUiaAction -ProcessId $ActionPid -Path $Image -StartTicks $Created -Kind $Kind -WizardHwnd $Wizard -ButtonHwnd $Button -ExerciseMsaa:$DirectMsaa
 '@).AddArgument((Join-Path $PSScriptRoot 'legacy_installer_uia.ps1')).AddArgument($ProcessId).AddArgument($Path).
-            AddArgument($StartTicks).AddArgument($Decision.Kind).AddArgument([long]$Decision.WizardHwnd).AddArgument([long]$Decision.Button.Hwnd)
+            AddArgument($StartTicks).AddArgument($Decision.Kind).AddArgument([long]$Decision.WizardHwnd).AddArgument([long]$Decision.Button.Hwnd).
+            AddArgument($ExerciseMsaa.IsPresent)
         $completion = $pipeline.BeginInvoke()
         [pscustomobject]@{ Pipeline=$pipeline; Completion=$completion; Kind=$Decision.Kind }
     } catch {
@@ -420,7 +608,9 @@ function Receive-LegacyNsisUiaAction {
 }
 
 function Invoke-LegacyNsisWizardProcess {
-    param([Diagnostics.Process]$Process,[string]$Path)
+    param([Diagnostics.Process]$Process,[string]$Path,[switch]$ExerciseMsaa)
+    # The inert NSIS regression can exercise Oleacc even when local UIA has InvokePattern.
+    # The hosted historical-asset entry point does not set or expose this switch.
     $operations = [Collections.Generic.List[object]]::new()
     $actions = [Collections.Generic.List[object]]::new()
     $reinstall = $cancelOperation = $cancelReceipt = $null
@@ -439,7 +629,9 @@ function Invoke-LegacyNsisWizardProcess {
                 }
                 # Cancel can return from its modal loop after the confirmation.
                 # Retain the invocation order, not the worker completion order.
-                $cancelReceipt = Receive-LegacyNsisUiaAction -Operation $cancelOperation
+                if ($null -eq $cancelReceipt) {
+                    $cancelReceipt = Receive-LegacyNsisUiaAction -Operation $cancelOperation
+                }
                 # NSIS distinguishes IDCANCEL (1) from success (0) and section abort (2).
                 # A process exit after a successful UIA call is not proof of user cancellation.
                 if ($Process.ExitCode -ne 1) { throw "Unexpected NSIS cancel exit code $($Process.ExitCode), expected 1" }
@@ -453,15 +645,22 @@ function Invoke-LegacyNsisWizardProcess {
                         class=$reinstall.Radio.ClassName; text=$reinstall.Radio.Text;
                         enabled=$reinstall.Radio.Enabled; win32_style=('0x{0:X8}' -f [int]$reinstall.Radio.Style);
                         ws_disabled=(($reinstall.Radio.Style -band 0x08000000) -ne 0)
-                        uia_enabled=$cancelReceipt.radio_uia.Enabled; uia_control_type=$cancelReceipt.radio_uia.ControlType
+                        uia_enabled=$cancelReceipt.radio_uia.Enabled; uia_control_type=$cancelReceipt.radio_uia.ControlType;
+                        uia_name=$cancelReceipt.radio_uia.Name; uia_offscreen=$cancelReceipt.radio_uia.Offscreen;
+                        uia_hwnd=$cancelReceipt.radio_uia.Hwnd; uia_pid=$cancelReceipt.radio_uia.ProcessId;
+                        accessibility_method=$cancelReceipt.radio_uia.Method; msaa=$cancelReceipt.radio_uia.Msaa
                     };
                     actions=$orderedActions; exit_confirmed=$true; exit_code=$Process.ExitCode
                 }
             }
             try { Assert-LegacyNsisProcessIdentity -Process $Process -Path $Path -StartTicks $startTicks }
             catch { if ($Process.HasExited) { continue }; throw }
-            $lastNodes = [TokenScopeLegacyNsis.Native]::Capture($processId)
-            $action = Get-LegacyNsisDecision -Nodes $lastNodes -ProcessId $processId -Phase $phase -WizardHwnd $wizard -WelcomeAdvanced:$welcomeAdvanced
+            $nodes = [TokenScopeLegacyNsis.Native]::Capture($processId)
+            if ($nodes.Count -gt 0) { $lastNodes = $nodes }
+            if ($null -ne $cancelOperation -and $null -eq $cancelReceipt -and $cancelOperation.Completion.IsCompleted) {
+                $cancelReceipt = Receive-LegacyNsisUiaAction -Operation $cancelOperation
+            }
+            $action = Get-LegacyNsisDecision -Nodes $nodes -ProcessId $processId -Phase $phase -WizardHwnd $wizard -WelcomeAdvanced:$welcomeAdvanced -AwaitPageControls
             if ($null -eq $action -or ($confirmedQuit -and $action.Kind -ceq 'confirm-quit')) {
                 Start-Sleep -Milliseconds 120
                 continue
@@ -471,7 +670,7 @@ function Invoke-LegacyNsisWizardProcess {
                 throw 'NSIS Cancel UIA action failed before the quit confirmation'
             }
             $wizard = $action.WizardHwnd
-            $operation = Start-LegacyNsisUiaAction -Decision $action -ProcessId $processId -Path $Path -StartTicks $startTicks
+            $operation = Start-LegacyNsisUiaAction -Decision $action -ProcessId $processId -Path $Path -StartTicks $startTicks -ExerciseMsaa:$ExerciseMsaa
             $operations.Add($operation)
             switch ($action.Kind) {
                 'welcome-next' {

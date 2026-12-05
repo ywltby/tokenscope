@@ -686,17 +686,7 @@ cache_read = 100.0
 	if err = businessGoSettings(s, "Data sources"); err != nil {
 		return err
 	}
-	sw, err := businessReveal(s, "Claude Code", func(n Node) bool { return n.Role == "switch" })
-	if err != nil {
-		return err
-	}
-	if err = businessClick(s, sw); err != nil {
-		return err
-	}
-	if err = uiEventually(c.Ctx, 7*time.Second, "Claude source is disabled on disk", func() (bool, error) {
-		p, e := loadBusinessSettings(c.Ctx, uiSettingsPath(c))
-		return !p.SourceConfig(model.ClaudeCode).Enabled, e
-	}); err != nil {
+	if err = businessDisableClaudeSource(s); err != nil {
 		return err
 	}
 	if err = businessGoSummary(s); err != nil {
@@ -720,6 +710,19 @@ cache_read = 100.0
 		return err
 	}
 	return uiClose(s)
+}
+
+func businessDisableClaudeSource(s *Session) error {
+	// The switch exposes an optimistic value while SettingsController is saving.
+	// Wait for it to be re-enabled before opening the file that is replaced on Windows.
+	if err := uiSourceToggle(s, "Claude Code", false); err != nil {
+		return err
+	}
+	c := s.Case
+	return uiEventually(c.Ctx, 7*time.Second, "Claude source is disabled on disk", func() (bool, error) {
+		p, e := loadBusinessSettings(c.Ctx, uiSettingsPath(c))
+		return !p.SourceConfig(model.ClaudeCode).Enabled, e
+	})
 }
 
 func businessIdentityLegacy(c *Case) (err error) {
