@@ -50,10 +50,20 @@ runs:
         CGO_ENABLED: '1'
         GOFLAGS: -tags=mygo_nowebview
       run: |
+        function Write-RecycleVolumeEvidence([string]$Phase) {
+          Write-Host "[recycle-volume] $Phase"
+          python -B scripts/recycle_volume_info.py
+          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::Recycle Bin volume diagnostics unavailable" }
+        }
+        Write-RecycleVolumeEvidence 'before-race'
         python -B scripts/run_go_tests.py --race
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $raceResult = $LASTEXITCODE
+        Write-RecycleVolumeEvidence 'after-race'
+        if ($raceResult -ne 0) { exit $raceResult }
         python -B scripts/run_go_tests.py --acceptance --race
-        exit $LASTEXITCODE
+        $raceResult = $LASTEXITCODE
+        Write-RecycleVolumeEvidence 'after-acceptance-race'
+        exit $raceResult
     - name: Verify event version and immutable upgrade baselines
       if: inputs.group == 'contracts'
       shell: pwsh

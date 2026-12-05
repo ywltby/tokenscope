@@ -29,6 +29,11 @@ jobs:
       - name: Record the controlled acceptance build
         shell: pwsh
         run: ./scripts/record-acceptance-build.ps1
+      - name: Measure and prepare the hosted Windows display
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/prepare-native-display.ps1 -EvidencePath qa-artifacts/native-display.json
+          exit $LASTEXITCODE
       - name: Run all 19 native scenarios with isolated fixtures
         shell: pwsh
         env:
@@ -36,6 +41,11 @@ jobs:
           GOFLAGS: -tags=mygo_nowebview
         run: |
           go run ./cmd/native-acceptance --scenario all --out qa-artifacts/go-native-e2e
+          exit $LASTEXITCODE
+      - name: Adjudicate single-instance evidence and keep tray pending explicit
+        shell: pwsh
+        run: |
+          python -B scripts/check_native_single_instance_evidence.py --evidence qa-artifacts/go-native-e2e/ui-single-instance/evidence.json --allow-pending tray
           exit $LASTEXITCODE
       - name: Upload native UI evidence
         if: always()
@@ -45,5 +55,6 @@ jobs:
           path: |
             qa-artifacts/go-native-e2e
             qa-artifacts/acceptance-build/build-record.json
+            qa-artifacts/native-display.json
           if-no-files-found: warn
           retention-days: 14

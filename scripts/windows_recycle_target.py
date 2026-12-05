@@ -1,9 +1,12 @@
 """受控 Windows 目录回收，必须核对 IFileOperation 与回收站收据。"""
 
+from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
+from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import sys
 import time
 
@@ -50,6 +53,106 @@ _S_FALSE = 0x00000001  # PerformOperations 未执行任何操作（HRESULT，非
 # sherrors.h 的 COPYENGINE_E_SHARING_VIOLATION_SRC / _DEST。
 _SHARING_VIOLATIONS = frozenset({0x80270027, 0x80270028})
 _SHARING_RETRY_DELAYS = (0.2, 0.4, 0.8, 1.6, 3.2)
+_RECEIPT_RETRY_DELAYS = (0.04, 0.08, 0.16, 0.32, 0.64)
+_VOLUME_LOCK_TIMEOUT_MS = 15_000
+_WAIT_OBJECT_0 = 0
+_WAIT_ABANDONED = 0x80
+_WAIT_TIMEOUT = 0x102
+_MUTEX_ACCESS = 0x00100001  # SYNCHRONIZE | MUTEX_MODIFY_STATE
+_VOLUME_GUID_PATH = re.compile(
+    r"\\\\\?\\Volume\{([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\}\\", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class _Volume:
+    mount: str
+    guid: str
+
+    @property
+    def mutex_name(self):
+        return f"Global\\TokenScope.RecycleVolume.{self.guid}"
+
+    @property
+    def receipt_root(self):
+        return f"\\\\?\\Volume{{{self.guid}}}\\$Recycle.Bin"
+
+    def label(self):
+        return f"卷={self.mount}（{self.guid}）"
+
+
+@dataclass
+class _ReceiptCounts:
+    scans: int = 0
+    directories: int = 0
+    candidates: int = 0
+    io_errors: int = 0
+    short_reads: int = 0
+    malformed: int = 0
+
+    def describe(self, volume):
+        return (f"{volume.label()}，扫描轮次={self.scans}，扫描目录={self.directories}，"
+                f"扫描$I={self.candidates}，I/O 异常={self.io_errors}，短读={self.short_reads}，"
+                f"无效记录={self.malformed}")
+
+
+def _win_function(dll, name, restype, *argtypes):
+    fn = getattr(dll, name)
+    fn.argtypes = argtypes
+    fn.restype = restype
+    return fn
+
+
+def _api_error(operation):
+    return OSError(f"{operation}：{ctypes.WinError(ctypes.get_last_error())}")
+
+
+def _mounted_volume(path):
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    mount_for = _win_function(kernel, "GetVolumePathNameW", wintypes.BOOL,
+                              wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    name_for = _win_function(kernel, "GetVolumeNameForVolumeMountPointW", wintypes.BOOL,
+                             wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD)
+    mount = ctypes.create_unicode_buffer(32768)
+    name = ctypes.create_unicode_buffer(64)
+    if not mount_for(str(path), mount, len(mount)):
+        raise _api_error(f"识别回收目标挂载点失败：{path}")
+    if not name_for(mount.value, name, len(name)):
+        raise _api_error(f"识别真实回收卷失败：{mount.value}")
+    match = _VOLUME_GUID_PATH.fullmatch(name.value)
+    if match is None:
+        raise OSError(f"回收卷没有有效的 Windows 卷 GUID：{mount.value}")
+    return _Volume(mount.value, match[1].lower())
+
+
+@contextmanager
+def _volume_recycle_lock(volume):
+    # 以挂载管理器的真实卷 GUID 为键，避免同卷的盘符和挂载目录各拿一把锁。
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = _win_function(kernel, "CreateMutexExW", wintypes.HANDLE,
+                           ctypes.c_void_p, wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD)
+    wait = _win_function(kernel, "WaitForSingleObject", wintypes.DWORD,
+                         wintypes.HANDLE, wintypes.DWORD)
+    release = _win_function(kernel, "ReleaseMutex", wintypes.BOOL, wintypes.HANDLE)
+    close = _win_function(kernel, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)
+    handle = create(None, volume.mutex_name, 0, _MUTEX_ACCESS)
+    if not handle:
+        raise _api_error(f"无法打开回收卷互斥锁（{volume.label()}）")
+    try:
+        outcome = wait(handle, _VOLUME_LOCK_TIMEOUT_MS)
+        if outcome == _WAIT_TIMEOUT:
+            raise OSError(f"等待回收卷互斥锁超时（{volume.label()}）")
+        if outcome not in (_WAIT_OBJECT_0, _WAIT_ABANDONED):
+            raise _api_error(f"无法等待回收卷互斥锁（{volume.label()}）")
+        # WAIT_ABANDONED 也已取得所有权。调用方重新核对自己的目标与收据，
+        # 不复用前一进程可能尚未完成的操作结果。
+        try:
+            yield
+        finally:
+            if not release(handle):
+                raise _api_error(f"无法释放回收卷互斥锁（{volume.label()}）")
+    finally:
+        if not close(handle):
+            raise _api_error(f"无法关闭回收卷互斥锁句柄（{volume.label()}）")
 
 
 class _Guid(ctypes.Structure):
@@ -192,53 +295,78 @@ def _send_to_recycle_bin(path, *, _file_operation=None):
     return None
 
 
-def _recycle_bin_holds(path):
-    """附加证据：核对回收站里是否确有该路径的 `$I` 元数据条目。
-
-    仅作为主路径（IFileOperation 明确要求回收）成功后的**附加**核验：读不到
-    任何回收站目录返回 None（无法确认即不算成功），找到了返回 True。主保护
-    来自 FOFX_RECYCLEONDELETE，本函数不承担「禁止永久删除」的唯一职责。
-    """
-    absolute = os.path.abspath(path)
-    drive = os.path.splitdrive(absolute)[0]
-    base = os.path.join(drive + os.sep, "$Recycle.Bin")
-    target = os.path.normcase(absolute)
-    cutoff = time.time() - 600
+def _read_receipt(entry, cutoff, counts):
     try:
-        bins = [entry.path for entry in os.scandir(base) if entry.is_dir(follow_symlinks=False)]
+        if not entry.is_file(follow_symlinks=False) or entry.stat(follow_symlinks=False).st_mtime < cutoff:
+            return None
+        with open(entry.path, "rb") as handle:
+            header = handle.read(28)
+            if len(header) != 28:
+                counts.short_reads += 1
+                return None
+            if int.from_bytes(header[0:8], "little") != 2:
+                return None
+            length = int.from_bytes(header[24:28], "little")
+            if not 0 < length <= 32768:
+                counts.malformed += 1
+                return None
+            raw = handle.read(length * 2)
+            if len(raw) != length * 2:
+                counts.short_reads += 1
+                return None
+            return raw.decode("utf-16-le").rstrip("\x00")
     except OSError:
-        return None
+        counts.io_errors += 1
+    except UnicodeDecodeError:
+        counts.malformed += 1
+    return None
+
+
+def _scan_receipts(volume, target, cutoff, counts):
+    counts.scans += 1
+    bins = []
+    try:
+        with os.scandir(volume.receipt_root) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        bins.append(entry.path)
+                except OSError:
+                    counts.io_errors += 1
+    except OSError:
+        counts.io_errors += 1
     readable = False
     for bin_dir in bins:
         try:
-            entries = list(os.scandir(bin_dir))
+            with os.scandir(bin_dir) as entries:
+                counts.directories += 1
+                for entry in entries:
+                    if entry.name[:2].upper() != "$I":
+                        continue
+                    counts.candidates += 1
+                    original = _read_receipt(entry, cutoff, counts)
+                    if original is not None and os.path.normcase(original) == target:
+                        return True
+            readable = True
         except OSError:
-            continue
-        readable = True
-        for entry in entries:
-            if not entry.name.startswith("$I"):
-                continue
-            try:
-                if entry.stat().st_mtime < cutoff:
-                    continue
-            except OSError:
-                continue
-            try:
-                with open(entry.path, "rb") as handle:
-                    header = handle.read(28)
-                    if len(header) < 28:
-                        continue
-                    if int.from_bytes(header[0:8], "little") != 2:
-                        continue
-                    length = int.from_bytes(header[24:28], "little")
-                    if length <= 0 or length > 32768:
-                        continue
-                    raw = handle.read(length * 2)
-                    original = raw.decode("utf-16-le").rstrip("\x00")
-            except (OSError, UnicodeDecodeError):
-                continue
-            if os.path.normcase(original) == target:
-                return True
+            counts.io_errors += 1
+    return False if readable else None
+
+
+def _recycle_bin_holds(path, *, volume=None, counts=None):
+    """短时复扫同一真实卷。只认可完整且原路径精确匹配的回收站元数据。"""
+    volume = _mounted_volume(path) if volume is None else volume
+    counts = _ReceiptCounts() if counts is None else counts
+    target = os.path.normcase(os.path.abspath(path))
+    cutoff = time.time() - 600
+    readable = False
+    for delay in (*_RECEIPT_RETRY_DELAYS, None):
+        held = _scan_receipts(volume, target, cutoff, counts)
+        if held is True:
+            return True
+        readable = readable or held is False
+        if delay is not None:
+            time.sleep(delay)
     return False if readable else None
 
 
@@ -271,35 +399,48 @@ def _has_overlong_entry(root, limit=240):
     return False
 
 
-def recycle_directory(root, parent, *, _file_operation=None):
-    # 删除前重新核对绝对边界与根的类型，拒绝被替换成链接/联接的根。
-    root, parent = Path(root), Path(parent)
+def _check_target(root, parent):
     if (not root.is_absolute() or not parent.is_absolute() or root.parent != parent
             or not parent.is_dir() or parent.resolve() != parent
             or root.is_symlink() or root.is_junction() or root.resolve() != root
             or not root.is_dir()):
         raise OSError(f"拒绝清理越界或被替换的临时根：{root}")
+
+
+def recycle_directory(root, parent, *, _file_operation=None):
+    root, parent = Path(root), Path(parent)
+    _check_target(root, parent)
     if os.name != "nt":
-        # 本仓清理约定只允许「送入回收站」这一种可逆路径；非 Windows 无法
-        # 满足时不永久删除，保留现场并让门禁失败（CI 一律 Windows）。
         raise OSError(f"非 Windows 平台无法保证回收站语义，保留现场：{root}")
-    # 显式回收：不依赖宿主对 Temp 的放行策略，也不以任何形式的删除作为回退。
-    if _has_overlong_entry(root):
-        raise OSError(
-            f"临时根内含超过回收接口能力的路径，未做任何删除，保留现场：{root}")
-    problem = _send_to_recycle_bin(str(root), _file_operation=_file_operation)
-    if problem is not None:
-        raise OSError(f"送入回收站失败（{problem}），保留现场：{root}")
-    if root.exists():
-        raise OSError(f"回收后临时根仍存在，保留现场：{root}")
-    # 附加证据：原路径消失不等于已回收，还要在回收站里核实 `$I` 条目。
-    held = _recycle_bin_holds(str(root))
-    if held is None:
-        raise OSError(f"无法核对回收站条目，不能确认已回收：{root}")
-    if not held:
-        raise OSError(f"回收站中没有该路径的条目，可能已被永久删除：{root}")
+    identity = root.lstat()
+    volume = _mounted_volume(root)
+    with _volume_recycle_lock(volume):
+        # 等待期间不能信任旧路径，重核边界、身份和树，不触碰被替换的根。
+        _check_target(root, parent)
+        if not os.path.samestat(identity, root.lstat()):
+            raise OSError(f"等待回收卷互斥锁时目标已变化，保留现场：{root}")
+        # 显式回收：不依赖宿主对 Temp 的放行策略，也没有永久删除回退。
+        if _has_overlong_entry(root):
+            raise OSError(
+                f"临时根内含超过回收接口能力的路径，未做任何删除，保留现场：{root}")
+        problem = _send_to_recycle_bin(str(root), _file_operation=_file_operation)
+        if problem is not None:
+            raise OSError(f"送入回收站失败（{problem}），保留现场：{root}")
+        if root.exists():
+            raise OSError(f"回收后临时根仍存在，保留现场：{root}")
+        # 从 Shell 到回执均持同卷锁，原路径消失不能代替 $I 收据。
+        counts = _ReceiptCounts()
+        held = _recycle_bin_holds(str(root), volume=volume, counts=counts)
+        if held is None:
+            raise OSError(f"无法核对回收站条目，不能确认已回收：{root}（{counts.describe(volume)}）")
+        if not held:
+            raise OSError(f"回收站中没有该路径的条目，可能已被永久删除：{root}（{counts.describe(volume)}）")
+
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 2:
         print("用法：windows_recycle_target.py <绝对目录> <绝对直接父目录>", file=sys.stderr)

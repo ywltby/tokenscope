@@ -116,10 +116,23 @@ func singleInstance(c *Case) error {
 }
 
 type trayObservation struct {
-	Display *int              `json:"display,omitempty"`
-	Owner   *int              `json:"owner,omitempty"`
-	Icons   []json.RawMessage `json:"owned_icons,omitempty"`
-	Errors  []string          `json:"errors,omitempty"`
+	Display  *int                 `json:"display,omitempty"`
+	Owner    *int                 `json:"owner,omitempty"`
+	Icons    []json.RawMessage    `json:"owned_icons,omitempty"`
+	Main     *trayMainObservation `json:"main_area,omitempty"`
+	Errors   []string             `json:"errors,omitempty"`
+	Failures []string             `json:"failures,omitempty"`
+}
+
+// Main records only visible UIA label sightings. It is independent of overflow
+// availability and is never used to infer the overall count or icon ownership.
+type trayMainObservation struct {
+	Scope      string            `json:"scope"`
+	Method     string            `json:"method"`
+	Observable bool              `json:"observable"`
+	LabelCount *int              `json:"onscreen_label_matches"`
+	Matches    []json.RawMessage `json:"matches"`
+	Error      string            `json:"error,omitempty"`
 }
 
 func observeTray(c *Case, s *Session) (out trayObservation) {
@@ -140,37 +153,63 @@ func observeTray(c *Case, s *Session) (out trayObservation) {
 		noLaunchConsole(cmd)
 		b, err := cmd.Output()
 		stop()
-		var r struct {
-			OK      bool              `json:"ok"`
-			Display *int              `json:"token_scope_count"`
-			Count   *int              `json:"count"`
-			Icons   []json.RawMessage `json:"icons"`
-			Error   string            `json:"error"`
-		}
 		if err != nil {
 			out.Errors = append(out.Errors, label+": "+err.Error())
 			continue
 		}
-		if err = json.Unmarshal(b, &r); err != nil {
-			out.Errors = append(out.Errors, label+": could not parse probe result")
-			continue
-		}
-		if !r.OK {
-			out.Errors = append(out.Errors, label+": "+r.Error)
-			continue
-		}
-		if owner {
-			out.Owner, out.Icons = r.Count, r.Icons
-		} else {
-			out.Display = r.Display
+		out.readProbe(label, owner, b)
+		if len(out.Failures) > 0 {
+			break
 		}
 	}
 	return out
 }
+
+func (out *trayObservation) readProbe(label string, owner bool, b []byte) {
+	var r struct {
+		OK       bool                 `json:"ok"`
+		Display  *int                 `json:"token_scope_count"`
+		Count    *int                 `json:"count"`
+		Icons    []json.RawMessage    `json:"icons"`
+		Main     *trayMainObservation `json:"main_area"`
+		Error    string               `json:"error"`
+		Opened   bool                 `json:"panel_opened_by_observer"`
+		Restored bool                 `json:"panel_restored"`
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		out.Errors = append(out.Errors, label+": could not parse probe result")
+		return
+	}
+	if !owner {
+		out.Main = r.Main
+	}
+	if r.Opened && !r.Restored {
+		out.Failures = append(out.Failures, label+": failed to restore the original overflow visibility")
+	}
+	if !r.OK || len(out.Failures) > 0 {
+		out.Errors = append(out.Errors, label+": "+r.Error)
+		return
+	}
+	if owner {
+		out.Owner, out.Icons = r.Count, r.Icons
+	} else {
+		out.Display = r.Display
+	}
+}
+
 func assessTray(c *Case, baseline, before, after trayObservation) error {
 	c.Record("tray_display_baseline", baseline)
 	c.Record("tray_before", before)
 	c.Record("tray_after", after)
+	var failures []string
+	for _, observation := range []trayObservation{baseline, before, after} {
+		failures = append(failures, observation.Failures...)
+	}
+	if len(failures) > 0 {
+		detail := strings.Join(failures, "; ")
+		c.check("tray_observer_restored_original_state", false, detail)
+		return fmt.Errorf("tray observation failed: %s", detail)
+	}
 	// Explorer may show other installations or retained display entries.
 	// Count only the change from the immediately preceding observation.
 	delta := func(observed *int) *int {

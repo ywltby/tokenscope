@@ -33,6 +33,37 @@ class AcceptanceNativeWorkflowCase(unittest.TestCase):
         self.assertNotRegex(self.workflow, r"(?im)node |pnpm|playwright|-Legacy|continue-on-error")
         self.assertLess(self.workflow.index("record-acceptance-build.ps1"), self.workflow.index(STEP))
 
+    def test_display_comes_from_runner_and_its_observation_is_uploaded(self):
+        prepare = "pwsh -NoProfile -File scripts/prepare-native-display.ps1 -EvidencePath qa-artifacts/native-display.json"
+        self.assertIn(prepare, self.workflow)
+        self.assertLess(self.workflow.index(prepare), self.workflow.index(STEP))
+        upload = self.workflow.split("      - name: Upload", 1)[1]
+        self.assertIn("qa-artifacts/native-display.json", upload)
+        self.assertNotRegex(self.workflow, r"(?im)continue-on-error|1280\s*[x×]\s*820\s*skip")
+
+    @unittest.skipUnless(os.name == "nt", "Win32 显示探针的模拟契约")
+    def test_runner_display_plan_contract_does_not_change_the_local_display(self):
+        pwsh = shutil.which("pwsh")
+        self.assertIsNotNone(pwsh)
+        result = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-File",
+                                 str(ROOT / "scripts/test_prepare_native_display.ps1")],
+                                cwd=ROOT, capture_output=True, check=False, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_workflow_explicitly_adjudicates_only_tray_pending(self):
+        command = ("python -B scripts/check_native_single_instance_evidence.py --evidence "
+                   + PROOF_ROOT + "/ui-single-instance/evidence.json --allow-pending tray")
+        self.assertEqual(self.workflow.count(command), 1)
+        start = self.workflow.index(command)
+        upload = self.workflow.index("      - name: Upload")
+        self.assertLess(self.workflow.index(STEP), start)
+        self.assertLess(start, upload)
+        self.assertRegex(self.workflow[start:upload], r"\n +exit \$LASTEXITCODE\n")
+
+    def test_shared_runner_setup_sets_python_utf8_for_later_steps(self):
+        setup = (ROOT / ".github/actions/setup/action.yml").read_text(encoding="utf-8")
+        self.assertRegex(setup, r"Add-Content -LiteralPath \$env:GITHUB_ENV -Value 'PYTHONUTF8=1' -Encoding utf8NoBOM")
+
     def test_all_comes_from_go_registry_and_requires_all_contract_evidence(self):
         self.assertIn("e2e.Run(ctx, o)", self.driver)
         self.assertIn('flag.StringVar(&o.Name, "scenario", "all"', self.driver)

@@ -14,6 +14,9 @@ runs:
     - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       with:
         python-version: '3.12'
+    - name: Set UTF-8 mode for Python subprocesses
+      shell: pwsh
+      run: Add-Content -LiteralPath $env:GITHUB_ENV -Value 'PYTHONUTF8=1' -Encoding utf8NoBOM
     - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
       if: runner.os == 'Windows' && inputs.race == 'true'
       id: msys

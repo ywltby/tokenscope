@@ -68,6 +68,7 @@ class EvidenceCheckCase(unittest.TestCase):
             if row["name"] == "tray_owner_single_icon_after_second":
                 row["ok"] = None
         partial["pending"] = ["tray_owner_single_icon_after_second"]
+        partial["verification_complete"] = False
         result = module.evaluate(partial, module.TRAY_CHECKS)
         self.assertTrue(result["allowed"])
         self.assertFalse(result["primary_icon_positive_observation"])

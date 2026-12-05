@@ -83,4 +83,27 @@ $areas = @{ 1001=(New-FakeArea 3); 1002=(New-FakeArea 0) }
 $visibleRows = @(Get-TrayVisibleMatches ([IntPtr]1001) ([IntPtr]1002) -ResolveArea { param($handle) $areas[[int]$handle] })
 Assert-True ($visibleRows.Count -eq 3) 'three visual matches must be three separate rows'
 Assert-True (@($visibleRows | Where-Object { $_.offscreen -ne $false }).Count -eq 0) 'visual rows must be marked onscreen'
+
+# Missing overflow must not suppress a read-only main-area observation or imply
+# that the hidden area, total or owner was observed.
+$mainHandles = [Collections.Generic.List[int]]::new()
+$main = Get-TrayMainAreaObservation -FindArea { [IntPtr]1001 } -ResolveArea {
+    param($handle)
+    $mainHandles.Add([int]$handle)
+    return $areas[[int]$handle]
+}
+Assert-True ($main.scope -eq 'main-area-only' -and $main.observable -and $main.onscreen_label_matches -eq 3) 'main area reads the scoped onscreen rows even without an overflow handle'
+Assert-True ($mainHandles.Count -eq 1 -and $mainHandles[0] -eq 1001) 'main-only probe must not access any overflow element'
+Assert-True ($null -eq $main.PSObject.Properties['token_scope_count'] -and $null -eq $main.PSObject.Properties['owner']) 'main-only observation is not an overall count or owner observation'
+
+$missingMain = Get-TrayMainAreaObservation -FindArea { throw 'shell did not expose its main area' } -ResolveArea { throw 'area must not be queried after missing handle' }
+Assert-True (-not $missingMain.observable -and $null -eq $missingMain.onscreen_label_matches -and $missingMain.error -match 'did not expose') 'unobservable main area yields an explicit diagnostic and a null match count'
+
+$mixed = New-FakeArea 2
+$mixed.Elements[0].Current.IsOffscreen = $true
+$partial = Get-TrayMainAreaObservation -FindArea { [IntPtr]1200 } -ResolveArea { $mixed }
+Assert-True ($partial.observable -and $partial.onscreen_label_matches -eq 1 -and $partial.matches[0].rect -eq '20,0,10,10') 'main observation ignores offscreen label matches'
+$empty = Get-TrayMainAreaObservation -FindArea { [IntPtr]1002 } -ResolveArea { $areas[1002] }
+Assert-True ($empty.observable -and $empty.onscreen_label_matches -eq 0 -and $empty.scope -eq 'main-area-only') 'zero UIA matches only describes the visible area'
+
 Write-Output 'PASS tray observer synthetic lifecycle: success, interrupted open/read, restore failure, originally open'

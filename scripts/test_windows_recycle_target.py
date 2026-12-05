@@ -1,16 +1,256 @@
 """验证共享 Windows 回收入口的边界、收据与 COM 收尾。"""
 
 import contextlib
+import io
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 import windows_recycle_target as recycle
 from workflow_test_temp import workflow_directory
+
+SCRIPT = Path(recycle.__file__).resolve()
+
+
+class RecycleCliEncodingCase(unittest.TestCase):
+    def command(self, *args):
+        return subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), *map(str, args)],
+            capture_output=True, timeout=25,
+            env={**os.environ, "PYTHONIOENCODING": "cp1252:strict", "PYTHONUTF8": "0"},
+        )
+
+    @unittest.skipUnless(os.name == "nt", "真实 Windows 回收站")
+    def test_cp1252_host_does_not_turn_a_confirmed_recycle_into_failure(self):
+        with workflow_directory("tokenscope-recycle-cli-") as parent:
+            root = parent / "仅测试 回收"
+            root.mkdir()
+            (root / "marker.txt").write_text("synthetic", encoding="utf-8")
+            result = self.command(root, parent)
+            self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+            self.assertIn("Windows 回收站条目已核实", result.stdout.decode("utf-8"))
+            self.assertIn(str(root), result.stdout.decode("utf-8"))
+            self.assertTrue(recycle._recycle_bin_holds(str(root)))
+
+    def test_usage_stderr_is_utf8_under_cp1252(self):
+        result = self.command()
+        self.assertEqual(result.returncode, 2, result.stderr.decode("utf-8", "replace"))
+        self.assertIn("用法", result.stderr.decode("utf-8"))
+        self.assertNotIn(b"UnicodeEncodeError", result.stderr)
+
+    def test_imported_main_also_writes_utf8_under_cp1252(self):
+        result = subprocess.run(
+            [sys.executable, "-B", "-c",
+             "from windows_recycle_target import main; raise SystemExit(main([]))"],
+            cwd=SCRIPT.parent, capture_output=True, timeout=10,
+            env={**os.environ, "PYTHONIOENCODING": "cp1252:strict", "PYTHONUTF8": "0"},
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("用法", result.stderr.decode("utf-8"))
+
+    @unittest.skipUnless(os.name == "nt", "真实 Windows 回收边界")
+    def test_invalid_target_stderr_stays_utf8_and_does_not_recycle(self):
+        with workflow_directory("tokenscope-recycle-cli-") as parent:
+            root = parent / "保留 现场"
+            root.mkdir()
+            result = self.command(root, parent / "并非直接父目录")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("拒绝清理越界", result.stderr.decode("utf-8"))
+            self.assertIn(str(root), result.stderr.decode("utf-8"))
+            self.assertTrue(root.is_dir())
+
+
+def receipt_bytes(path):
+    data = (str(path) + "\x00").encode("utf-16-le")
+    return (2).to_bytes(8, "little") + bytes(16) + (len(data) // 2).to_bytes(4, "little") + data
+
+
+@unittest.skipUnless(os.name == "nt", "Windows 卷与回收证据")
+class RecycleReceiptRetryCase(unittest.TestCase):
+    def setUp(self):
+        self.parent = self.enterContext(workflow_directory("tokenscope-receipt-test-"))
+        self.root = self.parent / "目标"
+        self.root.mkdir()
+        self.bins = self.parent / "receipt-fixture"
+        self.receipt = self.bins / "S-1-synthetic" / "$Isynthetic"
+        self.receipt.parent.mkdir(parents=True)
+        self.receipt.touch()
+        actual_scan = os.scandir
+        self.enterContext(mock.patch.object(
+            os, "scandir", side_effect=lambda path: actual_scan(
+                self.bins if Path(path).name == "$Recycle.Bin" else path)))
+
+    def read_attempts(self, *outcomes):
+        remaining = iter(outcomes)
+
+        def open_receipt(path, mode):
+            self.assertEqual(Path(path), self.receipt)
+            self.assertEqual(mode, "rb")
+            value = next(remaining)
+            if isinstance(value, OSError):
+                raise value
+            return io.BytesIO(value)
+
+        return mock.patch("builtins.open", side_effect=open_receipt)
+
+    def test_truncated_body_must_not_count_as_a_complete_receipt(self):
+        body = receipt_bytes(self.root)[:-2]  # 留下完全匹配的路径，但丢掉声明长度的一部分
+        retries = len(recycle._RECEIPT_RETRY_DELAYS)
+        with self.read_attempts(*([body] * (retries + 1))) as read, mock.patch.object(recycle.time, "sleep") as wait:
+            self.assertIs(recycle._recycle_bin_holds(str(self.root)), False)
+        self.assertEqual(read.call_count, retries + 1)
+        self.assertEqual(wait.call_count, retries)
+        self.assertLess(sum(call.args[0] for call in wait.call_args_list), 2)
+
+    def test_short_header_and_concurrent_io_are_retried_until_exact_receipt(self):
+        payload = receipt_bytes(self.root)
+        with (self.read_attempts(payload[:12], PermissionError(13, "sharing"), payload) as read,
+              mock.patch.object(recycle.time, "sleep") as wait):
+            self.assertIs(recycle._recycle_bin_holds(str(self.root)), True)
+        self.assertEqual(read.call_count, 3)
+        self.assertEqual(wait.call_count, 2)
+
+    def test_missing_exact_receipt_reports_scan_anomalies_and_does_not_retry_shell(self):
+        payload = receipt_bytes(self.parent / "different-path")
+        attempts = len(recycle._RECEIPT_RETRY_DELAYS) + 1
+        values = (FileNotFoundError(2, "concurrent metadata removal"),
+                  receipt_bytes(self.root)[:-2], *([payload] * (attempts - 2)))
+        exists = Path.exists
+        with (self.read_attempts(*values), mock.patch.object(recycle.time, "sleep"),
+              mock.patch.object(recycle, "_send_to_recycle_bin", return_value=None) as send,
+              mock.patch.object(Path, "exists", new=lambda path: False if path == self.root else exists(path)),
+              self.assertRaises(OSError) as error):
+            recycle.recycle_directory(self.root, self.parent)
+        message = str(error.exception)
+        for expected in ("回收站中没有该路径的条目", "卷=", f"扫描轮次={attempts}", f"扫描$I={attempts}",
+                         "I/O 异常=1", "短读=1", recycle._mounted_volume(self.root).guid):
+            self.assertIn(expected, message)
+        send.assert_called_once()
+        self.assertTrue(self.root.is_dir())
+
+
+_PARALLEL_RECYCLE = r"""
+from pathlib import Path
+import sys
+import time
+from unittest.mock import patch
+import windows_recycle_target as recycle
+
+parent, role = Path(sys.argv[1]), sys.argv[2]
+root = parent / role
+recycle._VOLUME_LOCK_TIMEOUT_MS = 250
+
+def wait(name):
+    deadline = time.monotonic() + 18
+    while not (parent / name).is_file():
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"missing parent signal {name}")
+        time.sleep(0.01)
+
+def send(*args, **kwargs):
+    (parent / (role + "-shell")).touch()
+
+def receipt(*args, **kwargs):
+    (parent / (role + "-receipt")).touch()
+    if role == "first":
+        wait("release-first")
+        raise OSError("synthetic receipt failure")
+    return True
+
+exists = Path.exists
+with (patch.object(recycle, "_send_to_recycle_bin", side_effect=send),
+      patch.object(recycle, "_recycle_bin_holds", side_effect=receipt),
+      patch.object(Path, "exists", new=lambda path: False if path == root else exists(path))):
+    try:
+        recycle.recycle_directory(root, parent)
+    except OSError as exc:
+        print(exc, file=sys.stderr, flush=True)
+        status = 1
+    else:
+        status = 0
+if role == "first":
+    (parent / "first-finished").touch()
+    wait("exit-first")
+sys.exit(status)
+"""
+
+
+@unittest.skipUnless(os.name == "nt", "真实跨进程 Win32 同卷互斥")
+class RecycleVolumeLockCase(unittest.TestCase):
+    def test_volume_aliases_share_one_native_name_and_scan_the_actual_volume(self):
+        first_guid = "98ba527f-536f-46e7-affb-006661f8ea33"
+        second_guid = "323ebf4f-98f2-4b2a-b994-31695a4d08ab"
+        mountpoints = {"X:\\dir": "X:\\", "C:\\mount\\dir": "C:\\mount\\",
+                       "C:\\another": "C:\\"}
+        guids = {"X:\\": first_guid.upper(), "C:\\mount\\": first_guid, "C:\\": second_guid}
+
+        def mount_for(path, output, _length):
+            output.value = mountpoints[path]
+            return 1
+
+        def name_for(path, output, _length):
+            output.value = f"\\\\?\\Volume{{{guids[path]}}}\\"
+            return 1
+
+        kernel = SimpleNamespace(GetVolumePathNameW=mock.Mock(side_effect=mount_for),
+                                 GetVolumeNameForVolumeMountPointW=mock.Mock(side_effect=name_for))
+        with mock.patch.object(recycle.ctypes, "WinDLL", return_value=kernel):
+            direct = recycle._mounted_volume("X:\\dir")
+            alias = recycle._mounted_volume("C:\\mount\\dir")
+            other = recycle._mounted_volume("C:\\another")
+        self.assertEqual(direct.mutex_name, alias.mutex_name)
+        self.assertNotEqual(other.mutex_name, alias.mutex_name)
+        self.assertEqual(direct.receipt_root, alias.receipt_root)
+        self.assertEqual(direct.receipt_root, f"\\\\?\\Volume{{{first_guid}}}\\$Recycle.Bin")
+
+    def test_another_process_cannot_start_shell_until_receipt_query_finishes(self):
+        with workflow_directory("tokenscope-recycle-volume-") as parent:
+            for role in ("first", "blocked", "next"):
+                (parent / role).mkdir()
+
+            def command(role):
+                return [sys.executable, "-B", "-X", "utf8", "-c", _PARALLEL_RECYCLE, str(parent), role]
+
+            def marker(name, owner):
+                deadline = time.monotonic() + 10
+                while not (parent / name).is_file():
+                    self.assertIsNone(owner.poll(), "first subprocess exited before the expected marker")
+                    self.assertLess(time.monotonic(), deadline, f"subprocess did not create {name}")
+                    time.sleep(0.01)
+
+            with subprocess.Popen(command("first"), cwd=SCRIPT.parent, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW) as first:
+                try:
+                    marker("first-receipt", first)
+                    blocked = subprocess.run(command("blocked"), cwd=SCRIPT.parent, capture_output=True,
+                                             timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+                    self.assertEqual(blocked.returncode, 1, blocked.stderr.decode("utf-8"))
+                    self.assertIn("等待回收卷互斥锁超时", blocked.stderr.decode("utf-8"))
+                    self.assertFalse((parent / "blocked-shell").exists())
+                    self.assertTrue((parent / "blocked").is_dir())
+
+                    (parent / "release-first").touch()
+                    marker("first-finished", first)
+                    self.assertIsNone(first.poll(), "先持锁进程仍须存活，不能依赖进程退出释放")
+                    successor = subprocess.run(command("next"), cwd=SCRIPT.parent, capture_output=True,
+                                               timeout=10, creationflags=subprocess.CREATE_NO_WINDOW)
+                    self.assertEqual(successor.returncode, 0, successor.stderr.decode("utf-8"))
+                    self.assertTrue((parent / "next-receipt").is_file())
+                finally:
+                    (parent / "release-first").touch()
+                    (parent / "exit-first").touch()
+                    try:
+                        _, error = first.communicate(timeout=6)
+                    except subprocess.TimeoutExpired:
+                        first.kill()
+                        _, error = first.communicate(timeout=6)
+                self.assertEqual(first.returncode, 1, error.decode("utf-8"))
+                self.assertIn(b"synthetic receipt failure", error)
 
 
 class RecyclePreflightCase(unittest.TestCase):
@@ -103,7 +343,9 @@ class RecycleIntentCase(unittest.TestCase):
                   mock.patch.object(recycle, "_recycle_bin_holds", return_value=receipt) as holds,
                   self.assertRaisesRegex(OSError, "无法核对回收站条目" if receipt is None else "可能已被永久删除")):
                 recycle.recycle_directory(self.root, self.parent)
-            holds.assert_called_once_with(str(self.root))
+            holds.assert_called_once()
+            self.assertEqual(holds.call_args.args, (str(self.root),))
+            self.assertEqual(holds.call_args.kwargs["volume"], recycle._mounted_volume(self.root))
             self.assertTrue(self.marker.is_file())
 
     def test_long_path_preflight_preserves_source_before_touching_shell(self):
