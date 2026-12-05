@@ -64,6 +64,37 @@ class RecycleIntentCase(unittest.TestCase):
                 backend.assert_called_once_with(str(self.root), recycle._RECYCLE_FLAGS)
                 self.assertEqual(self.marker.read_text(encoding="utf-8"), "synthetic")
 
+    def test_shell_sharing_conflict_retries_the_same_recycle_operation(self):
+        for sharing in (0x80270027, 0x80270028):
+            with self.subTest(sharing=sharing), mock.patch.object(recycle.time, "sleep") as wait:
+                backend = mock.Mock(side_effect=[(sharing, False), (0, False)])
+                self.assertIsNone(recycle._send_to_recycle_bin(str(self.root), _file_operation=backend))
+                self.assertEqual(backend.call_args_list,
+                                 [mock.call(str(self.root), recycle._RECYCLE_FLAGS)] * 2)
+                wait.assert_called_once()
+
+    def test_persistent_sharing_conflict_never_falls_back_to_deletion(self):
+        backend = mock.Mock(return_value=(0x80270028, False))
+        with mock.patch.object(recycle.time, "sleep") as wait:
+            with self.assertRaisesRegex(OSError, "0x80270028.*保留现场"):
+                recycle.recycle_directory(self.root, self.parent, _file_operation=backend)
+        self.assertGreater(wait.call_count, 0)
+        self.assertLessEqual(backend.call_count, 7)
+        self.assertTrue(all(call == mock.call(str(self.root), recycle._RECYCLE_FLAGS)
+                            for call in backend.call_args_list))
+        self.assertEqual(self.marker.read_text(encoding="utf-8"), "synthetic")
+
+    def test_retry_will_not_recycle_a_replacement_directory(self):
+        original = self.root.stat()
+        replacement = self.parent.stat()
+        backend = mock.Mock(return_value=(0x80270028, False))
+        with (mock.patch.object(recycle.time, "sleep"),
+              mock.patch.object(recycle.os, "lstat", side_effect=[original, replacement])):
+            error = recycle._send_to_recycle_bin(str(self.root), _file_operation=backend)
+        self.assertIn("目标已变化", error)
+        backend.assert_called_once()
+        self.assertTrue(self.marker.is_file())
+
     def test_missing_or_unreadable_receipt_cannot_report_success(self):
         for receipt in (None, False):
             with (self.subTest(receipt=receipt),

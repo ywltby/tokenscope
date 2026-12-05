@@ -53,8 +53,8 @@ func TestAcceptancePreflightRejectsBeforeSpawn(t *testing.T) {
 }
 
 func TestAcceptancePreflightDirectLaunch(t *testing.T) {
+	exe := buildAcceptanceExecutable(t)
 	f := makePreflightInputs(t)
-	exe := acceptanceExecutable(t, f.repo)
 
 	for _, tc := range []struct {
 		name, root, endpoint, diagnostic string
@@ -107,14 +107,32 @@ func TestAcceptancePreflightDirectLaunch(t *testing.T) {
 	}
 }
 
-// Keep the already-built application out of the disposable data fixture.
-// The acceptance build step creates it before this test starts.
-func acceptanceExecutable(t *testing.T, repo string) string {
+// Build the current checkout into a separate fixture. A bare checkout has no
+// ignored acceptance binary, and an earlier build may point to another commit.
+func buildAcceptanceExecutable(t *testing.T) string {
 	t.Helper()
-	exe := filepath.Join(repo, "build", "acceptance", "tokenscope.exe")
+	repo := testutil.CheckoutRoot(t)
+	exe := filepath.Join(testutil.RecycledTempDir(t), "tokenscope.exe")
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "build", "-tags", "mygo_nowebview,acceptance",
+		"-o", exe, "./cmd/tokenscope")
+	cmd.Dir = repo
+	// Even the race test launches the same kind of CGO-free acceptance
+	// program as the native driver, from this checkout's own go.mod.
+	cmd.Env = testEnvironment(map[string]string{
+		"CGO_ENABLED": "0",
+		"GOFLAGS":     "-tags=mygo_nowebview",
+		"GOWORK":      "off",
+	})
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build acceptance fixture: %v\n%s", err, output)
+	}
+	t.Logf("built CGO-free acceptance fixture: %s", exe)
+
 	info, err := buildinfo.ReadFile(exe)
 	if err != nil {
-		t.Fatalf("read acceptance build metadata (build build/acceptance/tokenscope.exe first): %v", err)
+		t.Fatalf("read acceptance fixture build metadata: %v", err)
 	}
 	settings := make(map[string]string, len(info.Settings))
 	for _, kv := range info.Settings {
@@ -134,12 +152,11 @@ func acceptanceExecutable(t *testing.T, repo string) string {
 }
 
 type preflightInputs struct {
-	repo, fixture, profile, protected, root, inside, outside string
+	fixture, profile, protected, root, inside, outside string
 }
 
 func makePreflightInputs(t *testing.T) preflightInputs {
 	t.Helper()
-	repo := testutil.CheckoutRoot(t)
 	fixture := testutil.RecycledTempDir(t)
 	profile := filepath.Join(fixture, "profile")
 	protected := filepath.Join(profile, ".tokenscope")
@@ -154,7 +171,7 @@ func makePreflightInputs(t *testing.T) preflightInputs {
 		}
 	}
 	t.Setenv("USERPROFILE", profile)
-	return preflightInputs{repo, fixture, profile, protected, root, filepath.Join(root, "t.sock"), filepath.Join(other, "o.sock")}
+	return preflightInputs{fixture, profile, protected, root, filepath.Join(root, "t.sock"), filepath.Join(other, "o.sock")}
 }
 
 func (f preflightInputs) fingerprints(t *testing.T) [3]directoryFingerprint {

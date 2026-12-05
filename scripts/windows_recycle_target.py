@@ -47,6 +47,9 @@ _VTBL_GET_ANY_OPERATIONS_ABORTED = 22
 _ISHELL_ITEM_VTBL_RELEASE = 2
 
 _S_FALSE = 0x00000001  # PerformOperations 未执行任何操作（HRESULT，非失败）
+# sherrors.h 的 COPYENGINE_E_SHARING_VIOLATION_SRC / _DEST。
+_SHARING_VIOLATIONS = frozenset({0x80270027, 0x80270028})
+_SHARING_RETRY_DELAYS = (0.2, 0.4, 0.8, 1.6, 3.2)
 
 
 class _Guid(ctypes.Structure):
@@ -168,7 +171,16 @@ def _send_to_recycle_bin(path, *, _file_operation=None):
     """
     backend = _default_file_operation if _file_operation is None else _file_operation
     try:
-        perform_hr, aborted = backend(path, _RECYCLE_FLAGS)
+        original = os.lstat(path)
+        for delay in (*_SHARING_RETRY_DELAYS, None):
+            perform_hr, aborted = backend(path, _RECYCLE_FLAGS)
+            if aborted or _hr(perform_hr) not in _SHARING_VIOLATIONS or delay is None:
+                break
+            # 子进程退出后，可执行文件可能仍被系统短暂占用。
+            # 只重试同一项的显式回收，目标丢失或被替换立即停止。
+            time.sleep(delay)
+            if not os.path.samestat(original, os.lstat(path)):
+                return "等待共享释放时回收目标已变化"
     except OSError as error:
         return str(error)
     if aborted:
