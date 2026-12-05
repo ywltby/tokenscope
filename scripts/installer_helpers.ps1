@@ -106,9 +106,11 @@ function Assert-NativeUninstallRegistration {
     param([string]$AppVersion,$Entry)
     $native = Get-TokenScopeUninstallKey -Kind native
     $legacy = Get-TokenScopeUninstallKey -Kind legacy
-    if ($null -eq $Entry -or $null -eq $native -or $Entry.DisplayVersion -cne $AppVersion -or
+    if ($null -eq $Entry -or $null -eq $native -or $Entry.PSChildName -ine 'io.github.ywltby.tokenscope' -or
+        $Entry.DisplayVersion -cne $AppVersion -or $native.DisplayVersion -cne $AppVersion -or
+        $native.DisplayName -notlike 'TokenScope*' -or $native.SystemComponent -eq 1 -or
         $Entry.InstallLocation -ine $native.InstallLocation -or $null -eq $legacy -or
-        $legacy.DisplayName -or $legacy.SystemComponent -ne 1 -or $legacy.DisplayVersion -cne $AppVersion -or
+        $null -ne $legacy.PSObject.Properties['DisplayName'] -or $legacy.SystemComponent -ne 1 -or $legacy.DisplayVersion -cne $AppVersion -or
         $legacy.InstallLocation -ine $Entry.InstallLocation -or
         $legacy.UninstallString -ine ('"' + (Join-Path $Entry.InstallLocation 'Uninstall.exe') + '"')) {
         throw '新版可见项或旧版隐藏护栏注册项不完整'

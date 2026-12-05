@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'install_test_helpers.ps1')
 . (Join-Path $PSScriptRoot 'installer_helpers.ps1')
 . (Join-Path $PSScriptRoot 'installed_native_uia.ps1')
+. (Join-Path $PSScriptRoot 'installer_version_evidence.ps1')
 Assert-HostedInstallRunner
 
 $tempRoot = $env:RUNNER_TEMP
@@ -120,6 +121,8 @@ try {
     $identity.installed_executable_sha256 = Get-LiteralSha256 -Path (Assert-AppInstalled)
     $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\TokenScope.lnk'
     if (-not (Test-Path -LiteralPath $startMenu -PathType Leaf)) { throw '开始菜单快捷方式缺失' }
+    Assert-GoInstallerRejectsDowngrade -InstallerPath $InstallerPath -AppVersion $AppVersion -ExpectedCommit $ExpectedCommit `
+        -Metadata $metadata -EvidenceRoot $evidenceRoot
     Write-SeedData
     Run-AppLifecycle -Scenario 'fresh-migrate' -FirstConsent
 

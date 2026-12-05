@@ -1,5 +1,6 @@
 #Requires -Version 7
 # 只为一次性 hosted Runner 提供真实旧包目录与浏览器偏好夹具。
+. (Join-Path $PSScriptRoot 'installer_version_evidence.ps1')
 
 function Prepare-LegacyUpgradePreferences {
     param($Case,[string]$PreviousVersion)
@@ -123,31 +124,65 @@ function Assert-OldCustomDirPreserved {
 function Complete-OldCustomDirEvidence {
     param($Case)
     if (-not $Case.OldCustomDir) { return }
+    Assert-HostedInstallRunner
     $entry = Get-UninstallEntry
     Assert-NativeUninstallRegistration -AppVersion $Case.AppVersion -Entry $entry
     if ($entry.InstallLocation -ieq $Case.OldCustomDir) { throw '新版继承了旧自选目录' }
     Assert-OldCustomDirPreserved -Case $Case
-    $receipt = [ordered]@{ origin=$Case.Origin; old_directory=$Case.OldCustomDir; native_directory=$entry.InstallLocation;
+    $receipt = [ordered]@{ pass=$false; origin=$Case.Origin; old_directory=$Case.OldCustomDir; native_directory=$entry.InstallLocation;
         current_commit=$Case.ExpectedCommit; installer_sha256=$Case.Metadata.installer_sha256;
         installed_executable_sha256=$Case.InstalledExeHash; user_file_hashes=$Case.OldCustomHashes;
         old_program_files_removed=$true; single_visible_uninstall_entry=$true }
-    if ($Case.Origin -eq '0.1.0') {
-        $receipt.reverse_install = 'not_supported_by_legacy_policy';
-        $receipt.reverse_install_detail = '0.1.0 未配置 allowDowngrades:false；不尝试倒装，也不声称可拦截'
-    } else {
-        if ((Get-LiteralSha256 -Path $Case.OldInstallerPath) -cne $Case.OldInstallerHash) { throw '反向验证使用的旧包 SHA 不符' }
-        $receipt.reverse_exit_code = Invoke-SilentInstall -Path $Case.OldInstallerPath -EvidenceRoot $Case.EvidenceRoot -ExpectRejected
-        Assert-NativeUninstallRegistration -AppVersion $Case.AppVersion -Entry (Get-UninstallEntry)
-        if ((Test-InstalledExecutable -Case $Case) -cne $Case.InstalledExeHash) { throw '旧安装器修改了新版可执行文件' }
+    try {
+        Assert-GoInstallerRejectsDowngrade -InstallerPath $Case.InstallerPath -AppVersion $Case.AppVersion -ExpectedCommit $Case.ExpectedCommit `
+            -Metadata $Case.Metadata -EvidenceRoot $Case.EvidenceRoot -AdditionalPaths @($Case.OldCustomDir)
+        if ($Case.Origin -eq '0.1.0') {
+            $receipt.reverse_install = 'not_supported_by_legacy_policy'
+            $receipt.historical_silent_guard = 'not_configured_in_original'
+            $receipt.reverse_install_detail = '0.1.0 未配置 allowDowngrades:false；不尝试倒装，也不声称可拦截'
+        } else {
+            if ($Case.Origin -cnotin @('0.2.0','0.11.0')) { throw '该历史原包未登记为交互护栏取证起点' }
+            if ((Get-LiteralSha256 -Path $Case.OldInstallerPath) -cne $Case.OldInstallerHash) { throw '反向验证使用的旧包 SHA 不符' }
+            . (Join-Path $PSScriptRoot 'legacy_installer_uia.ps1')
+            $receipt.historical_silent_guard = 'unsupported_tauri_16221'
+            $receipt.historical_silent_detail = '已发布的 Tauri CLI ≤ 2.12.1 原包在 /S 跳过版本比较，隐藏键无法强制其静默拒绝'
+            $legacy = Get-TokenScopeUninstallKey -Kind legacy
+            $receipt.guard_registration = [ordered]@{ key=(Get-InstallerGuardKeyPath -Kind legacy);
+                display_version=$legacy.DisplayVersion; system_component=$legacy.SystemComponent;
+                install_location=$legacy.InstallLocation; uninstall_string=$legacy.UninstallString;
+                display_name_absent=($null -eq $legacy.PSObject.Properties['DisplayName']) }
+            $paths = @($Case.OldCustomDir,$Case.DataDir)
+            $receipt.reverse_before = Get-InstallerGuardSnapshot -InstallDirectory $entry.InstallLocation -AdditionalPaths $paths
+            try {
+                $receipt.reverse_interaction = Invoke-LegacyInteractiveDowngradeProbe -Path $Case.OldInstallerPath `
+                    -ExpectedVersion $Case.AppVersion -HistoricalVersion $Case.Origin
+            } finally {
+                $receipt.reverse_after = Get-InstallerGuardSnapshot -InstallDirectory $entry.InstallLocation -AdditionalPaths $paths
+            }
+            if (-not $receipt.reverse_interaction.pass -or $receipt.reverse_interaction.installer_sha256 -cne $Case.OldInstallerHash) {
+                throw '旧安装向导未提供同一历史原包的交互阻断与取消证据'
+            }
+            Assert-InstallerGuardUnchanged -Before $receipt.reverse_before -After $receipt.reverse_after
+            Assert-NativeUninstallRegistration -AppVersion $Case.AppVersion -Entry (Get-UninstallEntry)
+            if ((Test-InstalledExecutable -Case $Case) -cne $Case.InstalledExeHash) { throw '旧安装器修改了新版可执行文件' }
+            Assert-OldCustomDirPreserved -Case $Case
+            $receipt.reverse_install = 'interactive_downgrade_option_disabled'
+        }
+        $before = @(Get-InstalledGateSnapshot -Paths @($Case.DataDir))
+        Invoke-OwnedNativeUninstall -AppVersion $Case.AppVersion
         Assert-OldCustomDirPreserved -Case $Case
-        $receipt.reverse_install = 'rejected_by_original_installer'
+        $after = @(Get-InstalledGateSnapshot -Paths @($Case.DataDir))
+        if (($before -join "`n") -cne ($after -join "`n")) { throw '卸载后用户数据快照发生变化' }
+        $receipt.uninstalled_both_keys = $true
+        $receipt.user_data_unchanged = $true
+        $receipt.pass = $true
+    } catch {
+        $receipt.error = $_.Exception.Message
+        if ($_.Exception.Data.Contains('legacy_interactive_observation')) {
+            $receipt.reverse_interaction = $_.Exception.Data['legacy_interactive_observation']
+        }
+        throw
+    } finally {
+        $receipt | ConvertTo-Json -Depth 14 | Set-Content -LiteralPath (Join-Path $Case.EvidenceRoot 'custom-dir.json') -Encoding utf8NoBOM
     }
-    $before = @(Get-InstalledGateSnapshot -Paths @($Case.DataDir))
-    Invoke-OwnedNativeUninstall -AppVersion $Case.AppVersion
-    Assert-OldCustomDirPreserved -Case $Case
-    $after = @(Get-InstalledGateSnapshot -Paths @($Case.DataDir))
-    if (($before -join "`n") -cne ($after -join "`n")) { throw '卸载后用户数据快照发生变化' }
-    $receipt.uninstalled_both_keys = $true
-    $receipt.user_data_unchanged = $true
-    $receipt | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath (Join-Path $Case.EvidenceRoot 'custom-dir.json') -Encoding utf8NoBOM
 }

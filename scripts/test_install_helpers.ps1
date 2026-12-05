@@ -676,4 +676,8 @@ if ($Failures.Count -gt 0) {
     }
     exit 1
 }
+foreach ($contract in @('test_installer_version_evidence.ps1','test_legacy_installer_uia.ps1','test_upgrade_file_audit.ps1')) {
+    pwsh -NoProfile -File (Join-Path $PSScriptRoot $contract)
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 exit 0

@@ -75,8 +75,8 @@ try {
     & {
         # 仅替换日志查询，不改变本机审计策略。XML 形态遵循 Security 4663。
         $baseTime = [DateTime]::UtcNow
-        $fakeExe = Join-Path $contractRoot 'installed/tokenscope.exe'
-        $fakePath = Join-Path $contractRoot 'leveldb/CURRENT'
+        $fakeExe = [IO.Path]::GetFullPath((Join-Path $contractRoot 'installed/tokenscope.exe'))
+        $fakePath = [IO.Path]::GetFullPath((Join-Path $contractRoot 'leveldb/CURRENT'))
         function Get-WinEvent {
             [CmdletBinding()] param([hashtable]$FilterHashtable)
             if ($FilterHashtable.Id -ne 4663 -or $FilterHashtable.LogName -ne 'Security') { throw '错误审计来源' }
@@ -94,7 +94,11 @@ try {
             }
         }
         $subject = [pscustomobject]@{ Pid=42; ExePath=$fakeExe }
-        $events = @(Read-UpgradeAccessEvents -Context $subject -Start $baseTime.AddSeconds(-1) -End $baseTime.AddSeconds(1))
+        $devices = @{}
+        $devices[[IO.Path]::GetPathRoot($fakeExe).TrimEnd('\')] = '\Device\HarddiskVolume1'
+        $read = @{ Context=$subject; Start=$baseTime.AddSeconds(-1); End=$baseTime.AddSeconds(1)
+            Objects=@($fakePath); DeviceMap=$devices }
+        $events = @(Read-UpgradeAccessEvents @read)
         Check ($events.Count -eq 1 -and $events[0].path -eq $fakePath -and $events[0].mask -eq '0x1' -and
             $events[0].tick -eq $baseTime.Ticks -and $events[0].pid -eq 42) "审计适配器从原生 XML 稳定筛出同 PID 内容访问"
     }

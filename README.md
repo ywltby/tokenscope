@@ -90,7 +90,7 @@ python -B scripts/bump_version.py --bump minor --summary "本轮新增功能说�
 python -B scripts/bump_version.py --check --base-ref origin/main
 ```
 
-合入前验证 `gate` 和 `native-ui`。安装验收以同一工作流内的安装包验证单跳升级矩阵和 `present` / `deleted` 两条升级链，并核对安装包 SHA-256 与构建提交。实际发布由通过发布门禁的版本变更触发，不覆盖已发布的标签或资产。基线在 `scripts/fixtures/upgrade_baselines.json`，历史 `v0.1.0` 始终复用原发布包。Go 安装器拒绝自身降级；设置了禁止降级的 `v0.2.0–v0.11.0` 旧包识别防倒装护栏，`v0.1.0` 的历史安装器未启用该选项，不能承诺阻止其反向覆盖。
+合入前验证 `gate` 和 `native-ui`。安装验收以同一工作流内的安装包验证单跳升级矩阵和 `present` / `deleted` 两条升级链，并核对安装包 SHA-256 与构建提交。实际发布由通过发布门禁的版本变更触发，不覆盖已发布的标签或资产。基线在 `scripts/fixtures/upgrade_baselines.json`，历史 `v0.1.0` 始终复用原发布包。Go 安装器在静默与交互模式均拒绝自身降级。旧版 `v0.2.0–v0.11.0` 的交互向导识别隐藏护栏并禁用不卸载继续安装，已发布的 Tauri CLI ≤ 2.12.1 原包静默运行时跳过版本比较。历史 `v0.1.0` 未启用禁止降级。详见[发布指南](docs/releasing.md)。
 
 ## License 与法律免责声明
 

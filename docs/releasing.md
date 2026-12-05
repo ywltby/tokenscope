@@ -33,13 +33,20 @@ pwsh -NoProfile -File scripts/verify_go_package.ps1 -InstallerPath build/windows
 - `Release` 监听 main 与版本标签。main 版本不变时只跑发布门禁。版本递增后，同一份生产安装包依次通过包内程序实测、五个安装场景、按登记起点的升级矩阵及两条连续升级链，再创建标签和 GitHub Release；0.x 产物标为预发布。同一 SHA 的重跑互相替换，不取消其他 SHA 的发布。
 - 验证通过后由发布作业创建版本标签，不提前手推标签。已公开的标签和附件不能覆盖或指向另一个提交。
 
+## 防降级与修订 7 取证
+
+- Go 安装器在静默和交互模式下都拒绝自身降级。Hosted 验收用同一正式安装包以 /S 分别面对更高版本的原生键、历史护栏键及双键，要求退出码 2。回执记录受保护文件、已安装主程序与注册状态的前后指纹，以及还原合成版本后的复核。
+- Go 安装保留无 DisplayName 的历史护栏键，记录 SystemComponent=1、当前 DisplayVersion、InstallLocation 与 UninstallString。v0.2.0–v0.11.0 的交互维护页据此识别已安装较新版本并禁用「不卸载继续安装」。v0.2.0 和 v0.11.0 使用原版真实安装包做 UIA 复核，只进入维护页并取消，不执行安装或卸载。回执将界面的「已安装较新版本」与同一场景的护栏版本及前后指纹对应。
+- v0.1.0 未启用禁止降级。已发布的 Tauri CLI ≤ 2.12.1 二进制在 /S 跳过版本比较，护栏不保证旧包静默拒绝，也不以旧包的静默退出码核销防降级。[Tauri 上游 #16221](https://github.com/tauri-apps/tauri/issues/16221)
+- 对 v0.11.0 的修订 6→7 重同意，Windows Security 4663 必须在同一正式包 PID 上证明点击前零内容读取、点击后精确读取历史库和三份 LevelDB 文件。审计校验已生效，轮询更新查询截止时刻，按真实卷映射统一设备路径和盘符。缺失阳性对照仍阻断。
+
 ## 附件与来源证明
 
 发布附件包括 Windows amd64 NSIS 安装包、`SHA256SUMS.txt`、`build-metadata.json` 与 `provenance.sigstore.json`。核对安装包 SHA-256，也可验证 GitHub 构建来源证明。
 
 ```powershell
-Get-FileHash .	okenscope-setup-0.12.0-amd64.exe -Algorithm SHA256
-gh attestation verify .	okenscope-setup-0.12.0-amd64.exe --repo ywltby/tokenscope
+Get-FileHash .\tokenscope-setup-0.12.0-amd64.exe -Algorithm SHA256
+gh attestation verify .\tokenscope-setup-0.12.0-amd64.exe --repo ywltby/tokenscope
 ```
 
 GitHub 来源证明不是 Windows Authenticode 代码签名。构建作业只增加来源证明所需权限，发布作业单独获得写权限；工作流核对身份后才创建或补齐同一 SHA 的草稿并公开。

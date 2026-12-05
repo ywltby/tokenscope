@@ -87,6 +87,27 @@ class HostedGoUpgradeCase(unittest.TestCase):
         self.assertIn("-InstallDirectory $Case.OldCustomDir -ExpectRejected", custom)
         self.assertIn("old_owner_executable_sha256", custom)
 
+    def test_native_installer_exercises_the_same_package_against_each_higher_registration(self):
+        fresh = source("scripts/test_install.ps1")
+        upgrade = source("scripts/upgrade_install_evidence.ps1")
+        self.assertIn("Assert-GoInstallerRejectsDowngrade -InstallerPath $InstallerPath", fresh)
+        self.assertIn("Assert-GoInstallerRejectsDowngrade -InstallerPath $Case.InstallerPath", upgrade)
+        guard = source("build/installer.nsh")
+        both_modes = guard.split("!macro customInit", 1)[1].split("!macroend", 1)[0]
+        self.assertLess(both_modes.index("Call TSPreventDowngrade"), both_modes.index("IfSilent"))
+        self.assertIn("Call TSPreventDowngrade", guard.split('Section "-TokenScopeGuard"', 1)[1].split("SectionEnd", 1)[0])
+
+    def test_original_historical_reverse_wizard_is_read_only_and_reports_the_silent_limit(self):
+        custom = source("scripts/upgrade_install_evidence.ps1")
+        reverse = custom.split("function Complete-OldCustomDirEvidence", 1)[1]
+        self.assertNotIn("Invoke-SilentInstall -Path $Case.OldInstallerPath", reverse)
+        self.assertIn("Invoke-LegacyInteractiveDowngradeProbe", reverse)
+        self.assertIn("Assert-InstallerGuardUnchanged", reverse)
+        self.assertIn("not_supported_by_legacy_policy", reverse)
+        self.assertIn("unsupported_tauri_16221", reverse)
+        self.assertIn("interactive_downgrade_option_disabled", reverse)
+        self.assertIn("16221", source("docs/releasing.md"))
+
     def test_leveldb_cases_are_physical_and_keep_distinct_timezone_assertions(self):
         from scripts.hosted_upgrade_evidence import build_leveldb
         writable, migration = build_leveldb("legacy-wins")

@@ -675,8 +675,9 @@ SectionEnd
   Call TSRefreshLegacyShortcuts
   Call TSRemoveLegacyLocationValue
   Call TSCleanupLegacy
-  ; v0.1.0 did not set allowDowngrades=false. The guard cannot change that
-  ; historical package, but v0.2.0 through v0.11.0 honor its version.
+  ; v0.1.0 did not set allowDowngrades=false. v0.2.0 through v0.11.0
+  ; honor the guard on the interactive maintenance page. Historical
+  ; Tauri CLI <= 2.12.1 skips the comparison in /S (upstream #16221).
   ClearErrors
   WriteRegDWORD HKCU "${TS_OLD_UNINSTALL}" "SystemComponent" 1
   WriteRegStr HKCU "${TS_OLD_UNINSTALL}" "DisplayVersion" "${TS_VERSION}"
