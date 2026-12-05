@@ -413,6 +413,28 @@ Test-Throws {
 } "旧日志借用必须等待超时失败（归档后的新日志没有汇总）" "超时"
 Cleanup $s
 
+
+# 正式包第一次启动时没有可归档的旧日志，也必须能写入本次原生同意回执。
+$fixtureParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$freshFixture = Join-Path $fixtureParent ('tokenscope-fresh-evidence-' + [Guid]::NewGuid().ToString('N'))
+$freshData = Join-Path $freshFixture 'home/.tokenscope'
+try {
+    New-Item -ItemType Directory -Path $freshData | Out-Null
+    $freshEvidence = Prepare-LaunchEvidence -DataDir $freshData -EvidenceRoot (Join-Path $freshFixture 'tokenscope-install-evidence') -Scenario 'fresh-migrate' -RunId 'fresh-migrate-1'
+    Test-True (Test-Path -LiteralPath $freshEvidence -PathType Container) '没有旧日志的首启也必须准备实际证据目录'
+    Test-True (-not (Test-Path -LiteralPath (Join-Path $freshData 'logs'))) '准备首启证据不会在同意前创建应用日志'
+    if (Test-Path -LiteralPath $freshEvidence -PathType Container) {
+        $receipt = Join-Path $freshEvidence 'native-consent.json'
+        '{"synthetic":true}' | Set-Content -LiteralPath $receipt -Encoding utf8NoBOM
+        Test-True ((Get-Content -LiteralPath $receipt -Raw -Encoding utf8 | ConvertFrom-Json).synthetic) '可以落盘并回读首启原生同意回执'
+    }
+} finally {
+    if (Test-Path -LiteralPath $freshFixture) {
+        python -B -X utf8 (Join-Path $PSScriptRoot 'windows_recycle_target.py') $freshFixture $fixtureParent
+        if ($LASTEXITCODE -ne 0) { throw '首启证据临时夹具未取得 Windows 回收站回执' }
+    }
+}
+
 # ---------- 反例 2：仅写"历史库写入"没有"汇总完成" ----------
 
 Write-Host "=== 反例：仅写历史库写入 ==="

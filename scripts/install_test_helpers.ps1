@@ -1,4 +1,4 @@
-﻿#Requires -Version 7
+#Requires -Version 7
 # N12/M05：安装验收的生命周期函数（可测形态）。
 # 本文件**只定义函数**——不含安装动作、注册表操作、默认用户目录写入或
 # 顶层执行；进程句柄与日志目录一律由调用方传入，便于用替身进程做契约
@@ -57,8 +57,10 @@ function Prepare-LaunchEvidence {
     $logsDir = Join-Path $DataDir "logs"
     $scenarioDir = Join-Path (Join-Path $EvidenceRoot $Scenario) $RunId
     Move-LaunchLogsToEvidence -LogsDir $logsDir -EvidenceScenarioDir $scenarioDir
-    New-Item -ItemType Directory -Path $scenarioDir -Force | Out-Null
-    return (Join-Path $scenarioDir "logs")
+    $evidenceLogs = Join-Path $scenarioDir "logs"
+    # 首启可能没有可归档的日志，原生同意回执仍需立即写入本次证据目录。
+    New-Item -ItemType Directory -Path $evidenceLogs -Force | Out-Null
+    return $evidenceLogs
 }
 
 function Launch-AppOnce {
