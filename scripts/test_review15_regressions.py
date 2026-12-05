@@ -1,5 +1,7 @@
 """第 15 节构建清单与暂存边界回归；全部写入仅发生在临时目录。"""
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -9,9 +11,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import build_inputs_run as runner
-from build_inputs import ManifestError
+import build_inputs as current
 from pre_commit_checks import classify, unstaged_paths
+from workflow_test_temp import workflow_directory
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -37,74 +39,69 @@ class ImportedRunnerEncodingCase(unittest.TestCase):
                     self.assertIn("找不到可执行文件", result.stderr.decode("utf-8"))
 
 
-def record(path, package="tokenscope", kind="file"):
-    return {"path": path, "kind": kind,
+def record(path, package=current.GO_PACKAGE):
+    return {"path": path, "kind": "file",
             "consumers": [{"package": package, "mode": "default"}]}
 
 
-class LibraryDepInfoCase(unittest.TestCase):
-    def test_rlib_only_reads_library_dependencies(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            dep = root / "tokenscope-abc.d"
-            dep.write_text("x: docs/non-test.md\n", encoding="utf-8")
-            messages = [{"reason": "compiler-artifact",
-                         "package_id": "path+file:///repo#tokenscope@0.3.2",
-                         "target": {"kind": ["lib"]},
-                         "filenames": [str(root / "libtokenscope-abc.rlib"),
-                                       str(root / "libtokenscope-abc.rmeta")]}]
-            self.assertEqual(runner.dep_files_from_messages(messages), {"tokenscope": {dep}})
-
-    def test_binary_lib_prefix_is_not_stripped(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            dep = root / "libexample-abc.d"
-            dep.touch()
-            messages = [{"reason": "compiler-artifact",
-                         "package_id": "path+file:///repo#tokenscope@0.3.2",
-                         "target": {"kind": ["bin"]},
-                         "filenames": [str(root / "libexample-abc.exe")]}]
-            self.assertEqual(runner.dep_files_from_messages(messages), {"tokenscope": {dep}})
-
-
 class ManualManifestCase(unittest.TestCase):
-    def check_manifest(self, generated, manual, expected, tracked):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            for name in tracked:
+    def check_manifest(self, *, generated=(), manual=(), observed=(),
+                       existing=("docs/manual.md",), tracked=("docs/manual.md",)):
+        with workflow_directory("tokenscope-manual-input-") as root:
+            for name in existing:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("fixture", encoding="utf-8")
             manifest = root / "manifest.json"
-            manifest.write_text(json.dumps({"schema_version": 1, "generated": generated,
-                                            "manual": manual}), encoding="utf-8")
-            with patch.object(runner, "collect_both_modes", return_value=expected), \
-                    patch.object(runner, "git_tracked", return_value=(set(tracked), set())), \
-                    patch.object(runner, "workflow_paths_check", return_value={}) as coverage:
-                result = runner.check(root, manifest, root, clean=False)
-                self.assertIn("docs/manual.md", coverage.call_args.args[1])
-                return result
+            manifest.write_text(json.dumps({"schema_version": 1, "generated": list(generated),
+                                            "manual": list(manual)}), encoding="utf-8")
+            listing = subprocess.CompletedProcess([], 0, stdout="\0".join(tracked).encode("utf-8"))
+            output, error = io.StringIO(), io.StringIO()
+            with (patch.object(current, "ROOT", root),
+                  patch.object(sys, "argv", ["build_inputs.py", "--check", "--manifest", str(manifest)]),
+                  patch.object(current, "collect_go_records", return_value=list(observed)),
+                  patch.object(current, "workflow_coverage", return_value={}) as coverage,
+                  patch.object(current.subprocess, "run", return_value=listing),
+                  contextlib.redirect_stdout(output), contextlib.redirect_stderr(error)):
+                result = current.main()
+            covered = coverage.call_args.args[0] if coverage.called else set()
+            return result, output.getvalue(), error.getvalue(), covered
 
-    def test_valid_manual_entry_is_not_stale(self):
-        result = self.check_manifest([], [record("docs/manual.md")], [], ["docs/manual.md"])
-        self.assertEqual(result["stale"], [])
+    def test_valid_manual_entry_is_included_in_workflow_coverage(self):
+        status, output, error, covered = self.check_manifest(manual=[record("docs/manual.md")])
+        self.assertEqual(status, 0, error)
+        self.assertEqual(json.loads(output)["records"], 1)
+        self.assertEqual(covered, {"docs/manual.md"})
 
     def test_manual_entry_cannot_hide_missing_generated_entry(self):
-        with self.assertRaises(ManifestError):
-            self.check_manifest([], [record("docs/manual.md")],
-                                [record("docs/manual.md")], ["docs/manual.md"])
+        manual = record("docs/manual.md")
+        status, _, error, _ = self.check_manifest(manual=[manual], observed=[manual])
+        self.assertEqual(status, 1)
+        self.assertIn("Go 构建输入已变更", error)
 
-    def test_manual_untracked_or_unknown_consumer_fails(self):
-        for entry, tracked in [(record("docs/manual.md"), []),
-                               (record("docs/manual.md", "unknown"), ["docs/manual.md"])]:
-            with self.subTest(entry=entry), self.assertRaises(ManifestError):
-                self.check_manifest([], [entry], [], tracked)
+    def test_manual_unknown_consumer_fails_including_retired_consumer(self):
+        for package in ("tokenscope-app", "unknown"):
+            with self.subTest(package=package):
+                status, _, error, _ = self.check_manifest(manual=[record("docs/manual.md", package)])
+                self.assertEqual(status, 1)
+                self.assertIn("人工输入消费方", error)
+
+    def test_manual_path_must_be_registered_and_must_exist(self):
+        for existing, tracked in ((("docs/manual.md",), ()), ((), ("docs/manual.md",))):
+            with self.subTest(existing=existing, tracked=tracked):
+                status, _, error, _ = self.check_manifest(manual=[record("docs/manual.md")],
+                                                           existing=existing, tracked=tracked)
+                self.assertEqual(status, 1)
+                self.assertIn("manual.md", error)
+        status, _, error, _ = self.check_manifest(manual=[record("./docs/manual.md")])
+        self.assertEqual(status, 1)
+        self.assertIn("规范仓库相对路径", error)
 
     def test_cli_manifest_error_has_no_traceback(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with workflow_directory() as root:
             result = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/build_inputs.py"),
-                                     "--check", "--manifest", str(Path(temp) / "missing.json"),
-                                     "--evidence", temp], capture_output=True)
+                                     "--check", "--manifest", str(root / "missing.json"),
+                                     "--evidence", str(root)], capture_output=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn(b"Traceback", result.stderr)
             self.assertIn("构建输入清单失败".encode(), result.stderr)

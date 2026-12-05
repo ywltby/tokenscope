@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -67,6 +68,21 @@ class DocumentCase(unittest.TestCase):
         problems = check_document(self.root, "docs/source.md", "[缺失](nope.md)\n")
         self.assertEqual(len(problems), 1)
         self.assertEqual(problems[0]["reason"], "暂存树中不存在")
+
+    def test_clean_checkout_rechecks_links_introduced_by_head(self):
+        source = self.root / "docs" / "source.md"
+        with source.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write("[本次坏链接](new-missing.md)\n")
+        self.stage("docs/source.md")
+        self.git("commit", "-qm", "link regression")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        result = subprocess.run(
+            [sys.executable, "-B", str(Path(__file__).resolve().with_name("check_staged_docs.py")),
+             "--root", str(self.root), "--base-ref", "HEAD^"],
+            env=git_env(), capture_output=True, encoding="utf-8", check=False)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("new-missing.md", result.stderr)
+        self.assertNotIn("missing-file.md", result.stderr)
 
     def test_historical_broken_link_is_not_reported_without_change(self):
         text = (self.root / "docs" / "source.md").read_text(encoding="utf-8")

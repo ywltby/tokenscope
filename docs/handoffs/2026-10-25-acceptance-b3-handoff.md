@@ -1,6 +1,8 @@
 # 剩余验收 B3 会话交接（2026-10-25）
 
-> 当前停点：B3 二轮修订稿已推送，尚未实施；最新复核又提出四项必须写清的约束。AC07 推荐 D，但尚未收到用户明确选择 D 或开始实施的指令。本文件是事实快照与复核交接，不构成实施或合并授权。
+> 历史记录，以下为 2026-10-25 分支快照，不作为当前实施指令。
+>
+> 当时停点：B3 二轮修订稿已推送，尚未实施；最新复核又提出四项必须写清的约束。AC07 推荐 D，但尚未收到用户明确选择 D 或开始实施的指令。本文件是事实快照与复核交接，不构成实施或合并授权。
 
 ## 1. 下一会话先做什么
 
@@ -101,13 +103,13 @@ N17 手动验证关注：升级首启重新询问政策、同意后四应用可�
 
 | 用途 | 现有位置 |
 | --- | --- |
-| 启动隔离根、bootstrapped/root、对外 record 接口 | [核心 acceptance.rs](../../crates/tokenscope-core/src/acceptance.rs) |
-| 追踪写入、顺序、逐行 flush | [核心 acceptance_trace.rs](../../crates/tokenscope-core/src/acceptance_trace.rs) |
-| 桌面壳验收启动与 WebView 配置 | [壳 acceptance.rs](../../src-tauri/src/acceptance.rs) |
-| 自启命令与入口隐私闸门 | [commands.rs](../../src-tauri/src/commands.rs) |
-| 价格同步线程与真实 120/3600 秒周期 | [lib.rs](../../src-tauri/src/lib.rs) |
-| 业务阶段、受保护命令清单、最终价格同步判据 | [privacy.rs](../../src-tauri/src/privacy.rs) |
-| 追踪事件及路径事件白名单、校验、文件快照 | [acceptance-io.mjs](../../frontend/scripts/lib/acceptance-io.mjs) |
+| 启动隔离根、bootstrapped/root、对外 record 接口 | [核心 acceptance.rs](https://github.com/ywltby/tokenscope/blob/b11f50a4c1d1a96de1e9af18bdecc33812922ded/crates/tokenscope-core/src/acceptance.rs) |
+| 追踪写入、顺序、逐行 flush | [核心 acceptance_trace.rs](https://github.com/ywltby/tokenscope/blob/b11f50a4c1d1a96de1e9af18bdecc33812922ded/crates/tokenscope-core/src/acceptance_trace.rs) |
+| 桌面壳验收启动与 WebView 配置 | [壳 acceptance.rs](https://github.com/ywltby/tokenscope/blob/b11f50a4c1d1a96de1e9af18bdecc33812922ded/src-tauri/src/acceptance.rs) |
+| 自启命令与入口隐私闸门 | [commands.rs](https://github.com/ywltby/tokenscope/blob/b11f50a4c1d1a96de1e9af18bdecc33812922ded/src-tauri/src/commands.rs) |
+| 价格同步线程与真实 120/3600 秒周期 | [lib.rs](https://github.com/ywltby/tokenscope/blob/b11f50a4c1d1a96de1e9af18bdecc33812922ded/src-tauri/src/lib.rs) |
+| 业务阶段、受保护命令清单、最终价格同步判据 | [privacy.rs](https://github.com/ywltby/tokenscope/blob/b11f50a4c1d1a96de1e9af18bdecc33812922ded/src-tauri/src/privacy.rs) |
+| 追踪事件及路径事件白名单、校验、文件快照 | [acceptance-io.mjs](https://github.com/ywltby/tokenscope/blob/b11f50a4c1d1a96de1e9af18bdecc33812922ded/frontend/scripts/lib/acceptance-io.mjs) |
 
 新事件包括自启读写、价格线程启动及轮询；必须同时核对追踪生产方、校验白名单和判定侧。壳内调用的是 `tokenscope::acceptance`；不要照抄稿中的 `crate::acceptance::bootstrapped()`，壳模块没有该函数。
 

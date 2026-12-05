@@ -1,8 +1,7 @@
 # 统计口径说明（stats semantics）
 
 > 本文件是 TokenScope 统计口径的**权威说明**（计划 B1/B2 交付物，2026-10-05 建立）。
-> 改动解析、去重或计价语义时必须先更新本文件并同步失效缓存（`cache.rs` 的
-> `SCHEMA_VERSION`），再改实现。每个结论注明证据来源与适用日志版本。
+> 改动解析、去重或计价语义时必须先更新本文件，并核对解析修订、价格索引及界面快照各自的失效规则。每个结论注明证据来源与适用日志版本。文中标注为历史的取证数字和代码名，不代表当前 Go 实测。
 
 ## 1. 请求单位
 
@@ -41,8 +40,8 @@
 
 ## 2. Token 桶（互斥四桶）
 
-内部存储、IPC 与计费保留四个互斥桶：**非缓存输入 / 输出 / 缓存写 / 缓存读**。
-契约测试：`crates/tokenscope-core/tests/token_bucket_contract.rs`。
+内部存储、查询与计费保留四个互斥桶：**非缓存输入 / 输出 / 缓存写 / 缓存读**。
+现行契约见 `internal/core/integration_test/port_range_pricing_test.go` 的 `TestPortSourceTokenBucketsConserveAndKeepUint64Max`。
 
 界面中所有应用的「输入」统一显示总输入，即非缓存输入 + 缓存写 + 缓存读。
 缓存写、缓存命中作为输入的子项独立展示；总 token = 展示输入 + 输出，不能重复加缓存。
@@ -270,7 +269,7 @@ Anthropic Messages API 的 usage 四字段本身就是互斥桶，逐一映射�
 
 ## 3. 去重（dedupe）
 
-全局去重（M4 起上移，`crates/tokenscope-core/src/dedupe.rs`），在缓存合并之后、聚合之前执行，
+全局去重（`internal/core/dedupe`）在各来源观察合并之后、聚合之前执行，
 保证无缓存/缓存命中/重建三路径数字一致。
 
 ### 3.1 Claude Code
@@ -416,10 +415,9 @@ v7 后新格式以强身份天然去重；弱记录（旧格式）沿用保守�
 
 ### 3.3 契约测试
 
-`crates/tokenscope-core/src/dedupe.rs`：重播保首条、跨批次/跨日仍去重、agent 间隔离。
-`crates/tokenscope-core/tests/e2e_events_range.rs` 等端到端测试保证去重与汇总/明细同源。
-`crates/tokenscope-core/tests/all_usage_sources.rs`（H02）：子代理用量并入、同请求跨文件取终值、
-多根发现与归档目录、非 rollout 文件不纳入、可证实的跨来源身份。
+`internal/core/dedupe/dedupe_test.go` 测重播、跨根观察、高低优先级及应用身份隔离。
+`internal/core/integration_test/` 验证汇总与明细共享冻结快照、各来源发现与去重、跨工具项目归属，
+并通过 `TestGoldenReplay` 重放历史基线的脱敏结果。
 
 ### 3.3.1 跨来源请求身份（H02/H05）
 
@@ -514,11 +512,11 @@ v7 后新格式以强身份天然去重；弱记录（旧格式）沿用保守�
   「会话目录」解释。
 - **事件字段（B02）**：`project` = 已决归属 key（项目根）；`session_initial_cwd`
   = 会话首个有效 cwd；`event_cwd` = 该请求作用域内最近观察到的结构化 cwd
-  （保留子目录细节，用于排查与后续规则演进）。三者贯通缓存与 IPC。
+  （保留子目录细节，用于排查与后续规则演进）。三者贯通存储、查询和下钻。
 - **展示名（`Group.label`）= 路径末段**，完整身份保留下钻匹配。
 - **跨工具合并**：同一路径的 Claude 与 Codex 会话归入同一项目、一次聚合；
   仅展示名相同（Claude 只有 slug、或路径不同）**不合并**
-  （`crates/tokenscope-core/tests/project_alias_cross_agent.rs`、`crates/tokenscope-core/tests/project_path_drilldown.rs`）。
+  （`internal/core/integration_test/port_source_identity_more_test.go` 的 `TestPortProjectPathAliasesAndCrossAgentDrill`）。
 - **失效**：Claude 项目映射的内容与状态构成解析上下文修订（缓存
   `files.context_rev` 与采集复用键都据此区分）——配置变化后新查询重新解析，
   已建立的查询会话继续使用旧冻结快照；解析版本 9（项目根归并）、界面快照
@@ -570,16 +568,10 @@ v7 后新格式以强身份天然去重；弱记录（旧格式）沿用保守�
   （仅 qid 内容变化，不触发事件缓存重建）。
 - 快照会话有数量/内存预算与空闲 TTL（具名常量）：优先淘汰闲置旧
   会话，单个快照超出总预算时明确报错，不截断事件集。
-- **保留字节预算（RC05）**：`MAX_RETAINED_QUERY_BYTES` = 256 MiB 约束
-  的是**查询子系统保留的数据**，记账对象是每个会话**完整可达的保留对象
-  图**——事件 `Vec` 分配与每个事件的四个 `String`（model/session_id/
-  project/record_id，按容量计）、逐源统计、采集诊断字符串、价格表的
-  候选/嵌套分段/峰谷规则与索引、快照行索引 `Vec`、**下钻日行索引**
-  （`RollupDrillIndex`：行缓冲含内联按需费用单元 + 各行字符串与贡献下标
-  缓冲与来源金额十进制系数，建快照时记账）、查询身份/时区/主指纹
-  元数据、价格表中十进制系数的真实堆容量。日汇总选择集的覆盖明细按
-  每桶日期、时区和模型键三项字符串的容量计入，覆盖诊断中的大整数、
-  冲突类型和原因文本也计入；全部受检加法，溢出显式报错。
+- **保留字节预算（RC05）**：256 MiB 约束的是**查询子系统保留的数据**。Go 快照记账包含 SQLite 冻结读事务的句柄、
+  查询身份/时区/主指纹、来源诊断、价格候选和索引、按时间过滤的行索引、下钻日行索引
+  以及日汇总选择、覆盖诊断与费用系数。事件本体留在 SQLite，不记为整份驻留数组。
+  切片按容量和元素大小记账，行标识与消息等字符串按字节数计入；受检乘加，溢出显式报错。
   首次翻页计算的日行费用在缓存前追记额度，失败不保留未记账的结果。
   - **不由筛选命中行数代替**：2026-10-08 复核复现
     `filtered_rows=0 retained_events=5`——零命中行的查询仍保留整份采集
@@ -587,9 +579,7 @@ v7 后新格式以强身份天然去重；弱记录（旧格式）沿用保守�
     `MAX_TOTAL_SNAPSHOT_EVENTS` 及其"约 300 MB 上界"的注释结论不成立，
     已移除）。
   - 共享对象（同一份采集快照/价格表）在不同会话中**允许重复记账**，
-    换取简单且保守的上界；额度由随快照**最后一个 `Arc`** 释放的
-    reservation 持有，因此**被淘汰但仍被读取者持有的快照继续占账**，
-    直到读取结束。
+    换取简单且保守的上界；注册表与读取者各持有自己的引用，**被淘汰但仍被读取者持有的快照继续占账**，直到最后一个引用释放。
   - 额度不足时优先淘汰**仅注册表持有**的会话（淘汰即真正腾出额度），
     没有可回收会话时**明确失败**（错误说明保留量、本次需求量、已保留量
     与预算），不超预算接受，也不为一次注定失败的准入牺牲活跃会话。单个
@@ -602,44 +592,34 @@ v7 后新格式以强身份天然去重；弱记录（旧格式）沿用保守�
     可以把"缩小时间范围"作为有效建议；减少并发查询会话、等待闲置会话
     按 TTL 回收、在设置中停用暂不采集的来源目录同样有效。早期"事件整份
     随会话保留"模型下"缩小范围无效"的结论已被当前实现取代，不再成立。
-  - **准入的原子性位置**：占额度在**额度锁**（`quota()`）内一次完成
-    （`used + bytes` 受检且不超上限才提交），注册表锁只负责会话身份与容量
-    淘汰；被淘汰项在**锁外**丢弃，因为其 `Drop` 要取额度锁——若在注册表锁
-    内丢弃会形成额度锁/注册表锁的反序。两者职责不同，不因此放松准入。
-  - **保守系数与不覆盖项**：每次堆分配额外计入 `ALLOC_OVERHEAD = 16`
-    字节（分配器元数据 + 对齐填充），`HashMap` 每桶额外计入
-    `MAP_BUCKET_OVERHEAD = 8` 字节；字符串按 `capacity()` 而非 `len()` 计。
-    这些系数是**保守估计**，不覆盖：分配器自身的分池/碎片行为、SQLite
-    连接与页缓存、价格索引文件缓冲、Tauri/WebView2 与前端持有的数据、
-    以及下面的建表期间临时峰值。叶子助手（容量×元素大小、字符串容量、
-    HashMap 桶）全部使用受检乘加，溢出显式报错——**不用 saturating 夹取**，
-    因为夹取会把一次超大的保留量报成预算放得下的假小值。
-  - **临时峰值另行量测**（不由保留预算覆盖）：
-    `cargo test --offline --test query_memory_budget build_peak_is_measured_separately_from_retained_charge -- --nocapture`
-    在本测试二进制内挂计数式全局分配器，量 400 条合成事件的
-    `begin_query` 窗口（2026-10-08 实测）：保留记账 **102,390 B**，窗口内
+  - **准入的原子性位置**：Go 查询管理器在同一把锁内更新登记和额度，受检且不超上限才准入；
+    已释放快照的资源在锁外关闭，不能把耗时关闭步骤搬到注册表锁内。
+  - **不覆盖项**：Go 查询预算不包含进程分配器碎片、SQLite 页缓存、价格索引文件缓冲、
+    界面持有的数据和建表的临时峰值。按 `internal/core/query/query.go` 的用量记账检查溢出，
+    不夹取成能通过预算的假小值。
+  - **临时峰值另行量测**（不由保留预算覆盖）：历史 Rust 基线在测试进程内用计数式全局分配器，
+    量 400 条合成事件的 `begin_query` 窗口（2026-10-08 实测）：保留记账 **102,390 B**，窗口内
     进程存活字节峰值相对起点 **+230,651 B**，窗口结束时仍存活 **+77,382 B**
     （峰值/仍存活 ≈ 3.0）。即同一查询在建立期间的瞬时占用约为最终保留量
     的 2–3 倍，这部分**不在** 256 MiB 保留预算的保证范围内，文档与错误
     信息都不得声称它被同一数值限制。
   - **边界（不夸大）**：本预算**不宣称**整个进程 RSS、分配器缓存、或
     采集/建表/解析期间的**临时峰值**被同一数值限制；临时峰值另行量测，
-    不作为"已由保留预算覆盖"计入。
+    不作为"已由保留预算覆盖"计入。现行 Go 定向测试是
+    `internal/core/integration_test/port_query_budget_test.go` 的 `TestPortQueryBuildSamplesHeapSeparatelyFromSessionCharge`。
   - **行索引随命中请求数线性增长（N05，如实声明）**：事件本体按批流式
     读取（内存与批大小相关），但快照行索引（事件主键 + 时间戳 +
     record_id）与命中请求数**线性**相关——不能声称"查询内存与事件数
-    无关"。百万级合成验收（2026-10-11）实测每行元数据 **≈88 B**、
+    无关"。旧 Rust 实现的百万级合成验收（2026-10-11）实测每行元数据 **≈88 B**、
     100 万行保留 88,890,861 B（≈85 MiB），落在 256 MiB 预算内；**窗口
     瞬时峰值**由计数分配器单独量测（release 构建）：构建窗口峰值
     **123,230,024 B（≈123 B/行，约为保留量的 1.4 倍）**、汇总窗口峰值
-    84,270,584 B——瞬时峰值不属于保留预算的保证范围。测量入口
-    `cargo test --offline --release --test history_queries million
-    -- --ignored --nocapture --test-threads=1`。
+    84,270,584 B。以上为历史 Rust 实测，不是 Go RSS 或峰值承诺。
+    现行 Go 规模测试见 `internal/core/integration_test/port_scale_test.go` 的 `TestPortHistoryQueryScale`。
     超预算的**失败动作**：`query_begin` 显式报错（附已保留/本次/预算
     字节），建议减少并发查询会话或停用暂不采集的来源目录；**缩小时间
-    范围会减少按时间边界过滤后的行索引保留量**（固定元数据不变，实测
-    同库不限日期 93,285 B → 仅一日 47,813 B），同样是有效手段；不截断、
-    不静默降级（行为由 `query_memory_budget` 套件守护）。
+    范围会减少按时间边界过滤后的行索引保留量**（固定元数据不变，历史实测同库不限日期 93,285 B → 仅一日 47,813 B），同样是有效手段；不截断、
+    不静默降级（Go 定向回归见 `internal/core/query/query_test.go`）。
 - 主筛选（来源/时间/时区）变化必须新建查询；下钻（模型/项目/日）
   在同一快照内应用固定过滤；手动刷新总是新建查询并切换批次。
 - **前端分页资格（RC02）**：前端只有在本进程内**成功取到当前后端会话
@@ -651,10 +631,8 @@ v7 后新格式以强身份天然去重；弱记录（旧格式）沿用保守�
   `query_expired`、会话被淘汰、外会话游标）→ 错误条的重试动作建立
   **一个新批次**（一次 `query_begin`，汇总与首页共享同一新 `query_id`，
   汇总/首页两侧重试都收敛到这一次 begin）；普通当前会话请求失败 → 仅
-  局部重试失败的那一侧。失败过的 `begin` Promise 不得复用（否则重试
-  永远重发同一失败请求）；新批次仍失败可再次重试，不自动无限重试。
-  错误类别按结构化 code 判定（`frontend/src/lib/queryError.ts` 单一
-  来源），**不**把所有失败都当成 `query_expired`。
+  局部重试失败的那一侧。失败过的会话创建结果不得复用；新批次仍失败可再次重试，不自动无限重试。
+  应用控制器用 Go 错误类型识别 `query.ErrQueryExpired`，**不**把所有失败都当成会话过期。
 - 前端视图快照版本随 DTO 升级：磁盘旧视图可作 stale 展示，但其
   游标不得在重启后继续追加（后端游标 v2 校验兜底 + 前端 live 首页
   门槛）。
@@ -818,8 +796,8 @@ v7 后新格式以强身份天然去重；弱记录（旧格式）沿用保守�
     原始 ID 和自身时间/分段计价，各 CCS 采用贡献按来源费用或适用费率逐条计价，
     之后才加总；显式零价与实际用量全部缺价必须分别显示。**不把展示键用于请求身份、
     计价或覆盖取证**（覆盖仍用原 `canonical_identity_key`，见 §5.1）。
-  - **独立展示名目录（v0.9.9）**：查询规则在 `model_display.rs`，名称数据与规则
-    分离，放在 `crates/tokenscope-core/data/model_display_catalog.json`（由
+  - **独立展示名目录（始于 v0.9.9）**：查询规则在 `internal/core/catalog`，名称数据与规则
+    分离，放在 `internal/core/catalog/model_display_catalog.json`（由
     `scripts/update_model_display_catalog.py` 从公开 `models.json` 的规范名与
     `api.json` 的显式 `canonical_model_id` 重建，文件内记录来源与抓取日期）。
     查询**不依赖报价索引**：裸 ID 命中几十个有价有名的渠道时，只要公开规范目录
@@ -838,7 +816,7 @@ v7 后新格式以强身份天然去重；弱记录（旧格式）沿用保守�
     `minimax/MiniMax-M2`），完整 ID 与裸 ID 均可离线使用该关系；两个发布方各自
     的真实模型不合并，裸 ID 仍要求唯一规范末段，否则保留原文。上游退休 provider
     与 `v2_only` 模型由 `scripts/fixtures/model_display_catalog_history.json` 逐条
-    提供提交证据，生成器先按与 Rust 一致的完整 ID 等价键（保留 `/`、`:`，删 `-`/`.`/`_`，
+    提供提交证据，生成器先按与 Go 目录一致的完整 ID 等价键（保留 `/`、`:`，删 `-`/`.`/`_`，
     ASCII 小写）分别判定「当前条目是否存在」与「当前映射是否可用」：仅对当前目录
     已消失且具可信提交证据的历史条目补回名称或别名；当前条目仍存在时，有效新目标
     优先生效，关系缺失、自指（含完整 ID 等价自指）或指向未收录目标一律不回退历史
@@ -1387,7 +1365,7 @@ SQLite backup API 取得一致副本；产品真实查询与独立核算（不�
 
 ## 6.5 审阅修订（2026-10-10，H01–H08 复审）
 
-复审发现的缺陷与最终口径（每项都有定向回归测试，见 `crates/tokenscope-core/tests/review_regressions.rs`）：
+历史复审发现的缺陷与最终口径。旧 IPC 与当时的断言仅代表旧栈，原测试见 [v0.11.0 历史基线](https://github.com/ywltby/tokenscope/blob/566b2664c9d74dfe6bc06589093fb8c46b76c0e5/crates/tokenscope-core/tests/review_regressions.rs)：
 
 - **IPC 字段命名**：`ImportPreview` / `ImportReport` / `CcsSchema` / `RollupCoverage` 一律**蛇形**命名，
   与 `SummaryReport` / `EventRow` 同一套约定。早期误加的 camelCase 改名会让前端读到 `undefined`
@@ -1496,7 +1474,7 @@ SQLite backup API 取得一致副本；产品真实查询与独立核算（不�
   时不动批次归属（缺批次关联的旧行也不补写），重复导入幂等；
   `aggregate::AggregateState::push_event` 只跳过落在 **B 类**桶且不晚于起点的
   事件（明细视图不受影响）。
-- **测试**：`crates/tokenscope-core/tests/ccs_rollup_coverage.rs`（验收例
+- **测试**：现行 `internal/core/integration_test/port_ccs_boundaries_test.go` 覆盖冻结边界；历史 [CCS 覆盖回归](https://github.com/ywltby/tokenscope/blob/566b2664c9d74dfe6bc06589093fb8c46b76c0e5/crates/tokenscope-core/tests/ccs_rollup_coverage.rs) 留存当时验收例（
   1,000 / 100；快照内原生明细不带标记也按汇总计 1,000；同桶快照后新增 200 →
   1,200；带标记但晚于起点的明细不被吞 1,200；交叉冲突保留明细 + 明确类型；
   预览期间到达的请求不被 `generated_at` 吞掉；两次快照之间的请求不被整桶

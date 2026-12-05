@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/ncruces/go-sqlite3"
 	"github.com/ywltby/tokenscope/internal/core/history/sqlcgen"
 	"github.com/ywltby/tokenscope/internal/core/sqliteengine"
+	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
 const (
@@ -29,7 +29,7 @@ const (
 
 func TestSQLiteEngineWithSqlcFullSyncFrozenTxVacuumAndReadOnlySnapshot(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(fixtureDir(t), "history.db")
+	dbPath := filepath.Join(testutil.RecycledTempDir(t), "history.db")
 	rw := openWriter(t, dbPath)
 	rw.SetMaxIdleConns(0)
 	for i := 0; i < 2; i++ {
@@ -73,7 +73,7 @@ func TestSQLiteEngineWithSqlcFullSyncFrozenTxVacuumAndReadOnlySnapshot(t *testin
 		t.Fatalf("frozen snapshot generation = %q, err=%v, want 1", v, err)
 	}
 
-	srcDir := filepath.Join(fixtureDir(t), "archive's-\u5907\u4efd")
+	srcDir := filepath.Join(testutil.RecycledTempDir(t), "archive's-\u5907\u4efd")
 	if err := os.Mkdir(srcDir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func scanProbe(t testing.TB, q *sqlcgen.Queries) {
 }
 
 func BenchmarkHistory100kRows(b *testing.B) {
-	db := openWriter(b, filepath.Join(fixtureDir(b), "history.db"))
+	db := openWriter(b, filepath.Join(testutil.RecycledTempDir(b), "history.db"))
 	verifyWriterPragmas(b, db)
 	q := seedProbe(b, db)
 	scanProbe(b, q)
@@ -238,7 +238,7 @@ func BenchmarkHistory100kRows(b *testing.B) {
 
 func TestHistory100kRowsHeapPeak(t *testing.T) {
 	// Run in a fresh test process separately from BenchmarkHistory100kRows.
-	path := filepath.Join(fixtureDir(t), "history.db")
+	path := filepath.Join(testutil.RecycledTempDir(t), "history.db")
 	all := startHeapSample()
 	defer all.stop()
 	db := openWriter(t, path)
@@ -347,52 +347,4 @@ func fingerprint(t *testing.T, dir string) string {
 		fmt.Fprintf(&res, "%s %d %d %x\n", entry.Name(), info.Size(), info.ModTime().UnixNano(), sha256.Sum256(raw))
 	}
 	return res.String()
-}
-
-func fixtureDir(t testing.TB) string {
-	t.Helper()
-	// Use the repository's existing verified recycling facility. testing.TempDir
-	// would permanently delete these fixtures on process exit.
-	repo, err := filepath.EvalSymlinks(filepath.Join("..", "..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	repo, err = filepath.Abs(repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	output := filepath.Join(repo, "target")
-	if err := os.Mkdir(output, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		t.Fatal(err)
-	}
-	parent, err := filepath.EvalSymlinks(output)
-	if err != nil || !strings.EqualFold(parent, output) {
-		t.Fatalf("refusing redirected fixture parent %s: got %q, err=%v", output, parent, err)
-	}
-	dir, err := os.MkdirTemp(parent, "tokenscope-go-sqlite-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("retained failing SQLite fixture: %s", dir)
-			return
-		}
-		recycle := `from pathlib import Path
-import sys
-sys.path.insert(0, str(Path.cwd() / "scripts"))
-from run_rust_tests import _cleanup
-_cleanup(Path(sys.argv[1]), Path(sys.argv[2]))
-print("Verified Windows Recycle Bin entry:", sys.argv[1])
-`
-		cmd := exec.Command("python", "-B", "-X", "utf8", "-c", recycle, dir, parent)
-		cmd.Dir = repo
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Errorf("recycle failed (retain fixture %s): %v\n%s", dir, err, out)
-			return
-		}
-		t.Log(strings.TrimSpace(string(out)))
-	})
-	return dir
 }

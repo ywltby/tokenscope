@@ -5,12 +5,13 @@ import (
 	"io/fs"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
 func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
@@ -18,7 +19,7 @@ func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	synthetic := acceptanceFixture(t)
+	synthetic := testutil.RecycledTempDir(t)
 	t.Setenv("USERPROFILE", synthetic)
 	// Only exercise lexical rejection of the OS-owned paths. Do not stat,
 	// open, or create anything at these paths.
@@ -41,7 +42,7 @@ func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
 }
 
 func TestValidateSocketOnlyInVerifiedRootAndAppropriatePhase(t *testing.T) {
-	fixture := acceptanceFixture(t)
+	fixture := testutil.RecycledTempDir(t)
 	root := filepath.Join(fixture, "root")
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
@@ -106,7 +107,7 @@ func TestValidateSocketOnlyInVerifiedRootAndAppropriatePhase(t *testing.T) {
 }
 
 func TestValidateRootRejectsLinkedEntriesWithoutFollowingThem(t *testing.T) {
-	fixture := acceptanceFixture(t)
+	fixture := testutil.RecycledTempDir(t)
 	outside := filepath.Join(fixture, "ordinary-file")
 	if err := os.WriteFile(outside, []byte("witness"), 0600); err != nil {
 		t.Fatal(err)
@@ -155,46 +156,10 @@ func TestValidateRejectsVolumeRootBeforeVolumeLookup(t *testing.T) {
 }
 
 func TestValidateRejectsUnbindableSocketName(t *testing.T) {
-	root := acceptanceFixture(t)
+	root := testutil.RecycledTempDir(t)
 	for _, name := range []string{"bad*name.sock", "bad?name.sock", "bad\"name.sock", strings.Repeat("a", 110) + ".sock"} {
 		if cfg, err := ValidateAcceptanceEnv(root, filepath.Join(root, name), BeforeSpawn); err == nil {
 			t.Fatalf("unusable socket name passed pre-spawn validation: %+v", cfg)
 		}
 	}
-}
-func acceptanceFixture(t *testing.T) string {
-	t.Helper()
-	repo, err := filepath.Abs(filepath.Join("..", "..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	repo, err = filepath.EvalSymlinks(repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	parent := filepath.Join(repo, "target")
-	if err := os.Mkdir(parent, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		t.Fatal(err)
-	}
-	actual, err := filepath.EvalSymlinks(parent)
-	if err != nil || !strings.EqualFold(actual, parent) {
-		t.Fatalf("refusing redirected fixture parent: %q, %v", actual, err)
-	}
-	dir, err := os.MkdirTemp(actual, "pref-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("retained fixture: %s", dir)
-			return
-		}
-		recycle := "from pathlib import Path\nimport sys\nsys.path.insert(0, 'scripts')\nfrom run_rust_tests import _cleanup\n_cleanup(Path(sys.argv[1]), Path(sys.argv[2]))"
-		cmd := exec.Command("python", "-B", "-X", "utf8", "-c", recycle, dir, actual)
-		cmd.Dir = repo
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Errorf("recycle fixture %s: %v\n%s", dir, err, out)
-		}
-	})
-	return dir
 }

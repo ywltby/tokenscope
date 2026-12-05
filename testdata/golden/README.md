@@ -11,9 +11,9 @@
 | `claude_approved/{alias,delimiter}` | 各自独立核销同事实的两条会话别名，以及分隔符导致的副本键碰撞 |
 | `mixed_zone` | 同日同模型的不同来源时区分别归桶，保留 2 次请求、input 40、output 60 |
 
-## 实时对账与离线重放
+## 历史双边对账与当前离线重放
 
-1. 从 `manifest.json` 的完整 SHA 建立独立的临时 detached worktree。仅在该检出应用 `oracle/clock.patch`，再将 `oracle/export_golden_oracle.rs` 复制到该检出的 `crates/tokenscope-core/examples/`。迁移分支的 `crates/` 保持基线字节。
+1. 从 `manifest.json` 的完整 SHA 建立独立的临时 detached worktree。仅在该检出应用 `oracle/clock.patch`，再将 `oracle/export_golden_oracle.rs` 复制到该检出的 `crates/tokenscope-core/examples/`。当前 Go 工作树不包含 Rust 源码。前 3 步仅用于从历史提交重新取证，日常复验直接执行第 4 步。
 2. 在独立检出运行 `cargo build --locked --offline -p tokenscope --features golden-clock --example export_golden_oracle`。时钟补丁只改变本基准编译中查询、采集登记和导入取时，不改变事件时间、计价、防伪证据、重试或生产逻辑。
 3. 从 Go 工作树设置 `$env:TOKENSCOPE_GOLDEN_RUST` 为该可执行文件的绝对路径，再执行 `go test ./internal/core/integration_test -run '^TestGoldenDifferential$' -count=1 -v`。每套先检验两份字节相同的 Rust 跨根副本，再用 Go 的独立副本对账。三个引擎进程各自使用自己的游标。
 4. 不安装 Rust 即可运行 `go test ./internal/core/integration_test -run '^TestGolden(Replay|EvidenceMetadata|ApprovalRegistry)' -count=1 -v`。回放将全部输入复制到所选独立临时根，不依赖原取证机器的工作目录。

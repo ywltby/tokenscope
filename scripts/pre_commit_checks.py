@@ -30,9 +30,8 @@ FULL_TRIGGERS = (
 )
 
 GO_PATHS = ("go.mod", "go.sum", "go.work", "go.work.sum", "mygo.json", "sqlc.yaml",
-            "cmd/", "internal/", "locales/", "resources/", "build/", "testdata/",
-            "crates/tokenscope-core/tests/fixtures/")
-GO_CHECKS = ("go-fmt", "go-vet", "go-sqlc-diff", "go-i18n", "go-inputs", "go-test", "go-race")
+            "cmd/", "internal/", "locales/", "resources/", "build/", "testdata/")
+GO_CHECKS = ("go-fmt", "go-vet", "go-sqlc-diff", "go-i18n", "go-inputs", "go-build", "go-test", "go-race")
 GO_RUNNER = ["python", "-B", "scripts/run_go_tests.py"]
 
 CHECK_COMMANDS = {
@@ -41,6 +40,7 @@ CHECK_COMMANDS = {
     "go-sqlc-diff": [["go", "tool", "sqlc", "diff"]],
     "go-i18n": [["go", "tool", "mygo", "i18n", "check"]],
     "go-inputs": [["python", "-B", "scripts/build_inputs.py", "--check"]],
+    "go-build": [["go", "build", "./..."], ["go", "build", "-tags=mygo_nowebview,acceptance", "./..."]],
     "go-test": [GO_RUNNER, [*GO_RUNNER, "--acceptance"]],
     "go-race": [[*GO_RUNNER, "--race"], [*GO_RUNNER, "--race", "--acceptance"]],
     SCRIPTS_CHECK: [
@@ -112,7 +112,7 @@ def _classify_path(path, inputs, plan):
 def classify(changes, *, manifest=None, unstaged=(), explain=False, force_full=False):
     plan = {"mode": MODE_SELECTED, "checks": set(), "triggers": {}, "notes": [],
             "fallback": [], "blocked": []}
-    if not changes:
+    if not changes and not force_full:
         plan["checks"] = []
         return plan
     if force_full or manifest is None:
@@ -321,7 +321,7 @@ def main():
     except CheckError as exc:
         print(f"[pre-commit] 选择检查失败：{exc}", file=sys.stderr)
         return 2
-    if not changes:
+    if not changes and mode != MODE_FULL:
         print("[pre-commit] 暂存区没有文件，无检查项")
         return 0
     print(f"[pre-commit] 模式={plan['mode']} 检查={'、'.join(plan['checks']) or '（无）'}")
@@ -338,6 +338,13 @@ def main():
     if not plan["checks"]:
         return 0
     commands = expand_commands(plan["checks"])
+    if not changes:
+        # 干净检出时复查 HEAD 本次提交的文档与被删引用，仍由 index 提供目标树。
+        doc_command = CHECK_COMMANDS[DOC_CHECK][0]
+        commands = [
+            [*command, "--base-ref", "HEAD^"] if command == doc_command else command
+            for command in commands
+        ]
     if args.explain:
         print(f"[pre-commit] 选中 {len(commands)} 条命令：")
         for command in commands:

@@ -26,7 +26,7 @@ import sys
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "crates" / "tokenscope-core" / "data" / "model_display_catalog.json"
+OUTPUT = ROOT / "internal" / "core" / "catalog" / "model_display_catalog.json"
 HISTORY = ROOT / "scripts" / "fixtures" / "model_display_catalog_history.json"
 MODELS_URL = "https://models.dev/models.json"
 API_URL = "https://models.dev/api.json"
@@ -40,7 +40,7 @@ def _ascii_lower(ch: str) -> str:
 
 
 def identity_key(raw: str) -> str | None:
-    """与 Rust `ModelIdentity::identity_key` 一致的完整 ID 等价键。
+    """与 Go `modelid.Parse(raw).IdentityKey()` 一致的完整 ID 等价键。
 
     先 trim，保留 `/` 与 `:` 结构语义，删除 ASCII `-` `.` `_` 并仅折叠 ASCII 大小写；
     基名（末段 `:` 之前）压缩为空时返回 None。

@@ -1,6 +1,0 @@
-{
-  "identifier": "default",
-  "description": "TokenScope 主窗口默认能力与原生窗口主题切换",
-  "windows": ["main"],
-  "permissions": ["core:default", "core:window:allow-set-theme"]
-}

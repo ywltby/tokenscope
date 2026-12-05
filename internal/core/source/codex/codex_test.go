@@ -19,7 +19,7 @@ import (
 
 func fixture(t *testing.T, name string) io.Reader {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "crates", "tokenscope-core", "tests", "fixtures", name))
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "testdata", "fixtures", name))
 	if err != nil {
 		t.Fatal(err)
 	}

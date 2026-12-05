@@ -94,7 +94,7 @@ func TestModelsDevSnapshotLegacyDisplayAndCacheRead(t *testing.T) {
 	if e.Input.String() != "0.1234567890123456789" || e.Output.String() != "5e-324" || e.CacheRead != nil || e.CacheWrite.String() != "0.1" {
 		t.Errorf("legacy price compatibility = %+v", e)
 	}
-	fixture := filepath.Join("..", "..", "..", "crates", "tokenscope-core", "tests", "fixtures", "modelsdev", "snapshot-golden.json")
+	fixture := filepath.Join("..", "..", "..", "testdata", "fixtures", "modelsdev", "snapshot-golden.json")
 	golden, err := LoadSnapshot(fixture)
 	if err != nil || golden == nil || len(golden.Entries) < 3 || golden.Entries[0].Segments[0].MinTokens != 272001 {
 		t.Errorf("pinned numeric snapshot read failed: %+v %v", golden, err)

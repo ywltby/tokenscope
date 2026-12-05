@@ -139,8 +139,8 @@ type preflightInputs struct {
 
 func makePreflightInputs(t *testing.T) preflightInputs {
 	t.Helper()
-	repo := testRepoRoot(t)
-	fixture := preflightFixture(t, repo)
+	repo := testutil.CheckoutRoot(t)
+	fixture := testutil.RecycledTempDir(t)
 	profile := filepath.Join(fixture, "profile")
 	protected := filepath.Join(profile, ".tokenscope")
 	root := filepath.Join(fixture, "root")
@@ -233,59 +233,6 @@ func runAndObserveWindows(t *testing.T, cmd *exec.Cmd) (code int, sawWindow bool
 		case <-tick.C:
 		}
 	}
-}
-
-func testRepoRoot(t *testing.T) string {
-	t.Helper()
-	root, err := filepath.EvalSymlinks(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err = filepath.Abs(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return root
-}
-
-func preflightFixture(t *testing.T, repo string) string {
-	t.Helper()
-	parent := testutil.GoFixtureParent(repo)
-	for _, output := range []string{filepath.Dir(parent), parent} {
-		if err := os.Mkdir(output, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
-			t.Fatal(err)
-		}
-		got, err := filepath.EvalSymlinks(output)
-		if err != nil || !strings.EqualFold(got, output) {
-			t.Fatalf("refusing redirected fixture parent %s: %q, %v", output, got, err)
-		}
-	}
-	dir, err := os.MkdirTemp(parent, "ts-go-preflight-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("retained failed preflight fixture: %s", dir)
-			return
-		}
-		recycle := `from pathlib import Path
-import sys
-sys.path.insert(0, str(Path.cwd() / "scripts"))
-from run_rust_tests import _cleanup
-_cleanup(Path(sys.argv[1]), Path(sys.argv[2]))
-print("Verified Windows Recycle Bin entry:", sys.argv[1])
-`
-		cmd := exec.Command("python", "-B", "-X", "utf8", "-c", recycle, dir, parent)
-		cmd.Dir = repo
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Errorf("recycle failed (retained fixture %s): %v\n%s", dir, err, out)
-			return
-		}
-		t.Log(strings.TrimSpace(string(out)))
-	})
-	return dir
 }
 
 func testEnvironment(overrides map[string]string) []string {

@@ -3,7 +3,6 @@ from pathlib import Path
 import json
 import re
 import subprocess
-import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -13,14 +12,6 @@ GROUP_CONDITION = re.compile(r"(?:always\(\) && )?inputs\.group == ['\"]([a-z-]+
 
 def read(relative):
     return (ROOT / relative).read_text(encoding="utf-8")
-
-
-def read_toml(relative):
-    return tomllib.loads(read(relative))
-
-
-def core_version():
-    return read_toml("crates/tokenscope-core/Cargo.toml")["package"]["version"]
 
 
 def step_run_block(text, step_name):
@@ -118,61 +109,20 @@ def workflow_paths(relative):
     return patterns
 
 
-class WorkspaceInvariantCase(unittest.TestCase):
-    """计划 §2 的目标配置：根为虚拟 workspace、共享依赖继承、依赖方向单向。"""
-
-    def test_root_manifest_is_a_virtual_workspace_without_exclude(self):
-        manifest = read_toml("Cargo.toml")
-        self.assertNotIn("package", manifest)
-        self.assertNotIn("dependencies", manifest)
-        workspace = manifest["workspace"]
-        self.assertEqual(workspace["members"], ["crates/tokenscope-core", "src-tauri"])
-        self.assertEqual(workspace["default-members"],
-                         ["crates/tokenscope-core", "src-tauri"])
-        self.assertEqual(workspace["resolver"], "3")
-        self.assertNotIn("exclude", workspace)
-        self.assertNotIn("version", workspace)
-
-    def test_shell_manifest_has_no_own_workspace_and_points_at_the_core_crate(self):
-        shell = read_toml("src-tauri/Cargo.toml")
-        self.assertNotIn("workspace", shell)
-        self.assertEqual(shell["package"]["name"], "tokenscope-app")
-        self.assertEqual(shell["dependencies"]["tokenscope"]["path"],
-                         "../crates/tokenscope-core")
-        self.assertEqual(shell["features"]["acceptance"], ["tokenscope/acceptance"])
-
-    def test_shared_dependencies_are_inherited_with_explicit_features(self):
-        root = read_toml("Cargo.toml")["workspace"]["dependencies"]
-        core = read_toml("crates/tokenscope-core/Cargo.toml")
-        shell = read_toml("src-tauri/Cargo.toml")
-        for name in ("anyhow", "jiff", "log", "serde", "serde_json"):
-            self.assertIn(name, root, f"共享依赖 {name} 未在根声明")
-        self.assertEqual(core["dependencies"]["serde"],
-                         {"workspace": True, "features": ["derive"]})
-        self.assertEqual(shell["dependencies"]["serde"],
-                         {"workspace": True, "features": ["derive"]})
-        self.assertEqual(core["dependencies"]["anyhow"], {"workspace": True})
-        self.assertEqual(shell["dependencies"]["jiff"], {"workspace": True})
-
-    def test_core_library_never_depends_on_tauri(self):
-        core = read_toml("crates/tokenscope-core/Cargo.toml")
-        for section in ("dependencies", "dev-dependencies", "build-dependencies"):
-            names = set(core.get(section, {}))
-            offenders = sorted(name for name in names
-                               if name == "tauri" or name.startswith("tauri-"))
-            self.assertEqual(offenders, [], f"{section} 引入了 Tauri 依赖")
-
-    def test_root_lock_holds_exactly_the_two_local_packages_at_the_app_version(self):
-        lock = read_toml("Cargo.lock")
-        version = core_version()
-        local = [(package["name"], package["version"])
-                 for package in lock["package"] if "source" not in package]
-        self.assertEqual(sorted(local), [("tokenscope", version),
-                                         ("tokenscope-app", version)])
-        for name in ("crates/tokenscope-core/Cargo.toml", "src-tauri/Cargo.toml"):
-            self.assertEqual(read_toml(name)["package"]["version"], version, name)
-        self.assertEqual(json.loads(read("src-tauri/tauri.conf.json"))["version"], version)
-        self.assertEqual(json.loads(read("frontend/package.json"))["version"], version)
+class GoWorkspaceCase(unittest.TestCase):
+    def test_one_tracked_module_and_checksum_for_the_go_workspace(self):
+        tracked = subprocess.run(
+            ["git", "ls-files", "-z", "go.mod", "go.sum",
+             ":(glob)**/go.mod", ":(glob)**/go.sum"],
+            capture_output=True, check=True, cwd=ROOT,
+        ).stdout.decode("utf-8").split("\0")
+        self.assertEqual(sorted(filter(None, tracked)), ["go.mod", "go.sum"])
+        go_module = read("go.mod")
+        self.assertRegex(go_module, r"(?m)^module github\.com/ywltby/tokenscope$")
+        version = re.search(r"(?m)^go (\d+)\.(\d+)(?:\.\d+)?$", go_module)
+        self.assertIsNotNone(version)
+        self.assertGreaterEqual(tuple(map(int, version.groups())), (1, 27))
+        self.assertTrue(read("go.sum").strip())
 
     def test_manifest_records_are_repository_relative_without_run_metadata(self):
         text = read("scripts/build-inputs.json")
@@ -302,16 +252,24 @@ class CiLayoutCase(unittest.TestCase):
         for legacy in ("Cargo.lock", "crates/tokenscope-core/**", "src-tauri/**", "frontend/**"):
             self.assertNotIn(legacy, patterns)
 
-    def test_gitignore_ignores_target_directories_at_every_level(self):
-        entries = [line.strip() for line in read(".gitignore").splitlines()]
-        self.assertIn("target/", entries)
-        self.assertNotIn("/target", entries)
+    def test_gitignore_keeps_native_builds_and_probe_evidence_out_of_the_checkout(self):
+        artifacts = ["build/windows-amd64/tokenscope.exe", "build/acceptance/tokenscope.exe",
+                     "qa-artifacts/contract/go-package-smoke.json"]
+        result = subprocess.run(["git", "check-ignore", "--", *artifacts], cwd=ROOT,
+                                capture_output=True, encoding="utf-8", check=True)
+        self.assertEqual(result.stdout.splitlines(), artifacts)
+        self.assertTrue((ROOT / "build/installer.nsh").is_file())
 
 
 class LegacyReferenceCase(unittest.TestCase):
     """有效入口不得残留旧布局路径；历史文档不在检查范围。"""
 
     ACTIVE_GLOBS = (".github", "scripts")
+
+    def test_checkout_has_no_retired_build_roots(self):
+        for name in ("crates", "src-tauri", "frontend", "Cargo.toml", "Cargo.lock", "rustfmt.toml"):
+            with self.subTest(name=name):
+                self.assertFalse((ROOT / name).exists())
 
     def test_no_active_entry_point_references_legacy_shell_target(self):
         offenders = []
@@ -321,21 +279,9 @@ class LegacyReferenceCase(unittest.TestCase):
                     continue
                 if path.suffix not in (".yml", ".yaml", ".mjs", ".js", ".py", ".ps1", ".rs"):
                     continue
-                if "src-tauri/target" in path.read_text(encoding="utf-8", errors="replace"):
+                if "src-tauri/target" in path.read_text(encoding="utf-8"):
                     offenders.append(str(path.relative_to(ROOT)))
         self.assertEqual(offenders, [])
-
-    def test_only_one_tracked_lockfile_remains(self):
-        # "tracked" 以 git 追踪为准：qa-artifacts/（gitignored 研究产物）里
-        # 的探针 crate 可能带自己的 Cargo.lock，不属于仓库锁文件（2026-11-14
-        # 复核材料首次触发该盲区——旧实现 rglob 全盘扫描把未跟踪文件也算进
-        # 来，与测试名声称的语义不一致）。
-        tracked = subprocess.run(
-            ["git", "ls-files", "*/Cargo.lock", "Cargo.lock"],
-            capture_output=True, text=True, check=True, cwd=ROOT,
-        ).stdout.split()
-        locks = sorted(set(tracked))
-        self.assertEqual(locks, ["Cargo.lock"])
 
 
 if __name__ == "__main__":

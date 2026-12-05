@@ -28,7 +28,8 @@ from pre_commit_checks import (
 )
 
 ROOT = Path(__file__).resolve().parent.parent
-GO_CHECKS_EXPECTED = ["go-fmt", "go-i18n", "go-inputs", "go-race", "go-sqlc-diff", "go-test", "go-vet"]
+GO_CHECKS_EXPECTED = ["go-build", "go-fmt", "go-i18n", "go-inputs", "go-race",
+                      "go-sqlc-diff", "go-test", "go-vet"]
 
 MANIFEST = {
     "schema_version": 1,
@@ -77,6 +78,8 @@ class PureGoGateCase(unittest.TestCase):
                                             manifest=MANIFEST)["checks"])
         for tool in (["gofmt", "-l"], ["go", "vet", "./..."],
                      ["go", "tool", "sqlc", "diff"], ["go", "tool", "mygo", "i18n", "check"],
+                     ["go", "build", "./..."],
+                     ["go", "build", "-tags=mygo_nowebview,acceptance", "./..."],
                      ["python", "-B", "scripts/build_inputs.py", "--check"]):
             self.assertIn(tool, commands)
         test_command = ["python", "-B", "scripts/run_go_tests.py"]
@@ -104,7 +107,7 @@ class ClassifyCase(unittest.TestCase):
                      "internal/core/model/decimal.go", "locales/zh-Hans.json",
                      "testdata/golden/synth.json", "assets/app-icon.png",
                      "testdata/acceptance/probe.json",
-                     "crates/tokenscope-core/tests/fixtures/window.yml"):
+                     "testdata/fixtures/window.yml"):
             with self.subTest(path=path):
                 plan = self.plan(change("M", path))
                 self.assertEqual(plan["mode"], "selected")
@@ -161,7 +164,13 @@ class ClassifyCase(unittest.TestCase):
     def test_document_only_is_not_blocked_by_compiled_inputs_and_empty_staging_skips(self):
         self.assertEqual(self.plan(change("M", "docs/notes.md"),
                                    unstaged=["docs/privacy.md", "internal/code.go"])["blocked"], [])
-        self.assertEqual(self.plan(force_full=True)["checks"], [])
+        self.assertEqual(self.plan()["checks"], [])
+
+    def test_forced_full_checks_a_clean_checkout_and_guards_unstaged_inputs(self):
+        plan = self.plan(force_full=True, unstaged=["internal/extra.go"])
+        self.assertEqual(plan["mode"], "full")
+        self.assertEqual(set(plan["checks"]), set(FULL_CHECKS))
+        self.assertEqual(plan["blocked"], ["internal/extra.go"])
 
 
 class CommandExpansionCase(unittest.TestCase):
@@ -265,6 +274,19 @@ class GitIntegrationCase(unittest.TestCase):
 
     def test_empty_index_reports_nothing_to_check(self):
         self.assertEqual(build_changes(self.root), [])
+
+    def test_forced_full_empty_index_run_uses_parent_for_docs_and_all_native_checks(self):
+        with (patch.dict(os.environ, {"TOKENSCOPE_PRECOMMIT_MODE": "full"}),
+              patch("sys.argv", ["pre_commit_checks.py", "--root", str(self.root)]),
+              patch.object(checks, "unstaged_go_package_inputs", return_value=[]),
+              patch.object(checks, "run", return_value=0) as run_all):
+            self.assertEqual(checks.main(), 0)
+        run_all.assert_called_once()
+        commands = run_all.call_args.args[0]
+        self.assertEqual(commands[0], ["python", "-B", "scripts/check_staged_docs.py",
+                                       "--base-ref", "HEAD^"])
+        self.assertIn(["go", "build", "./..."], commands)
+        self.assertIn(["python", "-B", "scripts/run_go_tests.py", "--race", "--acceptance"], commands)
 
     def test_git_query_failure_is_not_treated_as_empty_stage(self):
         with tempfile.TemporaryDirectory() as other:

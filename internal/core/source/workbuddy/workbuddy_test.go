@@ -21,7 +21,7 @@ import (
 )
 
 func TestFrozenWorkBuddyFixtureDiscoveryAndBuckets(t *testing.T) {
-	projects := filepath.Join("..", "..", "..", "..", "crates", "tokenscope-core", "tests", "fixtures", "workbuddy", "projects")
+	projects := filepath.Join("..", "..", "..", "..", "testdata", "fixtures", "workbuddy", "projects")
 	projects, err := filepath.Abs(projects)
 	if err != nil {
 		t.Fatal(err)

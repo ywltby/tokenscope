@@ -7,7 +7,6 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -15,30 +14,56 @@ import (
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
-// Keep one ledger row per legacy contract, in source order. Do not count
-// assertions or paths as extra contracts.
-func TestNativeContractLedgerMatchesLegacyList(t *testing.T) {
+// Frozen from REQUIRED_CONTRACTS in v0.11.0, in its original order.
+// Each ID still requires both a native test witness and a real-window observation.
+var frozenLegacyContractIDs = [...]string{
+	"ui_refresh_lifecycle",
+	"ui_refresh_clock",
+	"large_pricing_does_not_block_settings_navigation",
+	"pricing_scroll_refresh_preserves_position",
+	"token_colors_customize_persist_and_reset",
+	"empty_unknown_partial_have_correct_content",
+	"settings_failure_retry_restores_all_controls",
+	"saved_settings_survive_delayed_read",
+	"partial_sync_exposes_actionable_retry",
+	"expired_query_recovers_as_one_new_batch",
+	"keyboard_triggers_expose_value_and_description",
+	"popover_stays_visible_at_four_viewport_edges",
+	"date_outer_surface_matches_contract",
+	"reduced_motion_preserves_controls_and_layout",
+	"chart_scroll_and_zoom_survive_supported_updates",
+	"ui_chart_transition_preserves_animation",
+	"model_chart_readable_rows",
+	"segmented_cold_start_highlight",
+	"real_app_scroll_keeps_navigation_visible",
+	"prepaint_theme_has_correct_canvas",
+	"source_save_rejected_error_is_row_scoped",
+	"source_paths_management_contract",
+	"close_action_write_failure_rolls_back_to_confirmed",
+	"late_failed_settings_read_does_not_downgrade_saved",
+	"source_status_failure_recovers_without_losing_summary",
+	"pricing_banner_distinguishes_dto_states",
+	"privacy_no_business_effects_before_acceptance",
+	"privacy_denied_ipc_has_no_filesystem_or_network_effect",
+	"ui_adjustment_shapes",
+	"ui_date_keyboard_matrix",
+	"settings_about_contract",
+	"summary_chart_survives_hidden_rebuild",
+	"cost_cell_layout_not_concatenated",
+	"cost_display_consolidation",
+	"rollup_drilldown_rows",
+	"confirmed_model_stats_grouping",
+	"saved_model_drill_migration",
+	"ui_control_material",
+	"boot_stall_recovery",
+}
+
+func TestNativeContractLedgerMatchesFrozenLegacyIDs(t *testing.T) {
 	root := testutil.CheckoutRoot(t)
-	raw, err := os.ReadFile(filepath.Join(root, "frontend", "scripts", "contracts", "interaction-contracts.mjs"))
-	if err != nil {
-		t.Fatal(err)
+	if len(frozenLegacyContractIDs) != 39 {
+		t.Fatal("want 39 frozen legacy contracts")
 	}
-	_, tail, ok := strings.Cut(string(raw), "export const REQUIRED_CONTRACTS = [")
-	if !ok {
-		t.Fatal("missing legacy contract declaration")
-	}
-	body, _, ok := strings.Cut(tail, "];")
-	if !ok {
-		t.Fatal("missing legacy contract terminator")
-	}
-	expr := regexp.MustCompile(`(?m)^\s*"([a-z0-9_]+)",`)
-	var want, got []string
-	for _, m := range expr.FindAllStringSubmatch(body, -1) {
-		want = append(want, m[1])
-	}
-	if len(want) != 39 {
-		t.Fatalf("want 39 independent legacy contracts, got %d", len(want))
-	}
+	var got []string
 	manifest, err := os.Open("interaction-contracts.tsv")
 	if err != nil {
 		t.Fatal(err)
@@ -61,8 +86,8 @@ func TestNativeContractLedgerMatchesLegacyList(t *testing.T) {
 	if err := scan.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(want, got) {
-		t.Fatalf("ledger entries differ from source: %v", got)
+	if !slices.Equal(frozenLegacyContractIDs[:], got) {
+		t.Fatalf("ledger entries differ from frozen IDs: %v", got)
 	}
 }
 

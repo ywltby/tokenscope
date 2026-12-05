@@ -16,7 +16,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
-var fixture = filepath.Join("..", "..", "..", "..", "crates", "tokenscope-core", "tests", "fixtures")
+var fixture = filepath.Join("..", "..", "..", "..", "testdata", "fixtures")
 
 func TestFrozenClaudeBasicFixture(t *testing.T) {
 	root := filepath.Join(fixture, "claude", "basic")

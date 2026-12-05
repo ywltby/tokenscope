@@ -16,180 +16,10 @@ DEFAULT_MANIFEST = ROOT / "scripts" / "build-inputs.json"
 SCHEMA_VERSION = 1
 MODES = ("default", "acceptance")
 KINDS = ("file", "directory")
-CORE_PACKAGE = "tokenscope"
-SHELL_PACKAGE = "tokenscope-app"
-PACKAGE_ROOTS = {CORE_PACKAGE: "crates/tokenscope-core", SHELL_PACKAGE: "src-tauri"}
 GO_PACKAGE = "tokenscope-go"
-
-_RULE_SEP = re.compile(r":(?=\s|$)")
-_DRIVE = re.compile(r"^[A-Za-z]:")
-
 
 class ManifestError(ValueError):
     """清单、记录或证据非法（区别于"文件不存在"）。"""
-
-
-# ── Makefile dep-info 解析 ──────────────────────────────────────────
-
-
-def _split_make_words(text):
-    """按未转义空白切分；`\\ ` 表示字面空格。
-
-    Windows 路径里的单反斜杠是分隔符而不是转义前缀，因此只消费「反斜杠+空白」
-    这一种转义；`\\#`、`\\:` 保留原字符，避免把真实目录分隔符吃掉。
-    """
-    words, current, index = [], [], 0
-    while index < len(text):
-        char = text[index]
-        if char == "\\" and index + 1 < len(text) and text[index + 1] in " \t":
-            current.append(text[index + 1])
-            index += 2
-            continue
-        if char in " \t":
-            if current:
-                words.append("".join(current))
-                current = []
-            index += 1
-            continue
-        current.append(char)
-        index += 1
-    if current:
-        words.append("".join(current))
-    return words
-
-
-def parse_dep_info(text):
-    """解析一份 dep-info，返回全部 rule 的 prerequisites（保留重复与顺序）。
-
-    规则以": "或行尾冒号分隔；同一文件可含多条 rule（多个 target），空行与
-    只有 target 的行忽略。Makefile 续行（反斜杠+换行）先合并为单空格。
-    """
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = re.sub(r"\\\n[ \t]*", " ", text)
-    dependencies = []
-    for line in text.split("\n"):
-        line = line.strip()
-        if not line:
-            continue
-        match = _RULE_SEP.search(line)
-        if match is None:
-            continue
-        dependencies.extend(_split_make_words(line[match.end():]))
-    return dependencies
-
-
-def parse_build_script_output(text):
-    """解析构建脚本输出里的 `cargo:rerun-if-changed=` / `cargo::rerun-if-changed=`。"""
-    found = []
-    for line in text.splitlines():
-        line = line.strip()
-        for prefix in ("cargo:rerun-if-changed=", "cargo::rerun-if-changed="):
-            if line.startswith(prefix):
-                value = line[len(prefix):].strip()
-                if value:
-                    found.append(("rerun-if-changed", value))
-    return found
-
-
-# ── 路径规范化与过滤 ────────────────────────────────────────────────
-
-
-def _to_posix(value):
-    return value.replace("\\", "/")
-
-
-def _canonical(value):
-    """Windows 盘符大小写归一，用于跨平台比较。"""
-    if _DRIVE.match(value):
-        return value[0].upper() + value[1:]
-    return value
-
-
-def _is_absolute(value):
-    return value.startswith("/") or bool(_DRIVE.match(value))
-
-
-def _join(base, value):
-    base = base.rstrip("/")
-    return f"{base}/{value}" if base else value
-
-
-def _fold_segments(value):
-    """字面折叠 `.` 与 `..`；越出根返回 None（不做文件系统访问）。"""
-    value = _to_posix(value)
-    if value.startswith("//"):
-        head, rest = "//", value[2:]
-    elif value.startswith("/"):
-        head, rest = "/", value[1:]
-    else:
-        drive = re.match(r"^([A-Za-z]:)/?", value)
-        if drive:
-            head, rest = drive.group(1) + "/", value[drive.end():]
-        else:
-            head, rest = "", value
-    parts = []
-    for segment in rest.split("/"):
-        if segment in ("", "."):
-            continue
-        if segment == "..":
-            if not parts:
-                return None
-            parts.pop()
-            continue
-        parts.append(segment)
-    return head + "/".join(parts)
-
-
-def normalize_repo_path(raw, *, base, repo):
-    """把依赖路径转成仓库相对 POSIX 路径；仓库外或无法解释返回 None。"""
-    if not isinstance(raw, str):
-        return None
-    value = _to_posix(raw.strip())
-    if not value:
-        return None
-    repo_norm = _canonical(_to_posix(str(repo)).rstrip("/"))
-    absolute = value if _is_absolute(value) else _join(_to_posix(str(base)), value)
-    folded = _fold_segments(absolute)
-    if folded is None:
-        return None
-    folded = _canonical(folded)
-    if folded == repo_norm:
-        return None
-    if not folded.startswith(repo_norm + "/"):
-        return None
-    return folded[len(repo_norm) + 1:]
-
-
-def is_excluded_input(rel, kind):
-    """固定规则覆盖的输入（Rust 源码、Cargo.toml）与构建生成物不登记。"""
-    if kind == "directory":
-        return False
-    name = rel.rsplit("/", 1)[-1]
-    if name == "Cargo.toml" or name.endswith(".rs"):
-        return True
-    if rel == "target" or rel.startswith("target/") or "/target/" in rel:
-        return True
-    if rel == "frontend/dist" or rel.startswith("frontend/dist/"):
-        return True
-    if rel == "src-tauri/gen" or rel.startswith("src-tauri/gen/"):
-        return True
-    return False
-
-
-def filter_tracked(paths, tracked_files, tracked_dirs):
-    """只保留 Git 跟踪的文件，或确有跟踪后代的目录，返回 (保留, 排除)。
-
-    "位于含跟踪文件的目录下面"不构成成员资格：只跟踪了 `docs/privacy.md` 时，
-    `docs/untracked.md` 与空的 `docs/empty/` 都不是受版本管理的输入。
-    """
-    kept, dropped = [], []
-    for rel in paths:
-        candidate = rel.rstrip("/")
-        if candidate in tracked_files or candidate in tracked_dirs:
-            kept.append(rel)
-        else:
-            dropped.append(rel)
-    return kept, dropped
 
 
 # ── 记录合并与 schema ───────────────────────────────────────────────
@@ -290,24 +120,6 @@ def write_manifest(path, value, *, atomic=True):
         handle.write(text)
     os.replace(temporary, path)
     return path
-
-
-# ── Git 跟踪集合 ────────────────────────────────────────────────────
-
-
-def git_tracked(root):
-    """返回 (tracked_files, tracked_dirs)，均为仓库相对 POSIX 路径。"""
-    result = subprocess.run(["git", "-C", str(root), "ls-files", "-z"],
-                            capture_output=True, check=False)
-    if result.returncode != 0:
-        raise ManifestError("git ls-files 失败，无法判定跟踪范围")
-    files = [item.decode("utf-8") for item in result.stdout.split(b"\0") if item]
-    directories = set()
-    for name in files:
-        parts = name.split("/")[:-1]
-        for index in range(len(parts)):
-            directories.add("/".join(parts[:index + 1]))
-    return set(files), directories
 
 
 # ── CI workflow paths 覆盖校验 ──────────────────────────────────────
@@ -518,6 +330,12 @@ def main():
         previous = load_manifest(args.manifest) if args.manifest.exists() or args.check else {"manual": []}
         active = {"schema_version": SCHEMA_VERSION, "generated": collect_go_records(ROOT),
                   "manual": previous["manual"]}
+        for record in active["manual"]:
+            path = record["path"]
+            if any(c["package"] != GO_PACKAGE for c in record["consumers"]):
+                raise ManifestError(f"人工输入消费方非法：{path}")
+            if _inside(ROOT, path, directory=record["kind"] == "directory") != path:
+                raise ManifestError(f"人工输入不是规范仓库相对路径：{path}")
         records = active["generated"] + active["manual"]
         pending = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
                                  cwd=ROOT, capture_output=True, check=True).stdout.decode("utf-8").split("\0")
@@ -550,8 +368,6 @@ def main():
 
 
 if __name__ == "__main__":
-    # 编排层反向导入本模块，必须共享同一个 ManifestError 类型，避免 CLI 捕获失效。
-    sys.modules["build_inputs"] = sys.modules[__name__]
     sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main())
