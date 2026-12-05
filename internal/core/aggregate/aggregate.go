@@ -1,0 +1,538 @@
+// Package aggregate groups frozen usage without retaining request rows.
+package aggregate
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ywltby/tokenscope/internal/core/decimal"
+	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/pricing"
+	"github.com/ywltby/tokenscope/internal/core/timeutil"
+)
+
+type GroupBy string
+
+const (
+	ByDay     GroupBy = "day"
+	ByModel   GroupBy = "model"
+	ByProject GroupBy = "project"
+	ByAgent   GroupBy = "agent"
+)
+
+func (b GroupBy) String() string { return string(b) }
+
+func (b GroupBy) Label() string {
+	switch b {
+	case ByModel:
+		return "模型"
+	case ByProject:
+		return "项目"
+	case ByAgent:
+		return "应用"
+	default:
+		return "日期"
+	}
+}
+
+func (b GroupBy) valid() bool {
+	return b == ByDay || b == ByModel || b == ByProject || b == ByAgent
+}
+
+type Group struct {
+	Key                      string               `json:"key"`
+	Label                    *string              `json:"label,omitempty"`
+	Requests                 uint64               `json:"requests"`
+	Tokens                   model.BigTokenCounts `json:"tokens"`
+	CostUSD                  decimal.Decimal      `json:"cost_usd"`
+	UnknownPricing           bool                 `json:"unknown_pricing"`
+	CacheWriteSplitEstimated bool                 `json:"cache_write_split_estimated,omitempty"`
+	CachePriceZeroEstimated  bool                 `json:"cache_price_zero_estimated,omitempty"`
+	UnknownTokens            model.BigTokenCounts `json:"unknown_tokens"`
+	UnknownReason            string               `json:"unknown_reason,omitempty"`
+	TotalCostUSD             *decimal.Decimal     `json:"total_cost_usd,omitempty"`
+	HasEstimatedCost         bool                 `json:"has_estimated_cost,omitempty"`
+	CostPartiallyUnknown     bool                 `json:"cost_partially_unknown,omitempty"`
+	SourceCostUSD            *decimal.Decimal     `json:"source_cost_usd,omitempty"`
+	CostDetail               string               `json:"cost_detail,omitempty"`
+	SourceCostState          string               `json:"source_cost_state,omitempty"`
+	Agents                   []string             `json:"agents,omitempty"`
+}
+
+type Aggregated struct {
+	By     GroupBy `json:"by"`
+	Groups []Group `json:"groups"`
+	Totals Group   `json:"totals"`
+}
+
+// Event is the narrow view needed in the streamed history query path.
+type Event struct {
+	TS             time.Time
+	Agent          model.AgentKind
+	Model, Project string
+	Tokens         model.TokenCounts
+}
+
+type groupState struct {
+	group              Group
+	representative     string
+	haveRepresentative bool
+	antigravityUnknown bool
+}
+
+type coveredKey struct {
+	day, identity string
+	app           model.AgentKind
+}
+
+type coveredZone struct {
+	tz      *time.Location
+	buckets map[coveredKey]*time.Time
+}
+
+// State consumes details before the chosen day-level rollups, in the
+// report's frozen visitation order. Do not mutate pricing during aggregation.
+type State struct {
+	by      GroupBy
+	tz      *time.Location
+	pricing *pricing.Pricing
+	groups  map[string]groupState
+	agents  []string
+	covered []coveredZone
+}
+
+func NewState(by GroupBy, tz *time.Location, p *pricing.Pricing) *State {
+	if by == "" {
+		by = ByDay
+	}
+	if tz == nil {
+		tz = time.UTC
+	}
+	if p == nil {
+		p = pricing.New()
+	}
+	return &State{by: by, tz: tz, pricing: p, groups: make(map[string]groupState)}
+}
+
+func Aggregate(events []model.UsageEvent, by GroupBy, tz *time.Location, p *pricing.Pricing) (Aggregated, error) {
+	return AggregateWithRollups(events, nil, by, tz, p)
+}
+
+func AggregateWithRollups(events []model.UsageEvent, rollups []RollupContribution, by GroupBy, tz *time.Location, p *pricing.Pricing) (Aggregated, error) {
+	state := NewState(by, tz, p)
+	for _, event := range events {
+		if err := state.PushEvent(event); err != nil {
+			return Aggregated{}, err
+		}
+	}
+	for _, rollup := range rollups {
+		if err := state.PushRollup(rollup); err != nil {
+			return Aggregated{}, err
+		}
+	}
+	return state.Finish()
+}
+
+// SetCoveredDetail records the B buckets for which detail already exists in
+// the accepted day rollup. These observations remain visible in drill pages.
+func (s *State) SetCoveredDetail(buckets []CoveredBucket) {
+	if len(buckets) == 0 {
+		return
+	}
+	zones := make(map[string]int)
+	s.covered = nil
+	for _, b := range buckets {
+		index, ok := zones[b.SourceTZ]
+		if !ok {
+			tz := sourceLocation(b.SourceTZ)
+			if tz == nil {
+				continue
+			}
+			index = len(s.covered)
+			zones[b.SourceTZ] = index
+			s.covered = append(s.covered, coveredZone{tz: tz, buckets: make(map[coveredKey]*time.Time)})
+		}
+		var cutoff *time.Time
+		if b.Since != nil {
+			at := *b.Since
+			cutoff = &at
+		}
+		s.covered[index].buckets[coveredKey{b.Day, b.ModelIdentity, b.App}] = cutoff
+	}
+}
+
+func (s *State) detailCovered(e Event) bool {
+	if len(s.covered) == 0 {
+		return false
+	}
+	identity := s.pricing.CanonicalModelIdentity(e.Model)
+	for _, zone := range s.covered {
+		key := coveredKey{dateKey(e.TS.In(zone.tz)), identity, e.Agent}
+		if cutoff, ok := zone.buckets[key]; ok {
+			return cutoff == nil || !e.TS.After(*cutoff)
+		}
+	}
+	return false
+}
+
+func (s *State) PushEvent(e model.UsageEvent) error {
+	return s.Push(Event{e.TS, e.Agent, e.Model, e.Project, e.TokenCounts()})
+}
+
+func (s *State) Push(e Event) error {
+	if !s.by.valid() {
+		return fmt.Errorf("未知聚合维度 %q", s.by)
+	}
+	if s.detailCovered(e) {
+		return nil
+	}
+	var key string
+	switch s.by {
+	case ByDay:
+		key = dateKey(e.TS.In(s.tz))
+	case ByModel:
+		key = s.pricing.StatsModelKey(e.Model)
+	case ByProject:
+		key = e.Project
+	case ByAgent:
+		key = e.Agent.String()
+	}
+	acc := s.groups[key]
+	g := &acc.group
+	requests, err := model.CheckedAddU64(g.Requests, 1)
+	if err != nil {
+		return fmt.Errorf("分组 %s 的请求数累计超出可表示范围", key)
+	}
+	estimate := s.pricing.EstimateForAgent(e.Agent, e.Model, e.Tokens, e.TS)
+	if estimate == nil {
+		g.UnknownTokens = g.UnknownTokens.AddCounts(e.Tokens)
+		g.UnknownPricing = true
+	} else {
+		cost, err := checkedCostSum(g.CostUSD, estimate.Cost)
+		if err != nil {
+			return err
+		}
+		g.CostUSD = cost
+		if !estimate.Complete {
+			g.UnknownTokens = g.UnknownTokens.AddCounts(estimate.Unknown)
+		}
+		g.UnknownPricing = g.UnknownPricing || !estimate.Unknown.Total().IsZero()
+		g.HasEstimatedCost = g.HasEstimatedCost || estimate.CoversUsedTokens(e.Tokens)
+		g.CacheWriteSplitEstimated = g.CacheWriteSplitEstimated || estimate.CacheWriteSplitEstimated
+		g.CachePriceZeroEstimated = g.CachePriceZeroEstimated || estimate.CachePriceZeroEstimated
+	}
+	g.Key, g.Requests = key, requests
+	g.Tokens = g.Tokens.AddCounts(e.Tokens)
+	if g.CostDetail == "" {
+		g.CostDetail = "detail"
+	}
+	acc.antigravityUnknown = acc.antigravityUnknown || e.Agent.IsUnknownModel(e.Model)
+	s.remember(key, acc, e.Model, e.Agent)
+	return nil
+}
+
+func (s *State) PushRollup(r RollupContribution) error {
+	if !s.by.valid() {
+		return fmt.Errorf("未知聚合维度 %q", s.by)
+	}
+	var key string
+	switch s.by {
+	case ByDay:
+		key = r.Day
+	case ByModel:
+		key = s.pricing.StatsModelKey(r.Model)
+	case ByProject:
+		key = model.UnknownProject
+	case ByAgent:
+		key = r.App.String()
+	}
+	acc := s.groups[key]
+	g := &acc.group
+	requests, err := model.CheckedAddU64(g.Requests, r.Requests)
+	if err != nil {
+		return fmt.Errorf("分组 %s 的请求数累计超出可表示范围", key)
+	}
+	parts := PriceRollup(r, s.pricing)
+	cost, err := checkedCostSum(g.CostUSD, parts.CostUSD)
+	if err != nil {
+		return err
+	}
+	source, err := addOptionalCost(g.SourceCostUSD, r.SourceCostUSD)
+	if err != nil {
+		return err
+	}
+	g.Key, g.Requests = key, requests
+	g.Tokens = g.Tokens.AddCounts(r.Tokens)
+	g.CostUSD, g.SourceCostUSD = cost, source
+	g.UnknownTokens = g.UnknownTokens.AddCounts(parts.UnknownTokens)
+	if !bigTokensZero(g.UnknownTokens) {
+		g.UnknownPricing = true
+		if g.UnknownReason == "" {
+			g.UnknownReason = "rollup_only"
+		}
+	}
+	g.HasEstimatedCost = g.HasEstimatedCost || parts.HasEstimatedCost
+	g.CacheWriteSplitEstimated = g.CacheWriteSplitEstimated || parts.CacheWriteSplitEstimated
+	g.CachePriceZeroEstimated = g.CachePriceZeroEstimated || parts.CachePriceZeroEstimated
+	g.CostDetail = mergeDetail(g.CostDetail, "rollup_only")
+	coverage := "absent"
+	if r.SourceCostUSD != nil {
+		coverage = "full"
+	}
+	g.SourceCostState = mergeSourceCoverage(g.SourceCostState, coverage)
+	s.remember(key, acc, r.Model, r.App)
+	return nil
+}
+
+func (s *State) remember(key string, acc groupState, raw string, app model.AgentKind) {
+	if s.by == ByModel && (!acc.haveRepresentative || raw < acc.representative) {
+		acc.representative, acc.haveRepresentative = raw, true
+	}
+	groupAgents := acc.group.Agents
+	if !slices.Contains(groupAgents, app.String()) {
+		acc.group.Agents = append(groupAgents, app.String())
+	}
+	if !slices.Contains(s.agents, app.String()) {
+		s.agents = append(s.agents, app.String())
+	}
+	s.groups[key] = acc
+}
+
+// PriceRollup is also used for the first access calculation of a drill
+// row. It never puts an estimate on a row with a recorded source amount.
+func PriceRollup(r RollupContribution, p *pricing.Pricing) RollupCostParts {
+	if r.SourceCostUSD != nil {
+		return RollupCostParts{}
+	}
+	var day *time.Time
+	if parsed, err := timeutil.ParseTimestamp(r.Day + "T00:00:00Z"); err == nil {
+		day = &parsed
+	}
+	if est := p.EstimateRollup(r.Model, r.Tokens, day, sourceLocation(r.SourceTZ)); est != nil {
+		out := RollupCostParts{CostUSD: est.Cost, HasEstimatedCost: est.CoversUsedTokens(r.Tokens),
+			CacheWriteSplitEstimated: est.CacheWriteSplitEstimated, CachePriceZeroEstimated: est.CachePriceZeroEstimated}
+		if !est.Complete {
+			out.UnknownTokens = est.Unknown
+		}
+		return out
+	}
+	return RollupCostParts{UnknownTokens: r.Tokens}
+}
+
+func sourceLocation(name string) *time.Location {
+	if name == "" || strings.EqualFold(name, "local") {
+		return nil
+	}
+	loc, _, err := timeutil.ResolveTZ(&name)
+	if err != nil {
+		return nil
+	}
+	return loc
+}
+
+func dateKey(t time.Time) string {
+	y, m, d := t.Date()
+	if y < 0 {
+		return fmt.Sprintf("-%06d-%02d-%02d", -y, m, d)
+	}
+	return fmt.Sprintf("%04d-%02d-%02d", y, m, d)
+}
+
+// ModelLabel resolves group labels from trusted model-name evidence and keeps
+// the stable raw representative as the final display fallback.
+func ModelLabel(key, representative string, p *pricing.Pricing) string {
+	if key == "tencent/hy3" {
+		return "Hy3"
+	}
+	if representative == "" {
+		representative = key
+	}
+	if label, ok := p.OwnCatalogNameFor(key); ok {
+		return label
+	}
+	statsKey := p.StatsModelKey(key)
+	if _, ok := p.OwnCatalogNameFor(statsKey); !ok {
+		var best, label string
+		for _, alias := range p.StatsAliasesTo(statsKey) {
+			if name, ok := p.OwnCatalogNameFor(alias); ok && (best == "" || alias < best) {
+				best, label = alias, name
+			}
+		}
+		if best != "" {
+			return label
+		}
+	}
+	if label, ok := p.OwnCatalogNameFor(representative); ok {
+		return label
+	}
+	for _, candidate := range []string{key, representative} {
+		if got := p.DisplayNameResolutionFor(candidate); got.Source != "none" {
+			return got.Name
+		}
+	}
+	return representative
+}
+
+func (s *State) Finish() (Aggregated, error) {
+	if !s.by.valid() {
+		return Aggregated{}, fmt.Errorf("未知聚合维度 %q", s.by)
+	}
+	keys := make([]string, 0, len(s.groups))
+	for key := range s.groups {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	rows := make([]Group, 0, len(keys)+1)
+	totals := Group{Key: "合计"}
+	for _, key := range keys {
+		acc := s.groups[key]
+		g := acc.group
+		switch s.by {
+		case ByModel:
+			label := model.UnknownModel
+			if !acc.antigravityUnknown {
+				label = ModelLabel(g.Key, acc.representative, s.pricing)
+			}
+			g.Label = &label
+		case ByProject:
+			path := strings.TrimRight(g.Key, "/\\")
+			label := g.Key
+			if path != "" {
+				label = path[strings.LastIndexAny(path, "/\\")+1:]
+			}
+			g.Label = &label
+		}
+		if len(s.agents) < 2 {
+			g.Agents = nil
+		} else {
+			g.Agents = slices.Clone(g.Agents)
+		}
+		if err := finalizeCost(&g); err != nil {
+			return Aggregated{}, err
+		}
+		if err := addGroup(&totals, g); err != nil {
+			return Aggregated{}, err
+		}
+		if g.CostDetail == "detail" {
+			g.CostDetail = ""
+		}
+		rows = append(rows, g)
+	}
+	if totals.CostDetail == "detail" {
+		totals.CostDetail = ""
+	}
+	if err := finalizeCost(&totals); err != nil {
+		return Aggregated{}, err
+	}
+	return Aggregated{By: s.by, Groups: append(rows, totals), Totals: totals}, nil
+}
+
+func addGroup(total *Group, g Group) error {
+	requests, err := model.CheckedAddU64(total.Requests, g.Requests)
+	if err != nil {
+		return errors.New("总计请求数累计超出可表示范围")
+	}
+	cost, err := checkedCostSum(total.CostUSD, g.CostUSD)
+	if err != nil {
+		return err
+	}
+	source, err := addOptionalCost(total.SourceCostUSD, g.SourceCostUSD)
+	if err != nil {
+		return err
+	}
+	total.Requests, total.CostUSD, total.SourceCostUSD = requests, cost, source
+	total.Tokens = total.Tokens.Add(g.Tokens)
+	total.UnknownTokens = total.UnknownTokens.Add(g.UnknownTokens)
+	total.UnknownPricing = total.UnknownPricing || g.UnknownPricing
+	total.HasEstimatedCost = total.HasEstimatedCost || g.HasEstimatedCost
+	total.CacheWriteSplitEstimated = total.CacheWriteSplitEstimated || g.CacheWriteSplitEstimated
+	total.CachePriceZeroEstimated = total.CachePriceZeroEstimated || g.CachePriceZeroEstimated
+	if total.UnknownReason == "" {
+		total.UnknownReason = g.UnknownReason
+	}
+	total.CostDetail = mergeDetail(total.CostDetail, g.CostDetail)
+	total.SourceCostState = mergeSourceCoverage(total.SourceCostState, g.SourceCostState)
+	for _, app := range g.Agents {
+		if !slices.Contains(total.Agents, app) {
+			total.Agents = append(total.Agents, app)
+		}
+	}
+	return nil
+}
+
+func checkedCostSum(a, b decimal.Decimal) (decimal.Decimal, error) {
+	out, err := a.CheckedAdd(b)
+	if err != nil {
+		return decimal.Decimal{}, fmt.Errorf("费用累计超出十进制算术范围: %w", err)
+	}
+	return out, nil
+}
+
+func addOptionalCost(a, b *decimal.Decimal) (*decimal.Decimal, error) {
+	if b == nil {
+		return a, nil
+	}
+	var zero decimal.Decimal
+	if a == nil {
+		a = &zero
+	}
+	out, err := checkedCostSum(*a, *b)
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func finalizeCost(g *Group) error {
+	if err := g.CostUSD.ValidateOutputBounds(); err != nil {
+		return err
+	}
+	if g.SourceCostUSD != nil {
+		if err := g.SourceCostUSD.ValidateOutputBounds(); err != nil {
+			return err
+		}
+		total, err := checkedCostSum(g.CostUSD, *g.SourceCostUSD)
+		if err != nil {
+			return err
+		}
+		if err := total.ValidateOutputBounds(); err != nil {
+			return err
+		}
+		g.TotalCostUSD = &total
+	} else if g.HasEstimatedCost {
+		estimated := g.CostUSD
+		g.TotalCostUSD = &estimated
+	}
+	g.CostPartiallyUnknown = !bigTokensZero(g.UnknownTokens)
+	return nil
+}
+
+func mergeDetail(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "" || a == b:
+		return a
+	default:
+		return "mixed"
+	}
+}
+
+func mergeSourceCoverage(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "" || a == b:
+		return a
+	default:
+		return "partial"
+	}
+}
+
+func bigTokensZero(t model.BigTokenCounts) bool {
+	return t.Input.IsZero() && t.Output.IsZero() && t.CacheRead.IsZero() && t.CacheWrite.IsZero()
+}

@@ -1,0 +1,37 @@
+{
+  "sources": [],
+  "ccs_imports": [
+    {
+      "path": "seed/cc-switch.db",
+      "timezone": "UTC"
+    }
+  ],
+  "queries": [
+    {
+      "name": "reimport_preserves_coverage",
+      "by": "model",
+      "agent": "claude-code",
+      "from": "2026-11-01",
+      "to": "2026-11-01",
+      "drills": [
+        {
+          "name": "day_with_interposed_native",
+          "day": "2026-11-01"
+        }
+      ]
+    },
+    {
+      "name": "same_rows_without_rollup",
+      "by": "model",
+      "agent": "claude-code",
+      "from": "2026-11-01",
+      "to": "2026-11-01",
+      "rollups": "detail_only"
+    },
+    {
+      "name": "imported_proxy_origin",
+      "by": "agent",
+      "agent": "claude-code"
+    }
+  ]
+}

@@ -177,6 +177,29 @@ class RegistryValidationCase(RegistryCase):
         with self.assertRaises(ValueError):
             baselines.load_registry(self.write(payload))
 
+    def test_new_installer_uses_version_and_architecture_without_rewriting_old_assets(self):
+        payload = self.payload()
+        entry = next(value for value in payload["entries"] if value["version"] == "0.3.2")
+        original = copy.deepcopy(baselines.installer_asset(entry))
+        name = "tokenscope-setup-0.3.2-amd64.exe"
+        go = {**original, "name": name, "url": original["url"].rsplit("/", 1)[0] + "/" + name}
+        entry["assets"] = [go if item == original else item for item in entry["assets"]]
+        parsed = baselines.load_registry(self.write(payload))
+        self.assertEqual(baselines.installer_asset(baselines.published_entry(parsed, "0.3.2")), go)
+        old = baselines.published_entry(self.registry, "0.3.2")
+        self.assertEqual(baselines.installer_asset(old), original)
+        for candidate in ("tokenscope-setup-0.3.1-amd64.exe", "tokenscope-setup-0.3.2-arm64.exe"):
+            with self.subTest(candidate=candidate):
+                invalid = copy.deepcopy(payload)
+                bad = baselines.entry_of(invalid, "0.3.2")["assets"]
+                for item in bad:
+                    if item["name"] == name:
+                        item["name"] = candidate
+                        item["url"] = item["url"].rsplit("/", 1)[0] + "/" + candidate
+                self.assert_rejected(invalid)
+        entry["assets"].append(original)
+        self.assert_rejected(payload)
+
     def test_broken_registry_structures_are_rejected(self):
         payload = self.payload()
         payload["schema_version"] = 1
@@ -539,7 +562,8 @@ class AddCase(RegistryCase):
 
         with patch.object(baselines, "download", side_effect=fake_download), \
                 patch.object(baselines, "digest", return_value="5" * 64), \
-                patch.object(baselines, "read_tag_privacy_revision", return_value=2, create=True):
+                patch.object(baselines, "read_tag_privacy_revision", return_value=2), \
+                patch.object(baselines, "read_tag_agreement_required", return_value=False):
             entry = baselines.add_entry("v0.3.3", api=api, path=path, directory=self.temp.name)
         self.assertEqual(entry["privacy_revision"], 2)
         reloaded = baselines.load_registry(path)
@@ -614,6 +638,10 @@ class AddCase(RegistryCase):
             return path_, "5" * 64
 
         def fake_git_show(args, **kwargs):
+            if "ls-tree" in args:
+                path = "crates/tokenscope-core/src/settings.rs"
+                return subprocess.CompletedProcess(args, 0, stdout=path if args[-1] == path else "",
+                                                   stderr="")
             return subprocess.CompletedProcess(args, 0,
                                                stdout=PrivacyRevisionLexerCase.AGREEMENT_REAL_SHAPE,
                                                stderr="")
@@ -657,6 +685,10 @@ class AddCase(RegistryCase):
             return path_, "5" * 64
 
         def fake_git_show(args, **kwargs):
+            if "ls-tree" in args:
+                path = "crates/tokenscope-core/src/settings.rs"
+                return subprocess.CompletedProcess(args, 0, stdout=path if args[-1] == path else "",
+                                                   stderr="")
             return subprocess.CompletedProcess(args, 0, stdout=privacy_only, stderr="")
 
         with patch.object(baselines, "download", side_effect=fake_download), \
@@ -886,15 +918,48 @@ class PrivacyRevisionLexerCase(RegistryCase):
                     baselines.read_tag_privacy_revision(commit, root=root), 2,
                     f"{name}：真实提取函数必须读到 2（生命周期/字符字面量不得吞掉常量）")
 
+    def test_ref_consent_source_matches_that_ref_architecture(self):
+        rust = "pub const PRIVACY_POLICY_REVISION: u8 = 6;\n"
+        root, old = self.make_repo(rust)
+        go = root / "internal/core/settings/settings.go"
+        go.parent.mkdir(parents=True)
+        (root / "mygo.json").write_text('{"version":"0.11.0"}', encoding="utf-8")
+        go_text = (
+            "package settings\n"
+            "const lexicalDecoy = `\nconst PrivacyPolicyRevision = 99\n`\n"
+            "// const PrivacyPolicyRevision = 42\n"
+            "/* const PrivacyPolicyRevision = 5 */\n"
+            "const (\n    SettingsFormatRevision = 4\n    PrivacyPolicyRevision uint8 = 7\n)\n"
+            "type Settings struct {\n   UserAgreementAccepted bool\n"
+            "   UserAgreementRevision *uint8\n}\n"
+        )
+        go.write_text(go_text, encoding="utf-8")
+
+        def commit(message):
+            subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                            "commit", "-qm", message], cwd=root, check=True, capture_output=True)
+            return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root,
+                                           encoding="utf-8").strip()
+
+        go_ref = commit("Go layout")
+        self.assertEqual(baselines.read_tag_privacy_revision(old, root=root), 6)
+        self.assertEqual(baselines.read_tag_privacy_revision(go_ref, root=root), 7)
+        self.assertTrue(baselines.read_tag_agreement_required(go_ref, root=root))
+        go.write_text("package settings\n/* const PrivacyPolicyRevision = 7 */\n", encoding="utf-8")
+        broken = commit("Go revision is missing")
+        self.assertIsNone(baselines.read_tag_privacy_revision(broken, root=root))
+        self.assertFalse(baselines.read_tag_agreement_required(broken, root=root))
+
     def test_registered_baselines_keep_reading_current_revision(self):
         # 标签读取与对照值必须来自同一个 Git 快照。提交钩子中工作区
         # 可能已提高修订号，尚未提交的修订不能改变历史基线。
         source = subprocess.run(
             ["git", "-C", str(baselines.ROOT), "show",
-             "HEAD:crates/tokenscope-core/src/settings.rs"],
+             "HEAD:internal/core/settings/settings.go"],
             capture_output=True, encoding="utf-8", check=True,
         ).stdout
-        expected = baselines.extract_privacy_revision(source)
+        expected = baselines.extract_go_privacy_revision(source)
         self.assertIsNotNone(expected)
         self.assertEqual(
             baselines.read_tag_privacy_revision("HEAD"),

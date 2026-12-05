@@ -20,9 +20,12 @@ from urllib.parse import quote
 
 from bump_version import declaration, historical_versions, resolve, uniform
 from release_metadata import read_versions
+from run_go_tests import configured_temp_parent
+from windows_recycle_target import recycle_directory
 
 ROOT = Path(__file__).resolve().parent.parent
 HASH = re.compile(r"[0-9a-f]{64}")
+GO_ENTRY = "github.com/ywltby/tokenscope/cmd/tokenscope"
 LEGACY_VERSION = "0.1.0"
 PERSISTENT_KEYS = ("cache_schema", "history_schema", "parser_revision",
                    "identity_revision", "pricing_index", "settings_format")
@@ -38,6 +41,11 @@ def safe_name(name):
             or any(c in name for c in "/\\:\r\n") or name != name.strip()):
         raise ValueError(f"资产文件名非法：{name!r}")
     return name
+
+
+def installer_name(version):
+    uniform({"installer": version})
+    return f"tokenscope-setup-{version}-amd64.exe"
 
 
 def load_registry(path=None):
@@ -57,7 +65,12 @@ def published_entry(registry, version):
 
 
 def installer_of(entry):
-    return next(a for a in entry["assets"] if a["name"].endswith("-setup.exe"))
+    from upgrade_baselines import installer_asset
+
+    installer = installer_asset(entry)
+    if installer is None:
+        raise ValueError(f"登记版本没有安装包：{entry['version']}")
+    return installer
 
 
 def download_entry(entry, directory):
@@ -126,68 +139,114 @@ def read_persistent_format(path):
 
 
 def print_persistent_format(output, command=None, root=ROOT):
-    """运行核心库示例程序，把真实常量输出的六项指纹写成构建输入。"""
-    command = command or ["cargo", "run", "--locked", "--release",
-                          "-p", "tokenscope", "--example", "print_persistent_formats"]
+    """执行 Go 入口，把真实常量输出的六项指纹写成构建输入。"""
+    command = command or ["go", "run", "./cmd/print-persistent-formats"]
     try:
         result = subprocess.run(command, cwd=str(root), capture_output=True,
-                                encoding="utf-8", check=False)
+                                encoding="utf-8", check=False, env={**os.environ, "CGO_ENABLED": "0"})
     except FileNotFoundError as exc:
-        raise RuntimeError("找不到 cargo：先把 Rust 工具链加入 PATH 再重试") from exc
+        raise RuntimeError("找不到 go：先把 Go 工具链加入 PATH 再重试") from exc
     if result.returncode:
-        raise RuntimeError(f"持久格式指纹示例程序失败：{result.stderr.strip()}")
+        raise RuntimeError(f"Go 持久格式指纹程序失败：{result.stderr.strip()}")
     lines = [line for line in result.stdout.splitlines() if line.strip()]
     if not lines:
-        raise ValueError("持久格式指纹示例程序没有输出")
+        raise ValueError("Go 持久格式指纹程序没有输出")
     value = json.loads(lines[-1])
     validate_persistent_format(value)
     payload = {key: value[key] for key in PERSISTENT_KEYS}
     Path(output).write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                            encoding="utf-8")
+                            encoding="utf-8", newline="\n")
     return payload
 
 
 def verify_current(directory, commit, version):
     directory = Path(directory)
-    installers = list(directory.glob("*-setup.exe"))
-    if len(installers) != 1:
-        raise ValueError("必须有且只有一个当前安装包")
-    expected = {installers[0].name, "build-metadata.json"}
+    name = installer_name(version)
+    installers = [path.name for path in directory.iterdir() if path.suffix.lower() == ".exe"]
+    if installers != [name] or not (directory / name).is_file() or (directory / name).is_symlink():
+        raise ValueError(f"必须有且只有一个当前 MyGo 安装包：{name}")
+    expected = {name, "build-metadata.json"}
     hashes = {}
     for line in (directory / "SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
         match = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
         if match is None:
             raise ValueError("SHA256SUMS 格式非法")
-        name = safe_name(match[2])
-        if name in hashes:
+        filename = safe_name(match[2])
+        if filename in hashes:
             raise ValueError("SHA256SUMS 文件名重复")
-        hashes[name] = match[1]
+        hashes[filename] = match[1]
     if set(hashes) != expected:
         raise ValueError("SHA256SUMS 必须覆盖安装包和构建元数据，不能有额外条目")
-    for name, expected_hash in hashes.items():
-        if digest(directory / name) != expected_hash:
-            raise ValueError(f"资产 SHA256 不一致：{name}")
+    for filename, expected_hash in hashes.items():
+        if digest(directory / filename) != expected_hash:
+            raise ValueError(f"资产 SHA256 不一致：{filename}")
     metadata = json.loads((directory / "build-metadata.json").read_text(encoding="utf-8"))
-    if (metadata.get("schema_version") != 2 or metadata.get("commit") != commit
+    if (not isinstance(metadata, dict) or metadata.get("schema_version") != 2
+            or metadata.get("commit") != commit
             or not re.fullmatch(r"[0-9a-f]{40}", commit)
             or metadata.get("version") != version
-            or not HASH.fullmatch(metadata.get("executable_sha256", ""))):
+            or any(not isinstance(metadata.get(key), str) or not HASH.fullmatch(metadata[key])
+                   for key in ("executable_sha256", "unbundled_executable_sha256"))):
         raise ValueError("构建元数据与被测来源、版本或 exe 哈希不一致")
+    if metadata.get("installer_name") != name or metadata.get("installer_sha256") != hashes[name]:
+        raise ValueError("安装包文件名或 SHA256 与构建元数据不一致")
     validate_persistent_format(metadata.get("persistent_format"))
-    uniform({"build": version})
     return metadata
 
 
-def build_metadata(executable, commit, output, persistent_format, root=ROOT):
+def verify_packaged_source(executable, commit):
+    """只读已解包主程序的 Go 构建信息，不启动程序。"""
+    result = subprocess.run(["go", "version", "-m", "-json", str(executable)],
+                            capture_output=True, encoding="utf-8", check=False)
+    if result.returncode:
+        raise ValueError(f"无法读取包内 Go 构建信息：{result.stderr.strip()}")
+    try:
+        build = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise ValueError("包内主程序缺少可读的 Go 构建信息") from exc
+    if not isinstance(build, dict) or build.get("Path") != GO_ENTRY:
+        raise ValueError("包内主程序不是 TokenScope Go 入口")
+    settings = build.get("Settings")
+    if not isinstance(settings, list):
+        raise ValueError("包内主程序缺少 vcs.revision 和 vcs.modified")
+    for key, expected in (("vcs.revision", commit), ("vcs.modified", "false")):
+        values = [item.get("Value") for item in settings
+                  if isinstance(item, dict) and item.get("Key") == key]
+        if values != [expected]:
+            raise ValueError(f"包内主程序 {key} 必须唯一且等于 {expected}，实得 {values!r}")
+
+
+def build_metadata(executable, commit, output, persistent_format, root=ROOT, *, installer):
     if resolve(root, "HEAD") != commit:
         raise ValueError("构建来源 SHA 与实际 checkout 不一致")
     validate_persistent_format(persistent_format)
+    version = uniform(read_versions(Path(root)))
+    installer = Path(installer)
+    if installer.name != installer_name(version):
+        raise ValueError("安装包文件名与 mygo.json 版本或 amd64 架构不一致")
+    installer_hash = digest(installer)
+    parent = configured_temp_parent()
+    temporary = Path(tempfile.mkdtemp(prefix="tokenscope-nsis-payload-", dir=parent))
+    try:
+        # 来源及 SHA 均取 NSIS 实际载荷，不使用未打包的 exe 代替。
+        packaged = extract_payload(installer, temporary, name="tokenscope.exe")
+        verify_packaged_source(packaged, commit)
+        payload_hash = digest(packaged)
+        if digest(installer) != installer_hash:
+            raise ValueError("安装包在读取 NSIS 主程序时发生变化")
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise ValueError(f"{exc}，保留提取现场：{temporary}") from exc
+    # 只有来源校验和回收站收据均通过，才写可用于发布的元数据。
+    recycle_directory(temporary, parent)
     payload = {"schema_version": 2, "commit": commit,
-               "version": uniform(read_versions(Path(root))),
-               "executable_sha256": digest(executable),
+               "version": version,
+               "installer_name": installer.name,
+               "installer_sha256": installer_hash,
+               "executable_sha256": payload_hash,
+               "unbundled_executable_sha256": digest(executable),
                "persistent_format": {key: persistent_format[key] for key in PERSISTENT_KEYS}}
     Path(output).write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-                            encoding="utf-8")
+                            encoding="utf-8", newline="\n")
     return payload
 
 
@@ -225,27 +284,21 @@ def extract_payload(installer, directory, name="tokenscope.exe", command=None):
 
 
 def collect(bundle, executable, directory, commit, version, persistent_format=None, root=ROOT):
-    uniform({"version": version})
     if persistent_format is None:
         raise ValueError("收集构建产物前必须先生成持久格式指纹")
-    product = json.loads((ROOT / "src-tauri/tauri.conf.json").read_text(encoding="utf-8"))["productName"]
-    installer = Path(bundle) / safe_name(f"{product}_{version}_x64-setup.exe")
+    filename = installer_name(version)
+    installer = Path(bundle) / filename
     if not installer.is_file():
         raise ValueError(f"当前版本安装包不存在：{installer.name}")
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     if any(directory.iterdir()):
         raise ValueError("当前产物目录必须为空，拒绝混入旧产物")
-    target = directory / f"TokenScope_v{version}_windows-x64-setup.exe"
+    target = directory / filename
     shutil.copyfile(installer, target)
     metadata = directory / "build-metadata.json"
-    # Tauri 打包前写入包类型，打包后还原编译目录的 exe；哈希取安装包的实际字节。
-    with tempfile.TemporaryDirectory(prefix="tokenscope-nsis-payload-") as temporary:
-        payload = extract_payload(target, temporary, name=Path(executable).name)
-        data = build_metadata(payload, commit, metadata, read_persistent_format(persistent_format),
-                              root=root)
-    data["unbundled_executable_sha256"] = digest(executable)
-    metadata.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    build_metadata(executable, commit, metadata, read_persistent_format(persistent_format),
+                   root=root, installer=target)
     write_checksums(directory, [target, metadata])
     return verify_current(directory, commit, version)
 
@@ -448,7 +501,7 @@ def publish(directory, commit, version):
                      "复用原安装包、校验和与来源证明的相同字节和原文件名，未重新构建。\n"
                      "沿用原发布时的验收边界；当前版本的升级证据在后续 Release 中记录。\n")
         publish_immutable(github, legacy["tag"], legacy["commit"], old_paths, old_notes)
-    paths = [*directory.glob("*-setup.exe"), directory / "SHA256SUMS.txt",
+    paths = [directory / metadata["installer_name"], directory / "SHA256SUMS.txt",
              directory / "build-metadata.json", provenance]
     notes = (f"TokenScope {version}\n\n{declaration(ROOT)['summary']}\n\nSource commit: {commit}\n"
              f"Build and checks: {os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/"
@@ -469,6 +522,7 @@ def main():
         command.add_argument("--version", required=True)
     command = sub.add_parser("build-metadata")
     command.add_argument("--executable", type=Path, required=True)
+    command.add_argument("--installer", type=Path, required=True)
     command.add_argument("--commit", required=True)
     command.add_argument("--output", type=Path, required=True)
     command.add_argument("--persistent-format", type=Path, required=True)
@@ -491,15 +545,15 @@ def main():
     try:
         if args.mode == "build-metadata":
             result = build_metadata(args.executable, args.commit, args.output,
-                                    read_persistent_format(args.persistent_format))
+                                    read_persistent_format(args.persistent_format), installer=args.installer)
         elif args.mode == "checksums":
             write_checksums(args.directory, [args.directory / safe_name(n) for n in args.files])
             result = {"ok": True}
         elif args.mode == "download-baseline":
             entry = published_entry(load_registry(), args.origin)
             paths = download_entry(entry, args.directory)
-            installer = next(p for p in paths if p.name.endswith("-setup.exe"))
-            asset = next(a for a in entry["assets"] if a["name"] == installer.name)
+            asset = installer_of(entry)
+            installer = next(p for p in paths if p.name == asset["name"])
             result = {"origin": entry["version"], "profile": entry["profile"],
                       "directory": str(args.directory), "installer": str(installer),
                       "installer_sha256": asset["sha256"]}

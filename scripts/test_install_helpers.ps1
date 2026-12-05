@@ -1,4 +1,4 @@
-﻿#Requires -Version 7
+#Requires -Version 7
 # M05 生命周期契约测试：用受控进程替身 + 临时目录验证
 # scripts/install_test_helpers.ps1 的等待/观察/关闭判定。
 #
@@ -413,6 +413,28 @@ Test-Throws {
 } "旧日志借用必须等待超时失败（归档后的新日志没有汇总）" "超时"
 Cleanup $s
 
+
+# 正式包第一次启动时没有可归档的旧日志，也必须能写入本次原生同意回执。
+$fixtureParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$freshFixture = Join-Path $fixtureParent ('tokenscope-fresh-evidence-' + [Guid]::NewGuid().ToString('N'))
+$freshData = Join-Path $freshFixture 'home/.tokenscope'
+try {
+    New-Item -ItemType Directory -Path $freshData | Out-Null
+    $freshEvidence = Prepare-LaunchEvidence -DataDir $freshData -EvidenceRoot (Join-Path $freshFixture 'tokenscope-install-evidence') -Scenario 'fresh-migrate' -RunId 'fresh-migrate-1'
+    Test-True (Test-Path -LiteralPath $freshEvidence -PathType Container) '没有旧日志的首启也必须准备实际证据目录'
+    Test-True (-not (Test-Path -LiteralPath (Join-Path $freshData 'logs'))) '准备首启证据不会在同意前创建应用日志'
+    if (Test-Path -LiteralPath $freshEvidence -PathType Container) {
+        $receipt = Join-Path $freshEvidence 'native-consent.json'
+        '{"synthetic":true}' | Set-Content -LiteralPath $receipt -Encoding utf8NoBOM
+        Test-True ((Get-Content -LiteralPath $receipt -Raw -Encoding utf8 | ConvertFrom-Json).synthetic) '可以落盘并回读首启原生同意回执'
+    }
+} finally {
+    if (Test-Path -LiteralPath $freshFixture) {
+        python -B -X utf8 (Join-Path $PSScriptRoot 'windows_recycle_target.py') $freshFixture $fixtureParent
+        if ($LASTEXITCODE -ne 0) { throw '首启证据临时夹具未取得 Windows 回收站回执' }
+    }
+}
+
 # ---------- 反例 2：仅写"历史库写入"没有"汇总完成" ----------
 
 Write-Host "=== 反例：仅写历史库写入 ==="
@@ -612,11 +634,50 @@ finally {
 }
 
 Write-Host ""
+
+# 原生同意走真实选择/通知匹配，只替换外部 UIA 和文件读数。两个语言的
+# 通知正则命中后，都应保留按钮对象并向它请求 InvokePattern。
+& {
+    . (Join-Path $PSScriptRoot 'installed_native_uia.ps1')
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    function Get-FileHash { param($LiteralPath,$Algorithm) [pscustomobject]@{ Hash=('a'*64) } }
+    function Get-NativeConsentRecord {
+        param($DataDir)
+        [pscustomobject]@{ state='present'; privacy_policy_accepted=$true; privacy_policy_revision=6
+            user_agreement_accepted=$true; user_agreement_revision=6 }
+    }
+    function Get-InstalledGateSnapshot { param($Paths) 'unchanged synthetic snapshot' }
+    function Get-InstalledNativeNodes {
+        param($Context)
+        $element = [pscustomobject]@{}
+        $element | Add-Member -MemberType ScriptMethod -Name TryGetCurrentPattern -Value {
+            param($Pattern,$Result)
+            return $false
+        }
+        [pscustomobject]@{ Name=$locale.Button; ControlType='ControlType.Button'; Enabled=$true; Element=$element }
+        [pscustomobject]@{ Name=$locale.Notice; ControlType='ControlType.Text'; Width=200; Height=20 }
+    }
+    foreach ($locale in @(
+        @{ Button='Accept and continue'; Notice='Read and accept both (revision 7)' }
+        @{ Button='同意并继续'; Notice='请阅读并同意两份（修订 7）' }
+    )) {
+        $isolatedPath = Join-Path ([IO.Path]::GetTempPath()) ('no-consent-io-' + [Guid]::NewGuid().ToString('N'))
+        $probe = @{ Context=[pscustomobject]@{Stage='launched'}; DataDir=$isolatedPath
+            ExpectedRevision=7; ExpectedPriorRevision=6; SnapshotPaths=@($isolatedPath)
+            BeforeSnapshot=@('unchanged synthetic snapshot'); ObserveGateSeconds=0; TimeoutSeconds=1 }
+        Test-Throws { Invoke-InstalledNativeConsent @probe } "修订通知匹配后仍从同一按钮请求 InvokePattern（$($locale.Button)）" '原生按钮没有 InvokePattern'
+    }
+}
+
 Write-Host "契约断言通过 $Checks 项，失败 $($Failures.Count) 项"
 if ($Failures.Count -gt 0) {
     foreach ($f in $Failures) {
         Write-Host "  - $f"
     }
     exit 1
+}
+foreach ($contract in @('test_installer_version_evidence.ps1','test_legacy_installer_uia.ps1','test_upgrade_file_audit.ps1')) {
+    pwsh -NoProfile -File (Join-Path $PSScriptRoot $contract)
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 exit 0

@@ -4,9 +4,16 @@
 关系，生成器不得丢弃；解析侧再按“完整 ID 自身规范名优先”决定是否使用。
 """
 
+import contextlib
+import io
+import json
+import sys
 import unittest
+from unittest.mock import patch
 
+import update_model_display_catalog as generator
 from update_model_display_catalog import build, identity_key
+from workflow_test_temp import workflow_directory
 
 
 def models(*entries):
@@ -18,6 +25,39 @@ def api(**providers):
 
 
 class BuildCatalogCase(unittest.TestCase):
+    def test_default_target_is_the_go_embedded_catalog(self):
+        relative = generator.OUTPUT.relative_to(generator.ROOT)
+        self.assertEqual(relative.as_posix(), "internal/core/catalog/model_display_catalog.json")
+        go_source = relative.with_name("catalog.go")
+        self.assertIn("//go:embed model_display_catalog.json",
+                      (generator.ROOT / go_source).read_text(encoding="utf-8"))
+
+    def test_local_catalog_generation_uses_both_files_without_network(self):
+        with workflow_directory("tokenscope-catalog-offline-") as root:
+            sources = {"models.json": models({"id": "publisher/demo-v2", "name": "示例模型"}),
+                       "api.json": api(relay={"demo": {"canonical_model_id": "publisher/demo-v2"}}),
+                       "history.json": {}}
+            for name, content in sources.items():
+                (root / name).write_text(json.dumps(content, ensure_ascii=False),
+                                         encoding="utf-8", newline="\n")
+            output = root / generator.OUTPUT.relative_to(generator.ROOT)
+            arguments = ["update_model_display_catalog.py", "--models", str(root / "models.json"),
+                         "--api", str(root / "api.json"), "--captured-at", "2026-12-05"]
+            with (patch.object(generator, "OUTPUT", output),
+                  patch.object(generator, "HISTORY", root / "history.json"),
+                  patch.object(generator, "fetch", side_effect=AssertionError("离线生成不能联网")) as fetch,
+                  patch.object(sys, "argv", arguments), contextlib.redirect_stdout(io.StringIO())):
+                self.assertEqual(generator.main(), 0)
+                fetch.assert_not_called()
+            content = output.read_bytes()
+            self.assertNotIn(b"\r", content)
+            self.assertTrue(content.endswith(b"\n"))
+            self.assertIn("示例模型".encode("utf-8"), content)
+            catalog = json.loads(content.decode("utf-8"))
+            self.assertEqual(catalog["models"], [{"id": "publisher/demo-v2", "name": "示例模型"}])
+            self.assertEqual(catalog["aliases"], [{"id": "relay/demo", "canonical_id": "publisher/demo-v2"}])
+            self.assertFalse((root / "crates").exists())
+
     def test_same_leaf_explicit_alias_is_kept(self):
         catalog = build(
             models(
@@ -477,8 +517,8 @@ class BuildCatalogCase(unittest.TestCase):
             emitted_ids,
         )
 
-    def test_identity_key_matches_rust_model_identity_rules(self):
-        # 与 crates/tokenscope-core/src/model_identity.rs 的规则逐项对齐。
+    def test_identity_key_matches_go_model_identity_rules(self):
+        # 与 internal/core/modelid/identity.go 的规则逐项对齐。
         for raw in [
             "claude-opus-5-5",
             "claude-opus-5.5",

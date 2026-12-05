@@ -267,7 +267,7 @@ GitHub [pull_request 规则](https://docs.github.com/en/actions/reference/workfl
 
 ### M10 / P2：PR 安装过滤漏掉根 Rust 库、依赖及 setup action
 
-位置：[install-test.yml](../../.github/workflows/install-test.yml) 第 17–21 行。paths 只包含 src-tauri、frontend、scripts 和 .github/workflows；核心解析、历史库与聚合在根 src/，而 [壳 Cargo.toml](../../src-tauri/Cargo.toml) 的 tokenscope 依赖为 `path = ".."`。单独修改 src/history.rs、根 Cargo.toml 或 .github/actions/setup/action.yml 时，当前过滤均不命中，安装包内容或构建环境可能已改变，安装工作流却跳过。
+位置：[install-test.yml](../../.github/workflows/install-test.yml) 第 17–21 行。paths 只包含 src-tauri、frontend、scripts 和 .github/workflows；核心解析、历史库与聚合在根 src/，而 [壳 Cargo.toml](https://github.com/ywltby/tokenscope/blob/e99a4f39f61eac9c255da2b9d692b6b7f9c9321e/src-tauri/Cargo.toml) 的 tokenscope 依赖为 `path = ".."`。单独修改 src/history.rs、根 Cargo.toml 或 .github/actions/setup/action.yml 时，当前过滤均不命中，安装包内容或构建环境可能已改变，安装工作流却跳过。
 
 本轮解析实际 patterns，对这些具体路径求匹配，结果全为 false；当前 workflow 文件为 true，所以这一项不会阻止本次大 PR 的触发。GitHub [路径过滤规则](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpull_requestpull_request_targetpathspaths-ignore)规定至少一个路径匹配才运行。应覆盖所有安装产物输入，或去掉工作流级过滤。Release 的 main push 安装门禁不受此 PR 过滤影响；本项属于新增 PR 门禁的覆盖遗漏，不另开责任计划。
 
@@ -426,7 +426,7 @@ Cargo 命令与 checks action 对齐，额外使用 --offline 防止验证时改
 
 在 feat/project-path-unification → main 的 PR 中取得 **CI/gate 与 Install test/install-test 同一被合并版本的成功结果**，并检查安装证据中首启迁移、重复安装、卸载、重新安装的结果和当前日志，再签合并。Release 的发布前安装门禁继续独立生效，不能用合并后的 Release 实跑倒推合并前已通过。固定旧版本包升级仍按已确认方案为可选：配置 URL/SHA 后必须实际通过，未配置则记录跳过，不冒充该项完成。
 
-发现一项非阻断的 P3 文案残留：[Settings.vue](../../frontend/src/views/Settings.vue) 第 1194 行把 I-P3-2 审计编号及“逐行闭合”说明写入设置页文本。它不改变导入或计量行为，可在 N11 的文案验收中清理；本次没有改产品源码，也不将其扩大为新的合并阻断。
+发现一项非阻断的 P3 文案残留：[Settings.vue](https://github.com/ywltby/tokenscope/blob/231f667099aff035ee2ef240dd6d356a843e8de7/frontend/src/views/Settings.vue) 第 1194 行把 I-P3-2 审计编号及“逐行闭合”说明写入设置页文本。它不改变导入或计量行为，可在 N11 的文案验收中清理；本次没有改产品源码，也不将其扩大为新的合并阻断。
 
 总账保持 9 完成 / 1 部分完成 / 3 本轮验收未执行，共四项待办。N12 **安装部分**的剩余合并条件是当前 PR Actions 实跑；N12 其余 DPI/系统/发布签字、N10 隐私强取证、N11 原生统一验收、N13 真实历史性能继续按原排期，不因本地全绿关闭。当前没有本地验证失败，复核文档按 CLAUDE.md 的默认提交流程提交推送。
 

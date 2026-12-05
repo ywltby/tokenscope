@@ -1,38 +1,52 @@
-# CI 与发布
+# Windows 构建与发布
 
-## 触发与取消
+## 准备版本
 
-- `CI`：PR 和 `main` push，根库/壳默认 feature 与 acceptance feature 各自 clippy/test，加 fmt、前端类型/格式/测试/构建
-- `Release`：`main` push 与 `v*` tag；重新检查同一 SHA 后构建 Windows x64 NSIS
-- `main` 产出公开预发布 `pre-<完整提交 SHA>`，不会被标为 latest，也不会因生成 tag 递归触发
-- `vX.Y.Z` 是正式版；`vX.Y.Z-rc.N` 等仍是预发布。tag 必须是 main 历史中的提交，且版本与两个 Cargo.toml、frontend/package.json、src-tauri/tauri.conf.json 完全一致
-- 两个工作流互不取消。CI 按 PR/ref、Release 按 ref 分组，新运行取消同组旧运行，不同版本 tag 互不取消。因此快速连续 push 可能只有最新 main 提交完成发布；已公开的旧 Release 保留
-
-## 准备正式版
-
-1. 在 PR 中同步四处版本，并更新对应 Cargo.lock 中本项目版本；完整检查通过后按仓库流程合并
-2. 在所需 main 提交上创建并推送 `vX.Y.Z` tag；不要重用/移动已发布 tag
-3. 查看 Release 工作流；门禁、生产打包与来源证明均成功后自动公开 Release
-
-生产打包使用默认 feature，不启用 acceptance。CI 的 acceptance feature 测试不等于原生 GUI 端到端人工验收；现有原生验收流程仍需按发布要求执行。
-
-## 附件与验证
-
-每个 Release 附带 Windows x64 NSIS `.exe`、`SHA256SUMS.txt` 与 `provenance.sigstore.json`。在下载目录执行：
+1. 获取最新 `origin/main` 和标签。从已公开的原始资产登记上一版，登记器下载附件并核验 SHA-256，不重建历史安装包。
+2. 用 `bump_version.py` 更新唯一版本源 `mygo.json` 与 `release-change.json`。产品改动必须递增版本；版本不变时，发布声明应与基线逐字节相同。
+3. 对最新 main 检查版本、升级起点和共同同意修订。隐私政策或用户许可协议正文变更时，修订号必须高于基线。只用 Go 工具验证当前源码，历史 Rust 布局由版本工具对 Git 标签只读兼容。
 
 ```powershell
-Get-FileHash .\TokenScope_<tag>_windows-x64-setup.exe -Algorithm SHA256
-# 与 SHA256SUMS.txt 对比
-gh attestation verify .\TokenScope_<tag>_windows-x64-setup.exe --repo ywltby/tokenscope
+git fetch origin main --tags
+python -B scripts/upgrade_baselines.py add --tag v0.11.0
+python -B scripts/bump_version.py --bump minor --summary "本轮变更说明"
+python -B scripts/bump_version.py --check --base-ref origin/main
 ```
 
-GitHub 来源证明证明构建来源，不是 Windows Authenticode 代码签名，也不消除 SmartScreen 警告。
+## 从干净检出复验安装包
 
-## 权限、安全与恢复
+```powershell
+$env:TOKENSCOPE_PRECOMMIT_MODE = 'full'
+python -B scripts/pre_commit_checks.py
+$env:CGO_ENABLED = '0'
+$env:GOFLAGS = '-tags=mygo_nowebview'
+go tool mygo build -platform windows/amd64
+pwsh -NoProfile -File scripts/verify_go_package.ps1 -InstallerPath build/windows-amd64/tokenscope-setup-0.12.0-amd64.exe -OutDir qa-artifacts/package-smoke
+```
 
-- 默认 `contents: read`；构建证明 job 增加 `id-token: write`、`attestations: write`；最终发布 job 仅 `contents: write`
-- 采用 GitHub `actions/attest`，禁用容器存储记录，不需要 `artifact-metadata: write`、PAT 或新增仓库密钥
-- 使用完整 action SHA、冻结 pnpm/Cargo 锁文件、非持久 checkout 凭据、独立超时与缓存
-- 附件先构建、校验、证明，随后创建草稿、上传齐全，最后公开；失败/被取消的发布可能留下草稿。同 SHA 重跑可以补齐草稿；公开版本不覆盖附件
-- 同名 Release/tag 必须对应相同 SHA；禁止将已有 Release 指向另一提交
-- 没有 `workflow_dispatch` 发布入口，本 PR 不创建 tag、不公开任何 Release。合并后 main push 才开始正式执行预发布流程
+上面的登记以 v0.11.0 为升级起点示例。复验时按当前版本替换安装包文件名。通过 `go.mod` 使用原版 MyGo 工具，生产包不带 `acceptance`。校验器在隔离目录解包，验证内嵌版本、干净的源码提交、零 WebView2 加载符号、忽略 `MYGO_AUTOMATION`、真实原生窗口渲染及 SHA-256。不在开发机执行实际安装、卸载或跨版本升级，不触碰本机真实数据。
+
+## 远端工作流
+
+- `CI` 和 `Native UI E2E` 在 PR 与 main 运行。CI 分开执行无 CGO 和竞态检查；原生端到端验收另跑 19 个场景。
+- `Install test` 在涉及产物的 PR 运行，可通过 `workflow_dispatch` 实跑；`Native UI E2E` 也有独立手动入口。两者都不发布。
+- `Release` 监听 main 与版本标签。main 版本不变时只跑发布门禁。版本递增后，同一份生产安装包依次通过包内程序实测、五个安装场景、按登记起点的升级矩阵及两条连续升级链，再创建标签和 GitHub Release；0.x 产物标为预发布。同一 SHA 的重跑互相替换，不取消其他 SHA 的发布。
+- 验证通过后由发布作业创建版本标签，不提前手推标签。已公开的标签和附件不能覆盖或指向另一个提交。
+
+## 防降级与修订 7 取证
+
+- Go 安装器在静默和交互模式下都拒绝自身降级。Hosted 验收用同一正式安装包以 /S 分别面对更高版本的原生键、历史护栏键及双键，要求退出码 2。回执记录受保护文件、已安装主程序与注册状态的前后指纹，以及还原合成版本后的复核。
+- Go 安装保留无 DisplayName 的历史护栏键，记录 SystemComponent=1、当前 DisplayVersion、InstallLocation 与 UninstallString。v0.2.0–v0.11.0 的交互维护页据此识别已安装较新版本并禁用「不卸载继续安装」。v0.2.0 和 v0.11.0 使用原版真实安装包做 UIA 复核，只进入维护页并取消，不执行安装或卸载。若 Runner 的 UIA 将标准控件报告为 Pane，仍按 PID、窗口句柄、文案和状态绑定控件，并用原生辅助功能核对其真实角色；回执记录实际执行的辅助功能动作。回执将界面的「已安装较新版本」与同一场景的护栏版本及前后指纹对应。
+- v0.1.0 未启用禁止降级。已发布的 Tauri CLI ≤ 2.12.1 二进制在 /S 跳过版本比较，护栏不保证旧包静默拒绝，也不以旧包的静默退出码核销防降级。[Tauri 上游 #16221](https://github.com/tauri-apps/tauri/issues/16221)
+- 对 v0.11.0 的修订 6→7 重同意，Windows Security 4663 必须在同一正式包 PID 上证明点击前零内容读取、点击后精确读取历史库和三份 LevelDB 文件。审计校验已生效，轮询更新查询截止时刻，按真实卷映射统一设备路径和盘符。缺失阳性对照仍阻断。
+
+## 附件与来源证明
+
+发布附件包括 Windows amd64 NSIS 安装包、`SHA256SUMS.txt`、`build-metadata.json` 与 `provenance.sigstore.json`。核对安装包 SHA-256，也可验证 GitHub 构建来源证明。
+
+```powershell
+Get-FileHash .\tokenscope-setup-0.12.0-amd64.exe -Algorithm SHA256
+gh attestation verify .\tokenscope-setup-0.12.0-amd64.exe --repo ywltby/tokenscope
+```
+
+GitHub 来源证明不是 Windows Authenticode 代码签名。构建作业只增加来源证明所需权限，发布作业单独获得写权限；工作流核对身份后才创建或补齐同一 SHA 的草稿并公开。

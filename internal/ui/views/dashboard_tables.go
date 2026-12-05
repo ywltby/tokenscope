@@ -1,0 +1,270 @@
+package views
+
+import (
+	"fmt"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/ywltby/tokenscope/internal/app/controller"
+	"github.com/ywltby/tokenscope/internal/app/format"
+	"github.com/ywltby/tokenscope/internal/core/aggregate"
+	"github.com/ywltby/tokenscope/internal/core/decimal"
+	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/pricing"
+	"github.com/ywltby/tokenscope/internal/core/query"
+	"github.com/ywltby/tokenscope/internal/ui/components"
+	"github.com/ywltby/tokenscope/internal/ui/theme"
+	"github.com/ywltby/tokenscope/locales"
+)
+
+func decimalText(v *decimal.Decimal) string {
+	if v == nil {
+		return ""
+	}
+	return v.String()
+}
+
+func groupCost(g aggregate.Group, m locales.Messages, lang string) components.CostPopoverOptions {
+	opts := components.CostPopoverOptions{Amount: decimalText(g.TotalCostUSD), Partial: g.CostPartiallyUnknown, Locale: displayLocale(lang)}
+	if g.TotalCostUSD == nil && (g.HasEstimatedCost || !g.UnknownPricing) {
+		opts.Amount = g.CostUSD.String()
+	}
+	if g.HasEstimatedCost {
+		label := m.RequestEstimate()
+		switch g.CostDetail {
+		case "rollup_only":
+			label = m.RollupEstimate()
+		case "mixed":
+			label = m.MixedEstimate()
+		}
+		opts.Parts = append(opts.Parts, components.CostPart{Label: label, Amount: g.CostUSD.String()})
+	}
+	if g.SourceCostUSD != nil {
+		opts.Parts = append(opts.Parts, components.CostPart{Label: m.HistoricalCost(), Amount: g.SourceCostUSD.String()})
+	}
+	if g.SourceCostState != "" {
+		opts.Details = append(opts.Details, g.SourceCostState)
+	}
+	if g.UnknownReason != "" {
+		opts.Details = append(opts.Details, g.UnknownReason)
+	}
+	if n := g.UnknownTokens.Total(); !n.IsZero() {
+		opts.Details = append(opts.Details, m.UnpricedTokens()+": "+n.String())
+		b := g.UnknownTokens
+		opts.Details = append(opts.Details, m.Input()+" "+b.Input.String()+" · "+m.Output()+" "+b.Output.String()+" · "+m.CacheWrite()+" "+b.CacheWrite.String()+" · "+m.CacheRead()+" "+b.CacheRead.String())
+	}
+	return opts
+}
+
+func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, dark bool, d controller.Dashboard, b *Business, height float32) {
+	by := d.Summary.By
+	title := m.Day()
+	switch by {
+	case aggregate.ByModel:
+		title = m.Model()
+	case aggregate.ByProject:
+		title = m.Project()
+	case aggregate.ByAgent:
+		title = m.App()
+	}
+	groups := d.Summary.Groups
+	selectGroup := func(i int) {
+		g := groups[i]
+		v.clearDrill()
+		key := g.Key
+		switch by {
+		case aggregate.ByAgent:
+			if kind, err := model.ParseAgentKind(key); err == nil {
+				v.spec.Options.Agent = &kind
+			}
+		case aggregate.ByModel:
+			v.spec.Events.Model = &key
+			v.drillLabel = groupLabel(g, by)
+		case aggregate.ByProject:
+			v.spec.Events.Project = &key
+			v.drillLabel = groupLabel(g, by)
+		default:
+			v.spec.Events.Day = &key
+			v.drillLabel = groupLabel(g, by)
+		}
+		v.updateQuery(b, true)
+	}
+	columns := []string{title, m.Input(), m.Output(), m.CacheWrite(), m.CacheRead(), m.Requests(), m.Cost()}
+	cell := func(g aggregate.Group, col int) string {
+		switch col {
+		case 0:
+			return groupLabel(g, by)
+		case 1:
+			return g.Tokens.Input.Add(g.Tokens.CacheWrite).Add(g.Tokens.CacheRead).String()
+		case 2:
+			return g.Tokens.Output.String()
+		case 3:
+			return g.Tokens.CacheWrite.String()
+		case 4:
+			return g.Tokens.CacheRead.String()
+		case 5:
+			return count(g.Requests)
+		default:
+			return format.Money(groupCost(g, m, lang).Amount, format.Summary, displayLocale(lang))
+		}
+	}
+	draw := func(g aggregate.Group, col int) {
+		if col == 6 {
+			components.CostPopover(c.Key(g.Key), p, groupCost(g, m, lang))
+			return
+		}
+		ui.Text(c, cell(g, col)).FontFeatures("tnum").TextAlign(ui.Center)
+	}
+	components.Card(c, p, components.CardOptions{Heading: func() {
+		helpPopover(c.Key("heading"), p, m.Aggregation(), m.AggregationHelp(), 17, func() {
+			ui.Text(c, m.CollectionStats()).FontWeight(600)
+			for _, s := range d.Summary.Sources {
+				ui.Text(c, m.CollectionCount(appName(s.Agent), count(s.Stats.FilesScanned), count(s.Stats.Events)))
+			}
+			ui.Text(c, m.AggregationHelp()).FontWeight(600)
+			ui.Text(c, m.AggregateSemantics())
+		})
+	}}, func() {
+		components.ScrollTable(c.Key("groups"), &v.groupTable, components.ScrollTableOptions{
+			Key: fmt.Sprintf("groups/%d", v.selection), Label: m.Aggregation(), Revision: d.Query.QueryID, Columns: columns, Rows: len(groups),
+			Dark: dark, MaxHeight: min(420, height*.58), ShowChevron: by != aggregate.ByModel, OnSelect: selectGroup,
+			RowKey: func(i int) string { return groups[i].Key }, RowLabel: func(i int) string { return groupLabel(groups[i], by) },
+			CellText: func(row, col int) string { return cell(groups[row], col) },
+			Cell:     func(row, col int) { draw(groups[row], col) },
+			Total: func(col int) {
+				if col == 0 {
+					ui.Text(c, m.TotalTokens())
+					return
+				}
+				draw(d.Summary.Totals, col)
+			},
+		})
+	})
+}
+
+func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, dark bool, d controller.Dashboard, b *Business, height float32) {
+	rows := d.Events.Rows
+	columns := []string{m.Time(), m.App(), m.Model(), m.Project(), m.Input(), m.Output(), m.CacheWrite(), m.CacheRead(), m.Cost()}
+	cell := func(row query.EventRow, col int) string {
+		switch col {
+		case 0:
+			if row.Rollup != nil {
+				return row.Rollup.Day + "\n" + m.DailyRollup()
+			}
+			if row.CoveredByRollup != nil {
+				return row.TS + "\n" + m.Covered()
+			}
+			return row.TS
+		case 1:
+			if row.Rollup != nil {
+				return appName(row.Agent) + " · CCS"
+			}
+			return appName(row.Agent)
+		case 2:
+			return row.Model
+		case 3:
+			if row.Rollup != nil {
+				return "—"
+			}
+			return row.Project
+		case 4:
+			return row.Input.String()
+		case 5:
+			return row.Output.String()
+		case 6:
+			return row.CacheWrite.String()
+		case 7:
+			return row.CacheRead.String()
+		default:
+			return format.Money(eventCost(row, m, lang).Amount, format.Request, displayLocale(lang))
+		}
+	}
+	components.Card(c, p, components.CardOptions{Title: m.Detail(), Actions: func() {
+		if v.drillLabel != "" {
+			ui.Text(c, v.drillLabel).MaxWidth(260).SingleLine().Tooltip(v.drillLabel)
+			components.Button(c, p, components.ButtonOptions{Label: m.ClearFilter(), Kind: components.Text, OnClick: func() { v.clearDrill(); v.updateQuery(b, true) }})
+		}
+	}}, func() {
+		if len(rows) == 0 && !d.Busy {
+			ui.Text(c, m.EmptyDetail()).TextColor(p.TextSecondary)
+			return
+		}
+		status := ""
+		if d.LoadingMore {
+			status = m.Loading()
+		}
+		components.ScrollTable(c.Key("events"), &v.eventTable, components.ScrollTableOptions{
+			Key: fmt.Sprintf("events/%d", v.selection), Label: m.Detail(), Revision: d.Query.QueryID, Status: status,
+			Columns: columns, Rows: len(rows), Dark: dark, MaxHeight: min(420, height*.58), RemoteMore: uint64(len(rows)) < d.Events.Total,
+			RemoteBusy: d.Busy, RemoteBlocked: d.EventsError != nil, OnLoadMore: func() bool { return b.Dashboard != nil && b.Dashboard.LoadMore() != nil },
+			RowKey:   func(i int) string { return rows[i].RowID },
+			CellText: func(row, col int) string { return cell(rows[row], col) },
+			Cell: func(i, col int) {
+				row := rows[i]
+				if col == 8 {
+					components.CostPopover(c.Key(row.RowID), p, eventCost(row, m, lang))
+					return
+				}
+				ui.Text(c, cell(row, col)).FontFeatures("tnum").TextAlign(ui.Center)
+			},
+		})
+	})
+}
+
+func eventCost(row query.EventRow, m locales.Messages, lang string) components.CostPopoverOptions {
+	if r := row.Rollup; r != nil {
+		g := aggregate.Group{CostUSD: r.CostUSD, TotalCostUSD: r.TotalCostUSD, SourceCostUSD: r.SourceCostUSD,
+			HasEstimatedCost: r.HasEstimatedCost, CostPartiallyUnknown: r.CostPartiallyUnknown, UnknownPricing: r.UnknownPricing,
+			UnknownTokens: r.UnknownTokens, CostDetail: r.CostDetail}
+		if r.SourceCostState != nil {
+			g.SourceCostState = *r.SourceCostState
+		}
+		if r.UnknownReason != nil {
+			g.UnknownReason = *r.UnknownReason
+		}
+		o := groupCost(g, m, lang)
+		o.Details = append(o.Details, m.DailyOnly(), r.Day+" · "+r.SourceTZ)
+		return o
+	}
+	o := components.CostPopoverOptions{Amount: decimalText(row.CostUSD), Locale: displayLocale(lang)}
+	if d := row.CostBreakdown; d != nil {
+		o.Partial = !d.Complete && row.CostUSD != nil
+		if d.CacheWriteSplitEstimated {
+			o.Details = append(o.Details, m.CacheWriteTierUnknown(), m.CacheWriteTierEstimate())
+		}
+		if x := d.Matched; x != nil {
+			o.Details = append(o.Details, x.RawKey+" · "+x.Source, x.Reason)
+			for _, p := range []*string{x.Channel, x.ScheduleLabel, x.ScheduleTimezone, d.SegmentLabel, d.ExcludedCandidateWarning} {
+				if p != nil && *p != "" {
+					o.Details = append(o.Details, *p)
+				}
+			}
+		}
+		for _, line := range d.Lines {
+			if line.Tokens.IsZero() {
+				continue
+			}
+			label := m.UncachedInput()
+			switch line.Kind {
+			case pricing.CostOutput:
+				label = m.Output()
+			case pricing.CostCacheWrite:
+				label = m.CacheWrite()
+			case pricing.CostCacheWrite5m:
+				label = m.CacheWrite() + " (5m)"
+			case pricing.CostCacheWrite1h:
+				label = m.CacheWrite() + " (1h)"
+			case pricing.CostCacheRead:
+				label = m.CacheRead()
+			}
+			if !line.Priced {
+				o.Details = append(o.Details, label+" · "+m.Unknown())
+				continue
+			}
+			if line.RateKind == pricing.RateSameAsInput {
+				o.Details = append(o.Details, label+" · "+m.SameAsInput())
+			}
+			o.Formulas = append(o.Formulas, components.CostFormula{Label: label, Tokens: line.Tokens.String(), UnitPrice: decimalText(line.UnitPrice), Subtotal: line.Subtotal.String()})
+		}
+	}
+	return o
+}

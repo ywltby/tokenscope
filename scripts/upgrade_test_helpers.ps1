@@ -2,6 +2,10 @@
 # 真实旧包升级的编排与事实操作；导入只定义函数，外部动作可在契约中替换。
 # 单跳与连续升级链共用同一套函数：起点条目、期望清单与设置格式都取自
 # scripts/fixtures/upgrade_baselines.json，编排不自己拼路径或版本号。
+. (Join-Path $PSScriptRoot 'installed_native_uia.ps1')
+. (Join-Path $PSScriptRoot 'upgrade_install_evidence.ps1')
+. (Join-Path $PSScriptRoot 'upgrade_file_audit.ps1')
+
 function Invoke-UpgradePython {
     param([Parameter(Mandatory=$true)][string[]]$Arguments,[string]$EvidencePath="")
     # 校验脚本输出固定为 UTF-8；中文 Windows 控制台的默认代码页（GBK）会把
@@ -54,7 +58,9 @@ function New-UpgradeCase {
         [Parameter(Mandatory=$true)][string]$EvidenceRoot,
         $Metadata=$null,
         [string]$DataDir="",
-        [string]$TempRoot=""
+        [string]$TempRoot="",
+        [switch]$UseCustomDirectory,
+        [ValidateSet("auto","tombstone")][string]$LegacyPreferencesMode="auto"
     )
     $entries = Get-UpgradeBaselines -RepoRoot $RepoRoot
     $baseline = Get-UpgradeBaseline -Entries $entries -Origin $Origin
@@ -75,7 +81,10 @@ function New-UpgradeCase {
         SourcesRoot=$null; OldInstallerPath=$null; OldExeHash=$null; InstalledExeHash=$null
         CacheHash=$null; SettingsHash=$null; PricingHash=$null
         OldHistorySchema=$null; BackupName=$null; BackupsBefore=@()
-        OldSettingsPath=$null; OldInstallerOrigin=$null
+        OldSettingsPath=$null; OldInstallerOrigin=$null; OldInstallerHash=$null
+        UseCustomDirectory=$UseCustomDirectory.IsPresent; OldCustomDir=$null; OldCustomHashes=[ordered]@{}
+        LegacyPreferencesMode=$LegacyPreferencesMode; LegacyMode=$null; LegacyDb=$null; LegacySeed=$null
+        LegacySettingsHash=$null; NativePriorRevision=$null
     }
     $case.SourcesRoot = Join-Path $TempRoot ("tokenscope-upgrade-sources-"+$SourceState)
     $case.OldSettingsPath = Join-Path $EvidenceRoot "old-settings.toml"
@@ -167,15 +176,40 @@ function Save-JumpResult {
 function Invoke-UpgradeLifecycle {
     param([Parameter(Mandatory=$true)]$Case,
         [Parameter(Mandatory=$true)][string]$Phase,
-        [Parameter(Mandatory=$true)][scriptblock]$Verify)
+        [Parameter(Mandatory=$true)][scriptblock]$Verify,[switch]$ExpectNativeGate)
     $context = $null
+    $audit = $null
     $evidence = Prepare-LaunchEvidence -DataDir $Case.DataDir -EvidenceRoot $Case.EvidenceRoot `
         -Scenario $Phase -RunId ($Phase+"-1")
     try {
+        $isNative = $Case.JumpOrigin -eq $Case.AppVersion
+        $gatePaths = @($Case.DataDir,$Case.SourcesRoot)
+        if ($Case.LegacyDb) { $gatePaths += $Case.LegacyDb }
+        if ($isNative -and $ExpectNativeGate -and $Case.NativePriorRevision -eq 6) {
+            try { $audit = Start-UpgradeFileAudit -Case $Case }
+            catch {
+                @{ pass=$false; state="not_measured"; detail=$_.Exception.Message } | ConvertTo-Json |
+                    Set-Content -LiteralPath (Join-Path $evidence "file-read-audit.json") -Encoding utf8NoBOM
+                throw
+            }
+        }
+        $snapshot = if ($isNative -and $ExpectNativeGate) { @(Get-InstalledGateSnapshot -Paths $gatePaths) }
         $exe = Join-Path (Get-UninstallEntry).InstallLocation "tokenscope.exe"
+        $started = [DateTime]::UtcNow
         $context = Launch-AppOnce -ExePath $exe -Scenario $Phase -RunId ($Phase+"-1") `
             -EvidenceDir $evidence -LiveLogsDir (Join-Path $Case.DataDir "logs")
-        Wait-CurrentSummary -Context $context -ExpectedRequests $Case.ExpectedRequests -TimeoutSeconds 180 | Out-Null
+        if ($isNative) {
+            if ($ExpectNativeGate) {
+                $expectation = Get-TargetConsentExpectation -Case $Case
+                Invoke-InstalledNativeConsent -Context $context -DataDir $Case.DataDir `
+                    -ExpectedRevision $expectation.Revision -ExpectedPriorRevision $Case.NativePriorRevision `
+                    -SnapshotPaths $gatePaths -BeforeSnapshot $snapshot -FileReadAudit:($null -ne $audit)
+            }
+            Wait-NativeSummary -Context $context -ExpectedRequests (Get-NativeExpectedRequests -Case $Case)
+            if ($null -ne $audit) { Confirm-UpgradeFileAudit -Audit $audit -Case $Case -Context $context -Start $started }
+        } else {
+            Wait-CurrentSummary -Context $context -ExpectedRequests $Case.ExpectedRequests -TimeoutSeconds 180 | Out-Null
+        }
         & $Verify $Case $context | Out-Null
         Observe-ProcessAlive -Context $context -DurationSeconds 8 -PollMilliseconds 200
         Close-AppGracefully -Context $context -TimeoutSeconds 30
@@ -192,6 +226,9 @@ function Invoke-UpgradeLifecycle {
             } catch { Write-Host "::warning::升级失败证据保存失败：$($_.Exception.Message)" }
         }
         throw
+    }
+    finally {
+        if ($null -ne $audit) { Stop-UpgradeFileAudit -Audit $audit }
     }
 }
 
@@ -222,15 +259,20 @@ function Install-UpgradeBaseline {
         "download-baseline","--origin",$Case.Origin,
         "--directory",(Join-Path $Case.TempRoot ("tokenscope-upgrade-old-"+$Case.Origin)))
     $Case.OldInstallerPath = $download.installer
+    $Case.OldInstallerHash = $download.installer_sha256
     if ((Get-FileHash -LiteralPath $Case.OldInstallerPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne
         $download.installer_sha256) {
         throw "旧包执行前 SHA256 校验失败"
     }
-    Invoke-SilentInstall -Path $Case.OldInstallerPath -EvidenceRoot $Case.EvidenceRoot
+    $hasCustom = $Case.UseCustomDirectory -and $Case.Origin -in @("0.1.0","0.2.0","0.11.0")
+    $envArgs = @{}
+    if ($hasCustom) { $envArgs.InstallDirectory = Join-Path $Case.TempRoot "custom-dir/TokenScope" }
+    Invoke-SilentInstall -Path $Case.OldInstallerPath -EvidenceRoot $Case.EvidenceRoot @envArgs
     $entry = Get-UninstallEntry
     if ($null -eq $entry -or $entry.DisplayVersion -ne $Case.Origin) {
         throw "旧包实际安装版本与登记起点不一致"
     }
+    if ($hasCustom) { New-OldCustomDirEvidence -Case $Case -Entry $entry }
 }
 
 function Prepare-OldUsage {
@@ -302,13 +344,20 @@ function Remove-UpgradeSources {
 
 function Install-UpgradeCurrent {
     param($Case)
+    Assert-CurrentInstallerIdentity -Path $Case.InstallerPath -AppVersion $Case.AppVersion -ExpectedCommit $Case.ExpectedCommit -Metadata $Case.Metadata
+    Assert-GoInstallerRefusesOldCustomDir -Case $Case
     Install-UpgradePackage -Case $Case -Origin $Case.AppVersion -InstallerPath $Case.InstallerPath | Out-Null
     Assert-InstalledUpgrade -Case $Case
 }
 
 function Assert-InstalledUpgrade {
     param($Case)
-    @{ registered_version=(Get-UninstallEntry).DisplayVersion; installed_executable_sha256=$Case.InstalledExeHash;
+    $entry = Get-UninstallEntry
+    Assert-NativeUninstallRegistration -AppVersion $Case.AppVersion -Entry $entry
+    if ($Case.OldCustomDir -and $entry.InstallLocation -ieq $Case.OldCustomDir) { throw "新版不得继承旧自选目录" }
+    Assert-OldCustomDirPreserved -Case $Case
+    @{ registered_version=$entry.DisplayVersion; installed_executable_sha256=$Case.InstalledExeHash;
+        installer_sha256=$Case.Metadata.installer_sha256; current_commit=$Case.ExpectedCommit;
         expected_executable_sha256=$Case.Metadata.executable_sha256; old_executable_sha256=$Case.OldExeHash } |
         ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Case.EvidenceRoot "installed-build.json") -Encoding utf8NoBOM
     if ($Case.InstalledExeHash -ne $Case.Metadata.executable_sha256 -or $Case.InstalledExeHash -eq $Case.OldExeHash) {
@@ -359,8 +408,8 @@ function Get-HistorySnapshot {
 }
 
 function Invoke-ConsentGateStage {
-    # WB05 第一段：装新版后、授权前，先以旧同意（或无同意）启动一次——
-    # 新闸门必须保持封闭，保存"零业务读取"证据并阻断任何违反：
+    # 仅旧程序链路的同意闸门，由文件快照检查同意前没有业务写入；
+    # 不声称快照能证明零文件读取。
     # - settings.toml 的同意记录**按原始字节**比对：启动前已有失效修订号
     #   （如 revision=1）且字节未变不算违规（PR52 复盘：按「字段存在」
     #   判定会误拒同表单合法的旧同意状态）；任何字节变化（含仅大小写、
@@ -441,14 +490,12 @@ function Invoke-ConsentGateStage {
 }
 
 function Get-ConsentRevision {
-    # 当前共同同意修订号：复用 Python 侧 strip_rust_comments_and_strings +
-    # 常量提取（块注释/字符串里的假声明不会命中），不在 PowerShell 里再
-    # 维护一份容易漂移的行首正则。
+    # 当前共同修订取 Go 源码；旧版共同修订只从登记的已发布基线取得。
     param([string]$RepoRoot = (Split-Path $PSScriptRoot -Parent))
     if (-not $RepoRoot) { $RepoRoot = Split-Path $PSScriptRoot -Parent }
     $result = Invoke-UpgradePython -Arguments @(
         (Join-Path $PSScriptRoot "upgrade_baselines.py"), "privacy-revision",
-        "--source", (Join-Path $RepoRoot "crates/tokenscope-core/src/settings.rs"))
+        "--source", (Join-Path $RepoRoot "internal/core/settings/settings.go"))
     return [int]$result.privacy_revision
 }
 
@@ -517,16 +564,9 @@ function Test-ConsentGateApplies {
 }
 
 function Grant-UpgradeConsent {
-    # 幂等：起点已带同意时不动设置文件，0.1.0 起点升级后补上。
-    # **这是脚本模拟授权**：直接写 settings.toml，等价于用户重新同意后的
-    # 落盘结果，但不是真实界面点击。真实界面点击路径由原生场景
-    # privacy-revision2/3/4-consent 覆盖，不能互相替代。
-    # 按**目标版本自身**语义装配：
-    # - 目标要求协议（当前源码或登记的 agreement_revision）：写受测/目标
-    #   修订 + 协议两项；
-    # - 目标隐私-only（0.6.0）：只写它自己认识的隐私修订；
-    # - 格式 < 3：保持旧布尔形态（受测旧版本不认识修订号字段）。
+    # 仅用于连续链的历史目标。正式 Go 目标只接受独立 UIA InvokePattern 的真实交互。
     param($Case)
+    if ($Case.JumpOrigin -eq $Case.AppVersion) { throw "不得通过修改设置预先授权正式包" }
     $arguments = @((Join-Path $Case.RepoRoot "scripts/upgrade_fixture.py"), "ensure-consent",
         "--data-dir", $Case.DataDir)
     $expectation = Get-TargetConsentExpectation -Case $Case
@@ -568,6 +608,7 @@ function Check-CurrentUsage {
     }
     Invoke-UpgradePython -Arguments $settingsArguments `
         -EvidencePath (Join-Path $evidence ("settings-"+$stage+".json")) | Out-Null
+    Check-LegacyUpgradePreferences -Case $Case -Evidence $evidence -Stage $stage
     # 备份规则按本跳实际的旧库状态判定，与最初起点的夹具类型无关。
     $backup = Assert-HistoryBackup -Case $Case
     if ($backup.applicable) {
@@ -597,6 +638,7 @@ function Save-UpgradeCaseResult {
     $payload = @{ schema_version=2; pass=$Pass; detail=$Detail; source_state=$Case.SourceState;
         origin=$Case.Origin; profile=$Case.Profile; baseline_commit=$Case.Baseline.commit;
         current_version=$Case.AppVersion; current_commit=$Case.ExpectedCommit;
+        installer_sha256=$Case.Metadata.installer_sha256; legacy_preferences_mode=$Case.LegacyMode;
         old_executable_sha256=$Case.OldExeHash; current_executable_sha256=$Case.Metadata.executable_sha256;
         installed_executable_sha256=$Case.InstalledExeHash;
         old_cache_sha256=$Case.CacheHash; settings_sha256=$Case.SettingsHash; pricing_sha256=$Case.PricingHash;
@@ -614,26 +656,20 @@ function Invoke-UpgradeScenario {
         Install-UpgradeBaseline -Case $Case
         Prepare-OldUsage -Case $Case
         Invoke-UpgradeLifecycle -Case $Case -Phase "old" -Verify { param($Value,$Context) Check-OldUsage -Case $Value -Context $Context }
+        Prepare-LegacyUpgradePreferences -Case $Case -PreviousVersion $Case.Origin
         Save-OldUpgradeState -Case $Case
         if ($Case.SourceState -eq "deleted") { Remove-UpgradeSources -Case $Case }
         Save-HistoryBackupState -Case $Case
         Install-UpgradeCurrent -Case $Case
         Assert-PreservedBeforeLaunch -Case $Case
-        # 先把跳指针切到新版本：Grant 与观察段都按「本跳目标格式」判断是否
-        # 涉及隐私修订号（设置格式 3 起引入）；Set-UpgradeJump 只更新期望
-        # 字段，不触发外部动作，提前不影响语义。
         Set-UpgradeJump -Case $Case -Version $Case.AppVersion | Out-Null
-        # WB05：目标版本认识修订号且旧同意已失效时，先验证旧同意被新闸门
-        # 拒绝（零业务读取）再授权当前修订；旧同意已带当前修订号（同修订
-        # 基线跳）或目标不认识修订号（格式 < 3）时无重新询问路径，观察段
-        # 跳过。
-        if (Test-ConsentGateApplies -Case $Case) {
-            Invoke-ConsentGateStage -Case $Case -Phase "current"
-        }
-        Grant-UpgradeConsent -Case $Case
-        Invoke-UpgradeLifecycle -Case $Case -Phase "current" -Verify { param($Value,$Context) Check-CurrentUsage -Case $Value -Context $Context }
+        $mustReconsent = Test-ConsentGateApplies -Case $Case
+        if ($Case.NativePriorRevision -and -not $mustReconsent) { throw "旧共同同意未触发新版闸门" }
+        Invoke-UpgradeLifecycle -Case $Case -Phase "current" -ExpectNativeGate:$mustReconsent `
+            -Verify { param($Value,$Context) Check-CurrentUsage -Case $Value -Context $Context }
         Invoke-UpgradeLifecycle -Case $Case -Phase "restart" -Verify { param($Value,$Context) Check-CurrentUsage -Case $Value -Context $Context }
         Save-JumpResult -Case $Case -Phase "current" -Pass $true
+        Complete-OldCustomDirEvidence -Case $Case
         Save-UpgradeCaseResult -Case $Case -Pass $true
     }
     catch {
@@ -707,7 +743,9 @@ function Invoke-UpgradeChain {
         foreach ($version in $tail + @($Case.AppVersion)) {
             $step++
             $suffix = "{0:d2}" -f $step
+            $previous = $Case.JumpOrigin
             Set-UpgradeJump -Case $Case -Version $version | Out-Null
+            if ($version -eq $Case.AppVersion) { Prepare-LegacyUpgradePreferences -Case $Case -PreviousVersion $previous }
             Copy-Item -LiteralPath (Join-Path $Case.DataDir "settings.toml") -Destination $Case.OldSettingsPath -Force
             $Case.SettingsHash = (Get-FileHash -LiteralPath $Case.OldSettingsPath -Algorithm SHA256).Hash.ToLowerInvariant()
             # 这一跳安装前留下的历史库结构版本（可能还不存在）与备份清单：
@@ -722,19 +760,23 @@ function Invoke-UpgradeChain {
                     "--directory",(Join-Path $Case.TempRoot ("tokenscope-upgrade-old-"+$version)))
                 $installer = $download.installer
             }
-            Install-UpgradePackage -Case $Case -Origin $version -InstallerPath $installer | Out-Null
-            if ($version -eq $Case.AppVersion) { Assert-InstalledUpgrade -Case $Case }
-            # WB05：本跳目标格式 ≥ 3 且来跳同意已失效时，先验证旧同意被闸门
-            # 拒绝（零业务读取）再授权；中间跳装的是旧版，布尔同意即放行、
-            # 同修订跳旧同意仍有效，观察段跳过（Set-UpgradeJump 已在安装前
-            # 把 JumpTargetSettingsFormat 切到本跳目标）。
-            if (Test-ConsentGateApplies -Case $Case) {
-                Invoke-ConsentGateStage -Case $Case -Phase ("chain-" + $suffix)
+            if ($version -eq $Case.AppVersion) {
+                Assert-CurrentInstallerIdentity -Path $installer -AppVersion $Case.AppVersion -ExpectedCommit $Case.ExpectedCommit -Metadata $Case.Metadata
             }
-            # 0.2.0 起没有同意就不会采集：安装后、启动前按本跳目标版本
-            # 自己的语义补上（当前版本写协议，历史 0.6.0 只写修订 2）。
-            Grant-UpgradeConsent -Case $Case
-            Invoke-UpgradeLifecycle -Case $Case -Phase ("chain-"+$suffix) -Verify { param($Value,$Context) Check-CurrentUsage -Case $Value -Context $Context }
+            Install-UpgradePackage -Case $Case -Origin $version -InstallerPath $installer | Out-Null
+            if ($version -eq $Case.AppVersion) {
+                Assert-InstalledUpgrade -Case $Case
+                Assert-PreservedBeforeLaunch -Case $Case
+                $mustReconsent = Test-ConsentGateApplies -Case $Case
+                if ($Case.NativePriorRevision -and -not $mustReconsent) { throw "旧共同同意未触发新版闸门" }
+                Invoke-UpgradeLifecycle -Case $Case -Phase ("chain-"+$suffix) -ExpectNativeGate:$mustReconsent `
+                    -Verify { param($Value,$Context) Check-CurrentUsage -Case $Value -Context $Context }
+            } else {
+                if (Test-ConsentGateApplies -Case $Case) { Invoke-ConsentGateStage -Case $Case -Phase ("chain-"+$suffix) }
+                Grant-UpgradeConsent -Case $Case
+                Invoke-UpgradeLifecycle -Case $Case -Phase ("chain-"+$suffix) `
+                    -Verify { param($Value,$Context) Check-CurrentUsage -Case $Value -Context $Context }
+            }
             Save-JumpResult -Case $Case -Phase ("chain-"+$suffix) -Pass $true
         }
         Invoke-UpgradeLifecycle -Case $Case -Phase "restart" -Verify { param($Value,$Context) Check-CurrentUsage -Case $Value -Context $Context }

@@ -1,7 +1,6 @@
 """对真实临时资产和受控 GitHub API 验证不可变发布，永不写远端。"""
 
 import base64
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,8 +9,10 @@ import unittest
 from unittest.mock import patch
 
 import release_assets as assets
+from workflow_test_temp import workflow_directory
 
 SHA = "a" * 40
+ENTRY = "github.com/ywltby/tokenscope/cmd/tokenscope"
 FINGERPRINT = {"cache_schema": "11", "history_schema": "4", "parser_revision": "1",
                "identity_revision": "1", "pricing_index": "9", "settings_format": "1"}
 
@@ -128,11 +129,14 @@ class ReleaseAssetCase(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="tokenscope-release-")
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
-        self.exe = self.directory / "TokenScope_v0.2.0_windows-x64-setup.exe"
+        self.exe = self.directory / "tokenscope-setup-0.2.0-amd64.exe"
         self.exe.write_bytes(b"inert installer, never executed")
         self.metadata = self.directory / "build-metadata.json"
         self.metadata.write_text(json.dumps({"schema_version": 2, "version": "0.2.0",
                                              "commit": SHA, "executable_sha256": "b" * 64,
+                                             "installer_name": self.exe.name,
+                                             "installer_sha256": assets.digest(self.exe),
+                                             "unbundled_executable_sha256": "c" * 64,
                                              "persistent_format": FINGERPRINT}),
                                  encoding="utf-8")
 
@@ -148,6 +152,8 @@ class ReleaseAssetCase(unittest.TestCase):
         self.checksum()
         result = assets.verify_current(self.directory, SHA, "0.2.0")
         self.assertEqual(result["executable_sha256"], "b" * 64)
+        self.assertEqual(result["installer_sha256"], assets.digest(self.exe))
+        self.assertEqual(result["installer_name"], self.exe.name)
         self.exe.write_bytes(b"changed installer")
         with self.assertRaises(ValueError):
             assets.verify_current(self.directory, SHA, "0.2.0")
@@ -327,6 +333,11 @@ class ReleaseAssetCase(unittest.TestCase):
         self.assertEqual(assets.installer_of(baseline)["sha256"],
                          "798e7722120b414d2014cc80e987c831914f11d211abd8b5595f95184b62ece6")
 
+    def test_selects_registered_go_baseline_installer(self):
+        installer = {"name": "tokenscope-setup-0.12.0-amd64.exe", "sha256": "a" * 64}
+        entry = {"version": "0.12.0", "assets": [{"name": "SHA256SUMS.txt"}, installer]}
+        self.assertIs(assets.installer_of(entry), installer)
+
     def test_publish_refuses_version_withdrawn_on_latest_main(self):
         (self.directory / "provenance.sigstore.json").write_bytes(b"attestation bundle")
         local = registry_payload([legacy_entry(), history_entry()])
@@ -413,24 +424,122 @@ class ReleaseAssetCase(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     assets.verify_current(self.directory, SHA, "0.2.0")
 
+    def test_verify_rejects_checksum_bound_metadata_with_wrong_installer_identity(self):
+        original = json.loads(self.metadata.read_text(encoding="utf-8"))
+        cases = ({"installer_sha256": "1" * 64}, {"installer_name": "tokenscope-setup-0.2.0-arm64.exe"})
+        for attempted in cases:
+            with self.subTest(attempted=attempted):
+                self.metadata.write_text(json.dumps({**original, **attempted}), encoding="utf-8")
+                self.checksum()
+                with self.assertRaisesRegex(ValueError, "安装包"):
+                    assets.verify_current(self.directory, SHA, "0.2.0")
+        self.metadata.write_text(json.dumps(original), encoding="utf-8")
+        stale = self.directory / "TokenScope_v0.2.0_windows-x64-setup.exe"
+        stale.write_bytes(b"Tauri bundle must not coexist with current artifact")
+        self.checksum()
+        with self.assertRaisesRegex(ValueError, "安装包"):
+            assets.verify_current(self.directory, SHA, "0.2.0")
+
+    def test_print_persistent_format_uses_go_output_not_rust(self):
+        payload = json.dumps(FINGERPRINT, ensure_ascii=False)
+        output = self.directory / "format.json"
+        completed = assets.subprocess.CompletedProcess([], 0, stdout=payload, stderr="")
+        with patch.object(assets.subprocess, "run", return_value=completed) as run:
+            self.assertEqual(assets.print_persistent_format(output, root=self.directory), FINGERPRINT)
+        self.assertEqual(run.call_args.args[0], ["go", "run", "./cmd/print-persistent-formats"])
+        self.assertEqual(run.call_args.kwargs["cwd"], str(self.directory))
+        self.assertEqual(output.read_bytes(), (json.dumps(FINGERPRINT, indent=2) + "\n").encode("utf-8"))
+
+    def package_source_fixture(self, *, recycle_error=None):
+        parent = self.enterContext(workflow_directory("tokenscope-release-source-fixture-"))
+        self.enterContext(patch.object(assets, "configured_temp_parent", return_value=parent))
+        self.enterContext(patch.object(tempfile, "gettempdir",
+                                     side_effect=AssertionError("解析发布临时目录不能先写探针")))
+        self.enterContext(patch.object(
+            tempfile, "TemporaryDirectory",
+            side_effect=AssertionError("提取目录不能用 TemporaryDirectory 永久清理")))
+        self.enterContext(patch.object(assets, "resolve", return_value=SHA))
+        self.enterContext(patch.object(assets, "read_versions", return_value={"mygo.json": "0.2.0"}))
+
+        def unpack(_installer, directory, name):
+            payload = Path(directory) / name
+            payload.write_bytes(b"package payload, never executed")
+            return payload
+
+        extract = self.enterContext(patch.object(assets, "extract_payload", side_effect=unpack))
+        inspect = self.enterContext(patch.object(assets.subprocess, "run",
+                                                 return_value=self.package_build_info()))
+        recycle = self.enterContext(patch.object(assets, "recycle_directory", side_effect=recycle_error))
+        return parent, extract, inspect, recycle
+
+    @staticmethod
+    def package_build_info(revision=SHA, modified="false", *, entry=ENTRY, duplicate=False):
+        settings = [{"Key": "GOOS", "Value": "windows"}]
+        if revision is not None:
+            settings.append({"Key": "vcs.revision", "Value": revision})
+        if modified is not None:
+            settings.append({"Key": "vcs.modified", "Value": modified})
+        if duplicate:
+            settings.append({"Key": "vcs.modified", "Value": "false"})
+        return assets.subprocess.CompletedProcess(
+            [], 0, json.dumps({"Path": entry, "Settings": settings}), "")
+
+    def test_build_metadata_rejects_dirty_mixed_or_unstamped_package_without_writing(self):
+        parent, extract, inspect, recycle = self.package_source_fixture()
+        output = self.directory / "unverified.json"
+        cases = ((self.package_build_info("b" * 40), "vcs.revision"),
+                 (self.package_build_info(modified="true"), "vcs.modified"),
+                 (self.package_build_info(modified=None), "vcs.modified"),
+                 (self.package_build_info(revision=None), "vcs.revision"),
+                 (self.package_build_info(duplicate=True), "vcs.modified"),
+                 (self.package_build_info(entry="github.com/ywltby/tokenscope/cmd/print-persistent-formats"),
+                  "TokenScope"))
+        for result, field in cases:
+            with self.subTest(field=field, result=result):
+                inspect.return_value = result
+                with self.assertRaisesRegex(ValueError, field):
+                    assets.build_metadata(self.exe, SHA, output, FINGERPRINT, installer=self.exe)
+                preserved = Path(extract.call_args.args[1])
+                self.assertEqual(preserved.parent, parent)
+                self.assertTrue((preserved / "tokenscope.exe").is_file())
+                self.assertFalse(output.exists())
+        recycle.assert_not_called()
+
+    def test_build_metadata_never_permanently_cleans_up_when_recycle_fails(self):
+        parent, extract, inspect, recycle = self.package_source_fixture(
+            recycle_error=OSError("missing recycle receipt"))
+        output = self.directory / "unrecycled.json"
+        with self.assertRaisesRegex(OSError, "missing recycle receipt"):
+            assets.build_metadata(self.exe, SHA, output, FINGERPRINT, installer=self.exe)
+        preserved = Path(extract.call_args.args[1])
+        recycle.assert_called_once_with(preserved, parent)
+        inspect.assert_called_once()
+        self.assertEqual((preserved / "tokenscope.exe").read_bytes(), b"package payload, never executed")
+        self.assertFalse(output.exists())
+
     def test_collection_selects_current_version_even_with_stale_cached_installer(self):
         bundle = self.directory / "bundle"
         bundle.mkdir()
-        (bundle / "TokenScope_0.1.0_x64-setup.exe").write_bytes(b"stale")
-        (bundle / "TokenScope_0.2.0_x64-setup.exe").write_bytes(b"current")
+        (bundle / "tokenscope-setup-0.1.0-amd64.exe").write_bytes(b"stale")
+        (bundle / "TokenScope_0.2.0_x64-setup.exe").write_bytes(b"old build stack")
+        (bundle / "tokenscope-setup-0.2.0-amd64.exe").write_bytes(b"current")
         binary = self.directory / "tokenscope.exe"
         binary.write_bytes(b"current application")
         target = self.directory / "collected"
-        bundled = self.directory / "bundled.exe"
-        bundled.write_bytes(b"application patched for NSIS")
-        with patch.object(assets, "resolve", return_value=SHA), patch.object(assets, "read_versions", return_value={"app":"0.2.0"}), patch.object(assets,"extract_payload",return_value=bundled,create=True) as extract:
-            assets.collect(bundle,binary,target,SHA,"0.2.0",self.fingerprint_file())
-        installer = next(target.glob("*-setup.exe"))
+        parent, extract, inspect, recycle = self.package_source_fixture()
+        assets.collect(bundle, binary, target, SHA, "0.2.0", self.fingerprint_file())
+        installer = target / "tokenscope-setup-0.2.0-amd64.exe"
         self.assertEqual(installer.read_bytes(),b"current")
         metadata=assets.verify_current(target,SHA,"0.2.0")
-        self.assertEqual(metadata["executable_sha256"],hashlib.sha256(bundled.read_bytes()).hexdigest())
+        unpacked = Path(extract.call_args.args[1]) / "tokenscope.exe"
+        self.assertEqual(metadata["executable_sha256"], assets.digest(unpacked))
+        self.assertEqual(metadata["installer_sha256"], assets.digest(installer))
+        self.assertEqual(metadata["unbundled_executable_sha256"], assets.digest(binary))
         self.assertEqual(metadata["persistent_format"],FINGERPRINT)
+        self.assertNotIn(b"\r", (target / "build-metadata.json").read_bytes())
         extract.assert_called_once()
+        self.assertEqual(inspect.call_args.args[0], ["go", "version", "-m", "-json", str(unpacked)])
+        recycle.assert_called_once_with(unpacked.parent, parent)
 
     def test_payload_extraction_selects_one_root_binary_without_running_installer(self):
         directory=self.directory/"payload"

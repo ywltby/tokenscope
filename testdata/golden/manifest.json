@@ -1,0 +1,83 @@
+{
+  "cases": {
+    "claude_approved/alias": {
+      "approvals_sha256": "c475d62d3267fb73ba6f16b93fd10369eaf5da24f4c892444e206f5221a5495a",
+      "input_sha256": {
+        "agents/claude/project/a.jsonl": "3ba961587877cfcb8eb19f0725b4b488328f3bab42e4bf7980364a29eceb7122",
+        "agents/claude/project/b.jsonl": "bee9d721eba26019a0c9ea0e8624cc5c52b6083e4c2641642f5d9e2b0e82e75f",
+        "data/pricing.toml": "585aba7aed6191c3235c3783491021dfd53d29024f161abe6bdb6f7f23799033",
+        "oracle-input.json": "cc172f40a98c26813478fe8a8641a136d87a69064d5cd1b1b452a89c2d4b46b1"
+      },
+      "rust_output_sha256": "edcbd80f714d5209512b1827fdfe8f2e04b452da43e54d11040dcc4f763a754c"
+    },
+    "claude_approved/delimiter": {
+      "approvals_sha256": "0e18e86d5fb42330b9aca0c29f4385b5a63864704061515634124f079d63910d",
+      "input_sha256": {
+        "agents/claude/project/a.jsonl": "b04bc290b21dfe719e8633f44e0c62bba9c8d6e52043fe5ff6d1e96932540ec6",
+        "agents/claude/project/b.jsonl": "342fce4bcb47beecbabf777fbc91fb8e25b2340f8b41ca05da2fbc38054505d5",
+        "data/pricing.toml": "585aba7aed6191c3235c3783491021dfd53d29024f161abe6bdb6f7f23799033",
+        "oracle-input.json": "cc172f40a98c26813478fe8a8641a136d87a69064d5cd1b1b452a89c2d4b46b1"
+      },
+      "rust_output_sha256": "4f5f7517c53720512d6527e104033e4f356d7284135b5c9d0956e5eec68b544b"
+    },
+    "core": {
+      "input_sha256": {
+        "agents/antigravity/brain/fixture-session/.system_generated/logs/transcript.jsonl": "5ca0ded3084d4564899f35591d1b57f0e05b7c951ac562b05606baf6fc92a76a",
+        "agents/claude/project/one.jsonl": "613b8656313927e29aac40b77f04e90ce72b1e02e8f346547380edd63357d351",
+        "agents/codex/2026/11/01/rollout-synthetic.jsonl": "ed19fe270960122ae7882b457c1b00ec0c70e906f15562af4958b6cca7a12a8a",
+        "agents/workbuddy-ai/fit/session-ai.jsonl": "5bbae7937929a993e351dc2997689e771b9f74b39aa31491f3780d731a8d542b",
+        "agents/workbuddy/fit/session-one.jsonl": "a764cfb08a4af08528ad45f432f1c3181e36724bcad5080fb2b5d295baee0334",
+        "data/pricing-modelsdev.json": "fa3baf0fcd224fcb5d75872195a5c9323017242b8c6c81a897db90fd56bc2611",
+        "data/pricing-openrouter.json": "5ab472448add28df2b73376f3719821b3925fda32a6a94425082961e14a62f4f",
+        "data/pricing.toml": "66a88cbcb36b607d7f97d4e36abd6805e86288c651e4a1b458e26e289e90d740",
+        "oracle-input.json": "f4c57113160ffe2c8a8aab214ba27c218a6064fc641cd576adc27bdd9af2c1dc"
+      },
+      "rust_output_sha256": "3e141bd479b0430f0e85d888359c9b5c92378ad640bfdd74791d35557a86a421"
+    },
+    "import_migrate": {
+      "input_sha256": {
+        "oracle-input.json": "7e7847126e58bf35e7682ca47112ae2e8d6702d1a9d2f22969eec04fb5c59f7b",
+        "seed/history.db": "e481720bfce387dc23f14cefbe7732d08320a90640b937eff20ed8e728148c14"
+      },
+      "rust_output_sha256": "f81a2e9179393e23eb4db254ed8d597480cd78385f9532825cd549d0b2b712e0"
+    },
+    "import_precision": {
+      "input_sha256": {
+        "oracle-input.json": "9f13b0734af66c94865d840c465d709a4a410b0b35bc8cc567fe1395a3350a55",
+        "seed/cc-switch.db": "bfddc31dc93d7f69d58deaeda79a6cfc75250fa571fd1c659a2bf8016dfc37cd",
+        "seed/history.db": "090888bfc726763a44556c282f0ccad51b13cf41c8feb7624abaeafbbb85c11c"
+      },
+      "rust_output_sha256": "1cd80b8c7e88f4976d61bbcbb78bb8c65f9eacd88a93db5929bcf100a725852c"
+    },
+    "junction_conflict": {
+      "input_sha256": {
+        "agents/antigravity/brain/fixture-session/.system_generated/logs/transcript.jsonl": "8a35bbd5cd2aeca867d1fcb68d2dc9a93028dd3b3dbc91770d244bfd710c3319",
+        "agents/claude/healthy/request.jsonl": "f3f7afc61f517d6072acfd57e25bd9820c1ea2f9460b69022f9571694354b57d",
+        "data/pricing.toml": "97a62cde9444138fb15f01cadd03438cca36511d2abfd8503eda81be072dcee1",
+        "junctions.json": "df24b80cf203bc56a977dfcb631566f58240f507c148c3ef6ecab4833812b876",
+        "oracle-input.json": "5744852186cc001e1d3a0c5754512d71666fcc76897761c7177a51debffd935a"
+      },
+      "rust_output_sha256": "f6cb66cef074b41951b81c2e6a436459b7b7ba9f997947f7f72fa12e32aed1b2"
+    },
+    "mixed_zone": {
+      "approvals_sha256": "3588e6b3387ee9601b8651ffbe07133d3e3d8d7c9095d5c311101feac608621c",
+      "input_sha256": {
+        "agents/claude/project/session.jsonl": "00d1d2045aac5b19522e4121ef68d567be9915b16b0ce286cc5749f308269322",
+        "data/pricing.toml": "e090f999c7aced42df235b424854ef45e5b6113f1f56e57fcee0c8b50b6fbc8b",
+        "oracle-input.json": "6103910aae260a594475d165c283e808a2b3aa0f6c3288d2ee3e60088b1e69d9",
+        "seed/history.db": "b59da877b80ef582f0c6f87511386045abc0e4ccfc9063eb8be7433f121b6f55"
+      },
+      "rust_output_sha256": "8423bd39e969a2fd2503a915701f1a09a13db8d90eaa811a563d3d4cc2e4123f"
+    }
+  },
+  "default_timezone": "UTC",
+  "frozen_clock": "2026-11-01T08:30:00Z",
+  "input_mtime": "2026-01-01T00:00:00Z",
+  "oracle_sha256": {
+    "known_fixes.json": "6c906d4d4dabd6878a3891c0fc6404a566956faaf986a15b1c2668817f51b345",
+    "oracle/clock.patch": "81bedf033b0eb407aa0fccc561752085e61fca74d424c9fba938871eb60a33b6",
+    "oracle/export_golden_oracle.rs": "4d713e7df349080769a1f3c5c637468e9c09a0ae1d075eaf3e4930e37a16f668"
+  },
+  "rust_baseline": "566b2664c9d74dfe6bc06589093fb8c46b76c0e5",
+  "version": 1
+}

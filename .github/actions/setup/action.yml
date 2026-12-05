@@ -1,32 +1,38 @@
 name: Setup toolchains
-description: Locked frontend dependencies and cached Rust workspaces
+description: Go, Python and the Windows race compiler
+inputs:
+  race:
+    description: Install the Windows UCRT64 compiler for the race check
+    default: 'false'
 runs:
   using: composite
   steps:
-    - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+    - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
       with:
-        toolchain: stable
-        components: rustfmt, clippy
-        targets: x86_64-pc-windows-msvc
-    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      with:
-        version: 11
-    - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-      with:
-        node-version: 22
-        cache: pnpm
-        cache-dependency-path: frontend/pnpm-lock.yaml
+        go-version: '1.27.x'
+        cache-dependency-path: go.sum
     - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       with:
         python-version: '3.12'
-    - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
-      with:
-        # 统一 workspace 后只有一个根 target；key 追加布局版本，避免恢复
-        # 旧的双 target 缓存（缓存条目内容不是构建输入，恢复旧的会误判命中）。
-        workspaces: |
-          . -> target
-        key: ${{ github.job }}-workspace-layout
-        save-if: ${{ github.ref == 'refs/heads/main' }}
-    - name: Install frontend dependencies
+    - name: Set UTF-8 mode for Python subprocesses
       shell: pwsh
-      run: pnpm --dir frontend install --frozen-lockfile
+      run: Add-Content -LiteralPath $env:GITHUB_ENV -Value 'PYTHONUTF8=1' -Encoding utf8NoBOM
+    - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+      if: runner.os == 'Windows' && inputs.race == 'true'
+      id: msys
+      with:
+        msystem: UCRT64
+        update: true
+        install: mingw-w64-ucrt-x86_64-gcc
+    - name: Add the x64 GCC directory to PATH
+      if: runner.os == 'Windows' && inputs.race == 'true'
+      shell: pwsh
+      env:
+        MSYS2_LOCATION: ${{ steps.msys.outputs.msys2-location }}
+      run: |
+        $compilerDir = Join-Path $env:MSYS2_LOCATION 'ucrt64/bin'
+        $compiler = Join-Path $compilerDir 'gcc.exe'
+        if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw "找不到 UCRT64 gcc：$compiler" }
+        $target = & $compiler -dumpmachine
+        if ($LASTEXITCODE -ne 0 -or $target -ne 'x86_64-w64-mingw32') { throw "不是 Windows x64 gcc：$target" }
+        Add-Content -LiteralPath $env:GITHUB_PATH -Value $compilerDir

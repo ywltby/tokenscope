@@ -1,23 +1,19 @@
-# ── Rust / Cargo 构建产物 ───────────────────────────────
-debug
-# 根虚拟 workspace 后的唯一 target；保留所有层级忽略（含历史子目录遗留）
+# ── Go 测试与本地覆盖率产物 ─────────────────────────────
+# Go 夹具使用独占 target/_g 临时根；早期版本的本地构建缓存仍不纳入 Git。
 target/
-# rustfmt 生成的备份文件
-**/*.rs.bk
-# MSVC Windows 构建产生的调试信息
 *.pdb
-# cargo llvm-cov 覆盖率原始数据与报告
-*.profraw
-*.profdata
+coverage/
 coverage.*
-# coverage.py 的数据文件（本地覆盖率运行；说明文档 docs/coverage.md 例外，须入库）
+!**/coverage.go
 .coverage
 .coverage.*
 !docs/coverage.md
-# cargo mutants 变异测试数据
-**/mutants.out*/
-# rustc 遇到内部编译器错误时转储到当前目录的栈回溯
-rustc-ice-*.txt
+
+# MyGo 生成的程序与安装包；NSIS 安装钩子是源码。
+/build/*
+!/build/installer.nsh
+# 原版 MyGo 编译 Windows amd64 包时短暂写入图标、清单与版本资源。
+/cmd/tokenscope/mygo_windows_amd64.syso
 
 # Python 运行缓存（所有目录层级）
 __pycache__/
@@ -54,23 +50,8 @@ Thumbs.db
 # WorkBuddy 生成目录（当前可能尚未出现，预留忽略）
 .workbuddy/
 
-# ── GUI（Tauri + Vue）───────────────────────────────────
-node_modules/
-frontend/dist/
-# Vite / Vitest 缓存与临时配置（所有目录层级）
-.vite/
-.vite-temp/
-.vitest/
-# 测试覆盖率产物与 TypeScript 增量构建缓存
-coverage/
-*.tsbuildinfo
-# Tauri 构建时生成的 schema 与平台文件
-src-tauri/gen/
-
-# ── 真实浏览器验收产物（本地产物，可再生，不提交）─────────
-# frontend/scripts/check-*.mjs 写入的截图与量测 JSON（qa-artifacts/）：
-# 体积大且每次运行都会重写，属生成物而非源码；需要留档时另行导出。
-# 目录位于仓库根，与 target/、coverage.* 等同属"生成物"。
+# ── 原生验收产物（本地生成，不提交）──────────────────────
+# 保存 PNG、运行记录与核销 JSON。需归档的证据单独导出。
 qa-artifacts/
 
 # 本地 Python 开发环境（覆盖率等工具；requirements-dev.txt 固定版本）

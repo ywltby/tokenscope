@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import tomllib
 
 SEMVER = re.compile(
     r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
@@ -46,24 +45,24 @@ def metadata(ref, sha, versions):
     }
 
 
-CORE_MANIFEST = "crates/tokenscope-core/Cargo.toml"
-SHELL_MANIFEST = "src-tauri/Cargo.toml"
-FRONTEND_MANIFEST = "frontend/package.json"
-TAURI_CONFIG = "src-tauri/tauri.conf.json"
+GO_MANIFEST = "mygo.json"
+
+
+def read_mygo_config(text, source=GO_MANIFEST):
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{source} JSON 无法解析") from exc
+    version = value.get("version") if isinstance(value, dict) else None
+    if not isinstance(version, str) or not SEMVER.fullmatch(version):
+        raise ValueError(f"{source} 缺少有效的 SemVer version")
+    return value
 
 
 def read_versions(root):
-    """四份应用版本配置：核心 manifest、壳 manifest、前端 package、Tauri 配置。
-
-    根 `Cargo.toml` 是虚拟 workspace，没有应用版本，不参与读取；应用版本的
-    权威核心 manifest 是 `crates/tokenscope-core/Cargo.toml`。
-    """
-    versions = {}
-    for name in (CORE_MANIFEST, SHELL_MANIFEST):
-        versions[name] = tomllib.loads((root / name).read_text(encoding="utf-8"))["package"]["version"]
-    for name in (FRONTEND_MANIFEST, TAURI_CONFIG):
-        versions[name] = json.loads((root / name).read_text(encoding="utf-8"))["version"]
-    return versions
+    """当前产品只读取 MyGo 构建也读取的版本。"""
+    path = Path(root) / GO_MANIFEST
+    return {GO_MANIFEST: read_mygo_config(path.read_text(encoding="utf-8"))["version"]}
 
 
 def main():

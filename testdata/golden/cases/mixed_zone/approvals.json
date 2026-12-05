@@ -1,0 +1,193 @@
+[
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/events/rows/1",
+    "go": {
+      "agent": "claude-code",
+      "cache_read": 0,
+      "cache_write": 0,
+      "cost_breakdown": null,
+      "cost_usd": null,
+      "event_cwd": null,
+      "input": 0,
+      "model": "zonetestmodel",
+      "output": 40,
+      "project": "",
+      "record_id": "",
+      "rollup": {
+        "cache_price_zero_estimated": false,
+        "cache_write_split_estimated": false,
+        "cost_detail": "rollup_only",
+        "cost_partially_unknown": true,
+        "cost_usd": "0",
+        "day": "2026-05-11",
+        "has_estimated_cost": false,
+        "label": "zone-test-model",
+        "models": [
+          "zone-test-model"
+        ],
+        "requests": 1,
+        "source": "synthetic-ccs",
+        "source_cost_state": "absent",
+        "source_cost_usd": null,
+        "source_tz": "Asia/Shanghai",
+        "total_cost_usd": null,
+        "unknown_pricing": true,
+        "unknown_reason": "rollup_only",
+        "unknown_tokens": {
+          "cache_read": 0,
+          "cache_write": 0,
+          "cache_write_1h": 0,
+          "cache_write_5m": 0,
+          "cache_write_split_known": false,
+          "input": 0,
+          "output": 40
+        }
+      },
+      "row_id": "rollup:[\"2026-05-11\",\"zonetestmodel\",\"Asia/Shanghai\",\"claude-code\"]",
+      "session_id": "",
+      "session_initial_cwd": null,
+      "ts": "2026-05-11"
+    }
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/events/total",
+    "rust": 1,
+    "go": 2
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/groups/0/cost_detail",
+    "go": "mixed"
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/groups/0/requests",
+    "rust": 1,
+    "go": 2
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/groups/0/source_cost_state",
+    "go": "absent"
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/groups/0/tokens/output",
+    "rust": 20,
+    "go": 60
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/groups/0/unknown_reason",
+    "go": "rollup_only"
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/groups/0/unknown_tokens/output",
+    "rust": 20,
+    "go": 60
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/groups/1/cost_detail",
+    "go": "mixed"
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/groups/1/requests",
+    "rust": 1,
+    "go": 2
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/groups/1/source_cost_state",
+    "go": "absent"
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/groups/1/tokens/output",
+    "rust": 20,
+    "go": 60
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/groups/1/unknown_reason",
+    "go": "rollup_only"
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/groups/1/unknown_tokens/output",
+    "rust": 20,
+    "go": 60
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/rollup_coverage/conflict_kinds/0",
+    "rust": "crossed_token_buckets"
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/rollup_coverage/detail_selected_buckets",
+    "rust": 0,
+    "go": 1
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/rollup_coverage/rollup_buckets",
+    "rust": 0,
+    "go": 1
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/rollup_coverage/unresolved_buckets",
+    "rust": 1,
+    "go": 0
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/rollup_coverage/unresolved_covered_tokens/input",
+    "rust": 30,
+    "go": 0
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/rollup_coverage/unresolved_covered_tokens/output",
+    "rust": 40,
+    "go": 0
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/totals/cost_detail",
+    "go": "mixed"
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/totals/requests",
+    "rust": 1,
+    "go": 2
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/totals/source_cost_state",
+    "go": "absent"
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/totals/tokens/output",
+    "rust": 20,
+    "go": 60
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/totals/unknown_reason",
+    "go": "rollup_only"
+  },
+  {
+    "fixture": "mixed_zone",
+    "pointer": "/queries/mixed/summary/totals/unknown_tokens/output",
+    "rust": 20,
+    "go": 60
+  }
+]

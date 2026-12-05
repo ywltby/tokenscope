@@ -21,7 +21,7 @@
 
 - [review_regressions.rs](../../tests/review_regressions.rs)：`codex_import_and_collect_yield_the_same_union`、`deduped_codex_session_row_donates_replay_identity_to_proxy_row`、`upgraded_v2_history_backfills_identity_time_and_rollup_key`、`changing_source_timezone_does_not_duplicate_rollups`、`native_precedence_beats_observed_time`。
 - [query.rs](../../src/query.rs)：`row_budget_counts_record_id_heap`。
-- [Dashboard.rollups.test.ts](../../frontend/src/views/Dashboard.rollups.test.ts) 与 [viewSnapshot.test.ts](../../frontend/src/lib/viewSnapshot.test.ts)：模式保存/恢复、旧版本失效与版本号一致。
+- [Dashboard.rollups.test.ts](https://github.com/ywltby/tokenscope/blob/3e645f3a557a45af5b396e1c130a210648a5f98b/frontend/src/views/Dashboard.rollups.test.ts) 与 [viewSnapshot.test.ts](https://github.com/ywltby/tokenscope/blob/3e645f3a557a45af5b396e1c130a210648a5f98b/frontend/src/lib/viewSnapshot.test.ts)：模式保存/恢复、旧版本失效与版本号一致。
 
 ## 本轮验证
 

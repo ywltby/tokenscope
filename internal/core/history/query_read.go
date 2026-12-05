@@ -1,0 +1,190 @@
+package history
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/ywltby/tokenscope/internal/core/history/sqlcgen"
+	"github.com/ywltby/tokenscope/internal/core/model"
+)
+
+// EventCountOf counts stored facts, including those excluded from report visibility.
+func (d *DB) EventCountOf(ctx context.Context, app model.AgentKind) (uint64, error) {
+	count, err := sqlcgen.New(d.reader).CountEventsForApp(ctx, app.String())
+	return uint64(count), err
+}
+
+// DailyRollups returns rollups from the same frozen snapshot as query rows.
+func (s *ReadSnapshot) DailyRollups(ctx context.Context, app *model.AgentKind) ([]StoredRollup, error) {
+	if app != nil && *app != model.ClaudeCode {
+		return []StoredRollup{}, nil
+	}
+	return listStatsRollups(ctx, s.q)
+}
+
+// QueryRow is the small retained index for one visible query event.
+type QueryRow struct {
+	ID       int64
+	TS       time.Time
+	RecordID string
+}
+
+const queryReadBatch = 256
+
+// StreamQueryRows reads just the row key, timestamp and sort tie-breaker.
+func (s *ReadSnapshot) StreamQueryRows(ctx context.Context, window RowWindow, visit func(QueryRow) error) error {
+	start, end := int64(math.MinInt64), int64(math.MaxInt64)
+	startNano, endNano := int64(0), int64(1_000_000_000)
+	if window.Start != nil {
+		start, startNano = window.Start.Unix(), int64(window.Start.Nanosecond())
+	}
+	if window.End != nil {
+		end, endNano = window.End.Unix(), int64(window.End.Nanosecond())
+	}
+	if end < start || (end == start && endNano <= startNano) {
+		return nil
+	}
+	p := sqlcgen.ScanQueryRowIndexParams{
+		AppFilter: queryAppFilter(window.App), WindowStart: start, WindowEnd: end,
+		AfterSecond: start, AfterNanos: startNano - 1, AfterID: math.MaxInt64, BatchSize: queryReadBatch,
+	}
+	for {
+		// Seek to the cursor second without skipping rows tied at that second.
+		p.WindowStart = max(start, p.AfterSecond)
+		rows, err := s.q.ScanQueryRowIndex(ctx, p)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.TsSeconds == end && row.TsNanos >= endNano {
+				return nil
+			}
+			if err = visit(QueryRow{ID: row.ID, TS: time.Unix(row.TsSeconds, row.TsNanos).UTC(),
+				RecordID: queryText(row.RecordID, "")}); err != nil {
+				return err
+			}
+			p.AfterSecond, p.AfterNanos, p.AfterID = row.TsSeconds, row.TsNanos, row.ID
+		}
+		if len(rows) < queryReadBatch {
+			return nil
+		}
+	}
+}
+
+// QueryEvent projects a history fact into a query-facing usage event.
+type QueryEvent struct {
+	ID    int64
+	Event model.UsageEvent
+}
+
+func (s *ReadSnapshot) FetchQueryEvents(ctx context.Context, ids []int64) ([]QueryEvent, error) {
+	return fetchQueryEvents(ctx, ids, s.q.FetchQueryEvents, func(r sqlcgen.UsageEvent) (QueryEvent, error) {
+		item, err := queryEventBase(r.ID, r.App, r.TsSeconds, r.TsNanos, r.ModelRaw, r.ProjectKey,
+			r.InputTokens, r.OutputTokens, r.CacheWriteTokens, r.CacheReadTokens, r.CacheWrite5m, r.CacheWrite1h)
+		if err != nil {
+			return QueryEvent{}, err
+		}
+		item.Event.RecordID = queryText(r.RecordID, "")
+		item.Event.SessionID = queryText(r.SessionID, "")
+		item.Event.SessionInitialCWD, item.Event.EventCWD = r.SessionInitialCwd, r.EventCwd
+		return item, nil
+	})
+}
+
+func (s *ReadSnapshot) FetchQuerySummary(ctx context.Context, ids []int64) ([]QueryEvent, error) {
+	return fetchQueryEvents(ctx, ids, s.q.FetchQuerySummary, func(r sqlcgen.FetchQuerySummaryRow) (QueryEvent, error) {
+		return queryEventBase(r.ID, r.App, r.TsSeconds, r.TsNanos, r.ModelRaw, r.ProjectKey,
+			r.InputTokens, r.OutputTokens, r.CacheWriteTokens, r.CacheReadTokens, r.CacheWrite5m, r.CacheWrite1h)
+	})
+}
+
+func fetchQueryEvents[R any](ctx context.Context, ids []int64, fetch func(context.Context, []int64) ([]R, error),
+	project func(R) (QueryEvent, error)) ([]QueryEvent, error) {
+	out := make([]QueryEvent, 0, len(ids))
+	for len(ids) != 0 {
+		n := min(queryReadBatch, len(ids))
+		chunk := ids[:n]
+		rows, err := fetch(ctx, chunk)
+		if err != nil {
+			return nil, err
+		}
+		byID := make(map[int64]QueryEvent, len(rows))
+		for _, row := range rows {
+			item, err := project(row)
+			if err != nil {
+				return nil, err
+			}
+			byID[item.ID] = item
+		}
+		for _, id := range chunk {
+			item, ok := byID[id]
+			if !ok {
+				return nil, fmt.Errorf("frozen history row %d is missing", id)
+			}
+			out = append(out, item)
+		}
+		ids = ids[n:]
+	}
+	return out, nil
+}
+
+func queryEventBase(id int64, agent string, seconds, nanos int64, raw string, project *string,
+	input, output, write, read string, short, long *string) (QueryEvent, error) {
+	app, err := model.ParseAgentKind(agent)
+	if err != nil {
+		return QueryEvent{}, err
+	}
+	t, err := parseRowTokens(input, output, write, read, short, long)
+	if err != nil {
+		return QueryEvent{}, err
+	}
+	return QueryEvent{ID: id, Event: model.UsageEvent{
+		TS: time.Unix(seconds, nanos).UTC(), Agent: app, Model: raw, Project: queryText(project, model.UnknownProject),
+		InputTokens: t.Input, OutputTokens: t.Output, CacheWriteTokens: t.CacheWrite, CacheReadTokens: t.CacheRead,
+		CacheWrite5m: t.CacheWrite5m, CacheWrite1h: t.CacheWrite1h, CacheWriteSplitKnown: t.CacheWriteSplitKnown,
+	}}, nil
+}
+
+func (s *ReadSnapshot) DistinctQueryModelIdentities(ctx context.Context, app *model.AgentKind) ([]string, error) {
+	out := []string{}
+	err := s.ForEachQueryModelIdentity(ctx, app, func(identity string) {
+		out = append(out, identity)
+	})
+	return out, err
+}
+
+// ForEachQueryModelIdentity pages the ordered distinct dimension keys rather
+// than materializing all event facts for old preference or coverage lookup.
+func (s *ReadSnapshot) ForEachQueryModelIdentity(ctx context.Context, app *model.AgentKind, visit func(string)) error {
+	p := sqlcgen.DistinctQueryModelIdentitiesParams{AppFilter: queryAppFilter(app)}
+	for {
+		models, err := s.q.DistinctQueryModelIdentities(ctx, p)
+		if err != nil {
+			return err
+		}
+		for _, identity := range models {
+			visit(identity)
+		}
+		if len(models) < queryReadBatch {
+			return nil
+		}
+		p.ModelAfter = &models[len(models)-1]
+	}
+}
+
+func queryAppFilter(app *model.AgentKind) *string {
+	if app == nil {
+		return nil
+	}
+	text := app.String()
+	return &text
+}
+
+func queryText(text *string, fallback string) string {
+	if text == nil {
+		return fallback
+	}
+	return *text
+}

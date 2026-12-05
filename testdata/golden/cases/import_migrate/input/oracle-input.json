@@ -1,0 +1,28 @@
+{
+  "sources": [],
+  "ccs_imports": [],
+  "queries": [
+    {
+      "name": "v1_preserved_facts",
+      "by": "agent",
+      "drills": [
+        {
+          "name": "project",
+          "project": "/synthetic/legacy"
+        }
+      ]
+    },
+    {
+      "name": "v1_observed_at_backfill",
+      "by": "day",
+      "from": "2026-11-01",
+      "to": "2026-11-01",
+      "drills": [
+        {
+          "name": "same_day",
+          "day": "2026-11-01"
+        }
+      ]
+    }
+  ]
+}

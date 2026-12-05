@@ -1,0 +1,219 @@
+package aggregate
+
+import (
+	"encoding/json"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ywltby/tokenscope/internal/core/decimal"
+	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/pricing"
+)
+
+func mustAmount(t *testing.T, text string) decimal.Decimal {
+	t.Helper()
+	d, err := decimal.ParseStored(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func withPrice(t *testing.T, p *pricing.Pricing, model string, rate string) {
+	t.Helper()
+	p.AddEntry(pricing.Entry{Display: model, Tier: pricing.TierExternal, Plan: pricing.PricePlan{
+		Base: pricing.PriceRates{Input: pricing.FixedRate(mustAmount(t, rate))},
+	}})
+}
+
+func TestAggregateFourDimensionsKeepExactUnroundedCosts(t *testing.T) {
+	p := pricing.New()
+	withPrice(t, p, "v/adjacent-a", "0.1234567890123456789")
+	withPrice(t, p, "v/adjacent-b", "0.1234567890123456790")
+	first := time.Date(2026, 12, 1, 23, 59, 0, 0, time.UTC)
+	second := first.Add(2 * time.Minute)
+	rows := []model.UsageEvent{
+		{TS: first, Agent: model.ClaudeCode, Model: "v/adjacent-a", Project: "C:/fixture/A", InputTokens: 1_000_000},
+		{TS: second, Agent: model.Codex, Model: "v/adjacent-b", Project: "/fixture/B", InputTokens: 1_000_000},
+		{TS: second, Agent: model.ClaudeCode, Model: "v/Adjacent_A", Project: "C:/fixture/A", InputTokens: 1_000_000},
+	}
+	for _, by := range []GroupBy{ByDay, ByModel, ByProject, ByAgent} {
+		t.Run(string(by), func(t *testing.T) {
+			for j := 0; j < 2; j++ {
+				got, err := Aggregate(rows, by, time.UTC, p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				total := got.Totals
+				if got.By != by || len(got.Groups) != 3 || got.Groups[2].Key != "合计" || total.Requests != 3 || total.Tokens.Input.String() != "3000000" ||
+					total.CostUSD.String() != "0.3703703670370370368" || total.TotalCostUSD == nil || total.TotalCostUSD.Cmp(total.CostUSD) != 0 || !total.HasEstimatedCost || total.UnknownPricing {
+					t.Fatalf("%s / order %d aggregate mutated exact accounting: %+v", by, j, got)
+				}
+				if got.Groups[0].Key >= got.Groups[1].Key {
+					t.Fatalf("nonstable group order: %+v", got.Groups)
+				}
+				if by == ByProject && (got.Groups[0].Label == nil || *got.Groups[0].Label != "B" || *got.Groups[1].Label != "A") {
+					t.Errorf("project labels discarded paths or last components: %+v", got.Groups)
+				}
+				slices.Reverse(rows)
+			}
+		})
+	}
+}
+
+func TestAggregateOnlyValidatesOutputAfterExactIntermediateSum(t *testing.T) {
+	p := pricing.New()
+	a, b := mustAmount(t, "6e999"), mustAmount(t, "4e999")
+	for _, by := range []GroupBy{ByDay, ByModel, ByProject, ByAgent} {
+		s := NewState(by, time.UTC, p)
+		for i, cost := range []decimal.Decimal{a, b} {
+			day, raw := "2026-12-01", "first"
+			if i == 1 {
+				day, raw = "2026-12-02", "second"
+			}
+			if err := s.PushRollup(RollupContribution{Day: day, App: model.ClaudeCode, Model: raw, Requests: 1, SourceCostUSD: &cost}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := s.Finish()
+		if err != nil || got.Totals.TotalCostUSD == nil || got.Totals.TotalCostUSD.String() != "1e1000" {
+			t.Fatalf("early bounds or rounding for %s: %+v %v", by, got, err)
+		}
+	}
+	s := NewState(ByDay, time.UTC, p)
+	outOfWire := mustAmount(t, "1e1000")
+	for i := 0; i < 10; i++ {
+		if err := s.PushRollup(RollupContribution{Day: "2026-12-01", App: model.ClaudeCode, Model: "m", Requests: 1, SourceCostUSD: &outOfWire}); err != nil {
+			t.Fatalf("intermediate overflow before final validation, item=%d: %v", i, err)
+		}
+	}
+	if _, err := s.Finish(); err == nil {
+		t.Fatal("wire bounds failed to reject final 1e1001")
+	}
+}
+
+func TestAggregateCoverageUsesSourceDayAndBillingIdentityNotGroupingAlias(t *testing.T) {
+	p := pricing.New()
+	state := NewState(ByModel, time.UTC, p)
+	cutoff := time.Date(2026, 12, 1, 16, 1, 0, 0, time.UTC)
+	state.SetCoveredDetail([]CoveredBucket{{Day: "2026-12-02", SourceTZ: "Asia/Shanghai", ModelIdentity: p.CanonicalModelIdentity("tencent/hy3"), App: model.ClaudeCode, Since: &cutoff}})
+	for _, event := range []Event{
+		{TS: cutoff, Agent: model.ClaudeCode, Model: "tencent/hy3", Tokens: model.TokenCounts{Input: 111}},
+		{TS: cutoff, Agent: model.ClaudeCode, Model: "tencent/hy3:free", Tokens: model.TokenCounts{Input: 7}},
+		{TS: cutoff.Add(time.Nanosecond), Agent: model.ClaudeCode, Model: "tencent/hy3", Tokens: model.TokenCounts{Input: 8}},
+	} {
+		if err := state.Push(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sourceCost := mustAmount(t, "0.4999999999999999999")
+	if err := state.PushRollup(RollupContribution{Day: "2026-12-02", SourceTZ: "Asia/Shanghai", App: model.ClaudeCode, Model: "tencent/hy3", Requests: 42, Tokens: model.TokenCounts{Input: 100}, SourceCostUSD: &sourceCost}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := state.Finish()
+	if err != nil || len(got.Groups) != 2 {
+		t.Fatalf("aggregate = %+v, %v", got, err)
+	}
+	g := got.Groups[0]
+	if g.Key != "tencent/hy3" || g.Label == nil || *g.Label != "Hy3" || g.Requests != 44 || g.Tokens.Input.String() != "115" || g.UnknownTokens.Input.String() != "15" ||
+		g.CostDetail != "mixed" || g.SourceCostState != "full" || g.SourceCostUSD == nil || g.SourceCostUSD.Cmp(sourceCost) != 0 || len(g.Agents) != 0 {
+		t.Fatalf("covered inclusion/timezone/fee semantics broken: %+v", g)
+	}
+}
+
+func TestAggregateDistinguishesIncludedFreeAndUnknownFromSourceCosts(t *testing.T) {
+	p := pricing.New()
+	withPrice(t, p, "test/explicit-free", "0")
+	state := NewState(ByModel, time.UTC, p)
+	at := time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+	for _, e := range []Event{
+		{TS: at, Agent: model.ClaudeCode, Model: "test/explicit-free", Tokens: model.TokenCounts{Input: 10, Output: 7}},
+		{TS: at, Agent: model.ClaudeCode, Model: "test/unpriced-zero"},
+		{TS: at, Agent: model.AntigravityCLI, Model: "UNKNOWN", Tokens: model.TokenCounts{Input: 3}},
+	} {
+		if err := state.Push(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	zero := mustAmount(t, "0")
+	explicit := RollupContribution{Day: "2026-12-03", SourceTZ: "Asia/Shanghai", App: model.Codex, Model: "legacy/m", Requests: 4, Tokens: model.TokenCounts{Input: 42}, SourceCostUSD: &zero}
+	parts := PriceRollup(explicit, p)
+	if !parts.CostUSD.IsZero() || parts.HasEstimatedCost || !parts.UnknownTokens.Total().IsZero() {
+		t.Fatalf("explicit source zero re-estimated or counted unknown: %+v", parts)
+	}
+	if err := state.PushRollup(explicit); err != nil {
+		t.Fatal(err)
+	}
+	explicit.SourceCostUSD = nil
+	explicit.Requests = 2
+	if err := state.PushRollup(explicit); err != nil {
+		t.Fatal(err)
+	}
+	parts = PriceRollup(RollupContribution{Day: "2026-12-03", Model: "test/explicit-free", Tokens: model.TokenCounts{Input: 1, Output: 4}}, p)
+	if !parts.CostUSD.IsZero() || !parts.HasEstimatedCost || parts.UnknownTokens.Output != 4 {
+		t.Fatalf("partial zero-price rollup = %+v", parts)
+	}
+	got, err := state.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKey := make(map[string]Group)
+	for _, g := range got.Groups {
+		byKey[g.Key] = g
+	}
+	free := byKey["test/explicitfree"]
+	if free.TotalCostUSD == nil || !free.TotalCostUSD.IsZero() || !free.HasEstimatedCost || free.UnknownTokens.Output.String() != "7" || free.CostDetail != "" || !free.CostPartiallyUnknown {
+		t.Errorf("partial zero priced request = %+v", free)
+	}
+	miss := byKey["test/unpricedzero"]
+	if miss.TotalCostUSD != nil || !miss.UnknownPricing || miss.CostPartiallyUnknown {
+		t.Errorf("zero-usage unpriced request = %+v", miss)
+	}
+	legacy := byKey["legacy/m"]
+	if legacy.CostDetail != "rollup_only" || legacy.SourceCostState != "partial" || legacy.HasEstimatedCost || legacy.SourceCostUSD == nil || !legacy.SourceCostUSD.IsZero() || legacy.UnknownReason != "rollup_only" || legacy.UnknownTokens.Input.String() != "42" {
+		t.Errorf("rollup coverage = %+v", legacy)
+	}
+	if unknown := byKey["unknown"]; unknown.Label == nil || *unknown.Label != "unknown" {
+		t.Errorf("Antigravity sentinel borrowed a name: %+v", unknown)
+	}
+	if got.Totals.CostDetail != "mixed" || got.Totals.SourceCostState != "partial" || len(got.Totals.Agents) != 3 {
+		t.Errorf("total detail/rollup partition or agent union = %+v", got.Totals)
+	}
+}
+
+func TestAggregateArbitraryTokenTotalsAndNoPartialFailedGroup(t *testing.T) {
+	s := NewState(ByAgent, time.UTC, pricing.New())
+	for i := 0; i < 2; i++ {
+		if err := s.Push(Event{Agent: model.ClaudeCode, Tokens: model.TokenCounts{Input: math.MaxUint64}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.PushRollup(RollupContribution{App: model.ClaudeCode, Requests: math.MaxUint64, Tokens: model.TokenCounts{Input: 1}}); err == nil {
+		t.Fatal("requests overflow not rejected")
+	}
+	got, err := s.Finish()
+	if err != nil || got.Totals.Requests != 2 || got.Totals.Tokens.Input.String() != "36893488147419103230" {
+		t.Fatalf("failed group mutated passed amounts: %+v %v", got, err)
+	}
+	raw, err := json.Marshal(got)
+	if err != nil || strings.Contains(string(raw), `"agents":`) || strings.Contains(string(raw), `"cost_detail":`) {
+		t.Fatalf("pure detail wire emitted absent metadata: %s %v", raw, err)
+	}
+}
+
+func TestRollupSelectionRetainedCountsDecimalCoefficients(t *testing.T) {
+	s := RollupSelection{Contributions: make([]RollupContribution, 1, 3)}
+	base, err := s.RetainedBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cost := mustAmount(t, "0.123456789012345678901234567890123456789")
+	s.Contributions[0].SourceCostUSD = &cost
+	total, err := s.RetainedBytes()
+	if err != nil || cost.HeapBytes() == 0 || total-base < cost.HeapBytes() {
+		t.Fatalf("opaque decimal heap omitted from rollup selection: base=%d total=%d heap=%d err=%v", base, total, cost.HeapBytes(), err)
+	}
+}

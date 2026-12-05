@@ -1,0 +1,1 @@
+{"type":"assistant","timestamp":"2026-11-01T08:00:00Z","sessionId":"fixture-b","requestId":"req-copy","uuid":"copy-proof","message":{"id":"same","model":"fixture-copy-model","usage":{"input_tokens":1000000,"output_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":4}}}

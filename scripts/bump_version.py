@@ -1,17 +1,10 @@
-"""同步应用版本；PR/主分支按实际 Git 基线只读校验一次递增。
+"""校验发布版本和共同同意修订。当前产品只写 mygo.json 与 release-change.json。
 
-布局契约（PR1）：仓库根是虚拟 workspace，应用版本写在核心 manifest
-`crates/tokenscope-core/Cargo.toml`；根 `Cargo.toml` 只有 workspace 表，
-禁止向其写入 version。受版本管理的锁只有根 `Cargo.lock`，其中两个本地包
-（`tokenscope`、`tokenscope-app`）必须各有一条无 source 记录且版本一致。
+历史版本按 Git ref 自身的布局读取。Go 的 mygo.json 优先，旧 Rust ref 只读
+自身的核心或根 package manifest 与配套配置。坏的权威版本声明不能回退到旧布局。
 
-历史 ref 的版本按该 ref 自身的布局读取：该提交存在核心 manifest 就从核心
-manifest 取，不存在才按旧布局读根 manifest 的 `[package]`；核心 manifest
-损坏或缺失 `package.version` 一律失败，不静默回退旧布局。
-
-发布判定（2026-10-21）：只有会进入安装包的改动才要求递增版本。纯文档、CI、
-脚本、测试装配与明确列出的仓库级配置的合入允许版本不变，此时 `release-change.json`
-必须与基线逐字节一致，检查结果以 `release: false` 表示本次合入不发布。
+安装包输入变更才要求应用版本递增。版本未变的非产品改动必须逐字节保留基线
+的 release-change.json。共同同意修订可独立于发版与升级资产登记核验。
 """
 
 from __future__ import annotations
@@ -26,7 +19,7 @@ import sys
 import tempfile
 import tomllib
 
-from release_metadata import read_versions
+from release_metadata import GO_MANIFEST, read_mygo_config, read_versions
 import build_inputs
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,19 +28,20 @@ CORE_MANIFEST = "crates/tokenscope-core/Cargo.toml"
 SHELL_MANIFEST = "src-tauri/Cargo.toml"
 LEGACY_MANIFEST = "Cargo.toml"
 JSON_CONFIGS = ("frontend/package.json", "src-tauri/tauri.conf.json")
-CONFIGS = (CORE_MANIFEST, SHELL_MANIFEST, *JSON_CONFIGS)
-LOCK = "Cargo.lock"
 BUILD_INPUTS = "scripts/build-inputs.json"
+LEGAL_DOCS = ("docs/privacy.md", "docs/terms.md")
 
 # 不进入安装包的路径：文档、CI、脚本、测试装配与明确列出的仓库级配置。判断只看路径
 # 形态；登记在 build-inputs.json 且被 default 构建消费的输入永远算产品。
 NON_PRODUCT_PREFIXES = ("docs/", ".github/", ".githooks/", "scripts/",
+                        "internal/e2e/", "cmd/native-acceptance/",
                         "frontend/scripts/", "src-tauri/tests/")
 NON_PRODUCT_FILES = (".gitignore", ".gitattributes", ".editorconfig",
                      "release-change.json")
 NON_PRODUCT_PATTERNS = (re.compile(r"^frontend/.+\.test\.(?:ts|mjs)$"),
                         re.compile(r"^crates/[^/]+/tests/.+"),
-                        re.compile(r"^crates/[^/]+/examples/.+"))
+                        re.compile(r"^crates/[^/]+/examples/.+"),
+                        re.compile(r"^.+_test\.go$"))
 
 
 def git(root, *args):
@@ -135,32 +129,15 @@ def json_version(root, sha, name):
 
 def historical_versions(root, ref):
     sha = resolve(root, ref)
+    if ref_has(root, sha, GO_MANIFEST):
+        config = read_mygo_config(file_at(root, sha, GO_MANIFEST), f"{GO_MANIFEST}（{sha[:12]}）")
+        return sha, uniform({GO_MANIFEST: config["version"]})
     manifest = CORE_MANIFEST if ref_has(root, sha, CORE_MANIFEST) else LEGACY_MANIFEST
     versions = {manifest: manifest_version(root, sha, manifest),
                 SHELL_MANIFEST: manifest_version(root, sha, SHELL_MANIFEST)}
     for name in JSON_CONFIGS:
         versions[name] = json_version(root, sha, name)
     return sha, uniform(versions)
-
-
-def local_names(root):
-    return [tomllib.loads((root / name).read_text(encoding="utf-8"))["package"]["name"]
-            for name in (CORE_MANIFEST, SHELL_MANIFEST)]
-
-
-def validate_locks(root, version):
-    """唯一根锁必须恰好含两个无 source 的本地包，版本与应用版本一致。
-
-    第三方同名但带 source 的记录不是本项目包，既不参与校验也不被改写。
-    """
-    packages = tomllib.loads((root / LOCK).read_text(encoding="utf-8")).get("package")
-    if not isinstance(packages, list):
-        raise ValueError(f"{LOCK} 缺少 package 记录")
-    for package_name in local_names(root):
-        rows = [p for p in packages
-                if p.get("name") == package_name and "source" not in p]
-        if len(rows) != 1 or rows[0].get("version") != version:
-            raise ValueError(f"{LOCK} 的本项目包 {package_name} 版本不一致")
 
 
 def declaration(root):
@@ -200,8 +177,6 @@ def is_registered(path, files, directories):
 
 def is_non_product(path):
     # 任意目录的 Markdown 默认非产品，已登记的 default 构建输入优先于此规则。
-    # build-inputs.json 只追踪 Rust 构建；目前前端未导入 Markdown。若以后用
-    # ?raw 等方式打包 Markdown，必须同步收窄此放行规则或扩展构建输入登记。
     if path in NON_PRODUCT_FILES or path.endswith(".md"):
         return True
     if any(path.startswith(prefix) for prefix in NON_PRODUCT_PREFIXES):
@@ -214,7 +189,7 @@ def release_relevant(paths, manifest):
 
     只认 `build-inputs.json`：登记了 default 消费方的输入永远算产品（
     `docs/privacy.md` 会被编译进程序）；其余路径按明确的非产品清单排除，
-    未知路径一律按产品处理；Markdown 默认放行的前端构建限制见 is_non_product。
+    未知路径一律按产品处理。
     """
     files, directories = registration(manifest)
     relevant, seen = [], set()
@@ -266,33 +241,56 @@ def declaration_text_at(root, sha):
     return file_text_at(root, sha, "release-change.json")
 
 
+def validate_consent_revision(root, sha, changed):
+    """共同同意修订同时覆盖隐私政策和用户许可协议。"""
+    from upgrade_baselines import read_current_privacy_revision, read_tag_privacy_revision
+
+    baseline_revision = read_tag_privacy_revision(sha, root=root)
+    if baseline_revision is None:
+        if any(ref_has(root, sha, name) for name in LEGAL_DOCS):
+            raise ValueError("协议基线缺少可识别的同意修订号")
+        baseline_revision = 0
+    current_revision = read_current_privacy_revision(root)
+    if current_revision is None or current_revision <= baseline_revision:
+        raise ValueError("用户协议更新时必须提高共同同意修订号")
+    return {"base_sha": sha, "base_revision": baseline_revision, "revision": current_revision,
+            "changed_legal_docs": list(changed)}
+
+
+def check_consent_revision(root, base_ref, expected_base=None, expected=None):
+    """只核验工作区法律原文与基线修订，不要求发版或基线资产登记。"""
+    root = Path(root)
+    sha = resolve(root, base_ref)
+    changed = []
+    for name in LEGAL_DOCS:
+        old = file_text_at(root, sha, name) if ref_has(root, sha, name) else None
+        try:
+            with (root / name).open(encoding="utf-8", newline="") as handle:
+                current = handle.read()
+        except FileNotFoundError:
+            current = None
+        if old != current:
+            changed.append(name)
+    if not changed:
+        raise ValueError("隐私政策或用户协议需要有实际正文变化，才能核验共同同意修订")
+    result = validate_consent_revision(root, sha, changed)
+    if expected_base is not None and result["base_revision"] != expected_base:
+        raise ValueError(f"协议基线修订应为 {expected_base}，实际 {result['base_revision']}")
+    if expected is not None and result["revision"] != expected:
+        raise ValueError(f"当前协议修订应为 {expected}，实际 {result['revision']}")
+    return result
+
+
 def check(root, base_ref):
     root = Path(root)
     sha, previous = historical_versions(root, base_ref)
     current = uniform(read_versions(root))
-    validate_locks(root, current)
     change = declaration(root)
     changed = changed_paths(root, sha)
     relevant = release_relevant(changed, build_manifest(root))
-    if "docs/terms.md" in changed or "docs/privacy.md" in changed:
-        # 共同同意版本同时覆盖隐私政策与用户许可协议；任一文件正文更新
-        # 都必须使旧同意失效，不能只递增应用版本（2026-10-28 用户决定：
-        # 协议更新后所有用户必须重新明确同意）。
-        from upgrade_baselines import extract_privacy_revision, read_tag_privacy_revision
-
-        baseline_revision = read_tag_privacy_revision(sha, root=root)
-        if baseline_revision is None:
-            if ref_has(root, sha, "docs/terms.md") or ref_has(root, sha, "docs/privacy.md"):
-                raise ValueError("协议基线缺少可识别的同意修订号")
-            baseline_revision = 0
-        source = root / "crates/tokenscope-core/src/settings.rs"
-        current_revision = (
-            extract_privacy_revision(source.read_text(encoding="utf-8"))
-            if source.is_file()
-            else None
-        )
-        if current_revision is None or current_revision <= baseline_revision:
-            raise ValueError("用户协议更新时必须提高共同同意修订号")
+    legal_changes = [name for name in LEGAL_DOCS if name in changed]
+    if legal_changes:
+        validate_consent_revision(root, sha, legal_changes)
     expected = next_version(previous, change["kind"])
     if not relevant and current == previous:
         if declaration_text_at(root, sha) != declaration_text(root):
@@ -325,21 +323,12 @@ def check_event(root, event, event_name):
             raise ValueError("main push 缺少真实 before 提交")
     elif event_name == "push" and str(event.get("ref", "")).startswith("refs/tags/v"):
         current = uniform(read_versions(Path(root)))
-        validate_locks(Path(root), current)
         if event["ref"] != "refs/tags/v" + current:
             raise ValueError("版本标签与应用版本不一致")
         return {"version": current, "kind": "existing-tag", "release": True}
     else:
         raise ValueError("不支持的版本校验事件")
     return check(root, base)
-
-
-def replace_version(text, version):
-    updated, count = re.subn(r'^version\s*=\s*"[^"]+"', f'version = "{version}"',
-                             text, count=1, flags=re.M)
-    if count != 1:
-        raise ValueError("缺少可更新的 version 字段")
-    return updated
 
 
 def atomic_write(changes):
@@ -386,38 +375,16 @@ def atomic_write(changes):
 def bump(root, kind, base_ref="origin/main", summary="版本更新"):
     root = Path(root)
     _, previous = historical_versions(root, base_ref)
-    current = uniform(read_versions(root))
-    validate_locks(root, current)
+    path = root / GO_MANIFEST
+    config = read_mygo_config(path.read_text(encoding="utf-8"))
+    current = uniform({GO_MANIFEST: config["version"]})
     if current not in {previous, next_version(previous, "minor"), next_version(previous, "patch")}:
         raise ValueError("工作区版本偏离当前 main 基线，请先核对已有版本改动")
     version = next_version(previous, kind)
     if not isinstance(summary, str) or not summary.strip():
         raise ValueError("本轮版本摘要不能为空")
-    changes = {}
-    for name in CONFIGS:
-        path = root / name
-        text = path.read_text(encoding="utf-8")
-        if name.endswith(".json"):
-            value = json.loads(text)
-            value["version"] = version
-            updated = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
-        else:
-            pattern = r"(?ms)(^\[package\][^\n]*\n)(.*?)(?=^\[|\Z)"
-            updated, count = re.subn(pattern, lambda m: m[1] + replace_version(m[2], version), text)
-            if count != 1:
-                raise ValueError(f"{name} 缺少唯一 package 表")
-        changes[path] = updated
-    names = set(local_names(root))
-    path = root / LOCK
-    text = path.read_text(encoding="utf-8")
-
-    def update_package(match):
-        package = tomllib.loads(match[0])["package"][0]
-        return (replace_version(match[0], version)
-                if package["name"] in names and "source" not in package else match[0])
-
-    changes[path] = re.sub(r"(?ms)^\[\[package\]\]\n.*?(?=^\[\[package\]\]|\Z)",
-                           update_package, text)
+    config["version"] = version
+    changes = {path: json.dumps(config, ensure_ascii=False, indent=2) + "\n"}
     changes[root / "release-change.json"] = json.dumps(
         {"schema_version": 1, "kind": kind, "summary": summary},
         ensure_ascii=False, indent=2) + "\n"
@@ -431,13 +398,24 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--bump", choices=("minor", "patch"))
     mode.add_argument("--check", action="store_true")
+    mode.add_argument("--check-consent-revision", action="store_true")
     parser.add_argument("--base-ref", default="origin/main")
     parser.add_argument("--summary", default="版本更新")
     parser.add_argument("--event-file", type=Path)
+    parser.add_argument("--expect-base-revision", type=int)
+    parser.add_argument("--expect-revision", type=int)
     args = parser.parse_args()
+    if args.check_consent_revision and args.event_file:
+        parser.error("--check-consent-revision 不使用 GitHub 事件")
+    if not args.check_consent_revision and (
+            args.expect_base_revision is not None or args.expect_revision is not None):
+        parser.error("--expect-base-revision/--expect-revision 只用于 --check-consent-revision")
     try:
         if args.bump:
             result = {"version": bump(ROOT, args.bump, args.base_ref, args.summary)}
+        elif args.check_consent_revision:
+            result = check_consent_revision(ROOT, args.base_ref, args.expect_base_revision,
+                                            args.expect_revision)
         elif args.event_file:
             result = check_event(ROOT, json.loads(args.event_file.read_text(encoding="utf-8")),
                                  os.environ.get("GITHUB_EVENT_NAME"))

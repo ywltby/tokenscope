@@ -1,145 +1,94 @@
-"""自启命令层路由源码契约（AC06 方案 A / PR52 复盘补证）。
-
-替身 helper 单测只证明状态机；这里证明**命令层接线**本身：
-- ``autostart_status``/``autostart_set`` 函数体内 ``privacy::require_ready``
-  先于 ``run_blocking``（隐私闸门先于一切重活）；
-- acceptance cfg 分支调用 ``autostart_shim``（隔离替身）且位于
-  ``#[cfg(not(feature = "acceptance"))]`` 之前；真实插件 ``app.autolaunch()``
-  只出现在 not(acceptance) 区域内；
-- 全文件所有 ``autostart_shim`` 引用都落在 acceptance cfg 区域内——
-  普通构建编译不到任何替身代码，真实插件行为保持。
-
-纯源码分析：不启动应用、不触真实注册表（反例不得调用真实自启后端）。
-契约自检：对突变样本（闸门缺失 / 替身引用越出 acceptance 区 / 真实插件
-调用越区）必须报失败——先证契约能揭缺陷，再对真实源码放行。
-"""
+"""校验隐私门后的 Go 自启接线及两个 Windows 构建的编译隔离。"""
 
 from pathlib import Path
+import json
+import os
 import re
+import subprocess
 import unittest
 
-SOURCE = Path(__file__).resolve().parent.parent / "src-tauri/src/commands.rs"
-ACCEPTANCE_ATTR = '#[cfg(feature = "acceptance")]'
-NOT_ACCEPTANCE_ATTR = '#[cfg(not(feature = "acceptance"))]'
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "cmd/tokenscope/main.go"
+RUNTIME = ROOT / "cmd/tokenscope/runtime.go"
+REGISTRY = "golang.org/x/sys/windows/registry"
 
 
-def load_lines(text=None):
-    return (text if text is not None else SOURCE.read_text(encoding="utf-8")).splitlines()
+def routing_errors(main, runtime):
+    # gofmt 顶层函数以第 0 列的右括号收尾；这里只定位接线点，不执行二进制。
+    gate_start = main.find("h.gate = privacy.NewGate(")
+    gate_end = main.find("\n\th.root = ", gate_start + 1)
+    gate = main[gate_start:gate_end] if 0 <= gate_start < gate_end else ""
+    callback = re.search(r"(?ms)^\t\tInitialize:\s*func[^\n]*\{\n(.*?)^\t\t\},", gate)
+    if (callback is None or callback[1].count("initializeRuntime(") != 1
+            or main.count("initializeRuntime(") != 1 or "autostart.New(" in main):
+        return ["自启运行时只能在隐私闸门的 Initialize 回调中初始化"]
+
+    body = re.search(r"(?ms)^func initializeRuntime\([^\n]*\{\n(.*?)^\}", runtime)
+    if body is None:
+        return ["找不到 initializeRuntime"]
+    values = ("autostart.New(exe, p.cfg)", "start.Migrate()", "start.Status()", "start.Set(on)",
+              "ReadAutostart: autoStatus", "SetAutostart: autoSet")
+    errors = [f"隐私闸门后的自启接线缺失或重复：{value}"
+              for value in values if body[1].count(value) != 1 or runtime.count(value) != 1]
+    if not errors and sorted(values, key=body[1].index) != list(values):
+        errors.append("创建隔离后端须先于迁移、读写及界面接线")
+    return errors
 
 
-def fn_span(lines, name):
-    """顶层函数体行区间 [start, end)：rustfmt 保证函数结束 `}` 在第 0 列。"""
-    start = next(i for i, line in enumerate(lines) if f"pub async fn {name}(" in line)
-    end = next(i for i in range(start + 1, len(lines)) if lines[i] == "}")
-    return start, end
+def go_package(*, acceptance):
+    tags = "mygo_nowebview,acceptance" if acceptance else "mygo_nowebview"
+    env = {**os.environ, "GOOS": "windows", "GOARCH": "amd64", "CGO_ENABLED": "0", "GOWORK": "off",
+           "GOFLAGS": f"-tags={tags}"}
+    result = subprocess.run(["go", "list", "-json", "./internal/shell/autostart"],
+                            cwd=ROOT, env=env, capture_output=True, encoding="utf-8", check=False)
+    if result.returncode:
+        raise AssertionError(f"无法核对 Windows 自启构建 {tags}：{result.stderr.strip()}")
+    return json.loads(result.stdout)
 
 
-def index_of(lines, span, needle, occurrence=1):
-    hits = [i for i in range(*span) if needle in lines[i]]
-    if len(hits) < occurrence:
-        raise AssertionError(f"区间内找不到 {needle!r}（第 {occurrence} 次）")
-    return hits[occurrence - 1]
-
-
-def acceptance_spans(lines):
-    """acceptance cfg 覆盖的行区间集合：模块（含测试模块）与命令内部分支。"""
-    spans = []
-    for i, line in enumerate(lines):
-        if line.strip() in (ACCEPTANCE_ATTR, '#[cfg(all(test, feature = "acceptance"))]'):
-            # 模块形态：属性行之后是 `mod xxx {`，结束于第 0 列的 `}`
-            if i + 1 < len(lines) and re.match(r"^mod \w+ \{$", lines[i + 1].strip()):
-                end = next(j for j in range(i + 2, len(lines)) if lines[j] == "}")
-                spans.append((i, end + 1))
-            # 函数内裸块形态：属性行之后是缩进的 `{`，结束于同缩进的 `}`
-            elif i + 1 < len(lines) and lines[i + 1].strip() == "{":
-                indent = len(lines[i + 1]) - len(lines[i + 1].lstrip())
-                end = next(
-                    j
-                    for j in range(i + 2, len(lines))
-                    if lines[j].strip() == "}" and len(lines[j]) - len(lines[j].lstrip()) == indent
-                )
-                spans.append((i, end + 1))
-    return spans
-
-
-def check_routing(lines):
-    """返回违例清单；空列表 = 契约成立。"""
-    problems = []
-    spans_by_command = {}
-    for name in ("autostart_status", "autostart_set"):
-        span = fn_span(lines, name)
-        spans_by_command[name] = span
-        try:
-            gate = index_of(lines, span, "privacy::require_ready(")
-            blocking = index_of(lines, span, "run_blocking(")
-            acc = index_of(lines, span, ACCEPTANCE_ATTR)
-            shim = index_of(lines, span, "autostart_shim::")
-            not_acc = index_of(lines, span, NOT_ACCEPTANCE_ATTR)
-            real = index_of(lines, span, "app.autolaunch()")
-        except AssertionError as error:
-            problems.append(f"{name}: {error}")
-            continue
-        if not gate < blocking:
-            problems.append(f"{name}: 隐私闸门必须先于 run_blocking")
-        if not acc < shim < not_acc < real:
-            problems.append(
-                f"{name}: 顺序应为 acceptance cfg → 替身 → not cfg → 真实插件，"
-                f"实际行号 acc={acc} shim={shim} not={not_acc} real={real}"
-            )
-    covered = acceptance_spans(lines)
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped.startswith("//"):
-            continue
-        if "autostart_shim" in line and not any(a <= i < b for a, b in covered):
-            problems.append(f"第 {i + 1} 行的 autostart_shim 引用不在 acceptance 区域内：{stripped}")
-        if "app.autolaunch()" in line:
-            command = next((n for n, s in spans_by_command.items() if s[0] <= i < s[1]), None)
-            if command:
-                span = spans_by_command[command]
-                preceding = [j for j in range(span[0], i) if lines[j].strip() in (ACCEPTANCE_ATTR, NOT_ACCEPTANCE_ATTR)]
-                if preceding and lines[preceding[-1]].strip() == ACCEPTANCE_ATTR:
-                    problems.append(f"第 {i + 1} 行真实插件调用出现在 acceptance 区域内：{line.strip()}")
-    if sum(1 for line in lines if line.strip() == "mod autostart_shim {") != 1:
-        problems.append("autostart_shim 模块必须恰好定义一次")
-    if not any(
-        NOT_ACCEPTANCE_ATTR in lines[i] and "ManagerExt" in lines[i + 1]
-        for i in range(len(lines) - 1)
-        if lines[i].strip() == NOT_ACCEPTANCE_ATTR
-    ) and not any(NOT_ACCEPTANCE_ATTR in line and "ManagerExt" in line for line in lines):
-        problems.append("ManagerExt 导入必须按 not(acceptance) 门控（普通构建真实插件可用）")
-    return problems
+def backend_errors(package, *, acceptance):
+    files, imports = set(package.get("GoFiles", ())), set(package.get("Imports", ()))
+    expected = {"autostart.go", "shim.go" if acceptance else "autostart_windows.go"}
+    errors = [] if files == expected else [f"Windows 自启后端文件分流错误：{sorted(files)}"]
+    if (REGISTRY in imports) == acceptance:
+        errors.append("真实 Windows 注册表包只能由普通构建引用")
+    return errors
 
 
 class AutostartCommandRoutingCase(unittest.TestCase):
-    def test_real_source_satisfies_the_routing_contract(self):
-        problems = check_routing(load_lines())
-        self.assertEqual(problems, [])
+    def setUp(self):
+        self.main = SOURCE.read_text(encoding="utf-8")
+        self.runtime = RUNTIME.read_text(encoding="utf-8")
 
-    def test_contract_detects_gate_removal(self):
-        lines = load_lines()
-        span = fn_span(lines, "autostart_status")
-        gate = index_of(lines, span, "privacy::require_ready(")
-        del lines[gate]
-        problems = check_routing(lines)
-        self.assertTrue(
-            any("privacy::require_ready" in p or "闸门" in p for p in problems),
-            problems,
-        )
+    def test_routing_uses_the_active_go_entry_not_the_retired_shell(self):
+        self.assertEqual(SOURCE.relative_to(ROOT).as_posix(), "cmd/tokenscope/main.go")
+        self.assertEqual(routing_errors(self.main, self.runtime), [])
 
-    def test_contract_detects_shim_outside_acceptance_cfg(self):
-        lines = load_lines()
-        span = fn_span(lines, "autostart_status")
-        acc = index_of(lines, span, ACCEPTANCE_ATTR)
-        del lines[acc]
-        self.assertTrue(any("不在 acceptance 区域" in p for p in check_routing(lines)))
+    def test_real_wiring_refuses_initialization_before_the_consent_gate(self):
+        main = self.main.replace("h.gate = privacy.NewGate(",
+                                 "initializeRuntime(ctx, p, h.invalidate)\n\th.gate = privacy.NewGate(", 1)
+        self.assertTrue(any("隐私闸门" in problem for problem in routing_errors(main, self.runtime)))
+        main = self.main.replace("Initialize: func(", "BeforeConsent: func(", 1)
+        self.assertTrue(any("隐私闸门" in problem for problem in routing_errors(main, self.runtime)))
 
-    def test_contract_detects_real_plugin_call_in_acceptance_region(self):
-        lines = load_lines()
-        span = fn_span(lines, "autostart_set")
-        acc = index_of(lines, span, ACCEPTANCE_ATTR)
-        lines.insert(acc + 1, "            let _leak = app.autolaunch();")
-        self.assertTrue(any("acceptance 区域" in p for p in check_routing(lines)))
+    def test_real_wiring_uses_both_callbacks_and_the_configured_backend(self):
+        for correct, mutated in (("autostart.New(exe, p.cfg)", "autostart.New(exe, nil)"),
+                                 ("ReadAutostart: autoStatus", "ReadAutostart: nil"),
+                                 ("SetAutostart: autoSet", "SetAutostart: nil")):
+            with self.subTest(binding=correct):
+                self.assertTrue(any(correct in p for p in
+                                    routing_errors(self.main, self.runtime.replace(correct, mutated, 1))))
+
+    def test_go_build_tags_select_only_the_correct_backend(self):
+        for acceptance in (False, True):
+            with self.subTest(acceptance=acceptance):
+                self.assertEqual(backend_errors(go_package(acceptance=acceptance), acceptance=acceptance), [])
+
+    def test_mixed_registry_and_shim_are_detected(self):
+        simulated = {"GoFiles": ["autostart.go", "shim.go", "autostart_windows.go"],
+                     "Imports": [REGISTRY]}
+        self.assertEqual(len(backend_errors(simulated, acceptance=True)), 2)
+        self.assertEqual(len(backend_errors({"GoFiles": ["autostart.go", "shim.go"]}, acceptance=False)), 2)
 
 
 if __name__ == "__main__":

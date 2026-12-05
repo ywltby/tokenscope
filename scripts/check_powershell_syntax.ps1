@@ -9,13 +9,11 @@ $ErrorActionPreference = "Stop"
 if (-not $Root) {
     $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 }
-$folders = @("scripts", "frontend/scripts")
+$path = Join-Path $Root "scripts"
 $checked = 0
 $failures = @()
 
-foreach ($folder in $folders) {
-    $path = Join-Path $Root $folder
-    if (-not (Test-Path -LiteralPath $path)) { continue }
+if (Test-Path -LiteralPath $path -PathType Container) {
     foreach ($file in Get-ChildItem -LiteralPath $path -Filter *.ps1 -File) {
         $errors = $null
         [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors) | Out-Null

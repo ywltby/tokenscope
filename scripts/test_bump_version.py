@@ -1,15 +1,12 @@
-"""版本工具的实际文件、Git 基线与失败回滚契约；全部使用临时仓库。
-
-布局契约（PR1）：仓库根是虚拟 workspace，应用版本只有一个权威核心 manifest
-`crates/tokenscope-core/Cargo.toml`；受版本管理的锁只有根 `Cargo.lock`，
-其中恰好包含两个无 source 的本地包。历史 ref 的版本必须按该 ref 自身的
-布局读取，当前布局不能决定历史布局。
-"""
+"""版本工具的实际文件、Git 基线与失败回滚契约；全部使用临时仓库。"""
 
 import json
+import contextlib
+import io
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -74,7 +71,7 @@ def write_build_inputs(root):
 
 
 def seed(root, version="0.1.0"):
-    """当前布局：根虚拟 workspace + 核心 manifest + 单根锁。"""
+    """旧 Rust workspace 的发布树。"""
     for name, package in ((CORE_MANIFEST, "tokenscope"), (SHELL_MANIFEST, "tokenscope-app")):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -84,6 +81,15 @@ def seed(root, version="0.1.0"):
     write_build_inputs(root)
     (root / LOCK).write_text(lock_text(("tokenscope", "tokenscope-app"), version),
                              encoding="utf-8")
+
+
+def seed_go(root, version="0.1.0"):
+    (root / "mygo.json").write_text(
+        json.dumps({"name": "tokenscope", "version": version, "label": "中文"},
+                   ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (root / "go.mod").write_text("module example.invalid/tokenscope\n\ngo 1.27.3\n",
+                                encoding="utf-8")
+    write_build_inputs(root)
 
 
 def seed_legacy(root, version="0.1.0"):
@@ -157,10 +163,75 @@ class RepoCase(unittest.TestCase):
                 for p in self.root.rglob("*") if p.is_file() and ".git" not in p.parts}
 
 
+class GoCutoverCase(RepoCase):
+    def setUp(self):
+        super().setUp()
+        seed(self.root, "0.11.0")
+        seed_declaration(self.root)
+        rust = self.root / "crates/tokenscope-core/src/settings.rs"
+        rust.parent.mkdir(parents=True, exist_ok=True)
+        rust.write_text("pub const PRIVACY_POLICY_REVISION: u8 = 6;\n", encoding="utf-8")
+        self.docs = [self.root / name for name in ("docs/privacy.md", "docs/terms.md")]
+        self.docs[0].parent.mkdir()
+        for doc in self.docs:
+            doc.write_text("# 原版协议\n", encoding="utf-8")
+        self.base = self.commit_all("Rust 0.11.0 fixture")
+        self.app = self.root / "mygo.json"
+        self.app.write_text('{"name":"tokenscope","version":"0.11.0","label":"中文"}\n', encoding="utf-8")
+        self.settings = self.root / "internal/core/settings/settings.go"
+        self.settings.parent.mkdir(parents=True)
+        self.settings.write_text("package settings\nconst PrivacyPolicyRevision = 7\n", encoding="utf-8")
+
+    def test_first_go_bump_only_changes_mygo_and_release_declaration(self):
+        retired = {name: (self.root / name).read_bytes() for name in (*CONFIGS, LOCK, "Cargo.toml")}
+        self.assertEqual(policy.bump(self.root, "minor", self.base, "迁移"), "0.12.0")
+        config = json.loads(self.app.read_text(encoding="utf-8"))
+        self.assertEqual(config, {"name": "tokenscope", "version": "0.12.0", "label": "中文"})
+        self.assertEqual(retired, {name: (self.root / name).read_bytes() for name in retired})
+        self.assertEqual(policy.check(self.root, self.base)["previous"], "0.11.0")
+
+    def test_history_dispatch_prefers_go_at_that_ref_without_rust_fallback(self):
+        self.app.write_text('{"version":"0.12.0"}', encoding="utf-8")
+        go = self.commit_all("Go tree with an old Rust manifest")
+        self.assertEqual(policy.historical_versions(self.root, self.base), (self.base, "0.11.0"))
+        self.assertEqual(policy.historical_versions(self.root, go), (go, "0.12.0"))
+        self.app.write_text('{"version":12}', encoding="utf-8")
+        broken = self.commit_all("malformed authoritative Go manifest")
+        with self.assertRaisesRegex(ValueError, "mygo.json"):
+            policy.historical_versions(self.root, broken)
+
+    def test_legal_revision_only_cli_neither_releases_nor_changes_version(self):
+        for doc in self.docs:
+            doc.write_text("# 原生版协议\n", encoding="utf-8")
+        before = {path: path.read_bytes() for path in (self.app, self.root / "release-change.json")}
+        output = io.StringIO()
+        argv = ["bump_version.py", "--check-consent-revision", "--base-ref", self.base,
+                "--expect-base-revision", "6", "--expect-revision", "7"]
+        with patch.object(policy, "ROOT", self.root), patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(output):
+            policy.main()
+        evidence = json.loads(output.getvalue())
+        self.assertEqual((evidence["base_sha"], evidence["base_revision"],
+                          evidence["revision"]), (self.base, 6, 7))
+        self.assertEqual(evidence["changed_legal_docs"], ["docs/privacy.md", "docs/terms.md"])
+        self.assertEqual(before, {path: path.read_bytes() for path in before})
+        self.commit_all("same-version consent migration")
+        with self.assertRaisesRegex(ValueError, "版本应从"):
+            policy.check(self.root, self.base)
+
+    def test_legal_revision_only_uses_same_increasing_gate_as_main(self):
+        self.docs[1].write_text("# 用户协议已变\n", encoding="utf-8")
+        self.settings.write_text("package settings\nconst PrivacyPolicyRevision = 6\n", encoding="utf-8")
+        self.commit_all("revision did not advance")
+        for check in (policy.check, policy.check_consent_revision):
+            with self.subTest(check=check.__name__), self.assertRaisesRegex(ValueError, "协议.*修订"):
+                check(self.root, self.base)
+
 class VersionPolicyCase(RepoCase):
     def setUp(self):
         super().setUp()
         seed(self.root)
+        seed_go(self.root)
         self.base = self.commit_all()
         self.publish()
         git(self.root, "fetch", "--quiet", "origin", "main")
@@ -181,46 +252,33 @@ class VersionPolicyCase(RepoCase):
         with self.assertRaises(ValueError):
             policy.next_version("0.1.0", "major")
 
-    def test_four_configs_one_lock_and_declaration_change_without_dependency_drift(self):
+    def test_go_manifest_and_declaration_change_without_dependency_drift(self):
+        before = self.snapshot()
         self.assertEqual(self.bump(), "0.2.0")
         result = policy.check(self.root, self.base)
         self.assertEqual(result["version"], "0.2.0")
         self.assertEqual(result["kind"], "minor")
-        for name in (CORE_MANIFEST, SHELL_MANIFEST):
-            self.assertIn('other = "0.1.0"', (self.root / name).read_text(encoding="utf-8"))
-        lock = (self.root / LOCK).read_text(encoding="utf-8")
-        self.assertIn('name = "tokenscope"\nversion = "0.2.0"', lock)
-        self.assertIn('name = "tokenscope-app"\nversion = "0.2.0"', lock)
-        self.assertIn('name = "other"\nversion = "0.1.0"', lock)
-        self.assertIn("中文", (self.root / "frontend/package.json").read_text(encoding="utf-8"))
-        self.assertFalse((self.root / LEGACY_SHELL_LOCK).exists())
-        self.assertNotIn("version", (self.root / "Cargo.toml").read_text(encoding="utf-8"))
+        after = self.snapshot()
+        changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+        self.assertEqual(changed, {"mygo.json", "release-change.json"})
+        self.assertEqual(json.loads(after["mygo.json"])["label"], "中文")
 
-    def test_external_package_with_same_name_and_source_is_never_rewritten(self):
+    def test_broken_retired_lock_does_not_affect_go_bump(self):
+        stale = self.root / LOCK
+        stale.write_text("not a Cargo.lock", encoding="utf-8")
         self.bump()
-        lock = (self.root / LOCK).read_text(encoding="utf-8")
-        self.assertIn('name = "tokenscope"\nversion = "9.9.9"\nsource =', lock)
+        self.assertEqual(stale.read_text(encoding="utf-8"), "not a Cargo.lock")
 
-    def test_lock_missing_shell_package_duplicate_or_wrong_version_is_rejected(self):
-        cases = {
-            "missing-shell": lock_text(("tokenscope",)),
-            "duplicate-core": lock_text(("tokenscope", "tokenscope", "tokenscope-app")),
-            "stale-version": lock_text(("tokenscope", "tokenscope-app"), "0.0.9"),
-        }
-        for name, text in cases.items():
-            with self.subTest(case=name):
-                (self.root / LOCK).write_text(text, encoding="utf-8")
-                with self.assertRaises(ValueError):
+    def test_malformed_go_manifest_is_rejected_despite_valid_old_config(self):
+        for text in ("{}", '{"version":1}', '{"version":"0.1"}', "{"):
+            with self.subTest(text=text):
+                (self.root / "mygo.json").write_text(text, encoding="utf-8")
+                before = self.snapshot()
+                with self.assertRaisesRegex(ValueError, "mygo.json"):
                     policy.check(self.root, self.base)
-        (self.root / LOCK).write_text(lock_text(("tokenscope", "tokenscope-app")),
-                                      encoding="utf-8")
-        (self.root / LOCK).write_text(
-            lock_text(("tokenscope", "tokenscope-app")).replace(
-                'name = "tokenscope-app"\nversion = "0.1.0"',
-                'name = "tokenscope-app"\nversion = "0.1.0"\nsource = "git+https://example.invalid/x"'),
-            encoding="utf-8")
-        with self.assertRaises(ValueError):
-            policy.check(self.root, self.base)
+                with self.assertRaisesRegex(ValueError, "mygo.json"):
+                    self.bump()
+                self.assertEqual(self.snapshot(), before)
 
     def test_repeated_bump_is_idempotent_for_the_same_main_baseline(self):
         self.bump()
@@ -228,14 +286,12 @@ class VersionPolicyCase(RepoCase):
         self.bump()
         self.assertEqual(before, self.snapshot())
 
-    def test_missing_bump_mismatched_config_lock_and_kind_are_rejected(self):
+    def test_missing_bump_mismatched_config_and_kind_are_rejected(self):
         with self.assertRaises(ValueError):
             policy.check(self.root, self.base)
         self.bump()
         good = self.snapshot()
-        mutations = ((CORE_MANIFEST, 'version = "0.2.0"', 'version = "0.1.1"'),
-                     (LOCK, 'name = "tokenscope"\nversion = "0.2.0"',
-                      'name = "tokenscope"\nversion = "0.1.0"'),
+        mutations = (("mygo.json", '"version": "0.2.0"', '"version": "0.1.1"'),
                      ("release-change.json", '"minor"', '"patch"'))
         for name, old, new in mutations:
             with self.subTest(file=name):
@@ -251,11 +307,11 @@ class VersionPolicyCase(RepoCase):
         declaration = (self.root / "release-change.json").read_text(encoding="utf-8")
         for version in ("0.1.0", "0.0.9", "0.3.0", "0.2.1", "1.0.0"):
             with self.subTest(version=version):
-                seed(self.root, version)
+                seed_go(self.root, version)
                 (self.root / "release-change.json").write_text(declaration, encoding="utf-8")
                 with self.assertRaises(ValueError):
                     policy.check(self.root, self.base)
-        seed(self.root, "0.2.0")
+        seed_go(self.root, "0.2.0")
         (self.root / "release-change.json").write_text(declaration, encoding="utf-8")
         self.commit_all("another main version")
         # 版本没变又没有产品改动时，自比不构成一次合入：允许且不发布。
@@ -276,7 +332,7 @@ class VersionPolicyCase(RepoCase):
         def fail_once(source, destination):
             nonlocal count
             count += 1
-            if count == 3:
+            if count == 2:
                 raise OSError("injected replace failure")
             return replace(source, destination)
 
@@ -334,15 +390,18 @@ class HistoricalLayoutCase(RepoCase):
         git(self.root, "switch", "-qc", "feature")
 
     def test_bump_from_legacy_main_reads_that_ref_layout_and_updates_current_layout(self):
+        seed_go(self.root)
         self.assertEqual(policy.bump(self.root, "minor", self.legacy_base, "迁移后递增"), "0.2.0")
         result = policy.check(self.root, self.legacy_base)
         self.assertEqual(result["previous"], "0.1.0")
         self.assertEqual(result["version"], "0.2.0")
-        self.assertIn('version = "0.2.0"',
-                      (self.root / CORE_MANIFEST).read_text(encoding="utf-8"))
+        self.assertEqual(json.loads((self.root / "mygo.json").read_text(encoding="utf-8"))["version"],
+                         "0.2.0")
+        self.assertIn('version = "0.1.0"', (self.root / CORE_MANIFEST).read_text(encoding="utf-8"))
         self.assertFalse((self.root / LEGACY_SHELL_LOCK).exists())
 
     def test_bump_from_new_layout_main_also_reads_that_ref_layout(self):
+        seed_go(self.root)
         self.assertEqual(policy.bump(self.root, "patch", self.new_base, "后续补修"), "0.1.1")
 
     def test_corrupt_new_layout_manifest_never_falls_back_to_root_package(self):
@@ -356,8 +415,9 @@ class HistoricalLayoutCase(RepoCase):
                                       encoding="utf-8")
         # 同时在根 manifest 伪造旧式 package，证明损坏不会静默回退旧布局。
         (self.root / "Cargo.toml").write_text(manifest("tokenscope", "0.2.0"), encoding="utf-8")
-        with self.assertRaises(ValueError):
-            policy.check(self.root, self.new_base)
+        broken = self.commit_all("corrupt Rust workspace layout")
+        with self.assertRaisesRegex(ValueError, "TOML"):
+            policy.historical_versions(self.root, broken)
 
     def test_legacy_ref_without_core_manifest_is_distinguished_from_git_errors(self):
         legacy = self.legacy_base
@@ -368,8 +428,9 @@ class HistoricalLayoutCase(RepoCase):
     def test_shell_specific_version_drift_across_layouts_is_rejected(self):
         (self.root / SHELL_MANIFEST).write_text(manifest("tokenscope-app", "0.1.5"),
                                                 encoding="utf-8")
-        with self.assertRaises(ValueError):
-            policy.check(self.root, self.new_base)
+        drift = self.commit_all("inconsistent Rust shell version")
+        with self.assertRaisesRegex(ValueError, "版本不一致"):
+            policy.historical_versions(self.root, drift)
 
 
 def build_manifest(*records):
@@ -413,11 +474,9 @@ class ReleaseRelevanceCase(unittest.TestCase):
         self.assertEqual(policy.release_relevant([], self.manifest()), [])
 
     def test_registered_default_inputs_stay_relevant_even_under_docs_or_tests(self):
-        manifest = self.manifest()
-        for path in ("docs/privacy.md",
-                     "crates/tokenscope-core/tests/fixtures/cache/schema-v3.sql",
-                     "src-tauri/capabilities/default.json",
-                     "src-tauri/tauri.conf.json"):
+        paths = ("docs/privacy.md", "internal/core/settings/schema_test.go", "mygo.json")
+        manifest = build_manifest(*((path, "file", ("default",)) for path in paths))
+        for path in paths:
             with self.subTest(path=path):
                 self.assertEqual(policy.release_relevant([path], manifest), [path])
 
@@ -472,7 +531,7 @@ class ReleaseOnChangeCase(RepoCase):
 
     def setUp(self):
         super().setUp()
-        seed(self.root)
+        seed_go(self.root)
         seed_declaration(self.root)
         self.base = self.commit_all()
         self.publish()
@@ -517,8 +576,11 @@ class ReleaseOnChangeCase(RepoCase):
                 "pull_request")
 
     def test_privacy_document_is_a_product_input_because_it_is_compiled_in(self):
+        settings = self.root / "internal/core/settings/settings.go"
+        settings.parent.mkdir(parents=True)
+        settings.write_text("package settings\nconst PrivacyPolicyRevision = 1\n", encoding="utf-8")
         self.touch("docs/privacy.md", "# 隐私说明\n")
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "产品改动.*docs/privacy.md"):
             policy.check(self.root, self.base)
 
     def test_unknown_root_file_counts_as_product(self):
@@ -550,11 +612,11 @@ class ReleaseOnChangeCase(RepoCase):
 class AgreementRevisionCase(RepoCase):
     def setUp(self):
         super().setUp()
-        seed(self.root)
+        seed_go(self.root)
         seed_declaration(self.root)
-        self.settings = self.root / "crates/tokenscope-core/src/settings.rs"
+        self.settings = self.root / "internal/core/settings/settings.go"
         self.settings.parent.mkdir(parents=True, exist_ok=True)
-        self.settings.write_text("pub const PRIVACY_POLICY_REVISION: u8 = 2;\n", encoding="utf-8")
+        self.settings.write_text("package settings\nconst PrivacyPolicyRevision = 2\n", encoding="utf-8")
         self.terms = self.root / "docs/terms.md"
         self.terms.parent.mkdir(parents=True, exist_ok=True)
         self.terms.write_text("# 旧用户协议\n", encoding="utf-8")
@@ -569,7 +631,7 @@ class AgreementRevisionCase(RepoCase):
 
     def test_changed_agreement_with_incremented_revision_is_allowed(self):
         self.terms.write_text("# 新用户协议\n", encoding="utf-8")
-        self.settings.write_text("pub const PRIVACY_POLICY_REVISION: u8 = 3;\n", encoding="utf-8")
+        self.settings.write_text("package settings\nconst PrivacyPolicyRevision = 3\n", encoding="utf-8")
         self.commit_all("协议与修订同时更新")
         self.assertTrue(policy.check(self.root, self.base)["release"])
 

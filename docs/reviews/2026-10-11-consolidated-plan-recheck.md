@@ -60,7 +60,7 @@
 
 ### R03 / P2：Settings 第一处仍漏掉完整价格候选优先
 
-位置：[Settings.vue](../../frontend/src/views/Settings.vue)（1277 行）。
+位置：[Settings.vue](https://github.com/ywltby/tokenscope/blob/85edad283debaeb983fee664dd6268ac7996cfac/frontend/src/views/Settings.vue)（1277 行）。
 
 当前写“同一模型的全部候选按本次请求条件计价后取总费用最高者”。实际规则先排除不完整候选，只在没有完整候选时回退到部分候选。因此“全部候选最高费用”会误导用户，尤其外置高单价但缺分项的候选与完整候选同时存在时。
 
@@ -70,7 +70,7 @@
 
 ### R04 / P2：价格测试隔离只修了目标用例，没有全覆盖
 
-位置：[partial_pricing.rs](../../tests/partial_pricing.rs) 的 `test_partial_cost_totals`（48 行），[report.rs](../../src/report.rs) 的 `pricing_file_path`（178 行）及价格加载（938 行）。
+位置：[partial_pricing.rs](../../tests/partial_pricing.rs) 的 `test_partial_cost_totals`（48 行），[report.rs](https://github.com/ywltby/tokenscope/blob/85edad283debaeb983fee664dd6268ac7996cfac/src/report.rs) 的 `pricing_file_path`（178 行）及价格加载（938 行）。
 
 该普通测试注入临时 cache/index/models.dev，但省略 `pricing_path`。`pricing_file_path(None)` 与 `cache_dir` 无关，会解析默认 `~/.tokenscope/pricing.toml`；采集再将该路径传入真实价格加载器。测试可能随用户外置模型/价格改变结果；在当前机器通过不证明隔离。
 
@@ -78,7 +78,7 @@
 
 ### R05：N06 共享观察实现通过，但计划指定的提交/退出并发验收缺失
 
-位置：[report.rs](../../src/report.rs) 的 `submission_counter_covers_leader_work`（3087 行）及 [Tauri lib.rs](../../src-tauri/src/lib.rs) 的 `stop_periodic_collection`（468 行）。
+位置：[report.rs](https://github.com/ywltby/tokenscope/blob/85edad283debaeb983fee664dd6268ac7996cfac/src/report.rs) 的 `submission_counter_covers_leader_work`（3087 行）及 [Tauri lib.rs](https://github.com/ywltby/tokenscope/blob/85edad283debaeb983fee664dd6268ac7996cfac/src-tauri/src/lib.rs) 的 `stop_periodic_collection`（468 行）。
 
 实现把 RAII 登记放到共享领队工作边界，壳侧等待该计数，修复了只观察定时线程的问题。现有通道握手验证工作期间计数为 1、结束归 0，本轮通过。
 

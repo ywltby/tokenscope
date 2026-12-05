@@ -30,8 +30,9 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from bump_version import historical_versions
+from bump_version import file_at, historical_versions, ref_has
 from release_assets import digest, safe_name
+from release_metadata import GO_MANIFEST
 
 ROOT = Path(__file__).resolve().parent.parent
 REGISTRY = ROOT / "scripts/fixtures/upgrade_baselines.json"
@@ -218,7 +219,9 @@ def validate_assets(entry, repository, status):
         names.append(name)
     if len(set(names)) != len(names):
         raise ValueError(f"资产名重复：{version!r}")
-    if (sum(name.endswith("-setup.exe") for name in names) != 1
+    if (sum(is_installer(name, version) for name in names) != 1
+            or any(name.lower().startswith("tokenscope-setup-") and not is_installer(name, version)
+                   for name in names)
             or "SHA256SUMS.txt" not in names
             or "provenance.sigstore.json" not in names):
         raise ValueError(f"资产集合非法：{version!r}")
@@ -226,7 +229,14 @@ def validate_assets(entry, repository, status):
 
 def installer_asset(entry):
     """已登记版本必须恰有一个安装包；未发布版本没有资产。"""
-    return next((a for a in entry.get("assets") or [] if a["name"].endswith("-setup.exe")), None)
+    return next((a for a in entry.get("assets") or [] if is_installer(a["name"], entry["version"])), None)
+
+
+def is_installer(name, version):
+    if name.lower().startswith("tokenscope-setup-"):
+        from release_assets import installer_name
+        return name == installer_name(version)
+    return name.endswith("-setup.exe")
 
 
 def resolved_entry(entry, root=ROOT):
@@ -612,6 +622,14 @@ def strip_rust_comments_and_strings(text):
 
 
 PRIVACY_REVISION_SOURCES = ("crates/tokenscope-core/src/settings.rs", "src/settings.rs")
+GO_PRIVACY_SOURCE = "internal/core/settings/settings.go"
+GO_NONCODE = re.compile(
+    r"//[^\n]*|/\*.*?(?:\*/|\Z)|\x60[^\x60]*(?:\x60|\Z)"
+    r'|"(?:\\.|[^"\\\n])*(?:"|\n|\Z)'
+    r"|'(?:\\.|[^'\\\n])*(?:'|\n|\Z)",
+    flags=re.S,
+)
+GO_REVISION = r"PrivacyPolicyRevision(?:[ \t]+uint8)?[ \t]*=[ \t]*([0-9]+)[ \t]*;?[ \t]*$"
 
 
 def extract_privacy_revision(source):
@@ -621,6 +639,55 @@ def extract_privacy_revision(source):
         strip_rust_comments_and_strings(source),
     )
     return int(match.group(1)) if match else None
+
+
+def strip_go_comments_and_literals(source):
+    """保留换行与分词边界，忽略 Go 注释、原始字符串和普通字面量。"""
+    return GO_NONCODE.sub(
+        lambda match: "".join("\n" if char == "\n" else " " for char in match[0]), source)
+
+
+def extract_go_privacy_revision(source):
+    code = strip_go_comments_and_literals(source)
+    numbers = re.findall(r"(?m)^[ \t]*const[ \t]+" + GO_REVISION, code)
+    for block in re.finditer(r"(?m)^[ \t]*const[ \t]*\(", code):
+        # Go 常量组可以包含带括号的表达式。
+        depth, start = 1, block.end()
+        for index in range(start, len(code)):
+            if code[index] == "(":
+                depth += 1
+            if code[index] == ")":
+                depth -= 1
+                if not depth:
+                    numbers.extend(re.findall(r"(?m)^[ \t]*" + GO_REVISION, code[start:index]))
+                    break
+    if len(numbers) != 1 or len(numbers[0]) > 3:
+        return None
+    value = int(numbers[0])
+    return value if 1 <= value <= 255 else None
+
+
+def go_supports_user_agreement(source):
+    settings = re.search(
+        r"(?ms)^[ \t]*type[ \t]+Settings[ \t]+struct[ \t]*\{([^}]*)\}",
+        strip_go_comments_and_literals(source),
+    )
+    if settings is None:
+        return False
+    body = settings.group(1)
+    return all(re.search(r"(?m)^[ \t]*" + field + r"[ \t]+?" + kind + r"[ \t]*$", body)
+               for field, kind in (("UserAgreementAccepted", "bool"),
+                                   ("UserAgreementRevision", r"\*uint8")))
+
+
+def read_source_privacy_revision(path):
+    path = Path(path)
+    extract = extract_go_privacy_revision if path.suffix == ".go" else extract_privacy_revision
+    return extract(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def read_current_privacy_revision(root=ROOT):
+    return read_source_privacy_revision(Path(root) / GO_PRIVACY_SOURCE)
 
 
 def supports_user_agreement(source):
@@ -636,30 +703,30 @@ def supports_user_agreement(source):
     ) is not None
 
 
-def read_tag_privacy_revision(commit, root=ROOT):
-    """从发布标签解引用到的源码读隐私修订号；两处历史路径都找不到常量
-    时返回 None（由调用方决定是否拒绝登记）。"""
+def tag_consent(commit, root):
+    """在该 ref 读共同修订和协议能力，Go 布局不回退到 Rust。"""
+    if ref_has(root, commit, GO_MANIFEST):
+        if not ref_has(root, commit, GO_PRIVACY_SOURCE):
+            return None, False
+        source = file_at(root, commit, GO_PRIVACY_SOURCE)
+        revision = extract_go_privacy_revision(source)
+        return revision, revision is not None and go_supports_user_agreement(source)
     for relative in PRIVACY_REVISION_SOURCES:
-        result = subprocess.run(["git", "-C", str(root), "show", f"{commit}:{relative}"],
-                                capture_output=True, encoding="utf-8", check=False)
-        if result.returncode:
+        if not ref_has(root, commit, relative):
             continue
-        revision = extract_privacy_revision(result.stdout)
+        source = file_at(root, commit, relative)
+        revision = extract_privacy_revision(source)
         if revision is not None:
-            return revision
-    return None
+            return revision, supports_user_agreement(source)
+    return None, False
+
+
+def read_tag_privacy_revision(commit, root=ROOT):
+    return tag_consent(commit, root)[0]
 
 
 def read_tag_agreement_required(commit, root=ROOT):
-    """发布标签源码是否要求用户许可协议同意（与隐私政策同一次同意）。"""
-    for relative in PRIVACY_REVISION_SOURCES:
-        result = subprocess.run(["git", "-C", str(root), "show", f"{commit}:{relative}"],
-                                capture_output=True, encoding="utf-8", check=False)
-        if result.returncode:
-            continue
-        if extract_privacy_revision(result.stdout) is not None:
-            return supports_user_agreement(result.stdout)
-    return False
+    return tag_consent(commit, root)[1]
 
 
 def profile_for(version):
@@ -704,8 +771,7 @@ def main():
     command.add_argument("--current-version", required=True)
     command = sub.add_parser("entries")
     command = sub.add_parser("privacy-revision")
-    command.add_argument("--source", type=Path,
-                         default=ROOT / "crates/tokenscope-core/src/settings.rs")
+    command.add_argument("--source", type=Path, default=ROOT / GO_PRIVACY_SOURCE)
     command = sub.add_parser("add")
     command.add_argument("--tag", required=True)
     command.add_argument("--unpublished", action="store_true")
@@ -725,9 +791,9 @@ def main():
         elif args.mode == "entries":
             result = entries_payload(load_registry())
         elif args.mode == "privacy-revision":
-            revision = extract_privacy_revision(args.source.read_text(encoding="utf-8"))
+            revision = read_source_privacy_revision(args.source)
             if revision is None:
-                raise ValueError(f"{args.source} 缺少 PRIVACY_POLICY_REVISION 常量")
+                raise ValueError(f"{args.source} 缺少共同同意修订常量")
             result = {"privacy_revision": revision}
         elif args.mode == "add":
             entry = add_entry(args.tag,

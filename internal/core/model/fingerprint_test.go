@@ -1,0 +1,71 @@
+package model_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ywltby/tokenscope/internal/core/model"
+)
+
+func TestNativeSourceAndCopyFingerprintsMatchV011(t *testing.T) {
+	event := model.UsageEvent{
+		TS: time.Date(2026, 11, 8, 23, 10, 20, 123, time.UTC), Agent: model.ClaudeCode,
+		Model: "\u6a21\u578b/claude-sonnet-4.5", SessionID: "thread", RecordID: "m_1",
+		Project: "not-hashed", SourcePath: "C:\\bench\\fixture.jsonl", Line: 37,
+		ClaudeCopy:  &model.ClaudeCopyEvidence{RequestID: "req", UUID: "copy"},
+		InputTokens: 310, OutputTokens: 220, CacheWriteTokens: 17, CacheReadTokens: 209,
+		CacheWrite5m: 10, CacheWrite1h: 7, CacheWriteSplitKnown: true,
+	}
+	const digest = "cb6339ca83b997f6"
+	const content = "ab7b27a35670ed75"
+	if got := event.ContentFingerprint(); got != content {
+		t.Errorf("content fingerprint %q, want pinned Rust %q", got, content)
+	}
+	if got := event.NativeSourceKey(); got != "native|claude-code|C:\\bench\\fixture.jsonl|37|"+content {
+		t.Errorf("native source key %q", got)
+	}
+	if got := event.ObservationDigest(); got != digest {
+		t.Errorf("copy observation digest %q, want pinned Rust %q", got, digest)
+	}
+	if scheme, value, ok := event.CopyIdentity(); !ok || scheme != "claude-copy" || value != "m_1|req|copy|"+digest {
+		t.Errorf("copy identity %q, %q, %t", scheme, value, ok)
+	}
+	copy := event
+	copy.SessionID, copy.SourcePath, copy.Project = "fork", "C:\\fork.jsonl", "other-project"
+	if copy.ObservationDigest() != digest || copy.ContentFingerprint() == content {
+		t.Error("copy digest must exclude the context, source fingerprint must include source position")
+	}
+	copy = event
+	copy.CacheWrite5m, copy.CacheWrite1h = 7, 10
+	if copy.ContentFingerprint() != content || copy.ObservationDigest() == digest {
+		t.Error("old source keys exclude subdivisions, copy evidence must include them")
+	}
+	copy = event
+	copy.Agent = model.Codex
+	if _, _, ok := copy.CopyIdentity(); ok {
+		t.Fatal("non-Claude copy evidence was accepted")
+	}
+}
+
+func TestClaudeCopyIdentityRejectsAmbiguousDelimiterInEveryEvidenceField(t *testing.T) {
+	for _, tc := range []struct {
+		name, record, request, uuid string
+	}{
+		{"message ID", "m|r", "q", "u"},
+		{"request ID", "m", "r|q", "u"},
+		{"message UUID", "m", "r", "q|u"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := model.UsageEvent{
+				Agent: model.ClaudeCode, SessionID: "permitted-session", RecordID: tc.record,
+				ClaudeCopy: &model.ClaudeCopyEvidence{RequestID: tc.request, UUID: tc.uuid},
+			}
+			if scheme, value, ok := e.CopyIdentity(); ok || scheme != "" || value != "" {
+				t.Fatalf("ambiguous cross-session evidence got scheme=%q value=%q present=%t", scheme, value, ok)
+			}
+			if scheme, value, ok := e.NativeIdentity(); !ok || scheme != "claude-message" || value != "permitted-session|"+tc.record {
+				t.Fatalf("within-session identity must remain intact: scheme=%q value=%q present=%t", scheme, value, ok)
+			}
+		})
+	}
+}

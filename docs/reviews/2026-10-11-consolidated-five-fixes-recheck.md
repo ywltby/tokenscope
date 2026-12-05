@@ -35,7 +35,7 @@
 
 ### R03 / P2：提交说明和计划声称修过的文案仍在原处
 
-位置：[Settings.vue](../../frontend/src/views/Settings.vue) 1277 行。仍写“同一模型的全部候选按本次请求条件计价后取总费用最高者”，遗漏完整候选优先。`b3e5d16..2252eb3` 没有该文件差异，工作区也没有该文件改动；仅修改计划完成声明不能闭合此项。
+位置：[Settings.vue](https://github.com/ywltby/tokenscope/blob/2252eb323f3e35e0af72f3ac2d50bc9ea1b4dbbf/frontend/src/views/Settings.vue) 1277 行。仍写“同一模型的全部候选按本次请求条件计价后取总费用最高者”，遗漏完整候选优先。`b3e5d16..2252eb3` 没有该文件差异，工作区也没有该文件改动；仅修改计划完成声明不能闭合此项。
 
 独立价格探针仍通过：不完整候选 input=10、缺 output，完整候选 input=1/output=1，请求 input=100/output=10；实际选择完整候选费用 `0.00011`，高于它的部分已知费用 `0.001` 不参与这轮选择，`reason=highest_complete_cost`。计价行为正确，剩余修复是说明及对应文案断言。
 
