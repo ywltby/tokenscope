@@ -33,6 +33,23 @@ func negativePreflight(ctx context.Context, opt Options, out string) error {
 		if err != nil {
 			return err
 		}
+		snapshots := map[string][2]string{"before": {beforeR, beforeP}}
+		c.Record("synthetic_tree_fingerprints_root_profile", snapshots)
+		compareTrees := func(stage string) error {
+			r, err := Fingerprint(c.Root)
+			if err != nil {
+				return err
+			}
+			p, err := Fingerprint(c.Profile)
+			if err != nil {
+				return err
+			}
+			snapshots[stage] = [2]string{r, p}
+			if r != beforeR || p != beforeP {
+				return fmt.Errorf("%s changed a synthetic tree (root changed: %t, profile changed: %t)", stage, r != beforeR, p != beforeP)
+			}
+			return nil
+		}
 		for _, tc := range []struct{ root, endpoint string }{{missing, ""}, {real, ""}, {c.Root, outside}} {
 			refused := opt
 			refused.Name = "ui-refresh"
@@ -47,8 +64,15 @@ func negativePreflight(ctx context.Context, opt Options, out string) error {
 			}
 		}
 		c.check("driver_refuses_without_spawn_or_socket", true, "preflight rejects both invalid roots and the outside AF_UNIX endpoint before creating evidence or launching a child")
-		for _, root := range []string{"", missing, real} {
-			s, err := c.spawn(root, "")
+		if err := compareTrees("after_driver_rejections"); err != nil {
+			return err
+		}
+		for _, tc := range []struct{ stage, root string }{
+			{"after_direct_no_root_environment", ""},
+			{"after_direct_nonexistent_root", missing},
+			{"after_direct_protected_root", real},
+		} {
+			s, err := c.spawn(tc.root, "")
 			if err != nil {
 				return err
 			}
@@ -70,19 +94,11 @@ func negativePreflight(ctx context.Context, opt Options, out string) error {
 			err = s.waitExit(wait)
 			cancel()
 			if s.ExitCode == nil || *s.ExitCode != 2 || window {
-				return fmt.Errorf("invalid root direct launch: code=%v window=%v err=%v", s.ExitCode, window, err)
+				return fmt.Errorf("invalid root direct launch (%s): code=%v window=%v err=%v", tc.stage, s.ExitCode, window, err)
 			}
-		}
-		afterR, err := Fingerprint(c.Root)
-		if err != nil {
-			return err
-		}
-		afterP, err := Fingerprint(c.Profile)
-		if err != nil {
-			return err
-		}
-		if beforeR != afterR || beforeP != afterP {
-			return errors.New("direct launch changed the isolated tree")
+			if err := compareTrees(tc.stage); err != nil {
+				return err
+			}
 		}
 		c.check("entry_refuses_invalid_root_without_application_effects", true, "three direct launches without MYGO_AUTOMATION returned 2, with no windows or tree changes")
 		return nil

@@ -114,19 +114,19 @@ function Invoke-InstalledNativeConsent {
     $button = $null
     do {
         $nodes = @(Get-InstalledNativeNodes -Context $Context)
-        $matches = @($nodes | Where-Object {
+        $consentButtons = @($nodes | Where-Object {
             $_.ControlType -eq 'ControlType.Button' -and $_.Enabled -and
             $_.Name -cin @('同意并继续','Accept and continue')
         })
-        if ($matches.Count -gt 1) { throw '正式包原生同意按钮不唯一' }
+        if ($consentButtons.Count -gt 1) { throw '正式包原生同意按钮不唯一' }
         if ($null -ne (Get-NativeSummaryCount -Nodes $nodes)) { throw '同意前已经挂载业务汇总' }
         $notice = @($nodes | Where-Object {
             $_.Name -cmatch ("(?:revision |修订 )" + $ExpectedRevision + '(?![0-9])') -and
             $_.Name -cmatch 'Read and accept both|请阅读并同意两份'
         })
-        if ($matches.Count -eq 1 -and $notice.Count -gt 0) {
+        if ($consentButtons.Count -eq 1 -and $notice.Count -gt 0) {
             if ($null -eq $visibleGate) { $visibleGate = [Diagnostics.Stopwatch]::StartNew() }
-            if ($visibleGate.Elapsed.TotalSeconds -ge $ObserveGateSeconds) { $button = $matches[0]; break }
+            if ($visibleGate.Elapsed.TotalSeconds -ge $ObserveGateSeconds) { $button = $consentButtons[0]; break }
         } else { $visibleGate = $null }
         Start-Sleep -Milliseconds 200
     } while ($wait.Elapsed.TotalSeconds -lt $TimeoutSeconds)

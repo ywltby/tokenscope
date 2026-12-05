@@ -1,4 +1,4 @@
-﻿#Requires -Version 7
+#Requires -Version 7
 # M05 生命周期契约测试：用受控进程替身 + 临时目录验证
 # scripts/install_test_helpers.ps1 的等待/观察/关闭判定。
 #
@@ -612,6 +612,41 @@ finally {
 }
 
 Write-Host ""
+
+# 原生同意走真实选择/通知匹配，只替换外部 UIA 和文件读数。两个语言的
+# 通知正则命中后，都应保留按钮对象并向它请求 InvokePattern。
+& {
+    . (Join-Path $PSScriptRoot 'installed_native_uia.ps1')
+    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+    function Get-FileHash { param($LiteralPath,$Algorithm) [pscustomobject]@{ Hash=('a'*64) } }
+    function Get-NativeConsentRecord {
+        param($DataDir)
+        [pscustomobject]@{ state='present'; privacy_policy_accepted=$true; privacy_policy_revision=6
+            user_agreement_accepted=$true; user_agreement_revision=6 }
+    }
+    function Get-InstalledGateSnapshot { param($Paths) 'unchanged synthetic snapshot' }
+    function Get-InstalledNativeNodes {
+        param($Context)
+        $element = [pscustomobject]@{}
+        $element | Add-Member -MemberType ScriptMethod -Name TryGetCurrentPattern -Value {
+            param($Pattern,$Result)
+            return $false
+        }
+        [pscustomobject]@{ Name=$locale.Button; ControlType='ControlType.Button'; Enabled=$true; Element=$element }
+        [pscustomobject]@{ Name=$locale.Notice; ControlType='ControlType.Text'; Width=200; Height=20 }
+    }
+    foreach ($locale in @(
+        @{ Button='Accept and continue'; Notice='Read and accept both (revision 7)' }
+        @{ Button='同意并继续'; Notice='请阅读并同意两份（修订 7）' }
+    )) {
+        $isolatedPath = Join-Path ([IO.Path]::GetTempPath()) ('no-consent-io-' + [Guid]::NewGuid().ToString('N'))
+        $probe = @{ Context=[pscustomobject]@{Stage='launched'}; DataDir=$isolatedPath
+            ExpectedRevision=7; ExpectedPriorRevision=6; SnapshotPaths=@($isolatedPath)
+            BeforeSnapshot=@('unchanged synthetic snapshot'); ObserveGateSeconds=0; TimeoutSeconds=1 }
+        Test-Throws { Invoke-InstalledNativeConsent @probe } "修订通知匹配后仍从同一按钮请求 InvokePattern（$($locale.Button)）" '原生按钮没有 InvokePattern'
+    }
+}
+
 Write-Host "契约断言通过 $Checks 项，失败 $($Failures.Count) 项"
 if ($Failures.Count -gt 0) {
     foreach ($f in $Failures) {

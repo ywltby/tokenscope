@@ -33,7 +33,10 @@ func Fingerprint(root string) (string, error) {
 		if err != nil {
 			return err
 		}
-		info, err := d.Info()
+		// Windows directory enumeration can report a cached write time
+		// for newly modified directories. Lstat reads the current path
+		// metadata without following the entry's final link.
+		info, err := os.Lstat(path)
 		if err != nil {
 			return err
 		}
