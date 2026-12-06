@@ -1,0 +1,131 @@
+diff --git a/crates/tokenscope-core/Cargo.toml b/crates/tokenscope-core/Cargo.toml
+index 1d81d4a..2e0e4e9 100644
+--- a/crates/tokenscope-core/Cargo.toml
++++ b/crates/tokenscope-core/Cargo.toml
+@@ -12,6 +12,8 @@ default = []
+ # 并把所有落盘路径（数据目录、来源根、日志、窗口状态、WebView 用户数据）
+ # 重定向到隔离根；缺失/非法时拒绝启动，绝不回退真实 HOME。
+ acceptance = []
++# Disposable v0.11.0 golden exporter: only this build can install a test clock.
++golden-clock = []
+
+ [dependencies]
+ anyhow = { workspace = true }
+diff --git a/crates/tokenscope-core/src/history.rs b/crates/tokenscope-core/src/history.rs
+index 69fbd73..20dd153 100644
+--- a/crates/tokenscope-core/src/history.rs
++++ b/crates/tokenscope-core/src/history.rs
+@@ -1479,7 +1479,7 @@ impl HistoryDb {
+             }
+         }
+         // 元信息补齐（已存在的值一律保留：迁移不重置 generation 等计数）。
+-        let now = Timestamp::now().to_string();
++        let now = crate::golden_clock::now().to_string();
+         for (key, value) in [
+             (META_GENERATION, "0".to_string()),
+             (META_PARSER_REVISION, PARSER_REVISION.to_string()),
+@@ -2377,7 +2377,7 @@ impl HistoryDb {
+     }
+
+     fn touch_source_file_on(conn: &Connection, rec: &SourceFileRecord) -> Result<()> {
+-        let now = Timestamp::now().to_string();
++        let now = crate::golden_clock::now().to_string();
+         conn.execute(
+             "INSERT INTO source_files(app, root, path, fingerprint, size_bytes, mtime_ms,
+                                       context_revision, state, last_seen_utc, last_success_utc,
+@@ -2428,7 +2428,7 @@ impl HistoryDb {
+
+     /// 标记来源文件缺失：**只更新状态**，已保存用量不受影响（计划不变量 3）。
+     pub fn mark_sources_missing(&self, keys: &[SourceFileKey]) -> Result<u64> {
+-        let now = Timestamp::now().to_string();
++        let now = crate::golden_clock::now().to_string();
+         let mut n = 0u64;
+         for key in keys {
+             n += self.conn.execute(
+@@ -3439,7 +3439,7 @@ fn insert_import_run(tx: &Transaction<'_>, run: &ImportRunRecord) -> Result<i64>
+             run.source_path,
+             run.source_schema,
+             run.started_utc,
+-            Timestamp::now().to_string(),
++            crate::golden_clock::now().to_string(),
+             run.status,
+             run.detail,
+             run.import_revision,
+diff --git a/crates/tokenscope-core/src/import/ccs.rs b/crates/tokenscope-core/src/import/ccs.rs
+index 121839b..145e1ea 100644
+--- a/crates/tokenscope-core/src/import/ccs.rs
++++ b/crates/tokenscope-core/src/import/ccs.rs
+@@ -131,7 +131,7 @@ impl CcsSource {
+     /// 只读打开（不写入、不复制整库，也不读取账户/密钥表）。
+     pub fn open(path: &Path) -> Result<Self> {
+         // 先取时刻再建立读快照：边界必须是快照建立时刻的下界。
+-        let snapshot_started_utc = Timestamp::now();
++        let snapshot_started_utc = crate::golden_clock::now();
+         #[cfg(feature = "acceptance")]
+         crate::acceptance::record_path("ccs_open", path, serde_json::json!({}))?;
+         let conn = Connection::open_with_flags(
+@@ -537,7 +537,7 @@ pub fn preview_with_limits(
+         source_schema: format!("ccs-user-version-{}", schema.user_version),
+         source_day_timezone: source_day_timezone.to_string(),
+         history_generation: history.generation()?,
+-        generated_at: Timestamp::now().to_string(),
++        generated_at: crate::golden_clock::now().to_string(),
+         snapshot_started_utc: source.snapshot_started_utc().to_string(),
+         expires_in_seconds: PLAN_TTL.as_secs(),
+         requests_total: requests.len() as u64,
+diff --git a/crates/tokenscope-core/src/lib.rs b/crates/tokenscope-core/src/lib.rs
+index c1a2616..dcb7e66 100644
+--- a/crates/tokenscope-core/src/lib.rs
++++ b/crates/tokenscope-core/src/lib.rs
+@@ -17,6 +17,25 @@ pub mod openrouter;
+ pub mod persistent_format;
+ pub mod pricing;
+ pub mod query;
++#[doc(hidden)]
++pub mod golden_clock {
++    #[cfg(feature = "golden-clock")]
++    static FIXED: std::sync::OnceLock<jiff::Timestamp> = std::sync::OnceLock::new();
++
++    #[cfg(feature = "golden-clock")]
++    pub fn install(now: jiff::Timestamp) -> Result<(), jiff::Timestamp> {
++        FIXED.set(now)
++    }
++
++    pub fn now() -> jiff::Timestamp {
++        #[cfg(feature = "golden-clock")]
++        if let Some(now) = FIXED.get() {
++            return *now;
++        }
++        jiff::Timestamp::now()
++    }
++}
++
+ pub mod report;
+ mod retry;
+ pub mod settings;
+diff --git a/crates/tokenscope-core/src/query.rs b/crates/tokenscope-core/src/query.rs
+index d2a6f32..63b63fc 100644
+--- a/crates/tokenscope-core/src/query.rs
++++ b/crates/tokenscope-core/src/query.rs
+@@ -570,7 +570,7 @@ pub fn begin_query_with(opts: &SummaryOptions, collect: bool) -> Result<Arc<Quer
+     let qseq = next_query_seq()?;
+
+     let (tz, tz_label) = resolve_tz(opts.tz.as_deref())?;
+-    let as_of = jiff::Zoned::now().with_time_zone(tz.clone());
++    let as_of = crate::golden_clock::now().to_zoned(tz.clone());
+     let prepared = report::prepare_query_collection(opts, collect)?;
+     let collection = prepared.collection.clone();
+     let main_fingerprint = main_fingerprint(opts, &tz_label, &prepared.key);
+diff --git a/crates/tokenscope-core/src/report.rs b/crates/tokenscope-core/src/report.rs
+index d7c7768..031147b 100644
+--- a/crates/tokenscope-core/src/report.rs
++++ b/crates/tokenscope-core/src/report.rs
+@@ -2288,7 +2288,7 @@ fn collect_discovered_with_sources(
+                     size_bytes: fp_after.0.unwrap_or(0),
+                     mtime_ms: fp_after.1.unwrap_or(0),
+                     context_revision: context_rev.clone(),
+-                    last_success_utc: Some(jiff::Timestamp::now().to_string()),
++                    last_success_utc: Some(crate::golden_clock::now().to_string()),
+                     stats: parsed.stats.clone(),
+                 });
+             }

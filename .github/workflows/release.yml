@@ -68,20 +68,45 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - name: Build production Windows x64 NSIS (without acceptance)
-        # 同 install-test：NSIS 工具包下载 504 网关抖动按瞬断重试。
         uses: nick-fields/retry@1c62e0697831d444be410bc770cc1576ab22de08 # v3
         with:
           timeout_minutes: 20
           max_attempts: 3
           retry_wait_seconds: 30
           shell: pwsh
-          command: node ./frontend/node_modules/@tauri-apps/cli/tauri.js build --ci --bundles nsis --target x86_64-pc-windows-msvc -- --locked
+          command: |
+            $env:CGO_ENABLED = '0'
+            $env:GOFLAGS = '-tags=mygo_nowebview'
+            Remove-Item Env:MYGO_INSPECTOR -ErrorAction SilentlyContinue
+            go tool mygo build -platform windows/amd64
+            exit $LASTEXITCODE
       - name: Collect installer and checksums
         run: |
           python -B scripts/release_assets.py print-persistent-format --output persistent-format.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -B scripts/release_assets.py collect --bundle target/x86_64-pc-windows-msvc/release/bundle/nsis --executable target/x86_64-pc-windows-msvc/release/tokenscope.exe --directory release-assets --commit '${{ needs.gate.outputs.sha }}' --version '${{ needs.gate.outputs.version }}' --persistent-format persistent-format.json
+          python -B scripts/release_assets.py collect --bundle build/windows-amd64 --executable build/windows-amd64/tokenscope.exe --directory release-assets --commit '${{ needs.gate.outputs.sha }}' --version '${{ needs.gate.outputs.version }}' --persistent-format persistent-format.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the packaged native executable
+        shell: pwsh
+        run: |
+          $metadata = Get-Content -LiteralPath 'release-assets/build-metadata.json' -Raw -Encoding utf8 | ConvertFrom-Json
+          if ($metadata.installer_name -cnotmatch '^tokenscope-setup-[0-9.]+-amd64[.]exe$') { throw '当前安装包文件名非法' }
+          $proofPath = Join-Path $env:RUNNER_TEMP 'tokenscope-package-proof'
+          pwsh -NoProfile -File scripts/verify_go_package.ps1 -InstallerPath (Join-Path 'release-assets' $metadata.installer_name) -OutDir $proofPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $proof = Get-Content -LiteralPath (Join-Path $proofPath 'go-package-smoke.json') -Raw -Encoding utf8 | ConvertFrom-Json
+          if ($proof.source_commit -cne $metadata.commit -or $proof.installer_sha256 -cne $metadata.installer_sha256 -or
+              $proof.executable_sha256 -cne $metadata.executable_sha256) {
+            throw '正式包实测与构建元数据的安装包或包内可执行文件 SHA-256 不符'
+          }
+      - name: Upload packaged executable evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v7
+        with:
+          name: native-package-evidence-${{ github.run_id }}
+          path: ${{ runner.temp }}/tokenscope-package-proof
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Attest installer checksums and build identity
         id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
@@ -98,7 +123,6 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
           retention-days: 14
-          overwrite: true
 
   install-test:
     needs: [gate, build]
@@ -123,11 +147,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install / first-launch migration / reinstall / uninstall scenarios
         run: |
-          $files = @(Get-ChildItem installer/*-setup.exe)
-          if ($files.Count -ne 1) { throw "必须有唯一当前安装包" }
+          $metadata = Get-Content -LiteralPath 'installer/build-metadata.json' -Raw -Encoding utf8 | ConvertFrom-Json
+          if ($metadata.installer_name -cnotmatch '^tokenscope-setup-[0-9.]+-amd64[.]exe$') { throw '当前安装包文件名非法' }
+          $installer = Get-Item -LiteralPath (Join-Path 'installer' $metadata.installer_name)
           $installParameters = @{
-            InstallerPath = $files[0].FullName
+            InstallerPath = $installer.FullName
             AppVersion = '${{ needs.gate.outputs.version }}'
+            ExpectedCommit = '${{ needs.gate.outputs.sha }}'
           }
           & ./scripts/test_install.ps1 @installParameters
           exit $LASTEXITCODE
@@ -163,6 +189,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $include = @(($selection | ConvertFrom-Json).include)
           if ($include.Count -eq 0) { throw "起点集合为空：不能用空矩阵当通过" }
+          $target = [Version](($selection | ConvertFrom-Json).current_version)
+          if ($target -gt [Version]'0.2.0' -and $include.origin -notcontains '0.2.0') {
+            $include += [pscustomobject]@{ origin='0.2.0'; source_state='present' }
+          }
+          if ($target -gt [Version]'0.11.0') {
+            if ($include.origin -notcontains '0.11.0') { throw '必须先登记真实 0.11.0 起点' }
+            $include += [pscustomobject]@{ origin='0.11.0'; source_state='present'; legacy_preferences='tombstone' }
+          }
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ("include=" + ($include | ConvertTo-Json -Compress -Depth 5 -AsArray))
 
   upgrade-test:
@@ -188,14 +222,16 @@ jobs:
           path: installer
       - name: Run real upgrade from ${{ matrix.origin }}
         run: |
-          $files = @(Get-ChildItem installer/*-setup.exe)
-          if ($files.Count -ne 1) { throw "必须有唯一当前安装包" }
+          $metadata = Get-Content -LiteralPath 'installer/build-metadata.json' -Raw -Encoding utf8 | ConvertFrom-Json
+          if ($metadata.installer_name -cnotmatch '^tokenscope-setup-[0-9.]+-amd64[.]exe$') { throw '当前安装包文件名非法' }
+          $installer = Get-Item -LiteralPath (Join-Path 'installer' $metadata.installer_name)
           $upgradeParameters = @{
-            InstallerPath = $files[0].FullName
+            InstallerPath = $installer.FullName
             AppVersion = '${{ needs.gate.outputs.version }}'
             ExpectedCommit = '${{ needs.gate.outputs.sha }}'
             SourceState = '${{ matrix.source_state }}'
             Origin = '${{ matrix.origin }}'
+            LegacyPreferencesMode = '${{ matrix.legacy_preferences || 'auto' }}'
           }
           & ./scripts/test_upgrade.ps1 @upgradeParameters
           exit $LASTEXITCODE
@@ -203,7 +239,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: upgrade-evidence-release-${{ needs.gate.outputs.sha }}-${{ matrix.origin }}-${{ matrix.source_state }}
+          name: upgrade-evidence-release-${{ needs.gate.outputs.sha }}-${{ matrix.origin }}-${{ matrix.source_state }}-${{ matrix.legacy_preferences || 'auto' }}
           path: ${{ runner.temp }}/tokenscope-install-evidence
           if-no-files-found: ignore
           retention-days: 14
@@ -231,10 +267,11 @@ jobs:
           path: installer
       - name: Run chained upgrades
         run: |
-          $files = @(Get-ChildItem installer/*-setup.exe)
-          if ($files.Count -ne 1) { throw "必须有唯一当前安装包" }
+          $metadata = Get-Content -LiteralPath 'installer/build-metadata.json' -Raw -Encoding utf8 | ConvertFrom-Json
+          if ($metadata.installer_name -cnotmatch '^tokenscope-setup-[0-9.]+-amd64[.]exe$') { throw '当前安装包文件名非法' }
+          $installer = Get-Item -LiteralPath (Join-Path 'installer' $metadata.installer_name)
           $chainParameters = @{
-            InstallerPath = $files[0].FullName
+            InstallerPath = $installer.FullName
             AppVersion = '${{ needs.gate.outputs.version }}'
             ExpectedCommit = '${{ needs.gate.outputs.sha }}'
             SourceState = '${{ matrix.source_state }}'

@@ -64,7 +64,7 @@ namespace TokenScopeTrayUI {
 '@
 }
 
-function Open-TrayUiPanel($state) {
+function Find-TrayUiShell {
     if (-not [Environment]::UserInteractive) { throw 'interactive desktop unavailable' }
     Initialize-TrayUiNative
     $shell = [TokenScopeTrayUI.Native]::FindWindow('Shell_TrayWnd', $null)
@@ -78,6 +78,25 @@ function Open-TrayUiPanel($state) {
     if ($shellProcess.ProcessName -ne 'explorer' -or $shellProcess.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId) {
         throw 'Explorer taskbar belongs to another session'
     }
+    [pscustomobject]@{ handle=$shell; pid=$shellPid }
+}
+
+function Find-TrayMainArea {
+    $taskbar = Find-TrayUiShell
+    $area = [TokenScopeTrayUI.Native]::FindWindowEx($taskbar.handle, [IntPtr]::Zero, 'TrayNotifyWnd', $null)
+    if ($area -eq [IntPtr]::Zero -or -not [TokenScopeTrayUI.Native]::IsWindowVisible($area)) {
+        throw 'visible main notification area unavailable'
+    }
+    [uint32]$owner = 0
+    [void][TokenScopeTrayUI.Native]::GetWindowThreadProcessId($area, [ref]$owner)
+    if ($owner -ne $taskbar.pid) { throw 'main notification area is not owned by the validated Explorer' }
+    return $area
+}
+
+function Open-TrayUiPanel($state) {
+    $taskbar = Find-TrayUiShell
+    $shell = $taskbar.handle
+    $shellPid = $taskbar.pid
     $state.shell = $shell
     $state.shell_pid = $shellPid
     $state.overflow = [TokenScopeTrayUI.Native]::FindWindow('NotifyIconOverflowWindow', $null)
@@ -142,35 +161,66 @@ function Restore-TrayUiPanel($state) {
     return ($current -eq [IntPtr]::Zero -or -not [TokenScopeTrayUI.Native]::IsWindowVisible($current))
 }
 
+function Get-TrayAreaMatches {
+    param(
+        [IntPtr]$Handle,
+        [string]$Area,
+        [scriptblock]$ResolveArea,
+        [Collections.Generic.HashSet[string]]$Seen,
+        [switch]$OnscreenOnly
+    )
+    if ($Handle -eq [IntPtr]::Zero) { throw "$Area toolbar unavailable" }
+    $areaElement = & $ResolveArea $Handle
+    if ($null -eq $areaElement) { throw "$Area toolbar UI Automation unavailable" }
+    $areaRect = $areaElement.Current.BoundingRectangle
+    if ($areaElement.Current.IsOffscreen -or $areaRect.IsEmpty -or $areaRect.Width -le 0 -or $areaRect.Height -le 0) {
+        throw "$Area toolbar is not visible"
+    }
+    $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'TokenScope')
+    $elements = $areaElement.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    foreach ($element in $elements) {
+        $current = $element.Current
+        $rect = $current.BoundingRectangle
+        if ($current.ControlType -ne [System.Windows.Automation.ControlType]::Button -or $current.IsOffscreen -or $rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0 -or
+            $rect.Left -lt $areaRect.Left -or $rect.Top -lt $areaRect.Top -or $rect.Right -gt $areaRect.Right -or $rect.Bottom -gt $areaRect.Bottom) {
+            if ($OnscreenOnly) { continue }
+            throw "$Area TokenScope element is not fully visible"
+        }
+        $key = [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0},{1},{2},{3}', $rect.Left,$rect.Top,$rect.Width,$rect.Height)
+        if (-not $Seen.Add($key)) { throw 'duplicate TokenScope display rectangle' }
+        [pscustomobject]@{area=$Area; text='TokenScope'; rect=$key; offscreen=$false}
+    }
+}
+
 function Get-TrayVisibleMatches {
     param(
         [IntPtr]$visibleToolbar,
         [IntPtr]$overflowToolbar,
         [scriptblock]$ResolveArea = { param($handle) [System.Windows.Automation.AutomationElement]::FromHandle($handle) }
     )
-    $rows = [Collections.Generic.List[object]]::new()
     $seen = [Collections.Generic.HashSet[string]]::new()
-    $condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'TokenScope')
-    foreach ($item in @(@{name='visible'; handle=$visibleToolbar}, @{name='overflow'; handle=$overflowToolbar})) {
-        if ($item.handle -eq [IntPtr]::Zero) { throw "$($item.name) toolbar unavailable" }
-        $area = & $ResolveArea $item.handle
-        if ($null -eq $area) { throw "$($item.name) toolbar UI Automation unavailable" }
-        $areaRect = $area.Current.BoundingRectangle
-        if ($area.Current.IsOffscreen -or $areaRect.IsEmpty -or $areaRect.Width -le 0 -or $areaRect.Height -le 0) {
-            throw "$($item.name) toolbar is not visible"
-        }
-        $elements = $area.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
-        foreach ($element in $elements) {
-            $current = $element.Current
-            $rect = $current.BoundingRectangle
-            if ($current.ControlType -ne [System.Windows.Automation.ControlType]::Button -or $current.IsOffscreen -or $rect.IsEmpty -or $rect.Width -le 0 -or $rect.Height -le 0 -or
-                $rect.Left -lt $areaRect.Left -or $rect.Top -lt $areaRect.Top -or $rect.Right -gt $areaRect.Right -or $rect.Bottom -gt $areaRect.Bottom) {
-                throw "$($item.name) TokenScope element is not fully visible"
-            }
-            $key = [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0},{1},{2},{3}', $rect.Left,$rect.Top,$rect.Width,$rect.Height)
-            if (-not $seen.Add($key)) { throw 'duplicate TokenScope display rectangle' }
-            $rows.Add([pscustomobject]@{area=$item.name; text='TokenScope'; rect=$key; offscreen=$false})
-        }
+    Get-TrayAreaMatches -Handle $visibleToolbar -Area 'visible' -ResolveArea $ResolveArea -Seen $seen
+    Get-TrayAreaMatches -Handle $overflowToolbar -Area 'overflow' -ResolveArea $ResolveArea -Seen $seen
+}
+
+function Get-TrayMainAreaObservation {
+    param(
+        [scriptblock]$FindArea = { Find-TrayMainArea },
+        [scriptblock]$ResolveArea = { param($handle) [System.Windows.Automation.AutomationElement]::FromHandle($handle) }
+    )
+    # This read never opens the overflow or modifies Explorer settings. Even an
+    # observed zero is only the absence of matching onscreen UIA buttons.
+    $result = [ordered]@{ scope='main-area-only'; method='UIAutomation'; observable=$false;
+        onscreen_label_matches=$null; matches=@(); error=$null }
+    try {
+        $handle = & $FindArea
+        $seen = [Collections.Generic.HashSet[string]]::new()
+        $matches = @(Get-TrayAreaMatches -Handle $handle -Area 'visible' -ResolveArea $ResolveArea -Seen $seen -OnscreenOnly)
+        $result.observable = $true
+        $result.onscreen_label_matches = $matches.Count
+        $result.matches = $matches
+    } catch {
+        $result.error = [string]$_.Exception.Message
     }
-    return $rows.ToArray()
+    [pscustomobject]$result
 }

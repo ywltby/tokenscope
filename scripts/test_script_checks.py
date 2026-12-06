@@ -10,11 +10,10 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
-import tempfile
 import unittest
 
 from pre_commit_checks import expand_commands
+from workflow_test_temp import workflow_directory
 
 ROOT = Path(__file__).resolve().parent.parent
 PWSH = shutil.which("pwsh")
@@ -24,9 +23,7 @@ class PowerShellSyntaxCase(unittest.TestCase):
     def setUp(self):
         if PWSH is None:
             self.skipTest("需要 PowerShell 7（pwsh）")
-        self.temp = tempfile.TemporaryDirectory(prefix="tokenscope-ps1-")
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = self.enterContext(workflow_directory("tokenscope-ps1-"))
         (self.root / "scripts").mkdir()
         (self.root / "frontend" / "scripts").mkdir(parents=True)
 
@@ -65,7 +62,7 @@ class PowerShellSyntaxCase(unittest.TestCase):
     def test_valid_scripts_pass(self):
         (self.root / "scripts" / "ok.ps1").write_text(
             "param([string]$Name)\nWrite-Output \"你好 $Name\"\n", encoding="utf-8")
-        (self.root / "frontend" / "scripts" / "ok2.ps1").write_text(
+        (self.root / "scripts" / "ok2.ps1").write_text(
             "Get-ChildItem | ForEach-Object { $_.Name }\n", encoding="utf-8")
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -79,33 +76,18 @@ class PowerShellSyntaxCase(unittest.TestCase):
         self.assertIn("broken.ps1", result.stderr)
         self.assertIn("[powershell-syntax]", result.stderr)
 
+    def test_ignores_retired_frontend_even_when_a_legacy_script_remains(self):
+        (self.root / "scripts/ok.ps1").write_text("Write-Output 1\n", encoding="utf-8")
+        (self.root / "frontend/scripts/broken.ps1").write_text("function {\n", encoding="utf-8")
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("通过：1 个脚本", result.stdout)
+
     def test_repository_scripts_are_syntactically_valid(self):
         result = self.run_check(repository=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        expected = sum(len(list((ROOT / folder).glob("*.ps1")))
-                       for folder in ("scripts", "frontend/scripts"))
+        expected = len(list((ROOT / "scripts").glob("*.ps1")))
         self.assertGreater(expected, 0)
-        self.assertIn(f"通过：{expected} 个脚本", result.stdout)
-
-
-class NodeSyntaxCase(unittest.TestCase):
-    def check(self, root=None):
-        args = [] if root is None else ["--root", str(root)]
-        return subprocess.run([sys.executable, "-B", str(ROOT / "scripts/check_node_syntax.py"),
-                               *args], capture_output=True, encoding="utf-8")
-
-    def test_empty_scope_is_an_error(self):
-        with tempfile.TemporaryDirectory() as root:
-            result = self.check(root)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("0", result.stderr)
-
-    def test_repository_scripts_are_checked(self):
-        result = self.check()
-        expected = sum(p.is_file() and p.suffix in (".mjs", ".js")
-                       for p in (ROOT / "frontend/scripts").rglob("*"))
-        self.assertGreater(expected, 0)
-        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"通过：{expected} 个脚本", result.stdout)
 
 

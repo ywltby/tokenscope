@@ -4,6 +4,7 @@
 - 只检查本次新增/变更的链接，以及本次删除/重命名明确影响到的本地引用；
   历史文档已有的失效链接不突然全仓阻断。
 - 链接目标以暂存树为准（`git show :<path>`），而不是工作区文件。
+- 干净检出可显式指定前一提交，复查 HEAD 引入的文档差异。
 - 网络链接不在 hook 内联网验证；不支持的语法明确报告检查边界，不假报通过。
 - 只检查，不修改任何文件。
 """
@@ -48,10 +49,11 @@ def git_lines(root, *args):
     return [line for line in result.stdout.decode("utf-8", "replace").split("\n") if line]
 
 
-def staged_documents(root):
+def staged_documents(root, base_ref=None):
     """暂存区里新增/修改/重命名后的 Markdown 路径。"""
     result = subprocess.run(["git", "-C", str(root), "diff", "--cached", "--name-status",
-                             "-z", "--find-renames", "--diff-filter=ACMR"],
+                             "-z", "--find-renames", "--diff-filter=ACMR",
+                             *([base_ref] if base_ref else []), "--"],
                             capture_output=True, check=False)
     if result.returncode != 0:
         raise DocumentError("读取暂存区失败")
@@ -140,9 +142,10 @@ def tree_has(root, path):
                listing.stdout.decode("utf-8", "replace").split("\0"))
 
 
-def added_line_numbers(root, path):
+def added_line_numbers(root, path, base_ref=None):
     """暂存版本中新增/修改的行号集合（1 基），用于只检查本次引入的空白问题。"""
-    result = subprocess.run(["git", "-C", str(root), "diff", "--cached", "-U0", "--", path],
+    result = subprocess.run(["git", "-C", str(root), "diff", "--cached", "-U0",
+                             *([base_ref] if base_ref else []), "--", path],
                             capture_output=True, check=False)
     if result.returncode != 0:
         raise DocumentError(f"读取 {path} 的暂存差异失败")
@@ -211,10 +214,11 @@ def _affected_by_change(path, changed_targets):
     return any(name.startswith(path.rstrip("/") + "/") for name in changed_targets)
 
 
-def removed_paths(root):
+def removed_paths(root, base_ref=None):
     """本次删除或改名中被移除的路径：D 的路径与 R 的旧路径。"""
     result = subprocess.run(["git", "-C", str(root), "diff", "--cached", "--name-status",
-                             "-z", "--find-renames", "--diff-filter=DR"],
+                             "-z", "--find-renames", "--diff-filter=DR",
+                             *([base_ref] if base_ref else []), "--"],
                             capture_output=True, check=False)
     if result.returncode != 0:
         raise DocumentError("读取删除/改名列表失败")
@@ -276,13 +280,20 @@ def documents_referencing(root, removed, *, limit=3000):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--base-ref", help="文档差异基线，默认比较暂存树与 HEAD")
     args = parser.parse_args()
     root = args.root
     try:
-        documents = staged_documents(root)
+        base_ref = None
+        if args.base_ref:
+            resolved = git_lines(root, "rev-parse", "--verify", "--end-of-options", args.base_ref + "^{tree}")
+            if len(resolved) != 1:
+                raise DocumentError("文档差异基线不是单一 Git 树")
+            base_ref = resolved[0]
+        documents = staged_documents(root, base_ref)
         # 本次被移除的路径（删除与改名的旧路径）：即使引用它们的文档没被修改，
         # 也要追查这些引用，否则删掉被引用的文件不会有任何告警。
-        removed = set(removed_paths(root))
+        removed = set(removed_paths(root, base_ref))
         if not documents and not removed:
             print("[docs] 暂存区没有 Markdown 变更")
             return 0
@@ -294,9 +305,9 @@ def main():
                 continue
             if "\ufffd" in text:
                 problems.append({"document": new, "target": "", "reason": "不是合法 UTF-8"})
-            baseline = git_show(root, f"HEAD:{new}") if old is None else git_show(root, f"HEAD:{old}")
+            baseline = git_show(root, f"{base_ref or 'HEAD'}:{old or new}")
             problems.extend(check_document(root, new, text, removed, baseline or ""))
-            problems.extend(whitespace_problems(new, text, added_line_numbers(root, new)))
+            problems.extend(whitespace_problems(new, text, added_line_numbers(root, new, base_ref)))
         problems.extend(documents_referencing(root, removed))
         unique, seen = [], set()
         for problem in problems:
@@ -308,7 +319,11 @@ def main():
         for problem in unique:
             print(f"[docs] {problem['document']} → {problem['target']}：{problem['reason']}",
                   file=sys.stderr)
-        return 1 if unique else 0
+        if unique:
+            return 1
+        label = args.base_ref or "暂存区"
+        print(f"[docs] {label} 校验通过（{len(documents)} 份变更文档，{len(removed)} 个移除路径）")
+        return 0
     except DocumentError as exc:
         print(f"[docs] 文档检查失败：{exc}", file=sys.stderr)
         return 2

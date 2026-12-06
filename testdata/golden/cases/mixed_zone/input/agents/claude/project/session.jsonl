@@ -1,0 +1,1 @@
+{"type":"assistant","timestamp":"2026-05-11T18:00:00Z","sessionId":"mixed-synthetic","cwd":"C:/synthetic/usage","message":{"id":"detail","model":"zone-test-model","usage":{"input_tokens":40,"output_tokens":20}}}

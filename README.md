@@ -1,15 +1,15 @@
 # TokenScope
 
-本地 AI agent 使用量统计的桌面工具：只读扫描各 AI 编程工具的会话日志，将精简用量长期保存在自己的数据库，统计 token、请求数与估算费用。Rust（Tauri 2）+ Vue 3 前端。对标 [cc-switch](https://github.com/farion1231/cc-switch) 的 Usage Statistics。
+TokenScope 是一个本地用量统计桌面应用。它只读扫描 AI 编程工具的会话日志，将精简用量保存在本地，按日、模型、项目和应用统计 token、请求数与估算费用。
 
-当前实现与验收状态见 [计划总账](docs/plans/README.md)；剩余任务统一在 [整合计划](docs/plans/active/2026-10-11-consolidated-remaining-work.md)，包括历史升级与并集边界、当前原生和发布验收。
+本分支以 `0.12.0` 为目标版本，采用 Go 1.27+、MyGo Native UI 与 SQLite，无需 WebView2 运行时。迁移与验收状态见[计划总账](docs/plans/README.md)，统计和计费的完整口径见[统计语义](docs/stats-semantics.md)。
 
 ## 功能
 
 - **多 agent 统计**：默认合并全部已装 agent，也可单看某个（Claude Code、Codex、WorkBuddy 国内版、WorkBuddy AI 与 Antigravity CLI）
 - **多维度聚合**：按日 / 模型 / 项目 / 应用分组；时间支持预设（近 N 天，统计时区下 `[起始自然日, 今天]` 闭区间）与**自定义区间**（日期区间选择器）
 - **下钻明细**：点击汇总行可查看去重后的请求明细与实际纳入统计的 CCS 日汇总。按模型时，已确认的同版本渠道及计费档（如 Hy3 普通/免费档）合为一行，明细仍可追溯原始模型 ID
-- **Dashboard**：概览卡片、按日堆叠趋势图（ECharts）、明细表、来源采集统计
+- **Dashboard**：概览卡片、按日堆叠趋势图、明细表、来源采集统计
 - **明暗双模式**：默认跟随系统，可手动切换并记忆
 - **托盘常驻**：关闭窗口三态——未配置默认动作时弹窗询问「最小化到托盘 / 直接退出」并记忆选择（设置页可改回每次询问）；托盘菜单恢复或退出
 - **桌面体验**：单实例互斥（二次启动唤起已有窗口）、窗口尺寸/位置记忆、开机自启（设置页开关）
@@ -34,18 +34,13 @@
 
 ## 使用
 
-### 桌面应用
+从 [GitHub Releases](https://github.com/ywltby/tokenscope/releases) 下载已公开的 Windows x64 安装包，核对同一发布页的 `SHA256SUMS.txt`。首次运行或共同同意修订号变化时，在应用内阅读并明确同意隐私政策和许可协议后才能开始统计。
 
-```powershell
-pnpm --dir frontend install        # 首次安装前端依赖
-.\frontend\node_modules\.bin\tauri dev    # 开发运行（必须在仓库根执行）
-.\frontend\node_modules\.bin\tauri build  # 生产构建，产出 NSIS 安装包
-                                    # target/release/bundle/nsis/TokenScope_*_x64-setup.exe
-```
+从旧版升级时，新版不会复用旧自选安装目录。升级仅清理可识别的旧程序文件，保留目录中无关文件；升级和卸载不删除 `~/.tokenscope`。旧版有效修订 6 仍须重新同意修订 7。重同意前不读取历史、来源日志或旧偏好；同意后才从旧版 WebView2 偏好库一次性只读迁移主题、四桶颜色、筛选与时区。已有显式 TOML 时区优先。
 
 ## 统计口径
 
-- **去重**：Claude 按 `(sessionId, message.id)` 更新有效终值；Codex 使用 `(session, 原始模型, 四桶)` 的保守重播身份，文件副本/归档移动不改变身份。因此**同会话同模型同桶数值的不同请求可能被合并**，不能称为强请求身份。历史迁移与跨来源边界的未闭合项见整合计划 N01–N03。
+- **去重**：Claude 按 `(sessionId, message.id)` 更新有效终值；Codex 新格式使用 `(thread_id, response_id)` 强响应身份；旧格式无可证实标识时，仅用 `(session, 原始模型, 四桶)` 作保守重播指纹，在此模式下同会话、同模型、同桶数值的不同请求可能被合并。历史迁移与跨来源边界的未闭合项见整合计划 N01–N03。
 - **归一化**：Codex 的 `input_tokens` 含缓存（`total = input + output`、`cached ⊆ input`），入账时拆为剔除缓存 input + cache_read，与 Claude 口径对齐。
 - **时间**：缓存与存储一律 UTC（RFC3339）；聚合与展示按解析出的单一时区一次性转换——默认 Asia/Shanghai，GUI 下拉可选本机或任意 IANA 时区，避免多次转换。一次查询冻结一个「今天」，预设近 N 天为统计时区下 `[起始自然日, 今天]` 闭区间，不含未来日期。
 - **全部代理用量**：有效主代理/子代理请求均纳入，不建立代理关系分类。`<synthetic>`、零分量占位与坏行跳过并计数；来源缺失不删除已保存历史。
@@ -55,51 +50,47 @@ pnpm --dir frontend install        # 首次安装前端依赖
 
 ## 开发
 
-Rust workspace（根为虚拟 workspace，核心库 + Tauri 壳）加 Vue 3 前端（Vite / Naive UI / ECharts / pnpm）：
+Windows PowerShell，Go 1.27+（精确最低版本见 `go.mod`）、Python，`-race` 另需 GCC。应用与生成工具版本由 Go 模块固定，上游 MyGo v0.11.1 不打补丁。SQL 由 sqlc v1.31.1 生成，SQLite 使用 ncruces/go-sqlite3 v0.38.2。
 
-```
-Cargo.toml                虚拟 workspace（共享依赖与默认成员；应用版本写在核心 manifest）
-Cargo.lock                唯一锁文件（含 tokenscope 与 tokenscope-app 两个本地包）
-crates/tokenscope-core/   核心库：source 适配器 → history → query/aggregate → pricing；report 管线为 GUI 数据入口
-src-tauri/                Tauri 2 壳：窗口/托盘 + commands（参数转换，零业务逻辑）
-frontend/                 Vue 3 应用：Dashboard 与设置页
-crates/tokenscope-core/tests/   e2e 与合成 fixture（真实日志永不入库）
-target/                   统一构建输出
-```
+| 路径 | 作用 |
+| --- | --- |
+| `cmd/tokenscope/`、`internal/shell/` | 桌面启动、窗口、托盘、自启 |
+| `internal/app/`、`internal/ui/`、`locales/` | 隐私门禁、控制器、原生界面、双语资源 |
+| `internal/core/`、`sqlc.yaml` | 发现、解析、历史库、查询与计价，生成 SQLite 查询 |
+| `testdata/fixtures/`、`testdata/golden/` | 合成夹具与离线金标，不含真实日志 |
+| `cmd/native-acceptance/`、`internal/e2e/` | 隔离的原生窗口验收驱动与场景 |
+| `mygo.json`、`build/installer.nsh` | 应用版本、打包设置及升级钩子 |
+
+从仓库根运行。开发二进制可用于手动运行应用，自动化测试请使用隔离入口。
 
 ```powershell
-# Rust（根目录普通命令覆盖两个默认成员；只查核心库用 -p tokenscope）
-cargo build                        # 构建 workspace
-cargo fmt --all                    # 格式化（提交前 --check 必须干净）
-cargo clippy --locked --workspace --all-targets   # 静态检查（提交前必须干净）
-cargo test --locked --workspace    # 全部测试
-
-# 前端（TypeScript 钉 5.x，勿升 7——vue-tsc 尚不兼容 TS 7）
-pnpm --dir frontend typecheck      # vue-tsc 类型检查
-pnpm --dir frontend format         # Prettier 格式化（format:check 为检查）
-pnpm --dir frontend build          # 生产构建
-
-# Tauri CLI 在仓库根调用（CLI 只向下搜索 src-tauri，在 frontend 目录执行会找不到配置）
-.\frontend\node_modules\.bin\tauri dev      # 桌面应用开发运行
-.\frontend\node_modules\.bin\tauri build    # 生产构建（NSIS 安装包）
+git config core.hooksPath .githooks
+$env:CGO_ENABLED = '0'
+$env:GOFLAGS = '-tags=mygo_nowebview'
+go build -tags 'mygo_nowebview,mygo_noinspector' -o build/dev/tokenscope.exe ./cmd/tokenscope
+go tool sqlc diff
+go tool mygo i18n check
+python -B scripts/run_go_tests.py
+python -B scripts/run_go_tests.py --acceptance
+python -B scripts/run_go_tests.py --race
+python -B scripts/run_go_tests.py --race --acceptance
 ```
 
-提交钩子：`git config core.hooksPath .githooks` 启用后，分别运行根库与壳的 fmt/clippy/test，以及前端 typecheck/format:check/test。
+打包使用同样的无 CGO 环境，执行 `go tool mygo build -platform windows/amd64`。MyGo 正式包移除 inspector，输出 `build/windows-amd64/tokenscope-setup-<version>-amd64.exe`。本机可按脚本契约验证正式包，真实安装、卸载和升级只在一次性 GitHub-hosted Runner 执行，见[发布指南](docs/releasing.md)。
+
+原生验收请先执行 `pwsh -NoProfile -File scripts/record-acceptance-build.ps1`，再用 `go run ./cmd/native-acceptance --scenario all --out qa-artifacts/go-native-e2e`。仅测试不代表发布包已验证。程序化验收不触碰真实用户数据；覆盖率取证见[本地覆盖率](docs/coverage.md)。
 
 ## 版本与发布
 
-初始开发阶段使用 `0.x.y`。每个准备合入 main 的批次递增一次版本：修复、文档或维护使用 patch，新功能或不兼容变化使用 minor 并将 patch 归零。混合改动取更高等级，同一个 PR 的补修提交不重复加号；暂不发布 `1.x`。
+只有会进入安装包的产品输入改动才要求递增 `0.x.y`。修复及维护通常用 patch，新功能或不兼容变化用 minor。纯文档、CI、脚本和测试等明确非产品改动不必递增或发布。同一个 PR 的补修不重复加号。版本由 `mygo.json` 唯一配置，版本工具同步 `release-change.json`，不升级依赖。入包的政策与许可正文虽在 `docs/`，仍属产品输入。
 
 ```powershell
 git fetch origin main
 python -B scripts/bump_version.py --bump minor --summary "本轮新增功能说明"
-# 修复或维护批次使用 --bump patch
 python -B scripts/bump_version.py --check --base-ref origin/main
 ```
 
-工具同步四份应用版本配置、唯一根 `Cargo.lock` 和 `release-change.json`；第三方依赖不随版本更新漂移。PR 的 CI 对比最新 main，拒绝未递增、版本不一致及过时基线；main push 再按实际 before 提交校验。main 通过检查、生产构建、五个安装场景及两项真实旧包升级后发布 `v0.x.y`，0.x Release 保持预发布标记，已发布标签和资产不覆盖。
-
-历史 `0.1.0` 固定到 `8d1d90de29aa00d10b9a7e4b8f906d909726446b`，复用原 pre-* 发布的同一安装包、校验和和来源证明；本轮源码版本为 `0.2.0`。Actions 分别在原日志保留、原日志已删除的独立 Runner 中验证升级与再次启动，旧数据由真实 0.1.0 程序产生。基线在 `scripts/fixtures/upgrade_baseline.json`，无需 GitHub 旧包变量；版本标签与发布实跑状态见 [N12](docs/plans/active/2026-10-11-consolidated-remaining-work.md#n12-versioning-design)。真实安装脚本只允许一次性 GitHub-hosted Runner，本机只运行契约测试。
+合入前验证 `gate` 和 `native-ui`。安装验收以同一工作流内的安装包验证单跳升级矩阵和 `present` / `deleted` 两条升级链，并核对安装包 SHA-256 与构建提交。实际发布由通过发布门禁的版本变更触发，不覆盖已发布的标签或资产。基线在 `scripts/fixtures/upgrade_baselines.json`，历史 `v0.1.0` 始终复用原发布包。Go 安装器在静默与交互模式均拒绝自身降级。旧版 `v0.2.0–v0.11.0` 的交互向导识别隐藏护栏并禁用不卸载继续安装，已发布的 Tauri CLI ≤ 2.12.1 原包静默运行时跳过版本比较。历史 `v0.1.0` 未启用禁止降级。详见[发布指南](docs/releasing.md)。
 
 ## License 与法律免责声明
 
@@ -119,7 +110,7 @@ python -B scripts/bump_version.py --check --base-ref origin/main
 ### 隐私政策与授权说明
 本软件秉持本地离线优先原则，相关数据处理受 [TokenScope 隐私政策](docs/privacy.md) 约束与保护。本软件在客户端内置前置知情同意机制：
 - 本软件在首次启动或隐私政策发生重大修订（政策修订号递增）时，将通过交互界面完整呈现最新政策并请求用户明确授权；
-- 共同同意修订 6 对应数据源设置简化，不扩大读取范围。修订 1–5 的同意记录需重新确认，确认前不会读取业务数据。
+- 共同同意修订 7 适用于原生桌面版与旧偏好只读迁移。修订 1–6 的记录须重新确认，重同意前不读取业务数据、旧版偏好，不进行价格联网。
 
 ### 准据语言声明
 本项目的所有法律文件（包括但不限于许可协议与隐私政策）均以简体中文版本为唯一权威依据并具有排他性法律效力；任何其他语言的翻译版本仅供用户阅读参考，若存在任何分歧或不一致，一律以简体中文版本为准。

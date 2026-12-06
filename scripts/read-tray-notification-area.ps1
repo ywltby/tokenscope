@@ -16,7 +16,8 @@
     Cross-process buffers are zeroed before every message, text length is
     bounded by the allocated capacity, and a timeout / failed read makes the
     whole area unobservable (counts become null, never 0). If the overflow
-    window cannot be observed, the result is not passable.
+    window cannot be observed, no total is claimed. The independent
+    main_area UIA observation only records onscreen label sightings.
 
     A small self-test mode exercises the same counting / consistency logic
     with synthetic button records (including non-contiguous IDs and failure
@@ -694,6 +695,9 @@ if ($SelfTest) {
 }
 
 . (Join-Path $PSScriptRoot 'tray-ui-observation.ps1')
+# Observe the main area before trying to expose the overflow. A non-classic
+# Explorer notification area may have no accessible overflow button.
+$main = Get-TrayMainAreaObservation
 $guarded = Invoke-TrayUiObservation -Open ${function:Open-TrayUiPanel} -Restore ${function:Restore-TrayUiPanel} -Observe {
     param($panel)
     $visibleToolbar = [TsTray]::Toolbar($panel.shell, @('TrayNotifyWnd', 'SysPager', 'ToolbarWindow32'))
@@ -739,11 +743,12 @@ $guarded = Invoke-TrayUiObservation -Open ${function:Open-TrayUiPanel} -Restore 
 if (-not $guarded.ok) {
     [pscustomobject]@{
         ok=$false; error=$guarded.error; visible_count=$null; overflow_count=$null; total_count=$null;
-        token_scope_count=$null; matches=@(); panel_initially_visible=$guarded.panel_initially_visible;
+        token_scope_count=$null; matches=@(); main_area=$main; panel_initially_visible=$guarded.panel_initially_visible;
         panel_opened_by_observer=$guarded.panel_opened_by_observer; panel_restored=$guarded.panel_restored
     } | ConvertTo-Json -Depth 8 -Compress
 } else {
     $result = $guarded.value
+    $result | Add-Member -NotePropertyName main_area -NotePropertyValue $main
     $result | Add-Member -NotePropertyName panel_initially_visible -NotePropertyValue $guarded.panel_initially_visible
     $result | Add-Member -NotePropertyName panel_opened_by_observer -NotePropertyValue $guarded.panel_opened_by_observer
     $result | Add-Member -NotePropertyName panel_restored -NotePropertyValue $guarded.panel_restored

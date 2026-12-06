@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
   "kind": "minor",
-  "summary": "精简五应用数据源设置、保留历史配置并更新共同同意；费率、费用和汇总全链路采用精确十进制。"
+  "summary": "全栈迁移至纯 Go 1.27 + MyGo Native UI 与 sqlc 分层存储"
 }

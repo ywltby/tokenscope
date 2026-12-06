@@ -9,8 +9,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
 import unittest
+
+try:
+    from .workflow_test_temp import workflow_directory
+except ImportError:
+    from workflow_test_temp import workflow_directory
 
 ROOT = Path(__file__).resolve().parent.parent
 SHA = "a" * 40
@@ -91,7 +95,7 @@ class UpgradeMatrixCase(unittest.TestCase):
         publish = job_block(text, "publish")
         self.assertIn("upgrade-chain", publish.split("steps:")[0])
         self.assertIn("upgrade-test", publish.split("steps:")[0])
-        with tempfile.TemporaryDirectory() as temporary:
+        with workflow_directory() as temporary:
             for state in ("present", "deleted"):
                 for exit_code in (0, 37):
                     with self.subTest(state=state, exit=exit_code):
@@ -106,9 +110,11 @@ class UpgradeMatrixCase(unittest.TestCase):
         workspace = Path(temporary) / f"中文 影子 {state} {exit_code}"
         scripts = workspace / "scripts"
         scripts.mkdir(parents=True, exist_ok=True)
-        installer = workspace / "installer/TokenScope 中文-setup.exe"
+        installer = workspace / "installer/tokenscope-setup-0.3.3-amd64.exe"
         installer.parent.mkdir(parents=True, exist_ok=True)
         installer.write_bytes(b"inert, never executed")
+        (installer.parent / "build-metadata.json").write_text(
+            json.dumps({"installer_name": installer.name}), encoding="utf-8")
         declaration = re.search(r"^param\(\n.*?^\)", (ROOT / "scripts/test_upgrade_chain.ps1")
                                 .read_text(encoding="utf-8-sig"), re.M | re.S)
         self.assertIsNotNone(declaration)
@@ -153,23 +159,26 @@ exit ([int]$env:TOKENSCOPE_UPGRADE_EXIT)
                     for expression, value in ((f"needs.{dependency}.outputs.version", "0.3.3"),
                                               (f"needs.{dependency}.outputs.sha", SHA),
                                               ("matrix.origin", origin),
-                                              ("matrix.source_state", state)):
+                                              ("matrix.source_state", state),
+                                              ("matrix.legacy_preferences || 'auto'", "tombstone" if state == "deleted" else "auto")):
                         placeholder = "${{ " + expression + " }}"
                         self.assertEqual(block.count(placeholder), 1)
                         block = block.replace(placeholder, value)
                     self.assertNotIn("${{", block)
                     for exit_code in (0, 37):
                         with self.subTest(workflow=workflow, origin=origin, state=state,
-                                          exit=exit_code), tempfile.TemporaryDirectory() as temporary:
+                                          exit=exit_code), workflow_directory() as temporary:
                             workspace = Path(temporary) / "中文 影子"
                             scripts = workspace / "scripts"
                             scripts.mkdir(parents=True)
-                            installer = workspace / "installer/TokenScope 中文-setup.exe"
+                            installer = workspace / "installer/tokenscope-setup-0.3.3-amd64.exe"
                             installer.parent.mkdir()
                             installer.write_bytes(b"inert, never executed")
+                            (installer.parent / "build-metadata.json").write_text(
+                                json.dumps({"installer_name": installer.name}), encoding="utf-8")
                             stub = declaration[0] + r'''
 $bound = @{ installer=$InstallerPath; version=$AppVersion; commit=$ExpectedCommit;
-    state=$SourceState; origin=$Origin; extra_arguments=@($args) }
+    state=$SourceState; origin=$Origin; legacy_preferences=$LegacyPreferencesMode; extra_arguments=@($args) }
 [IO.File]::WriteAllText($env:TOKENSCOPE_UPGRADE_BOUND,($bound|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
 exit ([int]$env:TOKENSCOPE_UPGRADE_EXIT)
 '''
@@ -185,7 +194,8 @@ exit ([int]$env:TOKENSCOPE_UPGRADE_EXIT)
                             bound = json.loads(output.read_text(encoding="utf-8"))
                             self.assertTrue(Path(bound.pop("installer")).samefile(installer))
                             self.assertEqual(bound,{"version":"0.3.3","commit":SHA,"state":state,
-                                                    "origin":origin,"extra_arguments":[]})
+                                                    "origin":origin,"legacy_preferences":"tombstone" if state == "deleted" else "auto",
+                                                    "extra_arguments":[]})
 
 
 RELEASE_CONDITION = "if: needs.gate.outputs.release == 'true'"

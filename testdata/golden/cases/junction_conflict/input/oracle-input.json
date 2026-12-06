@@ -1,0 +1,24 @@
+{
+  "sources": [
+    {
+      "agent": "claude-code",
+      "path": "agents/claude"
+    },
+    {
+      "agent": "antigravity-cli",
+      "path": "agents/antigravity"
+    }
+  ],
+  "queries": [
+    {
+      "name": "ownership",
+      "by": "day",
+      "drills": [
+        {
+          "name": "same_day",
+          "day": "2026-11-01"
+        }
+      ]
+    }
+  ]
+}

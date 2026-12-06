@@ -1,0 +1,19 @@
+{
+  "sources": [
+    {
+      "agent": "claude-code",
+      "path": "agents/claude"
+    }
+  ],
+  "queries": [
+    {
+      "name": "mixed",
+      "by": "model"
+    },
+    {
+      "name": "detail_control",
+      "by": "model",
+      "rollups": "detail_only"
+    }
+  ]
+}

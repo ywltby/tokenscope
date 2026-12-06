@@ -1,0 +1,12 @@
+version: "2"
+sql:
+  - engine: "sqlite"
+    schema: "internal/core/history/sql/schema.sql"
+    queries: "internal/core/history/sql/queries.sql"
+    gen:
+      go:
+        package: "sqlcgen"
+        out: "internal/core/history/sqlcgen"
+        sql_package: "database/sql"
+        emit_empty_slices: true
+        emit_pointers_for_null_types: true

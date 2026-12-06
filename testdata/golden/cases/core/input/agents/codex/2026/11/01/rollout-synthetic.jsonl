@@ -1,0 +1,4 @@
+{"timestamp":"2026-11-01T05:00:00Z","type":"session_meta","payload":{"id":"cx-session","cwd":"C:/synthetic/polaris"}}
+{"timestamp":"2026-11-01T05:01:00Z","type":"turn_context","payload":{"model":"fixture-codex","cwd":"C:/synthetic/polaris"}}
+{"timestamp":"2026-11-01T06:04:00Z","type":"token_usage_record","payload":{"thread_id":"cx-thread","response_id":"cx-response","usage":{"input_tokens":23,"output_tokens":5,"cached_input_tokens":7,"cache_write_input_tokens":2,"reasoning_output_tokens":0,"total_tokens":28}}}
+{"timestamp":"2026-11-01T06:05:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":23,"output_tokens":5,"cached_input_tokens":7,"cache_write_input_tokens":2,"reasoning_output_tokens":0,"total_tokens":28}}}}

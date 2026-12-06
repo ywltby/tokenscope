@@ -1,0 +1,1 @@
+{"type":"message","id":"wb-one","sessionId":"wb-s","cwd":"C:/synthetic/maps","timestamp":1793512800000,"role":"assistant","status":"incomplete","providerData":{"messageId":"wb-one-ms","model":"long-rate","requestModelId":"long-rate","rawUsage":{"prompt_tokens":19,"completion_tokens":7,"total_tokens":26,"prompt_tokens_details":{"cached_tokens":2}}}}

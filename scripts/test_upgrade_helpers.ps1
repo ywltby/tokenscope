@@ -62,6 +62,46 @@ try {
     Assert-HostedInstallRunner -Actions "true" -Environment "github-hosted" -TempRoot $contractRoot
     Check $true "一次性 Runner 前提通过"
 
+    & {
+        # 原生表面指标按同列几何定位，不误认右侧其他数字或费用按钮。
+        $nodes = @(
+            [pscustomobject]@{ Name='请求数'; ControlType='ControlType.Text'; X=430; Y=322; Width=120; Height=16 },
+            [pscustomobject]@{ Name='812'; ControlType='ControlType.Text'; X=75; Y=341; Width=90; Height=17 },
+            [pscustomobject]@{ Name='2049'; ControlType='ControlType.Button'; X=430; Y=334; Width=50; Height=17 },
+            [pscustomobject]@{ Name='1,200'; ControlType='ControlType.Text'; X=430; Y=342; Width=120; Height=17 }
+        )
+        Check ((Get-NativeSummaryCount -Nodes $nodes) -eq 1200) "托管正式包通过原生 UIA 的同列正文识别真实请求数"
+    }
+    & {
+        # 仅替换日志查询，不改变本机审计策略。XML 形态遵循 Security 4663。
+        $baseTime = [DateTime]::UtcNow
+        $fakeExe = [IO.Path]::GetFullPath((Join-Path $contractRoot 'installed/tokenscope.exe'))
+        $fakePath = [IO.Path]::GetFullPath((Join-Path $contractRoot 'leveldb/CURRENT'))
+        function Get-WinEvent {
+            [CmdletBinding()] param([hashtable]$FilterHashtable)
+            if ($FilterHashtable.Id -ne 4663 -or $FilterHashtable.LogName -ne 'Security') { throw '错误审计来源' }
+            foreach ($readingPid in @('0x2a','0x31')) {
+                $event = [pscustomobject]@{ TimeCreated=$baseTime; RecordId=95; Xml=@"
+<Event>
+<EventData>
+<Data Name="ObjectType">File</Data><Data Name="ObjectName">$fakePath</Data>
+<Data Name="ProcessId">$readingPid</Data><Data Name="ProcessName">$fakeExe</Data>
+<Data Name="AccessMask">0x1</Data>
+</EventData>
+</Event>
+"@ }
+                $event | Add-Member ScriptMethod ToXml { $this.Xml } -PassThru
+            }
+        }
+        $subject = [pscustomobject]@{ Pid=42; ExePath=$fakeExe }
+        $devices = @{}
+        $devices[[IO.Path]::GetPathRoot($fakeExe).TrimEnd('\')] = '\Device\HarddiskVolume1'
+        $read = @{ Context=$subject; Start=$baseTime.AddSeconds(-1); End=$baseTime.AddSeconds(1)
+            Objects=@($fakePath); DeviceMap=$devices }
+        $events = @(Read-UpgradeAccessEvents @read)
+        Check ($events.Count -eq 1 -and $events[0].path -eq $fakePath -and $events[0].mask -eq '0x1' -and
+            $events[0].tick -eq $baseTime.Ticks -and $events[0].pid -eq 42) "审计适配器从原生 XML 稳定筛出同 PID 内容访问"
+    }
     $probe = Join-Path $contractRoot "参数 probe.py"
     [IO.File]::WriteAllText($probe,@'
 import json, sys
@@ -101,6 +141,12 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         -not (Get-Content -LiteralPath $instantResultPath -Raw -Encoding utf8 | ConvertFrom-Json).pass) "启动即退出保留日志和失败结果"
     Remove-Item Function:Start-Process
 
+    function Invoke-HostedRecycle {
+        param([string]$Path,[string]$Parent)
+        if ($Parent -ne $contractRoot) { throw "测试不允许清理约定目录之外" }
+        python -B (Join-Path $PSScriptRoot "windows_recycle_target.py") $Path $Parent
+        if ($LASTEXITCODE -ne 0) { throw "无法核实测试来源目录已进回收站" }
+    }
     $source = Join-Path $contractRoot "tokenscope-upgrade-sources-deleted"
     New-Item -ItemType Directory -Path (Join-Path $source "claude") -Force | Out-Null
     "合成数据" | Set-Content (Join-Path $source "claude/session.jsonl") -Encoding utf8
@@ -220,7 +266,7 @@ sys.exit(37 if "--fail" in sys.argv else 0)
     & {
         $snapRoot = Join-Path $contractRoot "snapshot"
         $missing = Join-Path $snapRoot "missing-dir"
-        if (Test-Path $missing) { Remove-Item -Recurse -Force $missing }
+        if (Test-Path $missing) { throw "测试合成路径意外已存在：$missing" }
         $a1 = @(Get-PathSnapshot $missing)
         $a2 = @(Get-PathSnapshot $missing)
         Check ((Compare-PathSnapshot -Before $a1 -After $a2).Count -eq 0) "前后都不存在不报变化"
@@ -263,7 +309,7 @@ sys.exit(37 if "--fail" in sys.argv else 0)
             "同意前新增 SHM 检为变化：$($shmDiff -join ';')"
         # 三文件都不存在 → 前后快照差集为 0（absent 哨兵稳定）
         $empty = Join-Path $contractRoot "history-scope-empty"
-        if (Test-Path $empty) { Remove-Item -Recurse -Force $empty }
+        if (Test-Path $empty) { throw "测试合成路径意外已存在：$empty" }
         $e1 = @(Get-HistorySnapshot $empty)
         $e2 = @(Get-HistorySnapshot $empty)
         Check ((Compare-PathSnapshot -Before $e1 -After $e2).Count -eq 0) "三文件都不存在不报变化"
@@ -282,7 +328,11 @@ sys.exit(37 if "--fail" in sys.argv else 0)
     function Install-UpgradeBaseline { param($Case) $script:Trace.Add("install-baseline")
         if ($script:FailAt -eq "install-baseline") { throw "injected install-baseline" } }
     function Prepare-OldUsage { param($Case) $script:Trace.Add("prepare-old") }
-    function Invoke-UpgradeLifecycle { param($Case,$Phase,$Verify)
+    function Prepare-LegacyUpgradePreferences { param($Case,$PreviousVersion) }
+    function Assert-CurrentInstallerIdentity { param($Path,$AppVersion,$ExpectedCommit,$Metadata)
+        $script:Trace.Add("installer-identity") }
+    function Invoke-UpgradeLifecycle { param($Case,$Phase,$Verify,[switch]$ExpectNativeGate)
+        if ($ExpectNativeGate) { $script:Trace.Add("uia:"+$Phase) }
         $script:Trace.Add("lifecycle:"+$Phase)
         if ($script:FailAt -eq ("lifecycle:"+$Phase)) { throw "injected lifecycle $Phase" }
         # 与真实实现一致：核对回调会被调用（这样"链路里到底有没有进核对路径"
@@ -321,9 +371,8 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         Invoke-UpgradeScenario -Case $case
         $expected = "jump:0.1.0,install-baseline,prepare-old,lifecycle:old,old-facts:0.1.0,save-old,"
         if ($state -eq "deleted") { $expected += "delete-source," }
-        # 目标格式 1 < 3：无隐私修订号闸门，观察段跳过；Set-UpgradeJump
-        # 已提前到授权前（jump:0.3.3 出现在 consent 之前）。
-        $expected += "install-current,preserved,jump:0.3.3,consent,lifecycle:current,"
+        # 目标格式 1 < 3：既不观察重签，也不预写当前同意。
+        $expected += "install-current,preserved,jump:0.3.3,lifecycle:current,"
         $expected += "check-current:0.3.3::1->1,lifecycle:restart,check-current:0.3.3::1->1,jump:current:True,case:True"
         Check (($script:Trace -join ",") -eq $expected) "$state：旧版先产数据，再直接覆盖升级并重启复核"
     }
@@ -338,7 +387,7 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         $script:Trace.Clear(); $script:FailAt = ""
         Invoke-UpgradeScenario -Case $case
         $expected = "jump:0.1.0,install-baseline,prepare-old,lifecycle:old,old-facts:0.1.0,save-old,"
-        $expected += "install-current,preserved,jump:0.3.3,consent-gate:current,consent,lifecycle:current,"
+        $expected += "install-current,preserved,jump:0.3.3,uia:current,lifecycle:current,"
         $expected += "check-current:0.3.3::1->3,lifecycle:restart,check-current:0.3.3::1->3,jump:current:True,case:True"
         Check (($script:Trace -join ",") -eq $expected) "格式3：先闸门观察再授权（gate 在 consent 前）"
     }
@@ -355,7 +404,7 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         $script:Trace.Clear(); $script:FailAt = ""
         Invoke-UpgradeScenario -Case $case
         $expected = "jump:0.6.0,install-baseline,prepare-old,lifecycle:old,old-facts:0.6.0,save-old,"
-        $expected += "install-current,preserved,jump:0.6.1,consent-gate:current,consent,lifecycle:current,"
+        $expected += "install-current,preserved,jump:0.6.1,uia:current,lifecycle:current,"
         $expected += "check-current:0.6.1::3->3,lifecycle:restart,check-current:0.6.1::3->3,jump:current:True,case:True"
         Check (($script:Trace -join ",") -eq $expected) "0.6.0（revision 2）→ 0.6.1（revision 3）：旧同意失效，先闸门观察再授权"
     }
@@ -365,11 +414,11 @@ sys.exit(37 if "--fail" in sys.argv else 0)
     # PowerShell 里重写一份行首正则。
     & {
         $fakeRoot = Join-Path $contractRoot "consent-revision-source"
-        $sourceDir = Join-Path $fakeRoot "crates/tokenscope-core/src"
+        $sourceDir = Join-Path $fakeRoot "internal/core/settings"
         New-Item -ItemType Directory -Path $sourceDir -Force | Out-Null
-        [IO.File]::WriteAllText((Join-Path $sourceDir "settings.rs"),
-            "/*`nconst PRIVACY_POLICY_REVISION: u8 = 1;`n*/`n" +
-            "pub const PRIVACY_POLICY_REVISION: u8 = $currentRevision;`n",
+        [IO.File]::WriteAllText((Join-Path $sourceDir "settings.go"),
+            "package settings`n/*`nconst PrivacyPolicyRevision uint8 = 1`n*/`n" +
+            "const PrivacyPolicyRevision uint8 = $currentRevision`n",
             [Text.UTF8Encoding]::new($false))
         Check ((Get-ConsentRevision -RepoRoot $fakeRoot) -eq $currentRevision) `
             "块注释中的假常量不影响真实修订提取（复用 Python 剥离器）"
@@ -471,8 +520,7 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         Check (Test-ConsentGateApplies -Case (New-CapCase "0.6.2" "0.6.2")) `
             "后续共同同意修订变化（当前修订 $currentRevision）：必须重新询问"
     }
-    # 授权装配：历史跳用目标版本登记的修订号且不写协议；当前版本用受测
-    # 源码修订号并同一次写协议两项。受控替换 Python 调用，捕获真实参数。
+    # 授权装配：仅历史中间跳可调用预置助手；正式包必须走实际 UIA。
     & {
         $script:GrantCalls = @()
         function Invoke-UpgradePython { param([string[]]$Arguments,[string]$EvidencePath="")
@@ -492,11 +540,8 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         Check ($historyArgs -notcontains "--agreement") "0.6.0 中间跳不替旧版写协议同意"
         $currentCase = [pscustomobject]@{ RepoRoot=$repoRoot; DataDir="unused"
             JumpOrigin="0.6.1"; AppVersion="0.6.1"; JumpTargetSettingsFormat=3; Entries=@() }
-        & $script:RealGrantConsent -Case $currentCase
-        $currentArgs = $script:GrantCalls[-1]
-        Check (($currentArgs -join " ") -match "--revision $currentRevision( |$)") `
-            "当前版本授权使用受测源码修订 $currentRevision：$($currentArgs -join ' ')"
-        Check ($currentArgs -contains "--agreement") "当前版本同一次写入协议同意"
+        Expect-Failure { & $script:RealGrantConsent -Case $currentCase } "禁止脚本重写正式包的同意"
+        Check ($script:GrantCalls.Count -eq 1) "阻断发生在调用 Python 修改设置之前"
     }
     # 真实 0.6.0 中间跳夹具：0.6.0 只写隐私修订 2、没有协议记录；当前版本
     # 重新同意写四项当前修订；重启前再次读取状态，门禁不再适用。
@@ -520,13 +565,13 @@ sys.exit(37 if "--fail" in sys.argv else 0)
             JumpOrigin="0.6.1"; AppVersion="0.6.1"; JumpTargetSettingsFormat=3; Entries=@() }
         Check (Test-ConsentGateApplies -Case $current) `
             "0.6.0 记录（修订 2、无协议）进入当前版本前门禁必须关闭"
-        & $script:RealGrantConsent -Case $current
-        $after = Invoke-UpgradePython -Arguments @((Join-Path $repoRoot "scripts/upgrade_fixture.py"),
-            "consent-state","--data-dir",$data)
-        Check ($after.privacy_policy_revision -eq $currentRevision -and
-            $after.user_agreement_accepted -eq $true -and
-            $after.user_agreement_revision -eq $currentRevision) `
-            "当前版本重新同意写入四项当前修订"
+        $before = (Get-FileHash -LiteralPath (Join-Path $data 'settings.toml')).Hash
+        Expect-Failure { & $script:RealGrantConsent -Case $current } "正式包中间跳仍禁止预写修订"
+        Check ((Get-FileHash -LiteralPath (Join-Path $data 'settings.toml')).Hash -eq $before) "拒绝模拟授权后旧字段原字节保留"
+        # 这里仅播种和检查重启时的既有状态，真实点击由 hosted 正式包脚本完成。
+        [IO.File]::WriteAllText((Join-Path $data 'settings.toml'),
+            "privacy_policy_accepted = true`nprivacy_policy_revision = $currentRevision`nuser_agreement_accepted = true`nuser_agreement_revision = $currentRevision`n",
+            [Text.UTF8Encoding]::new($false))
         Check (-not (Test-ConsentGateApplies -Case $current)) `
             "重启前再次判断：当前版本记录完整，门禁不适用（不会反复询问）"
         Check (-not (Test-ConsentGateApplies -Case $current)) `
@@ -540,7 +585,7 @@ sys.exit(37 if "--fail" in sys.argv else 0)
     # 文件快照与比对用真实实现；观察期内的「程序写入」由等待桩注入。
     & {
         $gateRoot = Join-Path $contractRoot "gate-path"
-        if (Test-Path $gateRoot) { Remove-Item -Recurse -Force $gateRoot }
+        if (Test-Path $gateRoot) { throw "测试合成路径意外已存在：$gateRoot" }
         New-Item -ItemType Directory -Path (Join-Path $gateRoot "logs") -Force | Out-Null
         $settingsPath = Join-Path $gateRoot "settings.toml"
         $staleConsent = "privacy_policy_accepted = true`nprivacy_policy_revision = 1`nprice_auto_sync = false`n"
@@ -627,7 +672,7 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         if ($state -eq "deleted") { $expected += "delete-source," }
         $expected += "jump:0.3.2,download:0.3.2,install:0.3.2,consent,"
         $expected += "lifecycle:chain-01,check-current:0.3.2:4:1->1,jump:chain-01:True,"
-        $expected += "jump:0.3.3,install:0.3.3,installed,consent,lifecycle:chain-02,check-current:0.3.3:4:1->2,"
+        $expected += "jump:0.3.3,installer-identity,install:0.3.3,installed,preserved,lifecycle:chain-02,check-current:0.3.3:4:1->2,"
         $expected += "jump:chain-02:True,lifecycle:restart,check-current:0.3.3:4:1->2,jump:restart:True,case:True"
         Check (($script:Trace -join ",") -eq $expected) "$state：链路逐跳覆盖安装并只播种一次"
         Check ((@($case.Chain) -join "->") -eq "0.1.0->0.3.2->0.3.3") "链路记录起点集合与当前版本"
@@ -695,5 +740,6 @@ finally {
     $tempBoundary = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath()).TrimEnd('\') + '\'
     if (-not $resolved.StartsWith($tempBoundary,[StringComparison]::OrdinalIgnoreCase) -or
         (Split-Path $resolved -Leaf) -notlike "tokenscope-upgrade-contracts-*") { throw "拒绝清理异常测试根" }
-    Remove-Item -LiteralPath $resolved -Recurse -Force
+    python -B (Join-Path $PSScriptRoot "windows_recycle_target.py") $resolved (Split-Path -Parent $resolved)
+    if ($LASTEXITCODE -ne 0) { throw "无法核对升级契约临时根已送入回收站" }
 }

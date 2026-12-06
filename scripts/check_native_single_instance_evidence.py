@@ -8,10 +8,10 @@
 分开，供 CI 步骤决定是否放行：
 
   - `failed` 必须为空，且每一项都必须在 `checks` 里以 `ok=false` 出现；
-  - `pending` 必须全部落在允许集合内，且不得同时出现在 `checks` 里；
+  - `pending` 仅限已知托盘检查，在 `checks` 中不能已经有肯定或否定结论；
   - `checks` 里 `ok=false` 的项必须全部出现在 `failed`（明细与汇总一致）；
-  - 托盘三项必须**明确出现在 `checks` 或 `pending` 之一**（缺项即阻断，
-    防止"三项都不存在"被当成"没有失败"）；
+  - 托盘六项必须**明确出现在 `checks` 或 `pending` 之一**（缺项即阻断，
+    防止"六项都不存在"被当成"没有失败"）；
   - 关键项必须出现在 `checks` 且 `ok=true`。
 
 放行只表示"未验证项在允许集合内"，**不表示 AC10 通过**：输出固定
@@ -66,7 +66,7 @@ REQUIRED_OK = (
     "real_data_untouched",
 )
 
-# 必须留下明确记录的项：托盘三项（见 checks 或 pending）+ 全部关键项（见 checks）
+# 必须留下明确记录的项：托盘六项（见 checks 或 pending）+ 全部关键项（见 checks）
 REQUIRED_PRESENT = TRAY_CHECKS | frozenset(REQUIRED_OK)
 
 
@@ -81,6 +81,15 @@ def evaluate(evidence: dict, allow: frozenset[str]) -> dict:
     pending = list(evidence.get("pending") or [])
 
     reasons: list[str] = []
+    # A caller-supplied subset may narrow the waiver, never extend it.
+    allow = TRAY_CHECKS & allow
+    status = evidence.get("status")
+    scenario_error = evidence.get("error")
+    if status not in (None, "passed", "partially-verified") or scenario_error:
+        reasons.append(f"场景未成功结束：{scenario_error or status}")
+    complete = evidence.get("verification_complete") is True
+    if pending and complete:
+        reasons.append("待验项与完成验证标记相矛盾")
 
     duplicate_checks = sorted(
         name for name, count in _count(checks).items() if count > 1
@@ -92,7 +101,7 @@ def evaluate(evidence: dict, allow: frozenset[str]) -> dict:
     if both:
         reasons.append(f"同一项同时出现在 failed 与 pending：{', '.join(both)}")
 
-    # 托盘三项必须明确出现（checks 或 pending），缺失即阻断
+    # 托盘六项必须明确出现（checks 或 pending），缺失即阻断
     missing_tray = sorted(name for name in TRAY_CHECKS if name not in by_name and name not in pending)
     if missing_tray:
         reasons.append(f"缺少托盘检查记录（checks/pending 都没有）：{', '.join(missing_tray)}")
@@ -177,7 +186,7 @@ def evaluate(evidence: dict, allow: frozenset[str]) -> dict:
         "failed_required": failed_required,
         "checks_false_not_in_failed": false_not_failed,
         "primary_icon_positive_observation": primary_icon_positive_observation,
-        "verification_complete": evidence.get("verification_complete") is True,
+        "verification_complete": complete and allowed and not pending,
         "real_untouched": by_name.get("real_data_untouched", {}).get("ok") is True,
         "reasons": reasons,
     }
@@ -214,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--allow-pending",
         default="tray",
-        help="允许 pending 的检查项集合：tray（默认托盘三项）/none/逗号分隔的项名",
+        help="允许 pending 的检查项集合：tray（默认托盘六项）/none/逗号分隔的已知托盘项名",
     )
     parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
     args = parser.parse_args(argv)
@@ -226,6 +235,10 @@ def main(argv: list[str] | None = None) -> int:
         allow = frozenset()
     else:
         allow = frozenset(part.strip() for part in raw.split(",") if part.strip())
+        unknown = sorted(allow - TRAY_CHECKS)
+        if unknown:
+            print(f"[ac10-evidence] 不允许放行非托盘待验项：{', '.join(unknown)}", file=sys.stderr)
+            return 1
 
     path = Path(args.evidence)
     if not path.is_file():

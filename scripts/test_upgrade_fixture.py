@@ -254,11 +254,12 @@ class UpgradeFixtureCase(unittest.TestCase):
             fixture.verify_settings(self.data, original, 3, 3, consent_revision=3)
 
     def test_old_agreements_cannot_authorize_current_revision_upgrade(self):
-        from upgrade_baselines import extract_privacy_revision
+        from upgrade_baselines import read_current_privacy_revision
 
-        source = Path(__file__).resolve().parent.parent / "crates/tokenscope-core/src/settings.rs"
-        current_revision = extract_privacy_revision(source.read_text(encoding="utf-8"))
-        for previous_revision in (4, 5):
+        current_revision = read_current_privacy_revision()
+        self.assertIsNotNone(current_revision, "Go 设置必须声明共同同意修订")
+        self.assertGreater(current_revision, 6)
+        for previous_revision in (4, 5, 6):
             with self.subTest(previous_revision=previous_revision):
                 data = self.data / str(previous_revision)
                 sources = self.sources / str(previous_revision)
@@ -281,7 +282,7 @@ class UpgradeFixtureCase(unittest.TestCase):
                     data, original, 4, 4, consent_revision=current_revision)["ok"])
 
     def test_verify_settings_requires_integer_consent_revisions(self):
-        # 产品按 Option<u8> 解析：TOML 浮点 3.0 会让整份设置不可读，
+        # Go 设置按 *uint8 解析：TOML 浮点 3.0 会让整份设置不可读，
         # Python 的 3.0 == 3 不能成为放行理由。
         fixture.prepare(self.data, self.sources, "history", consent_revision=2)
         original = self.root / "original-float.toml"

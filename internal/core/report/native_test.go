@@ -1,0 +1,76 @@
+package report
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/ywltby/tokenscope/internal/core/history"
+	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/testutil"
+)
+
+func TestClaudeCopyNativeAliasesSurviveMovedReplayWithoutCopyEvidence(t *testing.T) {
+	ctx := context.Background()
+	root := testutil.RecycledTempDir(t)
+	db, err := history.Open(ctx, filepath.Join(root, "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	a := model.UsageEvent{TS: time.Date(2026, 9, 15, 8, 0, 0, 0, time.UTC), Agent: model.ClaudeCode,
+		Model: "sample", SessionID: "s-a", RecordID: "same-msg", SourcePath: filepath.Join(root, "initial", "a.jsonl"),
+		InputTokens: 10, OutputTokens: 2, CacheWriteTokens: 3, CacheReadTokens: 4,
+		ClaudeCopy: &model.ClaudeCopyEvidence{RequestID: "synthetic-req", UUID: "synthetic-uuid"}}
+	b := a
+	b.SessionID, b.SourcePath = "s-b", filepath.Join(root, "initial", "b.jsonl")
+	initial := buildNativeBatch([]model.UsageEvent{a, b})
+	if len(initial.Writes) != 1 || len(initial.Writes[0].Origins) != 2 || len(initial.Writes[0].Aliases) != 3 {
+		t.Fatalf("initial batch=%+v", initial)
+	}
+	for _, session := range []string{"s-a", "s-b"} {
+		found := false
+		for _, alias := range initial.Writes[0].Aliases {
+			found = found || alias.App == model.ClaudeCode && alias.Scheme == "claude-message" && alias.Value == session+"|same-msg"
+		}
+		if !found {
+			t.Fatalf("missing native alias for %s: %v", session, initial.Writes[0].Aliases)
+		}
+	}
+	if _, err := db.WriteCollected(ctx, initial.Writes, nil); err != nil {
+		t.Fatal(err)
+	}
+	b.SourcePath = filepath.Join(root, "archived", "moved.jsonl")
+	b.ClaudeCopy = nil
+	replay := buildNativeBatch([]model.UsageEvent{b})
+	if summary, err := db.WriteCollected(ctx, replay.Writes, nil); err != nil || summary.Inserted != 0 {
+		t.Fatalf("moved, evidence-free replay inserted another request: %+v, %v", summary, err)
+	}
+	s, err := db.ReadSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var facts uint64
+	var tokens model.BigTokenCounts
+	if err := s.ForEachRowBatchWindow(ctx, history.RowWindow{}, 8, func(rows []history.Row) error {
+		for _, r := range rows {
+			parsed, err := r.TokensParsed()
+			if err != nil {
+				return err
+			}
+			facts++
+			tokens = tokens.AddCounts(parsed)
+			if r.IdentityRevision != 1 {
+				t.Errorf("identity revision changed to %d", r.IdentityRevision)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if facts != 1 || tokens.Total().String() != "19" {
+		t.Fatalf("got %d facts, %s tokens", facts, tokens.Total())
+	}
+}

@@ -1,0 +1,83 @@
+{
+  "sources": [
+    {
+      "agent": "claude-code",
+      "path": "agents/claude"
+    },
+    {
+      "agent": "claude-code",
+      "path": "agents/claude/project"
+    },
+    {
+      "agent": "codex",
+      "path": "agents/codex"
+    },
+    {
+      "agent": "workbuddy",
+      "path": "agents/workbuddy"
+    },
+    {
+      "agent": "workbuddy-ai",
+      "path": "agents/workbuddy-ai"
+    },
+    {
+      "agent": "antigravity-cli",
+      "path": "agents/antigravity"
+    }
+  ],
+  "queries": [
+    {
+      "name": "all_days",
+      "by": "day",
+      "drills": [
+        {
+          "name": "nov_01",
+          "day": "2026-11-01"
+        }
+      ]
+    },
+    {
+      "name": "models",
+      "by": "model",
+      "drills": [
+        {
+          "name": "explicit_no_match",
+          "model": "fixture-no-model"
+        }
+      ]
+    },
+    {
+      "name": "projects",
+      "by": "project",
+      "drills": [
+        {
+          "name": "no_project",
+          "project": "fixture-no-project"
+        }
+      ]
+    },
+    {
+      "name": "applications",
+      "by": "agent"
+    },
+    {
+      "name": "new_york_fall_back",
+      "by": "day",
+      "timezone": "America/New_York",
+      "start_at": "2026-11-01T01:30",
+      "end_at": "2026-11-01T02:30"
+    },
+    {
+      "name": "rolling_day",
+      "by": "model",
+      "rolling_hours": 24
+    },
+    {
+      "name": "until_now",
+      "by": "day",
+      "timezone": "America/New_York",
+      "start_at": "2026-11-01T01:30",
+      "until_now": true
+    }
+  ]
+}

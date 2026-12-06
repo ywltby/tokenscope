@@ -1,0 +1,544 @@
+{
+  "history": {
+    "ccs_daily_usage": [],
+    "event_aliases": [
+      {
+        "app": "claude-code",
+        "created_generation": 0,
+        "event_id": 1,
+        "id": 1,
+        "identity_scheme": "claude-message",
+        "identity_value": "fixture-a|m|r"
+      },
+      {
+        "app": "claude-code",
+        "created_generation": 0,
+        "event_id": 1,
+        "id": 2,
+        "identity_scheme": "claude-copy",
+        "identity_value": "m|r|q|u|b7cf8b50eecbd18d"
+      }
+    ],
+    "event_file_observations": [],
+    "event_origins": [
+      {
+        "app": "claude-code",
+        "event_id": 1,
+        "id": 1,
+        "import_run_id": null,
+        "origin_key": "native|claude-code|<WORKSPACE_ROOT>/agents/claude/project/a.jsonl|0|9b68290b1c3eccdd",
+        "origin_kind": "native_file",
+        "parser_revision": 3,
+        "pricing_model": null,
+        "source_cost_usd": null,
+        "source_model_raw": null,
+        "ts_precision_seconds": 0
+      },
+      {
+        "app": "claude-code",
+        "event_id": 1,
+        "id": 2,
+        "import_run_id": null,
+        "origin_key": "native|claude-code|<WORKSPACE_ROOT>/agents/claude/project/b.jsonl|0|8dd19bc040a70731",
+        "origin_kind": "native_file",
+        "parser_revision": 3,
+        "pricing_model": null,
+        "source_cost_usd": null,
+        "source_model_raw": null,
+        "ts_precision_seconds": 0
+      }
+    ],
+    "history_meta": [
+      {
+        "key": "created_utc",
+        "value": "2026-11-01T08:30:00Z"
+      },
+      {
+        "key": "generation",
+        "value": "1"
+      },
+      {
+        "key": "identity_revision",
+        "value": "1"
+      },
+      {
+        "key": "legacy_cache_migration",
+        "value": "done"
+      },
+      {
+        "key": "max_event_id",
+        "value": "1"
+      },
+      {
+        "key": "parser_revision",
+        "value": "3"
+      }
+    ],
+    "import_runs": [],
+    "source_files": [
+      {
+        "app": "claude-code",
+        "bad_lines": 0,
+        "context_revision": "7|disabled-d76b56741d9489c6",
+        "diagnostic": null,
+        "fingerprint": "270:1767225600000",
+        "id": 1,
+        "ignored_token_usage_record": 0,
+        "last_seen_utc": "2026-11-01T08:30:00Z",
+        "last_success_utc": "2026-11-01T08:30:00Z",
+        "lines_seen": 1,
+        "mtime_ms": 1767225600000,
+        "observations": 1,
+        "parsed_events": 1,
+        "path": "<WORKSPACE_ROOT>/agents/claude/project/a.jsonl",
+        "root": "<WORKSPACE_ROOT>/agents/claude",
+        "size_bytes": 270,
+        "skipped_no_model": 0,
+        "skipped_sidechain": 0,
+        "skipped_synthetic": 0,
+        "skipped_zero_usage": 0,
+        "state": "present"
+      },
+      {
+        "app": "claude-code",
+        "bad_lines": 0,
+        "context_revision": "7|disabled-d76b56741d9489c6",
+        "diagnostic": null,
+        "fingerprint": "270:1767225600000",
+        "id": 2,
+        "ignored_token_usage_record": 0,
+        "last_seen_utc": "2026-11-01T08:30:00Z",
+        "last_success_utc": "2026-11-01T08:30:00Z",
+        "lines_seen": 1,
+        "mtime_ms": 1767225600000,
+        "observations": 1,
+        "parsed_events": 1,
+        "path": "<WORKSPACE_ROOT>/agents/claude/project/b.jsonl",
+        "root": "<WORKSPACE_ROOT>/agents/claude",
+        "size_bytes": 270,
+        "skipped_no_model": 0,
+        "skipped_sidechain": 0,
+        "skipped_synthetic": 0,
+        "skipped_zero_usage": 0,
+        "state": "present"
+      }
+    ],
+    "usage_events": [
+      {
+        "app": "claude-code",
+        "cache_read_tokens": "4",
+        "cache_write_1h": null,
+        "cache_write_5m": null,
+        "cache_write_tokens": "3",
+        "event_cwd": null,
+        "event_key": "native|claude-code|<WORKSPACE_ROOT>/agents/claude/project/a.jsonl|0|9b68290b1c3eccdd",
+        "id": 1,
+        "identity_revision": 1,
+        "input_tokens": "1000000",
+        "model_identity": "fixturecopymodel",
+        "model_raw": "fixture-copy-model",
+        "observed_at_nanos": 0,
+        "observed_at_seconds": 1793520000,
+        "observed_at_utc": "2026-11-01T08:00:00Z",
+        "origin_rank": 1,
+        "output_tokens": "2",
+        "parser_revision": 3,
+        "project_key": "project",
+        "record_id": "m|r",
+        "session_id": "fixture-a",
+        "session_initial_cwd": null,
+        "ts_nanos": 0,
+        "ts_seconds": 1793520000
+      }
+    ],
+    "user_version": 6
+  },
+  "pricing": {
+    "entries": [
+      {
+        "base_incomplete": false,
+        "basis": "prompt_tokens",
+        "cache_read": "0",
+        "cache_write": "0",
+        "channel": null,
+        "has_tiered_pricing": false,
+        "input": "0.1234567890123456789",
+        "name": null,
+        "openrouter": null,
+        "output": "0",
+        "prefix": "fixture-copy-model",
+        "source": "外置"
+      }
+    ],
+    "external_count": 1,
+    "modelsdev_count": 0,
+    "modelsdev_path": "<WORKSPACE_ROOT>/data/pricing-modelsdev.json",
+    "modelsdev_synced_at": null,
+    "openrouter_count": 0,
+    "openrouter_path": "<WORKSPACE_ROOT>/data/pricing-openrouter.json",
+    "openrouter_synced_at": null,
+    "path": "<WORKSPACE_ROOT>/data/pricing.toml",
+    "warnings": []
+  },
+  "queries": {
+    "copies": {
+      "drills": {
+        "same_day": {
+          "pricing_revision": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:b9a80c8d0cba1afe|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+          "rows": [
+            {
+              "agent": "claude-code",
+              "cache_read": 4,
+              "cache_write": 3,
+              "cost_breakdown": {
+                "basis": "prompt_tokens",
+                "basis_value": 1000007,
+                "complete": true,
+                "cost_usd": "0.1234567890123456789",
+                "excluded_candidate_warning": null,
+                "lines": [
+                  {
+                    "kind": "input",
+                    "overflow": false,
+                    "priced": true,
+                    "rate_kind": "fixed",
+                    "subtotal": "0.1234567890123456789",
+                    "tokens": 1000000,
+                    "unit_price": "0.1234567890123456789"
+                  },
+                  {
+                    "kind": "output",
+                    "overflow": false,
+                    "priced": true,
+                    "rate_kind": "fixed",
+                    "subtotal": "0",
+                    "tokens": 2,
+                    "unit_price": "0"
+                  },
+                  {
+                    "kind": "cache_write",
+                    "overflow": false,
+                    "priced": true,
+                    "rate_kind": "fixed",
+                    "subtotal": "0",
+                    "tokens": 3,
+                    "unit_price": "0"
+                  },
+                  {
+                    "kind": "cache_read",
+                    "overflow": false,
+                    "priced": true,
+                    "rate_kind": "fixed",
+                    "subtotal": "0",
+                    "tokens": 4,
+                    "unit_price": "0"
+                  }
+                ],
+                "matched": {
+                  "candidate_count": 1,
+                  "channel": null,
+                  "complete_candidate_count": 1,
+                  "incomplete_candidate_count": 0,
+                  "incomplete_candidates_excluded": 0,
+                  "match_mode": "full",
+                  "matched_key": "fixturecopymodel",
+                  "raw_key": "fixture-copy-model",
+                  "reason": "highest_complete_cost",
+                  "request_at": "2026-11-01T08:00:00Z",
+                  "schedule_label": null,
+                  "schedule_timezone": null,
+                  "source": "external"
+                },
+                "segment_label": null,
+                "unknown": {
+                  "cache_read": 0,
+                  "cache_write": 0,
+                  "cache_write_1h": 0,
+                  "cache_write_5m": 0,
+                  "cache_write_split_known": false,
+                  "input": 0,
+                  "output": 0
+                }
+              },
+              "cost_usd": "0.1234567890123456789",
+              "event_cwd": null,
+              "input": 1000000,
+              "model": "fixture-copy-model",
+              "output": 2,
+              "project": "project",
+              "record_id": "m|r",
+              "row_id": "event:1",
+              "session_id": "fixture-a",
+              "session_initial_cwd": null,
+              "ts": "2026-11-01 08:00:00"
+            }
+          ],
+          "total": 1,
+          "warnings": []
+        }
+      },
+      "events": {
+        "pricing_revision": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:b9a80c8d0cba1afe|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+        "rows": [
+          {
+            "agent": "claude-code",
+            "cache_read": 4,
+            "cache_write": 3,
+            "cost_breakdown": {
+              "basis": "prompt_tokens",
+              "basis_value": 1000007,
+              "complete": true,
+              "cost_usd": "0.1234567890123456789",
+              "excluded_candidate_warning": null,
+              "lines": [
+                {
+                  "kind": "input",
+                  "overflow": false,
+                  "priced": true,
+                  "rate_kind": "fixed",
+                  "subtotal": "0.1234567890123456789",
+                  "tokens": 1000000,
+                  "unit_price": "0.1234567890123456789"
+                },
+                {
+                  "kind": "output",
+                  "overflow": false,
+                  "priced": true,
+                  "rate_kind": "fixed",
+                  "subtotal": "0",
+                  "tokens": 2,
+                  "unit_price": "0"
+                },
+                {
+                  "kind": "cache_write",
+                  "overflow": false,
+                  "priced": true,
+                  "rate_kind": "fixed",
+                  "subtotal": "0",
+                  "tokens": 3,
+                  "unit_price": "0"
+                },
+                {
+                  "kind": "cache_read",
+                  "overflow": false,
+                  "priced": true,
+                  "rate_kind": "fixed",
+                  "subtotal": "0",
+                  "tokens": 4,
+                  "unit_price": "0"
+                }
+              ],
+              "matched": {
+                "candidate_count": 1,
+                "channel": null,
+                "complete_candidate_count": 1,
+                "incomplete_candidate_count": 0,
+                "incomplete_candidates_excluded": 0,
+                "match_mode": "full",
+                "matched_key": "fixturecopymodel",
+                "raw_key": "fixture-copy-model",
+                "reason": "highest_complete_cost",
+                "request_at": "2026-11-01T08:00:00Z",
+                "schedule_label": null,
+                "schedule_timezone": null,
+                "source": "external"
+              },
+              "segment_label": null,
+              "unknown": {
+                "cache_read": 0,
+                "cache_write": 0,
+                "cache_write_1h": 0,
+                "cache_write_5m": 0,
+                "cache_write_split_known": false,
+                "input": 0,
+                "output": 0
+              }
+            },
+            "cost_usd": "0.1234567890123456789",
+            "event_cwd": null,
+            "input": 1000000,
+            "model": "fixture-copy-model",
+            "output": 2,
+            "project": "project",
+            "record_id": "m|r",
+            "row_id": "event:1",
+            "session_id": "fixture-a",
+            "session_initial_cwd": null,
+            "ts": "2026-11-01 08:00:00"
+          }
+        ],
+        "total": 1,
+        "warnings": []
+      },
+      "summary": {
+        "by": "day",
+        "groups": [
+          {
+            "cost_usd": "0.1234567890123456789",
+            "has_estimated_cost": true,
+            "key": "2026-11-01",
+            "requests": 1,
+            "tokens": {
+              "cache_read": 4,
+              "cache_write": 3,
+              "cache_write_1h": 0,
+              "cache_write_5m": 0,
+              "cache_write_split_known": false,
+              "input": 1000000,
+              "output": 2
+            },
+            "total_cost_usd": "0.1234567890123456789",
+            "unknown_pricing": false,
+            "unknown_tokens": {
+              "cache_read": 0,
+              "cache_write": 0,
+              "cache_write_1h": 0,
+              "cache_write_5m": 0,
+              "cache_write_split_known": false,
+              "input": 0,
+              "output": 0
+            }
+          },
+          {
+            "cost_usd": "0.1234567890123456789",
+            "has_estimated_cost": true,
+            "key": "合计",
+            "requests": 1,
+            "tokens": {
+              "cache_read": 4,
+              "cache_write": 3,
+              "cache_write_1h": 0,
+              "cache_write_5m": 0,
+              "cache_write_split_known": false,
+              "input": 1000000,
+              "output": 2
+            },
+            "total_cost_usd": "0.1234567890123456789",
+            "unknown_pricing": false,
+            "unknown_tokens": {
+              "cache_read": 0,
+              "cache_write": 0,
+              "cache_write_1h": 0,
+              "cache_write_5m": 0,
+              "cache_write_split_known": false,
+              "input": 0,
+              "output": 0
+            }
+          }
+        ],
+        "pricing_revision": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:b9a80c8d0cba1afe|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+        "range": null,
+        "rollup_coverage": {
+          "conflict_kinds": [],
+          "covered_buckets": 0,
+          "covered_detail_tokens": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "cache_write_1h": 0,
+            "cache_write_5m": 0,
+            "cache_write_split_known": false,
+            "input": 0,
+            "output": 0
+          },
+          "detail_buckets": 0,
+          "detail_selected_buckets": 0,
+          "rollup_buckets": 0,
+          "rollups_excluded_for_instant_range": false,
+          "unresolved_buckets": 0,
+          "unresolved_covered_tokens": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "cache_write_1h": 0,
+            "cache_write_5m": 0,
+            "cache_write_split_known": false,
+            "input": 0,
+            "output": 0
+          }
+        },
+        "sources": [
+          {
+            "agent": "claude-code",
+            "stats": {
+              "bad_lines": 0,
+              "events": 1,
+              "files_scanned": 2,
+              "lines_seen": 2,
+              "skipped_sidechain": 0,
+              "skipped_synthetic": 0
+            }
+          }
+        ],
+        "timezone": "UTC",
+        "totals": {
+          "cost_usd": "0.1234567890123456789",
+          "has_estimated_cost": true,
+          "key": "合计",
+          "requests": 1,
+          "tokens": {
+            "cache_read": 4,
+            "cache_write": 3,
+            "cache_write_1h": 0,
+            "cache_write_5m": 0,
+            "cache_write_split_known": false,
+            "input": 1000000,
+            "output": 2
+          },
+          "total_cost_usd": "0.1234567890123456789",
+          "unknown_pricing": false,
+          "unknown_tokens": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "cache_write_1h": 0,
+            "cache_write_5m": 0,
+            "cache_write_split_known": false,
+            "input": 0,
+            "output": 0
+          }
+        },
+        "warnings": []
+      }
+    }
+  },
+  "source_status": [
+    {
+      "agent": "claude-code",
+      "dir": "<WORKSPACE_ROOT>/agents/claude",
+      "enabled": true,
+      "exists": true,
+      "files": 2,
+      "state": "ready"
+    },
+    {
+      "agent": "codex",
+      "dir": "<WORKSPACE_ROOT>/fixture-home/.codex/archived_sessions",
+      "enabled": true,
+      "exists": false,
+      "files": 0,
+      "state": "disabled"
+    },
+    {
+      "agent": "workbuddy",
+      "dir": "<WORKSPACE_ROOT>/fixture-home/.workbuddy/projects",
+      "enabled": true,
+      "exists": false,
+      "files": 0,
+      "state": "disabled"
+    },
+    {
+      "agent": "workbuddy-ai",
+      "dir": "<WORKSPACE_ROOT>/fixture-home/.workbuddy-ai/projects",
+      "enabled": true,
+      "exists": false,
+      "files": 0,
+      "state": "disabled"
+    },
+    {
+      "agent": "antigravity-cli",
+      "dir": "<WORKSPACE_ROOT>/fixture-home/.gemini/antigravity-cli",
+      "enabled": true,
+      "exists": false,
+      "files": 0,
+      "state": "disabled"
+    }
+  ]
+}
