@@ -43,8 +43,9 @@ type businessTraceEntry struct {
 	Agent string `json:"agent"`
 }
 
-func businessTrace(root string) ([]businessTraceEntry, error) {
-	body, err := os.ReadFile(filepath.Join(root, "acceptance-trace.jsonl"))
+func businessTrace(c *Case) ([]businessTraceEntry, error) {
+	root := c.Root
+	body, err := readFixtureFile(c.Ctx, filepath.Join(root, "acceptance-trace.jsonl"))
 	if err != nil {
 		return nil, err
 	}
@@ -112,16 +113,6 @@ func businessMoveFixture(ctx context.Context, src, dst string) error {
 		}
 		return os.Rename(src, dst)
 	})
-}
-
-func loadBusinessSettings(ctx context.Context, path string) (settings.Settings, error) {
-	var out settings.Settings
-	err := retrySharing(ctx, func() error {
-		var err error
-		out, err = settings.Load(path)
-		return err
-	})
-	return out, err
 }
 
 func businessInWindow(n Node, w Window) bool {
@@ -596,7 +587,7 @@ func businessIdentityHistory(c *Case) (err error) {
 	if err = businessCheckAntigravity(s, baseline); err != nil {
 		return err
 	}
-	trace, err := businessTrace(c.Root)
+	trace, err := businessTrace(c)
 	if err != nil {
 		return err
 	}
@@ -628,14 +619,14 @@ func businessIdentityHistory(c *Case) (err error) {
 	if _, err = os.Stat(claudeLog); !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("original source remained at %s: %v", claudeLog, err)
 	}
-	trace, err = businessTrace(c.Root)
+	trace, err = businessTrace(c)
 	if err != nil {
 		return err
 	}
 	if err = businessWaitNewRound(s, businessTraceCount(trace, "collect_round_start")); err != nil {
 		return err
 	}
-	trace, err = businessTrace(c.Root)
+	trace, err = businessTrace(c)
 	if err != nil {
 		return err
 	}
@@ -652,7 +643,7 @@ func businessIdentityHistory(c *Case) (err error) {
 	if err = businessGoSettings(s, "Usage data"); err != nil {
 		return err
 	}
-	trace, err = businessTrace(c.Root)
+	trace, err = businessTrace(c)
 	if err != nil {
 		return err
 	}
@@ -802,7 +793,7 @@ func businessExerciseDrill(s *Session, row businessTableRow, kind, key string, r
 
 func businessWaitNewRound(s *Session, before int) error {
 	return uiEventually(s.Case.Ctx, 13*time.Second, "backend collection after fixture change", func() (bool, error) {
-		trace, err := businessTrace(s.Case.Root)
+		trace, err := businessTrace(s.Case)
 		if err != nil || businessTraceCount(trace, "collect_round_start") <= before {
 			return false, err
 		}

@@ -381,7 +381,7 @@ func uiChartAnimation(s *Session, mode string) (Node, error) {
 	var witness uiModelPaintTrace
 	path := filepath.Join(c.Root, "acceptance-trace.jsonl")
 	err := uiEventually(c.Ctx, 7*time.Second, "native FillRadii used intermediate model chart geometry", func() (bool, error) {
-		data, err := os.ReadFile(path)
+		data, err := readFixtureFile(c.Ctx, path)
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}

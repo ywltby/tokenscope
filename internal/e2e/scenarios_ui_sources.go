@@ -3,7 +3,6 @@ package e2e
 import (
 	"bytes"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -58,7 +57,7 @@ func uiSourcePaths(c *Case) error {
 	var disabled settings.Settings
 	path := uiSettingsPath(c)
 	if err = uiEventually(c.Ctx, 7*time.Second, "Claude disabled before reset", func() (bool, error) {
-		prefs, err := settings.Load(path)
+		prefs, err := loadBusinessSettings(c.Ctx, path)
 		disabled = prefs
 		return prefs.Sources.Claude != nil && !prefs.Sources.Claude.Enabled, err
 	}); err != nil {
@@ -68,7 +67,7 @@ func uiSourcePaths(c *Case) error {
 	if err != nil {
 		return err
 	}
-	original, err := os.ReadFile(path)
+	original, err := readFixtureFile(c.Ctx, path)
 	if err != nil {
 		return err
 	}
@@ -87,7 +86,7 @@ func uiSourcePaths(c *Case) error {
 	if err = s.WaitGone("Confirm reset"); err != nil {
 		return err
 	}
-	canceled, err := os.ReadFile(path)
+	canceled, err := readFixtureFile(c.Ctx, path)
 	if err != nil {
 		return err
 	}
@@ -111,7 +110,7 @@ func uiSourcePaths(c *Case) error {
 	// asynchronous reset has reached disk.
 	if err = uiEventually(c.Ctx, 8*time.Second, "source reset restored discovery and kept Claude disabled on disk", func() (bool, error) {
 		var loadErr error
-		prefs, loadErr = settings.Load(path)
+		prefs, loadErr = loadBusinessSettings(c.Ctx, path)
 		return uiResetSettled(prefs.Sources.Claude), loadErr
 	}); err != nil {
 		return fmt.Errorf("%w (last observed %+v)", err, prefs.Sources.Claude)
@@ -281,7 +280,7 @@ func uiSourceToggle(s *Session, label string, enable bool) error {
 func uiSourceRejected(s *Session) error {
 	c := s.Case
 	path := uiSettingsPath(c)
-	keep, err := os.ReadFile(path)
+	keep, err := readFixtureFile(c.Ctx, path)
 	if err != nil {
 		return err
 	}
@@ -315,7 +314,7 @@ func uiSourceRejected(s *Session) error {
 		slices.Contains(initial.States, "checked") != slices.Contains(codex.States, "checked") {
 		return fmt.Errorf("save error not placed in the Codex row or toggle not restored: alert=%+v, Codex=%+v, WorkBuddy=%+v", alert.Bounds, codex.Bounds, next.Bounds)
 	}
-	still, err := os.ReadFile(path)
+	still, err := readFixtureFile(c.Ctx, path)
 	if err != nil {
 		return err
 	}

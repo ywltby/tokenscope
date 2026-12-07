@@ -400,7 +400,7 @@ func businessPricingRulesCase(c *Case) (err error) {
 		return err
 	}
 	if err = uiEventually(c.Ctx, 8*time.Second, "isolated pricing template and managed opener", func() (bool, error) {
-		trace, e := businessTrace(c.Root)
+		trace, e := businessTrace(c)
 		if e != nil {
 			return false, e
 		}
@@ -546,7 +546,7 @@ func businessPricingStatus(c *Case) (err error) {
 	if _, err = businessMetricCost(s, "$"); err != nil {
 		return err
 	}
-	trace, err := businessTrace(c.Root)
+	trace, err := businessTrace(c)
 	if err != nil {
 		return err
 	}
@@ -580,7 +580,7 @@ func businessLargePricing(c *Case) (err error) {
 		return err
 	}
 	if err = uiEventually(c.Ctx, 8*time.Second, "startup pricing view entered its real asynchronous gate", func() (bool, error) {
-		tr, e := businessTrace(c.Root)
+		tr, e := businessTrace(c)
 		return businessTraceCount(tr, "pricing_view_waiting") > 0, e
 	}); err != nil {
 		return err
@@ -643,7 +643,7 @@ func businessLargePricing(c *Case) (err error) {
 
 func businessRefreshLargePrices(s *Session, hold, phase, key string, y float64, rate string) error {
 	c := s.Case
-	before, err := businessTrace(c.Root)
+	before, err := businessTrace(c)
 	if err != nil {
 		return err
 	}
@@ -654,7 +654,7 @@ func businessRefreshLargePrices(s *Session, hold, phase, key string, y float64, 
 		return err
 	}
 	if err := uiEventually(c.Ctx, 8*time.Second, "price table began "+phase+" refresh", func() (bool, error) {
-		after, err := businessTrace(c.Root)
+		after, err := businessTrace(c)
 		return businessTraceCount(after, "pricing_view_waiting") > businessTraceCount(before, "pricing_view_waiting"), err
 	}); err != nil {
 		return err

@@ -59,7 +59,7 @@ func uiRefresh(c *Case) error {
 		return err
 	}
 	readPrefs := func() (bool, error) {
-		pref, err := settings.Load(uiSettingsPath(c))
+		pref, err := loadBusinessSettings(c.Ctx, uiSettingsPath(c))
 		return err == nil && pref.CollectIntervalSecs != nil && *pref.CollectIntervalSecs == 5 &&
 			pref.Timezone != nil && *pref.Timezone == "Asia/Shanghai", err
 	}

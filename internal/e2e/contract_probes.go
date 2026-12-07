@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -63,7 +64,7 @@ type contractEvent struct {
 }
 
 func contractEvents(c *Case) ([]contractEvent, error) {
-	raw, err := os.ReadFile(filepath.Join(c.Root, "acceptance-trace.jsonl"))
+	raw, err := readFixtureFile(c.Ctx, filepath.Join(c.Root, "acceptance-trace.jsonl"))
 	if err != nil {
 		return nil, err
 	}
@@ -94,6 +95,16 @@ func awaitEvent(c *Case, event string, n int) error {
 }
 func optIn(name string) map[string]string {
 	return map[string]string{"TOKENSCOPE_ACCEPTANCE_TEST_CASE": name}
+}
+
+func waitForPersistedReportingZone(c *Case, zone string) error {
+	const budget = 5 * time.Second
+	ctx, cancel := context.WithTimeout(c.Ctx, budget)
+	defer cancel()
+	return uiEventually(ctx, budget, "time zone persisted while old read paused", func() (bool, error) {
+		got, err := loadBusinessSettings(ctx, uiSettingsPath(c))
+		return err == nil && got.Timezone != nil && *got.Timezone == zone, err
+	})
 }
 
 func settingsRetry(c *Case) error {
@@ -175,10 +186,7 @@ func settingsLateRead(c *Case, fail bool) error {
 	if err = uiSelect(s, "Reporting time zone", "Asia/Tokyo"); err != nil {
 		return err
 	}
-	if err = uiEventually(c.Ctx, 5*time.Second, "time zone persisted while old read paused", func() (bool, error) {
-		got, e := settings.Load(uiSettingsPath(c))
-		return e == nil && got.Timezone != nil && *got.Timezone == "Asia/Tokyo", e
-	}); err != nil {
+	if err = waitForPersistedReportingZone(c, "Asia/Tokyo"); err != nil {
 		return err
 	}
 	if err = releaseMarker(c, "settings-read-hold"); err != nil {
@@ -465,7 +473,7 @@ func tokenColorRoundTrip(c *Case) error {
 	}
 	check := func(expect bool) error {
 		return uiEventually(c.Ctx, 7*time.Second, "persisted color override", func() (bool, error) {
-			p, e := settings.Load(uiSettingsPath(c))
+			p, e := loadBusinessSettings(c.Ctx, uiSettingsPath(c))
 			if e != nil || p.UI == nil {
 				return false, e
 			}

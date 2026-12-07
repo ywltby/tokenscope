@@ -238,8 +238,9 @@ type privacyTraceEntry struct {
 	} `json:"settings_hash,omitempty"`
 }
 
-func readPrivacyTrace(root string) ([]privacyTraceEntry, error) {
-	raw, err := os.ReadFile(filepath.Join(root, "acceptance-trace.jsonl"))
+func readPrivacyTrace(c *Case) ([]privacyTraceEntry, error) {
+	root := c.Root
+	raw, err := readFixtureFile(c.Ctx, filepath.Join(root, "acceptance-trace.jsonl"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}

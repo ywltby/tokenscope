@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -109,7 +108,7 @@ func privacyKnownBlocked(c *Case, before map[string]privacyFileMark, n *privacyN
 	if changes := privacyChanged(before, after); len(changes) != 0 {
 		return fmt.Errorf("business/profile files changed before consent: %v", changes)
 	}
-	trace, err := readPrivacyTrace(c.Root)
+	trace, err := readPrivacyTrace(c)
 	if err != nil {
 		return err
 	}
@@ -326,14 +325,14 @@ func privacyAcceptOrder(c *Case) error {
 	if err := privacyExitReady(s); err != nil {
 		return err
 	}
-	rows, err := readPrivacyTrace(c.Root)
+	rows, err := readPrivacyTrace(c)
 	if err != nil {
 		return err
 	}
 	if err := verifyPrivacyTraceOrder(rows, path, false); err != nil {
 		return err
 	}
-	if err := privacyCurrentSettings(path); err != nil {
+	if err := privacyCurrentSettings(c, path); err != nil {
 		return err
 	}
 	c.Record("double_press_trace", rows)
@@ -436,7 +435,7 @@ func privacyBootStall(c *Case) error {
 	if err := privacyExitReady(s); err != nil {
 		return err
 	}
-	rows, err := readPrivacyTrace(c.Root)
+	rows, err := readPrivacyTrace(c)
 	if err != nil {
 		return err
 	}
@@ -527,7 +526,7 @@ func privacyWaitBusiness(c *Case, s *Session) error {
 	deadline := time.Now().Add(12 * time.Second)
 	var lastErr error
 	for time.Now().Before(deadline) {
-		rows, err := readPrivacyTrace(c.Root)
+		rows, err := readPrivacyTrace(c)
 		if err == nil && slices.ContainsFunc(rows, func(r privacyTraceEntry) bool { return r.Event == "source_file_read" }) {
 			return nil
 		}
@@ -539,8 +538,8 @@ func privacyWaitBusiness(c *Case, s *Session) error {
 	return fmt.Errorf("no synthetic collection was observed in the real window: %v", lastErr)
 }
 
-func privacyCurrentSettings(path string) error {
-	raw, err := os.ReadFile(path)
+func privacyCurrentSettings(c *Case, path string) error {
+	raw, err := readFixtureFile(c.Ctx, path)
 	if err != nil {
 		return err
 	}
@@ -578,7 +577,7 @@ func privacyRestart(c *Case, n *privacyNetwork, priorEvents int, shot string, ch
 	if err := privacyExitReady(s); err != nil {
 		return err
 	}
-	rows, err := readPrivacyTrace(c.Root)
+	rows, err := readPrivacyTrace(c)
 	if err != nil {
 		return err
 	}
@@ -679,7 +678,7 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	if err := privacyKnownBlocked(c, before, net); err != nil {
 		return err
 	}
-	found, err := os.ReadFile(path)
+	found, err := readFixtureFile(c.Ctx, path)
 	if err != nil {
 		return err
 	}
@@ -742,14 +741,14 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	if err := privacyExitReady(s); err != nil {
 		return err
 	}
-	rows, err := readPrivacyTrace(c.Root)
+	rows, err := readPrivacyTrace(c)
 	if err != nil {
 		return err
 	}
 	if err := verifyPrivacyTraceOrder(rows, path, false); err != nil {
 		return err
 	}
-	if err := privacyCurrentSettings(path); err != nil {
+	if err := privacyCurrentSettings(c, path); err != nil {
 		return err
 	}
 	var projectedBefore []privacyProjectionRow
@@ -837,7 +836,7 @@ func privacyReadTimezoneFromWindow(s *Session, shape string) error {
 }
 
 func privacyAssertLegacyShape(c *Case, shape, isolated string, trace []privacyTraceEntry) error {
-	save, err := settings.Load(filepath.Join(c.Data, "settings.toml"))
+	save, err := loadBusinessSettings(c.Ctx, uiSettingsPath(c))
 	if err != nil {
 		return err
 	}
