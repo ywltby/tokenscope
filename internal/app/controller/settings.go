@@ -81,25 +81,32 @@ type sourceSetting struct {
 }
 
 type settingsReadFence struct {
-	epoch, closeAction, priceAutoSync, interval uint64
-	sources                                     map[model.AgentKind][2]uint64
-	theme, language, timezone, colors, filters  uint64
+	epoch, closeAction, priceAutoSync          uint64
+	sources                                    map[model.AgentKind][2]uint64
+	theme, language, timezone, colors, filters uint64
+	interval                                   intervalReadFence
+}
+
+type intervalReadFence struct {
+	revision, sequence uint64
+	duringSave         bool
 }
 
 type SettingsController struct {
 	deps SettingsDeps
 	mu   sync.Mutex
 
-	epoch       uint64
-	readDone    chan struct{}
-	readAgain   bool
-	readError   error
-	closeAction settingField[CloseAction]
-	autoSync    settingField[bool]
-	interval    settingField[uint32]
-	// Like the original interval composable, once changed by the user it
-	// keeps its queue's value until this app session ends.
-	intervalTouched           bool
+	epoch                     uint64
+	readDone                  chan struct{}
+	readAgain                 bool
+	readError                 error
+	closeAction               settingField[CloseAction]
+	autoSync                  settingField[bool]
+	interval                  settingField[uint32]
+	intervalReadSequence      uint64
+	intervalLastRead          uint64
+	intervalPendingReads      map[uint64]struct{}
+	intervalReadOverlap       bool
 	sources                   map[model.AgentKind]*sourceSetting
 	theme, language, timezone settingField[string]
 	colors                    settingField[[4]string]
@@ -163,7 +170,7 @@ func (c *SettingsController) readFenceLocked() settingsReadFence {
 	fence := settingsReadFence{
 		epoch: c.epoch, closeAction: c.closeAction.revision, priceAutoSync: c.autoSync.revision,
 		theme: c.theme.revision, language: c.language.revision, timezone: c.timezone.revision, colors: c.colors.revision, filters: c.filters.revision,
-		interval: c.interval.revision, sources: make(map[model.AgentKind][2]uint64, len(c.sources)),
+		interval: c.beginIntervalReadLocked(), sources: make(map[model.AgentKind][2]uint64, len(c.sources)),
 	}
 	for agent, source := range c.sources {
 		fence.sources[agent] = [2]uint64{source.enabled.revision, source.resetRevision}
@@ -176,6 +183,7 @@ func (c *SettingsController) refresh(done chan struct{}, fence settingsReadFence
 	for {
 		value, err := c.deps.Load()
 		c.mu.Lock()
+		delete(c.intervalPendingReads, fence.interval.sequence)
 		if err == nil {
 			c.adoptSettingsLocked(value, fence)
 		} else if c.epoch == fence.epoch {
@@ -209,10 +217,7 @@ func (c *SettingsController) adoptSettingsLocked(value settings.Settings, fence 
 	c.closeAction.adopt(action, fence.closeAction)
 	c.autoSync.adopt(value.PriceAutoSync, fence.priceAutoSync)
 	c.adoptPreferences(value, fence)
-	if !c.intervalTouched {
-		interval, _ := settings.ResolveCollectIntervalSecs(value.CollectIntervalSecs)
-		c.interval.adopt(interval, fence.interval)
-	}
+	c.adoptIntervalLocked(value, fence.interval, false)
 	for agent, source := range c.sources {
 		config := value.SourceConfig(agent)
 		source.enabled.adopt(config.Enabled, fence.sources[agent][0])
@@ -221,6 +226,50 @@ func (c *SettingsController) adoptSettingsLocked(value settings.Settings, fence 
 				len(config.AdditionalPaths) != 0 || (config.Dir != nil && strings.TrimSpace(*config.Dir) != "")
 		}
 	}
+}
+
+// Interval reads have their own order because failure recovery must not wait
+// for an older settings request. Only reads that did not cross a write may
+// replace the visible value and the next save's rollback baseline.
+func (c *SettingsController) beginIntervalReadLocked() intervalReadFence {
+	c.intervalReadSequence++
+	if c.intervalPendingReads == nil {
+		c.intervalPendingReads = make(map[uint64]struct{})
+	}
+	c.intervalPendingReads[c.intervalReadSequence] = struct{}{}
+	if c.interval.state.Saving {
+		c.intervalReadOverlap = true
+	}
+	return intervalReadFence{c.interval.revision, c.intervalReadSequence, c.interval.state.Saving}
+}
+
+func (c *SettingsController) adoptIntervalLocked(value settings.Settings, fence intervalReadFence, preserveError bool) {
+	if fence.duringSave || fence.revision != c.interval.revision || c.interval.state.Saving || fence.sequence <= c.intervalLastRead {
+		return
+	}
+	c.intervalLastRead = fence.sequence
+	for sequence := range c.intervalPendingReads {
+		if sequence < fence.sequence {
+			delete(c.intervalPendingReads, sequence)
+		}
+	}
+	interval, _ := settings.ResolveCollectIntervalSecs(value.CollectIntervalSecs)
+	c.interval.adopt(interval, fence.revision)
+	if !preserveError {
+		c.interval.state.Err = nil
+	}
+}
+
+func (c *SettingsController) recoverInterval(fence intervalReadFence) {
+	value, err := c.deps.Load()
+	c.mu.Lock()
+	delete(c.intervalPendingReads, fence.sequence)
+	if err == nil {
+		c.adoptIntervalLocked(value, fence, true)
+	}
+	// A failed recovery keeps the original save error and never retries itself.
+	c.mu.Unlock()
+	c.invalidate()
 }
 
 func (c *SettingsController) invalidate() {
@@ -258,10 +307,7 @@ func (c *SettingsController) SetCollectInterval(seconds uint32) <-chan struct{} 
 	if settings.ValidateCollectIntervalSecs(seconds) != nil {
 		return nil
 	}
-	c.mu.Lock()
-	c.intervalTouched = true
-	c.mu.Unlock()
-	return beginSettingWrite(c, &c.interval, seconds, writeOptions{queue: true, optimistic: true, skipSettled: true},
+	return beginSettingWrite(c, &c.interval, seconds, writeOptions{queue: true, optimistic: true, skipSettled: true, interval: true},
 		func(s *settings.Settings, next uint32) { s.CollectIntervalSecs = &next })
 }
 
@@ -291,6 +337,7 @@ func (c *SettingsController) SetSourceEnabled(agent model.AgentKind, enabled boo
 
 type writeOptions struct {
 	queue, discardAfterFailure, optimistic, skipSettled bool
+	interval                                            bool
 }
 
 func beginSettingWrite[T comparable](c *SettingsController, f *settingField[T], target T, opts writeOptions, mutate func(*settings.Settings, T)) <-chan struct{} {
@@ -310,6 +357,15 @@ func beginSettingWrite[T comparable](c *SettingsController, f *settingField[T], 
 		c.invalidate()
 		return done
 	}
+	// Reselecting an idle interval is not a new write intent: leave pending
+	// reads and the last save error intact.
+	if opts.interval && target == f.state.Value {
+		c.mu.Unlock()
+		return nil
+	}
+	if opts.interval {
+		c.intervalReadOverlap = len(c.intervalPendingReads) != 0
+	}
 	c.epoch++
 	f.revision = c.epoch
 	done := make(chan struct{})
@@ -326,26 +382,45 @@ func beginSettingWrite[T comparable](c *SettingsController, f *settingField[T], 
 
 func drainSettingWrites[T comparable](c *SettingsController, f *settingField[T], target, settled T, opts writeOptions, mutate func(*settings.Settings, T), done chan struct{}) {
 	defer close(done)
+	previousFailed := false
 	for {
+		c.mu.Lock()
+		forceSave := opts.interval && previousFailed && c.intervalReadOverlap
 		var err error
-		if !opts.skipSettled || target != settled {
+		if !opts.skipSettled || target != settled || forceSave {
+			c.mu.Unlock()
 			err = c.deps.Save(func(s *settings.Settings) error {
 				mutate(s, target)
 				return nil
 			})
+			c.mu.Lock()
 		}
-		c.mu.Lock()
+		// A skipped write and its state transition are one locked decision.
+		// A read may overlap a real save, but cannot make the rollback
+		// baseline stale after we decide to skip and before clearing errors.
 		if err == nil {
 			settled = target
 			f.settled, f.state.Known = settled, true
 		}
 		f.state.Err = err
+		previousFailed = err != nil
 		if f.pending == nil || (err != nil && opts.discardAfterFailure) {
 			c.epoch++
 			f.revision = c.epoch
 			f.pending, f.savingDone, f.state.Saving, f.state.Value = nil, nil, false, settled
+			var recovery *intervalReadFence
+			if opts.interval {
+				if err != nil && c.intervalReadOverlap {
+					fence := c.beginIntervalReadLocked()
+					recovery = &fence
+				}
+				c.intervalReadOverlap = false
+			}
 			c.mu.Unlock()
 			c.invalidate()
+			if recovery != nil {
+				go c.recoverInterval(*recovery)
+			}
 			return
 		}
 		target, f.pending = *f.pending, nil

@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
-  "kind": "minor",
-  "summary": "全栈迁移至纯 Go 1.27 + MyGo Native UI 与 sqlc 分层存储"
+  "kind": "patch",
+  "summary": "整合保留分支的采集间隔恢复修复及工作树回归"
 }
