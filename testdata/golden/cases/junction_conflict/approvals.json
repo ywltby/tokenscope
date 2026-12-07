@@ -1,0 +1,20 @@
+[
+  {
+    "fixture": "junction_conflict",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:sha:c5e219e94a1f568c|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/ownership/drills/same_day/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:c5e219e94a1f568c|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  },
+  {
+    "fixture": "junction_conflict",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:sha:c5e219e94a1f568c|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/ownership/events/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:c5e219e94a1f568c|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  },
+  {
+    "fixture": "junction_conflict",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:sha:c5e219e94a1f568c|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/ownership/summary/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:c5e219e94a1f568c|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  }
+]

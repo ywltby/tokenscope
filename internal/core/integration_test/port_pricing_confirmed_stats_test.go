@@ -409,6 +409,10 @@ func TestPortConfirmedStatsFormalLabelAndSameLeafCoverage(t *testing.T) {
 				var fees, models []string
 				haveOriginal := false
 				for _, r := range rows {
+					if r.Rollup == nil && (r.CostBreakdown == nil || r.CostBreakdown.Matched == nil ||
+						!r.CostBreakdown.Matched.Official || r.CostBreakdown.Matched.RawKey != own) {
+						t.Fatalf("stats alias replaced official pricing basis: %+v", r.CostBreakdown)
+					}
 					if r.CostUSD != nil {
 						fees = append(fees, r.CostUSD.String())
 					}
@@ -426,14 +430,16 @@ func TestPortConfirmedStatsFormalLabelAndSameLeafCoverage(t *testing.T) {
 						t.Fatal("future source-day incorrectly covered relay request")
 					}
 				}
-				wantFees, wantModels, source := []string{"0.0038", "0.5"}, []string{own}, "0.5"
+				// Official input 1 / output 2 wins over the relay's 3 / 4;
+				// recorded CCS amounts and raw coverage identities stay intact.
+				wantFees, wantModels, source := []string{"0.0014", "0.5"}, []string{own}, "0.5"
 				if scenario == "multiple" {
-					wantFees = []string{"0.0019", "0.0038", "0.25", "0.5"}
+					wantFees = []string{"0.0007", "0.0014", "0.25", "0.5"}
 					wantModels = []string{own, relay}
 					source = "0.75"
 				}
 				if scenario == "alias-only" {
-					wantFees = []string{"0.0019", "0.0038", "0.25"}
+					wantFees = []string{"0.0007", "0.0014", "0.25"}
 					wantModels = []string{relay}
 					source = "0.25"
 				}

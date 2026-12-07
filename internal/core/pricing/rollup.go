@@ -415,6 +415,7 @@ func (p *Pricing) EstimateRollup(raw string, tokens model.TokenCounts, day *time
 	}
 	est.Matched = &MatchedCandidate{
 		RawKey: base.entry.Display, Channel: channel, Source: tierName(base.entry.Tier),
+		Official:   officialCandidate(base.entry),
 		MatchedKey: base.entry.Prefix, MatchMode: base.mode, CandidateCount: len(cands), Reason: reason,
 		CompleteCandidateCount: completeCount, IncompleteCandidateCount: len(cands) - completeCount,
 	}

@@ -189,5 +189,29 @@
     "pointer": "/queries/mixed/summary/totals/unknown_tokens/output",
     "rust": 20,
     "go": 60
+  },
+  {
+    "fixture": "mixed_zone",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:sha:849dc0896eae39f7|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/detail_control/events/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:849dc0896eae39f7|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  },
+  {
+    "fixture": "mixed_zone",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:sha:849dc0896eae39f7|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/detail_control/summary/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:849dc0896eae39f7|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  },
+  {
+    "fixture": "mixed_zone",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:sha:849dc0896eae39f7|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/mixed/events/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:849dc0896eae39f7|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  },
+  {
+    "fixture": "mixed_zone",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:sha:849dc0896eae39f7|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/mixed/summary/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:849dc0896eae39f7|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
   }
 ]

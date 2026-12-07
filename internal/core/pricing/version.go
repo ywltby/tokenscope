@@ -2,4 +2,4 @@
 package pricing
 
 // IndexVersion is the format revision of pricing-index.json.
-const IndexVersion = 12
+const IndexVersion = 13
