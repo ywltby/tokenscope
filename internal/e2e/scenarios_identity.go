@@ -445,16 +445,7 @@ func businessIdentity(c *Case) error {
 	return c.Subcase("legacy-model-drill", businessIdentityLegacy)
 }
 
-func businessIdentityHistory(c *Case) (err error) {
-	defer businessFailureEvidence(c, &err)
-	if err := uiSeed(c, nil); err != nil {
-		return err
-	}
-	claudeLog, err := writeIdentityFixture(c.Root, true)
-	if err != nil {
-		return err
-	}
-	if err := writeBusinessFixtureFile(filepath.Join(c.Data, "pricing.toml"), []byte(`[[model]]
+const businessAntigravityPricing = `[[model]]
 prefix = "synthetic-agy-model-high"
 input = 2.0
 output = 3.0
@@ -465,7 +456,18 @@ prefix = "provider/unknown"
 input = 100.0
 output = 100.0
 cache_read = 100.0
-`)); err != nil {
+`
+
+func businessIdentityHistory(c *Case) (err error) {
+	defer businessFailureEvidence(c, &err)
+	if err := uiSeed(c, nil); err != nil {
+		return err
+	}
+	claudeLog, err := writeIdentityFixture(c.Root, true)
+	if err != nil {
+		return err
+	}
+	if err := writeBusinessFixtureFile(filepath.Join(c.Data, "pricing.toml"), []byte(businessAntigravityPricing)); err != nil {
 		return err
 	}
 	online := newBusinessPricingFixture()
