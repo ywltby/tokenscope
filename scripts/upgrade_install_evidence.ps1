@@ -48,7 +48,11 @@ function Prepare-LegacyUpgradePreferences {
 }
 
 function Get-NativeExpectedRequests {
-    param($Case)
+    param($Case,[switch]$OldStage)
+    if ($OldStage) {
+        $manifest = Get-Content -LiteralPath $Case.ExpectedOldManifest -Raw -Encoding utf8 | ConvertFrom-Json
+        return $manifest.events.Count
+    }
     if (-not $Case.LegacyMode) { return $Case.ExpectedRequests }
     $agent = $Case.LegacySeed.expected.ui.view_filters.agent
     $manifest = Get-Content -LiteralPath $Case.ExpectedManifest -Raw -Encoding utf8 | ConvertFrom-Json
@@ -121,8 +125,56 @@ function Assert-OldCustomDirPreserved {
     }
 }
 
+function Complete-NativeBaselineEvidence {
+    # 真实旧 Go 安装器与 Tauri 向导不同：对已实际装好的当前版本必须静默拒绝（2）。
+    param($Case)
+    Assert-HostedInstallRunner
+    Assert-NoAliveTokenScope
+    $receipt = [ordered]@{ pass=$false; origin=$Case.Origin; current_version=$Case.AppVersion
+        current_commit=$Case.ExpectedCommit; installer_sha256=$Case.Metadata.installer_sha256
+        old_installer_sha256=$Case.OldInstallerHash }
+    try {
+        if ($Case.OldInstallerHash -cnotmatch '^[a-f0-9]{64}$' -or
+            (Get-LiteralSha256 -Path $Case.OldInstallerPath) -cne $Case.OldInstallerHash) {
+            throw '反向验证使用的旧 Go 安装包 SHA-256 不符'
+        }
+        $entry = Get-UninstallEntry
+        Assert-NativeUninstallRegistration -AppVersion $Case.AppVersion -Entry $entry
+        $receipt.before = Get-InstallerGuardSnapshot -InstallDirectory $entry.InstallLocation
+        if ($receipt.before.installed_executable_sha256 -cne $Case.Metadata.executable_sha256) {
+            throw '反向验证必须从已核验的当前包主程序开始'
+        }
+        try {
+            $receipt.exit_code = Invoke-SilentInstall -Path $Case.OldInstallerPath -EvidenceRoot $Case.EvidenceRoot -ExpectRejected
+        } finally {
+            $receipt.after = Get-InstallerGuardSnapshot -InstallDirectory $entry.InstallLocation
+            Assert-InstallerGuardUnchanged -Before $receipt.before -After $receipt.after
+        }
+        if ($receipt.exit_code -ne 2) { throw "旧 Go 安装器未返回防降级拒绝码 2：$($receipt.exit_code)" }
+        $before = @(Get-InstalledGateSnapshot -Paths @($Case.DataDir))
+        Invoke-OwnedNativeUninstall -AppVersion $Case.AppVersion
+        $after = @(Get-InstalledGateSnapshot -Paths @($Case.DataDir))
+        if (($before -join "`n") -cne ($after -join "`n")) { throw '卸载后用户数据快照发生变化' }
+        $receipt.reverse_install = 'native_silent_rejected'
+        $receipt.uninstalled_both_keys = $true
+        $receipt.user_data_unchanged = $true
+        $receipt.pass = $true
+    } catch {
+        $receipt.error = $_.Exception.Message
+        throw
+    } finally {
+        $json = ConvertTo-Json -InputObject $receipt -Depth 8 -Compress
+        [IO.File]::WriteAllText((Join-Path $Case.EvidenceRoot 'native-baseline-reverse.json'), $json + "`n",
+            [Text.UTF8Encoding]::new($false))
+    }
+}
+
 function Complete-OldCustomDirEvidence {
     param($Case)
+    if (Test-GoNativeUpgradeVersion -Version $Case.Origin) {
+        Complete-NativeBaselineEvidence -Case $Case
+        return
+    }
     if (-not $Case.OldCustomDir) { return }
     Assert-HostedInstallRunner
     $entry = Get-UninstallEntry

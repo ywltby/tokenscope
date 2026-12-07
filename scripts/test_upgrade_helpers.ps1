@@ -9,6 +9,7 @@ $ErrorActionPreference = "Stop"
 $script:Trace = [System.Collections.Generic.List[string]]::new()
 $script:Assertions = 0
 $script:FailAt = ""
+$script:GoUpgradeFailures = [Collections.Generic.List[string]]::new()
 function Check([bool]$Value, [string]$Message) {
     if (-not $Value) { throw "FAIL $Message" }
     $script:Assertions++
@@ -18,6 +19,11 @@ function Expect-Failure([scriptblock]$Action, [string]$Message) {
     $failed = $false
     try { & $Action | Out-Null } catch { $failed = $true }
     Check $failed $Message
+}
+
+function Check-GoUpgrade([bool]$Value, [string]$Message) {
+    if ($Value) { Check $true $Message }
+    else { $script:GoUpgradeFailures.Add($Message); Write-Host "FAIL $Message" }
 }
 
 function New-HistoryDb {
@@ -55,6 +61,7 @@ $script:RealCaseResult = ${function:Save-UpgradeCaseResult}
 $script:RealJumpResult = ${function:Save-JumpResult}
 $script:RealConsentGate = ${function:Invoke-ConsentGateStage}
 $script:RealGrantConsent = ${function:Grant-UpgradeConsent}
+$script:RealUpgradeLifecycle = ${function:Invoke-UpgradeLifecycle}
 try {
     Expect-Failure { Assert-HostedInstallRunner -Actions "false" -Environment "github-hosted" -TempRoot $contractRoot } "本机执行被拒绝"
     Expect-Failure { Assert-HostedInstallRunner -Actions "true" -Environment "self-hosted" -TempRoot $contractRoot } "持久自托管目录被拒绝"
@@ -313,6 +320,75 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         $e1 = @(Get-HistorySnapshot $empty)
         $e2 = @(Get-HistorySnapshot $empty)
         Check ((Compare-PathSnapshot -Before $e1 -After $e2).Count -eq 0) "三文件都不存在不报变化"
+    }
+
+    # 真实生命周期路由，不启动安装器或窗口。old 的 3 条事实在删除来源之前生成。
+    & {
+        function Invoke-UpgradePython { param([string[]]$Arguments,[string]$EvidencePath="")
+            & $script:RealPython -Arguments $Arguments -EvidencePath $EvidencePath
+        }
+        function Prepare-LaunchEvidence { param($DataDir,$EvidenceRoot,$Scenario,$RunId) return $EvidenceRoot }
+        function Launch-AppOnce { param($ExePath,$Scenario,$RunId,$EvidenceDir,$LiveLogsDir)
+            return [pscustomobject]@{ Stage='launched'; EvidenceDir=$EvidenceDir } }
+        function Wait-NativeSummary { param($Context,$ExpectedRequests) $script:Trace.Add("native:$ExpectedRequests") }
+        function Wait-CurrentSummary { param($Context,$ExpectedRequests,$TimeoutSeconds) $script:Trace.Add("legacy:$ExpectedRequests") }
+        function Observe-ProcessAlive { param($Context,$DurationSeconds,$PollMilliseconds) $script:Trace.Add('observe') }
+        function Close-AppGracefully { param($Context,$TimeoutSeconds) $script:Trace.Add("close:$TimeoutSeconds") }
+        function Save-ScenarioResult { param($Context,$Pass,$Stage,$Detail) $script:Trace.Add("result:${Pass}:${Stage}") }
+        foreach ($state in @('present','deleted')) {
+            foreach ($origin in @('0.11.0','0.12.0')) {
+                $case = New-UpgradeCase -RepoRoot $repoRoot -InstallerPath 'not-run.exe' -AppVersion '0.12.1' `
+                    -ExpectedCommit ('a'*40) -SourceState $state -Origin $origin -EvidenceRoot $contractRoot `
+                    -DataDir $dataRoot -TempRoot $tempRoot
+                Set-UpgradeJump -Case $case -Version $origin | Out-Null
+                Check-GoUpgrade ($case.ExpectedRequests -eq 3) "$origin / $state：升级后的清单仍为 3 条"
+                if ($origin -eq '0.12.0') { $case.ExpectedRequests = 99 }
+                $script:Trace.Clear()
+                Invoke-UpgradeLifecycle -Case $case -Phase 'old' -Verify { $script:Trace.Add('verify') }
+                $summary = if ($origin -eq '0.12.0') { 'native' } else { 'legacy' }
+                $trace = $script:Trace -join ','
+                Check-GoUpgrade ($trace -ceq "${summary}:3,verify,observe,close:30,verify,result:True:closed") `
+                    "$origin / $state：旧阶段按运行时读取汇总并保持关闭前后核对（$trace）"
+            }
+        }
+    }
+
+    # 本轮 Go 包被已校验的旧 Go 包反装时，必须拒绝且不修改文件/注册，再按当前版本卸载。
+    & {
+        function Assert-HostedInstallRunner {}
+        function Assert-NoAliveTokenScope {}
+        function Get-UninstallEntry { [pscustomobject]@{ InstallLocation=$contractRoot; DisplayVersion='0.12.1' } }
+        function Assert-NativeUninstallRegistration { param($AppVersion,$Entry) $script:Trace.Add("registration:$AppVersion") }
+        function Get-LiteralSha256 { param($Path) return $hash }
+        function Get-InstallerGuardSnapshot { param($InstallDirectory)
+            return @{ installed_executable_sha256=('b'*64); files_sha256='files'; registry_sha256='keys' } }
+        function Invoke-SilentInstall { param($Path,$EvidenceRoot,[switch]$ExpectRejected)
+            $script:Trace.Add("reverse:${Path}:$($ExpectRejected.IsPresent)")
+            return $exitCode
+        }
+        function Get-InstalledGateSnapshot { param($Paths) return 'unchanged' }
+        function Invoke-OwnedNativeUninstall { param($AppVersion) $script:Trace.Add("uninstall:$AppVersion") }
+        $case = [pscustomobject]@{ Origin='0.12.0'; AppVersion='0.12.1'; OldCustomDir=$null
+            OldInstallerPath='old-go-setup.exe'; OldInstallerHash=('c'*64); EvidenceRoot=$contractRoot
+            ExpectedCommit=('a'*40); DataDir=$dataRoot
+            Metadata=[pscustomobject]@{ executable_sha256=('b'*64); installer_sha256=('f'*64) } }
+        foreach ($mode in @('verified','unexpected-code','changed-old-hash')) {
+            $exitCode = if ($mode -eq 'unexpected-code') { 1 } else { 2 }
+            $hash = if ($mode -eq 'changed-old-hash') { 'd'*64 } else { 'c'*64 }
+            $script:Trace.Clear()
+            $errorText = $null
+            try { Complete-OldCustomDirEvidence -Case $case } catch { $errorText = $_.Exception.Message }
+            if ($mode -eq 'verified') {
+                Check-GoUpgrade ($null -eq $errorText -and $script:Trace.Contains('reverse:old-go-setup.exe:True') -and
+                    $script:Trace.Contains('uninstall:0.12.1')) "Go 反装：实际旧包用静默防降级契约，再核对当前包卸载"
+            } elseif ($mode -eq 'unexpected-code') {
+                Check-GoUpgrade ($errorText -match '2' -and -not $script:Trace.Contains('uninstall:0.12.1')) `
+                    "Go 反装：非 2 退出码不能放行卸载"
+            } else {
+                Check-GoUpgrade ($errorText -match 'SHA' -and -not $script:Trace.Contains('reverse:old-go-setup.exe:True')) `
+                    "Go 反装：旧包 SHA 改变时不执行安装器"
+            }
+        }
     }
 
     # 编排顺序：真实 Invoke-UpgradeScenario/Invoke-UpgradeChain，只替换外部动作。
@@ -678,6 +754,65 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         Check ((@($case.Chain) -join "->") -eq "0.1.0->0.3.2->0.3.3") "链路记录起点集合与当前版本"
         Check ((@($script:Trace | Where-Object { $_ -like "prepare-old*" }).Count) -eq 1) "$state：链路只播种一次来源日志"
     }
+    & {
+        function Prepare-OldUsage { param($Case)
+            [IO.File]::WriteAllText((Join-Path $Case.DataDir 'settings.toml'),
+                'close_action = "quit"' + "`n", [Text.UTF8Encoding]::new($false))
+        }
+        function Grant-UpgradeConsent { param($Case)
+            $script:Trace.Add("grant:$($Case.JumpOrigin)")
+            & $script:RealGrantConsent -Case $Case
+        }
+        function Prepare-LaunchEvidence { param($DataDir,$EvidenceRoot,$Scenario,$RunId) return $EvidenceRoot }
+        function Launch-AppOnce { param($ExePath,$Scenario,$RunId,$EvidenceDir,$LiveLogsDir)
+            return [pscustomobject]@{ Stage='launched'; EvidenceDir=$EvidenceDir; Version=$Case.JumpOrigin }
+        }
+        function Invoke-InstalledNativeConsent {
+            param($Context,$DataDir,$ExpectedRevision,$ExpectedPriorRevision,$SnapshotPaths,$BeforeSnapshot,[switch]$FileReadAudit)
+            $before = Get-ConsentRecord -Case $Case
+            $script:Trace.Add("uia:$($Context.Version):$($before.privacy_policy_revision)->$ExpectedRevision")
+            # 替身只模拟已验证的 UIA InvokePattern 写入，不安装任何包。
+            & $script:RealPython -Arguments @((Join-Path $Case.RepoRoot 'scripts/upgrade_fixture.py'),
+                'ensure-consent','--data-dir',$DataDir,'--revision',[string]$ExpectedRevision,'--agreement') | Out-Null
+        }
+        function Wait-NativeSummary { param($Context,$ExpectedRequests) $script:Trace.Add("native:$($Context.Version):$ExpectedRequests") }
+        function Wait-CurrentSummary { param($Context,$ExpectedRequests,$TimeoutSeconds) $script:Trace.Add("legacy:$($Context.Version)") }
+        function Observe-ProcessAlive { param($Context,$DurationSeconds,$PollMilliseconds) }
+        function Close-AppGracefully { param($Context,$TimeoutSeconds) $script:Trace.Add("closed:$($Context.Version)") }
+        function Save-ScenarioResult { param($Context,$Pass,$Stage,$Detail) }
+        function Invoke-UpgradeLifecycle { param($Case,$Phase,$Verify,[switch]$ExpectNativeGate)
+            $script:Trace.Add("ran:$($Case.JumpOrigin):$Phase")
+            if ($Case.JumpOrigin -in @('0.12.0','0.12.1')) {
+                & $script:RealUpgradeLifecycle -Case $Case -Phase $Phase -Verify $Verify -ExpectNativeGate:$ExpectNativeGate
+            } else {
+                & $Verify $Case $null | Out-Null
+            }
+        }
+        foreach ($state in @('present','deleted')) {
+            $path = Join-Path $contractRoot ("go-chain-" + $state)
+            New-Item -ItemType Directory -Path $path | Out-Null
+            $case = New-UpgradeCase -RepoRoot $repoRoot -InstallerPath 'not-run.exe' -AppVersion '0.12.1' `
+                -ExpectedCommit ('a'*40) -SourceState $state -Origin '0.1.0' -EvidenceRoot (Join-Path $path 'evidence') `
+                -DataDir $path -TempRoot $tempRoot `
+                -Metadata ([pscustomobject]@{ executable_sha256=('b'*64); persistent_format=[pscustomobject]@{ settings_format=4 } })
+            $script:Trace.Clear()
+            Invoke-UpgradeChain -Case $case
+            Check-GoUpgrade ($script:Trace.Contains('grant:0.9.10') -and $script:Trace.Contains('uia:0.12.0:3->7') -and
+                $script:Trace.Contains('native:0.12.0:3') -and $script:Trace.Contains('closed:0.12.0') -and
+                -not $script:Trace.Contains('legacy:0.12.0') -and -not $script:Trace.Contains('grant:0.12.0')) `
+                "$state：真实链 0.9.10 的修订 3 进入 0.12.0 原生 UIA 取证，不预写修订 7"
+            Check-GoUpgrade ($script:Trace.Contains('installer-identity') -and $script:Trace.Contains('ran:0.12.1:restart') -and
+                @($script:Trace | Where-Object { $_ -ceq 'native:0.12.1:3' }).Count -eq 2 -and
+                @($script:Trace | Where-Object { $_ -like 'uia:0.12.1:*' -or $_ -eq 'grant:0.12.1' }).Count -eq 0 -and
+                -not (Test-ConsentGateApplies -Case $case)) "$state：Go 修订 7→7 不重复同意，当前包仍核对身份和重启"
+            foreach ($version in @('0.12.0','0.12.1')) {
+                Set-UpgradeJump -Case $case -Version $version | Out-Null
+                $denied = $false
+                try { & $script:RealGrantConsent -Case $case } catch { $denied = $true }
+                Check-GoUpgrade $denied "$version：禁止通过 Grant-UpgradeConsent 预写 Go 包同意"
+            }
+        }
+    }
     Expect-Failure { Get-JumpSettingsFormat -Case $case -Version "9.9.9" } "未登记设置格式的版本被拒绝"
     $case = New-UpgradeCase -RepoRoot $repoRoot -InstallerPath (Join-Path $contractRoot "current-setup.exe") `
         -AppVersion "0.3.3" -ExpectedCommit ("a"*40) -SourceState "present" -Origin "0.1.0" `
@@ -733,6 +868,7 @@ sys.exit(37 if "--fail" in sys.argv else 0)
             "真实链：0.6.0 历史起点布尔旧同意 → 门禁未通过（口径不变）"
     }
 
+    if ($script:GoUpgradeFailures.Count -ne 0) { throw "Go 升级契约失败 $($script:GoUpgradeFailures.Count) 项" }
     Write-Host "升级契约 $script:Assertions 项通过"
 }
 finally {
