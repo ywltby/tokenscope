@@ -257,7 +257,7 @@ try {
         }
     }
 } finally {
-    python -B (Join-Path $PSScriptRoot 'windows_recycle_target.py') $contractRoot $parent
+    python -B (Join-Path $PSScriptRoot 'windows_recycle_target.py') --diagnose-audit-source-denial $contractRoot $parent
     if ($LASTEXITCODE -ne 0) { throw '无法核对审计契约临时根已送入回收站' }
 }
 if ($failures.Count -gt 0) { throw "文件审计契约失败 $($failures.Count) 项" }

@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -312,6 +313,89 @@ class RecycleIntentCase(unittest.TestCase):
                 self.assertEqual(backend.call_args_list,
                                  [mock.call(str(self.root), recycle._RECYCLE_FLAGS)] * 2)
                 wait.assert_called_once()
+
+    def test_audit_access_denied_collects_bounded_source_probes_and_remains_failure(self):
+        root = self.parent / ("tokenscope-audit-contract-" + "1" * 32)
+        root.mkdir()
+        outside = self.parent / "junction-target"
+        outside.mkdir()
+        (outside / "not-probed.txt").write_text("outside synthetic", encoding="utf-8")
+        leaf = root / "private-fixture-name.txt"
+        leaf.write_text("only synthetic", encoding="utf-8")
+        (root / "same-inode.txt").hardlink_to(leaf)
+        subprocess.run(
+            ["pwsh", "-NoProfile", "-Command",
+             "New-Item -ItemType Junction -Path $env:TOKENSCOPE_AUDIT_LINK "
+             "-Target $env:TOKENSCOPE_AUDIT_LINK_TARGET -ErrorAction Stop | Out-Null"],
+            env=dict(os.environ, TOKENSCOPE_AUDIT_LINK=str(root / "junction"),
+                     TOKENSCOPE_AUDIT_LINK_TARGET=str(outside)),
+            check=True, capture_output=True, timeout=15,
+        )
+
+        def denied(path, flags, *, _before_perform):
+            _before_perform()
+            return 0x80270021, False
+
+        stderr, stdout = io.StringIO(), io.StringIO()
+        with (mock.patch.object(recycle, "_default_file_operation", side_effect=denied) as shell,
+              mock.patch.object(recycle.time, "sleep") as wait,
+              mock.patch.object(recycle, "_recycle_bin_holds") as receipt,
+              contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(stdout)):
+            status = recycle.main(["--diagnose-audit-source-denial", str(root), str(self.parent)])
+        self.assertEqual(status, 1, stderr.getvalue())
+        shell.assert_called_once()
+        wait.assert_not_called()
+        receipt.assert_not_called()
+        self.assertEqual(stdout.getvalue(), "")
+        record, _, original = stderr.getvalue().partition("\n")
+        self.assertIn("PerformOperations 回收失败 0x80270021", original)
+        self.assertIn("保留现场", original)
+        self.assertTrue(record.startswith("[recycle-source-denial] "), record)
+        result = json.loads(record.removeprefix("[recycle-source-denial] "))
+        self.assertEqual(result["phase"], "PerformOperations")
+        self.assertEqual(result["hresult"], "0x80270021")
+        self.assertFalse(result["aborted"])
+        self.assertEqual(result["access"], {
+            "parent_delete_child": {"0": 1}, "root_delete": {"0": 1},
+            "file_hardlink_delete": {"0": 2}, "reparse_delete": {"0": 1},
+        })
+        self.assertFalse(result["truncated"])
+        self.assertNotIn(str(self.parent), record)
+        self.assertNotIn(leaf.name, record)
+        self.assertNotIn("only synthetic", record)
+        self.assertEqual(leaf.read_text(encoding="utf-8"), "only synthetic")
+        self.assertTrue((outside / "not-probed.txt").is_file())
+
+    def test_audit_source_probe_is_opt_in_and_does_not_mask_observation_failure(self):
+        root = self.parent / ("tokenscope-audit-contract-" + "2" * 32)
+        root.mkdir()
+
+        def result(code):
+            def shell(path, flags, *, _before_perform):
+                _before_perform()
+                return code, False
+            return shell
+
+        for code, enabled in ((0x80270021, False), (0x80070005, True), (0x80270021, True)):
+            with self.subTest(code=code, enabled=enabled):
+                stderr = io.StringIO()
+                args = [str(root), str(self.parent)]
+                if enabled:
+                    args.insert(0, "--diagnose-audit-source-denial")
+                with (mock.patch.object(recycle, "_default_file_operation", side_effect=result(code)) as shell,
+                      mock.patch.object(recycle.os, "scandir", wraps=recycle.os.scandir) as scan,
+                      contextlib.redirect_stderr(stderr)):
+                    scan.side_effect = [contextlib.nullcontext(iter(())), OSError("synthetic scan error")]
+                    status = recycle.main(args)
+                self.assertEqual(status, 1, stderr.getvalue())
+                shell.assert_called_once()
+                self.assertIn(f"PerformOperations 回收失败 0x{code:08x}", stderr.getvalue())
+                if code == 0x80270021 and enabled:
+                    self.assertIn("[recycle-source-denial]", stderr.getvalue())
+                    self.assertIn('"enumeration_errors"', stderr.getvalue())
+                else:
+                    self.assertNotIn("[recycle-source-denial]", stderr.getvalue())
+                self.assertTrue(root.is_dir())
 
     def test_persistent_sharing_conflict_never_falls_back_to_deletion(self):
         backend = mock.Mock(return_value=(0x80270028, False))

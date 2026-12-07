@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import re
@@ -51,6 +52,9 @@ _VTBL_GET_ANY_OPERATIONS_ABORTED = 22
 _ISHELL_ITEM_VTBL_RELEASE = 2
 
 _S_FALSE = 0x00000001  # PerformOperations 未执行任何操作（HRESULT，非失败）
+_ACCESS_DENIED_SRC = 0x80270021  # COPYENGINE_E_ACCESS_DENIED_SRC，不是共享冲突。
+_AUDIT_SOURCE_DIAGNOSTICS = "--diagnose-audit-source-denial"
+_AUDIT_ROOT_NAME = re.compile(r"tokenscope-audit-contract-[0-9a-f]{32}")
 # sherrors.h 的 COPYENGINE_E_SHARING_VIOLATION_SRC / _DEST。
 _SHARING_VIOLATIONS = frozenset({0x80270027, 0x80270028})
 _SHARING_RETRY_DELAYS = (0.2, 0.4, 0.8, 1.6, 3.2)
@@ -338,7 +342,82 @@ def _default_file_operation(path, flags, *, _before_perform=None):
             ole32.CoUninitialize()
 
 
-def _send_to_recycle_bin(path, *, _file_operation=None, expected_identity=None, parent_identity=None):
+def _source_access_probe():
+    """只打开并关闭句柄以观察 Win32 授权/共享结果，不请求删除操作。"""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = _win_function(kernel, "CreateFileW", wintypes.HANDLE,
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    close = _win_function(kernel, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)
+
+    def probe(path, access):
+        # OPEN_EXISTING + OPEN_REPARSE_POINT | BACKUP_SEMANTICS。没有
+        # DELETE_ON_CLOSE，不对句柄设置处置，也不跟随最终重解析点。
+        handle = create(str(path), access, 7, None, 3, 0x02200000, None)
+        if handle == ctypes.c_void_p(-1).value or not close(handle):
+            return ctypes.get_last_error()
+        return 0
+
+    return probe
+
+
+def _report_audit_source_denial(root, parent, identity, parent_identity):
+    report = {"phase": "PerformOperations", "hresult": "0x80270021", "aborted": False,
+              "observation": "post_failure", "access": {}, "enumeration_errors": {}, "truncated": False}
+    remaining = 256
+
+    def count(bucket, code):
+        key = str(code)
+        bucket[key] = bucket.get(key, 0) + 1
+
+    try:
+        _check_target(root, parent)
+        _require_identity(parent, parent_identity)
+        _require_identity(root, identity)
+        probe = _source_access_probe()
+
+        def inspect(path, kind, access=0x10000):
+            count(report["access"].setdefault(kind, {}), probe(path, access))
+
+        def walk(path):
+            nonlocal remaining
+            try:
+                with os.scandir(path) as entries:
+                    for entry in entries:
+                        if remaining == 0:
+                            report["truncated"] = True
+                            return
+                        remaining -= 1
+                        try:
+                            info = os.lstat(entry.path)
+                            if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                                inspect(entry.path, "reparse_delete")
+                            elif stat.S_ISDIR(info.st_mode):
+                                inspect(entry.path, "directory_delete")
+                                child = (info.st_dev, info.st_ino, info.st_birthtime_ns)
+                                with pin_directory(entry.path, child):
+                                    walk(entry.path)
+                            else:
+                                kind = "file_hardlink_delete" if info.st_nlink > 1 else "file_delete"
+                                inspect(entry.path, kind)
+                        except OSError as exc:
+                            count(report["enumeration_errors"], getattr(exc, "winerror", None))
+            except OSError as exc:
+                count(report["enumeration_errors"], getattr(exc, "winerror", None))
+
+        # 在新的固定句柄打开前探测这两个对象，避免把自己的固定误报为共享冲突。
+        inspect(parent, "parent_delete_child", 0x40)
+        inspect(root, "root_delete")
+        with pin_directory(parent, parent_identity), pin_directory(root, identity):
+            walk(root)
+    except Exception as exc:
+        # 诊断失败不替换 Shell 原错误，也不输出异常中的具体路径。
+        report["probe_error"] = {"type": type(exc).__name__, "winerror": getattr(exc, "winerror", None)}
+    print("[recycle-source-denial] " + json.dumps(report, sort_keys=True), file=sys.stderr)
+
+
+def _send_to_recycle_bin(path, *, _file_operation=None, expected_identity=None, parent_identity=None,
+                         _diagnose_source_denial=False):
     """把整个路径显式送入回收站。返回 None 表示成功，否则返回错误说明。
 
     走 IFileOperation + FOFX_RECYCLEONDELETE：明确要求回收，接口不支持或回收
@@ -381,6 +460,8 @@ def _send_to_recycle_bin(path, *, _file_operation=None, expected_identity=None, 
     if aborted:
         return "回收操作被取消或中止"
     if _failed(perform_hr):
+        if _diagnose_source_denial and _hr(perform_hr) == _ACCESS_DENIED_SRC:
+            _report_audit_source_denial(Path(path), parent, identity, parent_identity)
         return f"PerformOperations 回收失败 0x{perform_hr:08x}"
     if _hr(perform_hr) == _S_FALSE:
         return "PerformOperations 未执行任何操作（可能无可回收项）"
@@ -499,11 +580,14 @@ def _check_target(root, parent):
         raise OSError(f"拒绝清理越界或被替换的临时根：{root}")
 
 
-def recycle_directory(root, parent, *, _file_operation=None, expected_identity=None):
+def recycle_directory(root, parent, *, _file_operation=None, expected_identity=None,
+                      _diagnose_source_denial=False):
     root, parent = Path(root), Path(parent)
     _check_target(root, parent)
     if os.name != "nt":
         raise OSError(f"非 Windows 平台无法保证回收站语义，保留现场：{root}")
+    if _diagnose_source_denial and _AUDIT_ROOT_NAME.fullmatch(root.name) is None:
+        raise OSError("只读源树诊断只允许用于合成文件审计夹具")
     identity = directory_identity(root) if expected_identity is None else tuple(expected_identity)
     parent_identity = directory_identity(parent)
     _require_identity(root, identity)
@@ -521,7 +605,8 @@ def recycle_directory(root, parent, *, _file_operation=None, expected_identity=N
         _require_identity(root, identity)
         _require_identity(parent, parent_identity)
         problem = _send_to_recycle_bin(str(root), _file_operation=_file_operation,
-                                      expected_identity=identity, parent_identity=parent_identity)
+                                      expected_identity=identity, parent_identity=parent_identity,
+                                      _diagnose_source_denial=_diagnose_source_denial)
         if problem is not None:
             raise OSError(f"送入回收站失败（{problem}），保留现场：{root}")
         if root.exists() and directory_identity(root) == identity:
@@ -540,11 +625,15 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     args = sys.argv[1:] if argv is None else argv
+    diagnose = bool(args and args[0] == _AUDIT_SOURCE_DIAGNOSTICS)
+    if diagnose:
+        args = args[1:]
     if len(args) != 2:
-        print("用法：windows_recycle_target.py <绝对目录> <绝对直接父目录>", file=sys.stderr)
+        print(f"用法：windows_recycle_target.py [{_AUDIT_SOURCE_DIAGNOSTICS}] <绝对目录> <绝对直接父目录>",
+              file=sys.stderr)
         return 2
     try:
-        recycle_directory(*(Path(path) for path in args))
+        recycle_directory(*(Path(path) for path in args), _diagnose_source_denial=diagnose)
     except OSError as exc:
         print(exc, file=sys.stderr)
         return 1
