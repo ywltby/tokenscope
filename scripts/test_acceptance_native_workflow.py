@@ -52,7 +52,7 @@ class AcceptanceNativeWorkflowCase(unittest.TestCase):
 
     def test_workflow_explicitly_adjudicates_only_tray_pending(self):
         command = ("python -B scripts/check_native_single_instance_evidence.py --evidence "
-                   + PROOF_ROOT + "/ui-single-instance/evidence.json --allow-pending tray")
+                   + PROOF_ROOT + "/ui-single-instance/evidence.json --allow-pending tray --require-cleanup")
         self.assertEqual(self.workflow.count(command), 1)
         start = self.workflow.index(command)
         upload = self.workflow.index("      - name: Upload")
@@ -68,12 +68,16 @@ class AcceptanceNativeWorkflowCase(unittest.TestCase):
         self.assertIn("e2e.Run(ctx, o)", self.driver)
         self.assertIn('flag.StringVar(&o.Name, "scenario", "all"', self.driver)
         self.assertIn('flag.StringVar(&o.BuildRecord, "build-record", "qa-artifacts/acceptance-build/build-record.json"', self.driver)
-        self.assertIn("negativePreflight(ctx, opt, out)", self.harness)
+        self.assertIn("negativePreflight(ctx, opt, out, verifyRealData)", self.harness)
         self.assertIn("missing native contract evidence", self.harness)
         case = (ROOT / "internal/e2e/case.go").read_text(encoding="utf-8") if (ROOT / "internal/e2e/case.go").is_file() else self.harness
         self.assertIn("AF_UNIX path under an explicitly supplied root", self.driver)
-        self.assertIn("newCase(sub, opt, name", self.harness)
+        self.assertIn("newCase(ctx, opt, name", self.harness)
         self.assertIn("RealUnchanged", self.harness + case)
+
+    def test_negative_preflight_runs_with_the_same_precleanup_fingerprint_guard(self):
+        preflight = (ROOT / "internal/e2e/preflight.go").read_text(encoding="utf-8")
+        self.assertIn('filepath.Join(out, "preflight-negative"), "", "", verifyRealData)', preflight)
 
     def test_real_workflow_run_block_binds_all_and_propagates_nonzero(self):
         heading = "      - name: " + STEP

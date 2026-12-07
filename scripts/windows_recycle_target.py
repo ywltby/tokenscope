@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import time
 
@@ -106,6 +107,77 @@ def _api_error(operation):
     return OSError(f"{operation}：{ctypes.WinError(ctypes.get_last_error())}")
 
 
+def directory_identity(path):
+    """卷序号、文件 ID 与创建时刻；不跟随重解析点。"""
+    info = Path(path).lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise OSError(f"拒绝读取非普通目录身份：{path}")
+    return info.st_dev, info.st_ino, info.st_birthtime_ns
+
+
+class _FileInformation(ctypes.Structure):
+    _fields_ = [("attributes", wintypes.DWORD), ("creation", wintypes.FILETIME),
+                ("access", wintypes.FILETIME), ("write", wintypes.FILETIME),
+                ("volume", wintypes.DWORD), ("size_high", wintypes.DWORD),
+                ("size_low", wintypes.DWORD), ("links", wintypes.DWORD),
+                ("index_high", wintypes.DWORD), ("index_low", wintypes.DWORD)]
+
+
+class _FileID(ctypes.Structure):
+    _fields_ = [("volume", ctypes.c_ulonglong), ("identifier", ctypes.c_ubyte * 16)]
+
+
+def _handle_identity(kernel, handle):
+    read = _win_function(kernel, "GetFileInformationByHandle", wintypes.BOOL,
+                         wintypes.HANDLE, ctypes.POINTER(_FileInformation))
+    info = _FileInformation()
+    if not read(handle, ctypes.byref(info)):
+        raise _api_error("无法读取固定目录身份")
+    if not info.attributes & stat.FILE_ATTRIBUTE_DIRECTORY or info.attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise OSError("固定对象不是普通目录")
+    read_id = _win_function(kernel, "GetFileInformationByHandleEx", wintypes.BOOL,
+                           wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    identity = _FileID()
+    if not read_id(handle, 18, ctypes.byref(identity), ctypes.sizeof(identity)):
+        raise _api_error("无法读取完整卷序号和文件 ID")
+    created = (info.creation.dwHighDateTime << 32) | info.creation.dwLowDateTime
+    return identity.volume, int.from_bytes(identity.identifier, "little"), (created - 116444736000000000) * 100
+
+
+@contextmanager
+def pin_directory(path, expected_identity):
+    """不共享 DELETE，固定目录到 Shell 排队完成；release 可幂等提前释放。"""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = _win_function(kernel, "CreateFileW", wintypes.HANDLE,
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    close = _win_function(kernel, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)
+    # FILE_LIST_DIRECTORY makes Windows enforce sharing; an attributes-only
+    # handle can be excluded from delete-sharing checks.
+    handle = create(str(path), 0x81, 3, None, 3, 0x02200000, None)
+    if handle == ctypes.c_void_p(-1).value:
+        raise _api_error(f"无法固定回收目录：{path}")
+
+    def release():
+        nonlocal handle
+        if handle is not None:
+            if not close(handle):
+                raise _api_error(f"无法释放固定目录：{path}")
+            handle = None
+
+    try:
+        if _handle_identity(kernel, handle) != tuple(expected_identity):
+            raise OSError(f"回收目录身份已变化：{path}")
+        yield release
+    finally:
+        release()
+
+
+def _require_identity(path, expected):
+    if directory_identity(path) != tuple(expected):
+        raise OSError(f"回收目录身份已变化，保留现场：{path}")
+
+
 def _mounted_volume(path):
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     mount_for = _win_function(kernel, "GetVolumePathNameW", wintypes.BOOL,
@@ -192,7 +264,7 @@ def _release(ptr, slot=_VTBL_RELEASE):
     release(ptr)
 
 
-def _default_file_operation(path, flags):
+def _default_file_operation(path, flags, *, _before_perform=None):
     """真实 IFileOperation 回收路径。仅做显式回收，不删除、不改名、不搬运。
 
     返回 (perform_hr, aborted)。任何前置步骤失败都以 OSError 上抛，由调用方
@@ -244,6 +316,8 @@ def _default_file_operation(path, flags):
 
         perform = _vtable_method(
             op, _VTBL_PERFORM_OPERATIONS, wintypes.LONG, [ctypes.c_void_p])
+        if _before_perform is not None:
+            _before_perform()
         perform_hr = _hr(perform(op))
 
         aborted = wintypes.BOOL(False)
@@ -264,7 +338,7 @@ def _default_file_operation(path, flags):
             ole32.CoUninitialize()
 
 
-def _send_to_recycle_bin(path, *, _file_operation=None):
+def _send_to_recycle_bin(path, *, _file_operation=None, expected_identity=None, parent_identity=None):
     """把整个路径显式送入回收站。返回 None 表示成功，否则返回错误说明。
 
     走 IFileOperation + FOFX_RECYCLEONDELETE：明确要求回收，接口不支持或回收
@@ -275,8 +349,26 @@ def _send_to_recycle_bin(path, *, _file_operation=None):
     backend = _default_file_operation if _file_operation is None else _file_operation
     try:
         original = os.lstat(path)
+        identity = directory_identity(path) if expected_identity is None else tuple(expected_identity)
+        parent = Path(path).parent
+        parent_identity = directory_identity(parent) if parent_identity is None else tuple(parent_identity)
         for delay in (*_SHARING_RETRY_DELAYS, None):
-            perform_hr, aborted = backend(path, _RECYCLE_FLAGS)
+            _check_target(Path(path), parent)
+            _require_identity(parent, parent_identity)
+            _require_identity(path, identity)
+            with pin_directory(parent, parent_identity) as release_parent, pin_directory(path, identity) as release_root:
+                def handoff():
+                    _check_target(Path(path), parent)
+                    _require_identity(parent, parent_identity)
+                    _require_identity(path, identity)
+                    release_root()
+                    release_parent()
+                if _file_operation is None:
+                    perform_hr, aborted = backend(path, _RECYCLE_FLAGS, _before_perform=handoff)
+                else:
+                    # Injected two-argument backends have no separate enqueue phase.
+                    handoff()
+                    perform_hr, aborted = backend(path, _RECYCLE_FLAGS)
             if aborted or _hr(perform_hr) not in _SHARING_VIOLATIONS or delay is None:
                 break
             # 子进程退出后，可执行文件可能仍被系统短暂占用。
@@ -407,27 +499,33 @@ def _check_target(root, parent):
         raise OSError(f"拒绝清理越界或被替换的临时根：{root}")
 
 
-def recycle_directory(root, parent, *, _file_operation=None):
+def recycle_directory(root, parent, *, _file_operation=None, expected_identity=None):
     root, parent = Path(root), Path(parent)
     _check_target(root, parent)
     if os.name != "nt":
         raise OSError(f"非 Windows 平台无法保证回收站语义，保留现场：{root}")
-    identity = root.lstat()
+    identity = directory_identity(root) if expected_identity is None else tuple(expected_identity)
+    parent_identity = directory_identity(parent)
+    _require_identity(root, identity)
     volume = _mounted_volume(root)
     with _volume_recycle_lock(volume):
         # 等待期间不能信任旧路径，重核边界、身份和树，不触碰被替换的根。
         _check_target(root, parent)
-        if not os.path.samestat(identity, root.lstat()):
-            raise OSError(f"等待回收卷互斥锁时目标已变化，保留现场：{root}")
+        _require_identity(root, identity)
+        _require_identity(parent, parent_identity)
         # 显式回收：不依赖宿主对 Temp 的放行策略，也没有永久删除回退。
         if _has_overlong_entry(root):
             raise OSError(
                 f"临时根内含超过回收接口能力的路径，未做任何删除，保留现场：{root}")
-        problem = _send_to_recycle_bin(str(root), _file_operation=_file_operation)
+        _check_target(root, parent)
+        _require_identity(root, identity)
+        _require_identity(parent, parent_identity)
+        problem = _send_to_recycle_bin(str(root), _file_operation=_file_operation,
+                                      expected_identity=identity, parent_identity=parent_identity)
         if problem is not None:
             raise OSError(f"送入回收站失败（{problem}），保留现场：{root}")
-        if root.exists():
-            raise OSError(f"回收后临时根仍存在，保留现场：{root}")
+        if root.exists() and directory_identity(root) == identity:
+            raise OSError(f"回收后原临时根仍存在，保留现场：{root}")
         # 从 Shell 到回执均持同卷锁，原路径消失不能代替 $I 收据。
         counts = _ReceiptCounts()
         held = _recycle_bin_holds(str(root), volume=volume, counts=counts)

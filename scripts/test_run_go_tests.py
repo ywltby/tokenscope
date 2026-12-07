@@ -51,6 +51,7 @@ class GoTestRunnerCase(unittest.TestCase):
         for test_status in (0, 19):
             with self.subTest(status=test_status), contextlib.redirect_stderr(io.StringIO()), \
                     patch.object(runner, "new_sandbox", return_value=(parent, fixture)), \
+                    patch.object(runner, "directory_identity", return_value=(1, 2, 3), create=True), \
                     patch.object(runner, "go_cache_paths", return_value={}), \
                     patch.object(runner, "recycle_directory") as recycle, \
                     patch.object(runner.subprocess, "run", return_value=subprocess.CompletedProcess([], test_status)) as execute:
@@ -63,4 +64,17 @@ class GoTestRunnerCase(unittest.TestCase):
                 if test_status:
                     recycle.assert_not_called()
                 else:
-                    recycle.assert_called_once_with(fixture, parent)
+                    recycle.assert_called_once_with(fixture, parent, expected_identity=(1, 2, 3))
+
+    def test_identity_is_captured_before_any_child_process(self):
+        parent = Path(__file__).resolve().parents[1] / "target" / "_g"
+        fixture = parent / "r-simulated"
+        order = []
+        with (contextlib.redirect_stderr(io.StringIO()),
+              patch.object(runner, "new_sandbox", return_value=(parent, fixture)),
+              patch.object(runner, "directory_identity", side_effect=lambda _: order.append("identity") or (1, 2, 3), create=True),
+              patch.object(runner, "go_cache_paths", side_effect=lambda *_: order.append("cache") or {}),
+              patch.object(runner, "recycle_directory"),
+              patch.object(runner.subprocess, "run", return_value=subprocess.CompletedProcess([], 0))):
+            self.assertEqual(runner.run(cwd=parent.parent.parent, race=False, acceptance=False), 0)
+        self.assertEqual(order, ["identity", "cache"])

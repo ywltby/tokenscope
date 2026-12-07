@@ -48,7 +48,8 @@ class RecordAcceptanceBuildCase(unittest.TestCase):
             self.assertIn(predicate, self.go_record)
         self.assertNotIn('b.Identity = "verified"', self.go_record)
         harness = (ROOT / "internal/e2e/harness.go").read_text(encoding="utf-8")
-        self.assertLess(harness.index('verifyBuild(ctx, opt)'), harness.index('newCase(sub, opt'))
+        suite = harness.split("func Run(", 1)[1]
+        self.assertLess(suite.index("verifyBuild(ctx, opt)"), suite.index("newCase("))
 
     def test_workflow_uses_the_recorder_and_declared_default_go_paths(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")

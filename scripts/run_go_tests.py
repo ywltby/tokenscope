@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from windows_recycle_target import recycle_directory
+from windows_recycle_target import directory_identity, recycle_directory
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -78,6 +78,7 @@ def go_cache_paths(cwd, sandbox):
 def run(*, cwd, race, acceptance, packages=("./...",)):
     try:
         parent, sandbox = new_sandbox()
+        identity = directory_identity(sandbox)
         tool_paths = go_cache_paths(cwd, sandbox)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"[go-tests] 无法准备隔离测试环境：{exc}", file=sys.stderr)
@@ -103,7 +104,7 @@ def run(*, cwd, race, acceptance, packages=("./...",)):
         print(f"[go-tests] 测试退出码 {status}，保留 {sandbox}", file=sys.stderr)
         return status
     try:
-        recycle_directory(sandbox, parent)
+        recycle_directory(sandbox, parent, expected_identity=identity)
     except OSError as exc:
         print(f"[go-tests] 回收失败：{exc}", file=sys.stderr)
         return 1

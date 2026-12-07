@@ -275,7 +275,7 @@ func judgeSingleInstance(ctx context.Context, opt Options, out string) error {
 	child, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(child, "python", "-B", "-X", "utf8", filepath.Join(opt.Repo, "scripts", "check_native_single_instance_evidence.py"),
-		"--evidence", filepath.Join(out, "evidence.json"), "--allow-pending", "tray")
+		"--evidence", filepath.Join(out, "evidence.json"), "--allow-pending", "tray", "--require-cleanup")
 	cmd.Dir = opt.Repo
 	noLaunchConsole(cmd)
 	b, err := cmd.CombinedOutput()

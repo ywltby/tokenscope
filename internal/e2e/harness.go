@@ -39,6 +39,9 @@ type Case struct {
 	Ctx                                                     context.Context
 	Name, Root, Profile, LocalAppData, Data, Out, Repo, Exe string
 	base, endpoint                                          string
+	baseIdentity                                            directoryIdentity
+	verifyRealData                                          realDataVerifier
+	budget                                                  *sceneBudget
 	opt                                                     Options
 	sessions                                                []*Session
 	details                                                 map[string]any
@@ -61,7 +64,7 @@ func (c *Case) deferCheck(name, observation string) {
 	c.checks = append(c.checks, Check{Name: name, Observation: observation})
 }
 
-func newCase(ctx context.Context, opt Options, name, out, externalRoot, endpoint string) (*Case, error) {
+func newCase(ctx context.Context, opt Options, name, out, externalRoot, endpoint string, verifyRealData realDataVerifier) (*Case, error) {
 	if !caseName.MatchString(name) {
 		return nil, fmt.Errorf("invalid scenario name %q", name)
 	}
@@ -83,8 +86,12 @@ func newCase(ctx context.Context, opt Options, name, out, externalRoot, endpoint
 	if err != nil {
 		return nil, err
 	}
+	identity, err := captureDirectoryIdentity(base)
+	if err != nil {
+		return nil, fmt.Errorf("capture fixture identity (retained %s): %w", base, err)
+	}
 	c := &Case{Ctx: ctx, Name: name, Root: filepath.Join(base, "r"), Profile: filepath.Join(base, "p"), Out: out, Repo: opt.Repo, Exe: opt.Exe,
-		base: base, endpoint: endpoint, opt: opt, details: map[string]any{}, proofs: map[string][]Proof{}}
+		base: base, baseIdentity: identity, verifyRealData: verifyRealData, endpoint: endpoint, opt: opt, details: map[string]any{}, proofs: map[string][]Proof{}}
 	if externalRoot != "" {
 		c.Root = externalRoot
 	}
@@ -102,7 +109,16 @@ func (c *Case) Subcase(name string, fn func(*Case) error) error {
 	if !caseName.MatchString(name) {
 		return fmt.Errorf("invalid subcase name %q", name)
 	}
-	sub, err := newCase(c.Ctx, c.opt, c.Name+"-"+name, filepath.Join(c.Out, name), "", "")
+	ctx := c.Ctx
+	if c.budget != nil {
+		c.budget.pause()
+		defer c.budget.resume()
+		ctx = c.budget.parent
+	}
+	if err := context.Cause(c.Ctx); err != nil {
+		return err
+	}
+	sub, err := newCase(ctx, c.opt, c.Name+"-"+name, filepath.Join(c.Out, name), "", "", c.verifyRealData)
 	if err != nil {
 		return err
 	}
@@ -114,8 +130,18 @@ func (c *Case) Subcase(name string, fn func(*Case) error) error {
 }
 
 func (c *Case) run(fn scenarioFunc) (err error) {
+	outer := c.Ctx
+	budget := startSceneBudget(outer, c.opt.Timeout)
+	c.Ctx, c.budget = budget.ctx, budget
+	defer func() {
+		budget.pause()
+		budget.cancel(nil)
+		c.Ctx, c.budget = outer, nil
+	}()
 	started := time.Now()
-	err = fn(c)
+	if err = context.Cause(c.Ctx); err == nil {
+		err = fn(c)
+	}
 	if err != nil {
 		for i, s := range c.sessions {
 			select {
@@ -134,12 +160,39 @@ func (c *Case) run(fn scenarioFunc) (err error) {
 			}
 		}
 	}
+	allStopped := true
 	for _, s := range c.sessions {
 		err = errors.Join(err, s.stop())
+		select {
+		case <-s.done:
+		default:
+			allStopped = false
+		}
 	}
-	if err == nil {
-		err = recycleCase(c.Repo, c.base)
+	budget.pause()
+	err = errors.Join(err, context.Cause(c.Ctx))
+	if c.verifyRealData != nil {
+		if !allStopped {
+			c.check("real_data_untouched", false, "process exit unconfirmed, protected directory verification unavailable")
+		} else {
+			_, diff, fingerprintErr := c.verifyRealData(outer, "case:"+c.Name)
+			if diff != nil {
+				c.Record("real_data_difference", diff)
+			}
+			c.check("real_data_untouched", fingerprintErr == nil, "SHA-256 tree fingerprint of the OS user's TokenScope directory after stopping scenario processes")
+			err = errors.Join(err, fingerprintErr)
+		}
 	}
+	failed := []string{}
+	for _, check := range c.checks {
+		if check.OK != nil && !*check.OK {
+			failed = append(failed, check.Name)
+		}
+	}
+	if len(failed) != 0 {
+		err = errors.Join(err, fmt.Errorf("failed acceptance checks: %s", strings.Join(failed, ", ")))
+	}
+	err = errors.Join(err, context.Cause(outer))
 	status := "passed"
 	failure := ""
 	if err != nil {
@@ -148,21 +201,57 @@ func (c *Case) run(fn scenarioFunc) (err error) {
 	} else if len(c.pending) > 0 {
 		status = "partially-verified"
 	}
-	var failed []string
-	for _, check := range c.checks {
-		if check.OK != nil && !*check.OK {
-			failed = append(failed, check.Name)
-		}
-	}
 	var retained string
-	if err != nil {
+	if err != nil || len(c.pending) > 0 {
 		retained = c.base
 	}
-	return errors.Join(err, writeEvidence(c.Out, map[string]any{
+	// Persist the scenario facts before attempting disposal. Cleanup has its
+	// own exclusive receipt so evidence is never overwritten or followed.
+	writeErr := writeEvidence(c.Out, map[string]any{
 		"scenario": c.Name, "status": status, "error": failure, "elapsed_ms": time.Since(started).Milliseconds(),
-		"checks": c.checks, "failed": failed, "pending": c.pending, "contracts": c.proofs, "details": c.details,
-		"launches": c.sessions, "retained_fixture": retained,
-	}))
+		"status_scope": "scenario checks before fixture cleanup; final outcome also requires cleanup.json and the suite result",
+		"checks":       append([]Check{}, c.checks...), "failed": failed, "pending": append([]string{}, c.pending...),
+		"contracts": c.proofs, "details": c.details,
+		"launches": c.launchEvidence(), "fixture": c.base, "fixture_identity": c.baseIdentity,
+		"retained_fixture": retained, "cleanup_record": "cleanup.json",
+	})
+	if writeErr != nil {
+		return errors.Join(err, fmt.Errorf("write evidence (retained fixture %s): %w", c.base, writeErr))
+	}
+	cleanup, cleanupErr := os.OpenFile(filepath.Join(c.Out, "cleanup.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if cleanupErr != nil {
+		return errors.Join(err, fmt.Errorf("reserve cleanup record (retained fixture %s): %w", c.base, cleanupErr))
+	}
+	cleanupRecord := func(status, failure string) map[string]any {
+		return map[string]any{"status": status, "error": failure, "fixture": c.base,
+			"identity": c.baseIdentity, "recorded_at": time.Now().UTC()}
+	}
+	if cleanupErr = updateEvidenceHandle(cleanup, cleanupRecord("prepared", "")); cleanupErr != nil {
+		return errors.Join(err, fmt.Errorf("prepare cleanup record (retained fixture %s): %w", c.base, cleanupErr), cleanup.Close())
+	}
+	// A cancellation while evidence was being synchronized must retain the
+	// fixture instead of starting a background disposal after the deadline.
+	err = errors.Join(err, context.Cause(outer))
+	cleanupStatus, cleanupError := "retained", ""
+	if err == nil && len(c.pending) == 0 {
+		if cleanupErr := recycleCase(outer, c.Repo, c.base, c.baseIdentity); cleanupErr != nil {
+			err = errors.Join(err, cleanupErr)
+			if cleanupErr != context.Canceled && cleanupErr != context.DeadlineExceeded {
+				cleanupStatus = "unconfirmed"
+			}
+			cleanupError = cleanupErr.Error()
+		} else {
+			cleanupStatus = "recycled"
+		}
+	}
+	if err != nil && cleanupError == "" {
+		cleanupError = err.Error()
+	}
+	cleanupErr = errors.Join(updateEvidenceHandle(cleanup, cleanupRecord(cleanupStatus, cleanupError)), cleanup.Close())
+	if cleanupErr != nil {
+		cleanupErr = fmt.Errorf("write cleanup record after status %s for fixture %s: %w", cleanupStatus, c.base, cleanupErr)
+	}
+	return errors.Join(err, cleanupErr)
 }
 
 func Scenarios() []string {
@@ -188,15 +277,16 @@ func scenarios() map[string]scenarioFunc {
 }
 
 type Result struct {
-	Probe         string             `json:"contract_probe,omitempty"`
-	Status        string             `json:"status"`
-	Scenarios     map[string]string  `json:"scenarios"`
-	Proofs        map[string][]Proof `json:"contracts"`
-	Missing       []string           `json:"missing_contracts"`
-	RealBefore    string             `json:"real_data_before"`
-	RealAfter     string             `json:"real_data_after"`
-	RealUnchanged bool               `json:"real_data_untouched"`
-	Build         BuildRecord        `json:"build"`
+	Probe          string                 `json:"contract_probe,omitempty"`
+	Status         string                 `json:"status"`
+	Scenarios      map[string]string      `json:"scenarios"`
+	Proofs         map[string][]Proof     `json:"contracts"`
+	Missing        []string               `json:"missing_contracts"`
+	RealBefore     string                 `json:"real_data_before"`
+	RealAfter      string                 `json:"real_data_after"`
+	RealUnchanged  bool                   `json:"real_data_untouched"`
+	RealDifference *fingerprintDifference `json:"real_data_difference,omitempty"`
+	Build          BuildRecord            `json:"build"`
 }
 
 // Run is the only suite entry. User-supplied isolated paths are rejected
@@ -257,10 +347,11 @@ func Run(ctx context.Context, opt Options) (result Result, err error) {
 	if e != nil {
 		return result, e
 	}
-	before, e := Fingerprint(real)
+	guard, e := newRealDataGuard(ctx, real)
 	if e != nil {
 		return result, fmt.Errorf("baseline real data fingerprint: %w", e)
 	}
+	verifyRealData := guard.check
 	names, e := contractIDs(opt.Repo)
 	if e != nil {
 		return result, e
@@ -268,16 +359,11 @@ func Run(ctx context.Context, opt Options) (result Result, err error) {
 	if e = os.MkdirAll(out, 0700); e != nil {
 		return result, e
 	}
-	result = Result{Probe: opt.Probe, Scenarios: map[string]string{}, Proofs: map[string][]Proof{}, RealBefore: before, Build: build}
+	result = Result{Probe: opt.Probe, Scenarios: map[string]string{}, Proofs: map[string][]Proof{}, RealBefore: guard.before, Build: build}
 	defer func() {
-		if after, e := Fingerprint(real); e != nil {
-			err = errors.Join(err, e)
-		} else {
-			result.RealAfter, result.RealUnchanged = after, after == result.RealBefore
-			if !result.RealUnchanged {
-				err = errors.Join(err, errors.New("real TokenScope data fingerprint changed"))
-			}
-		}
+		after, diff, guardErr := verifyRealData(ctx, "suite-final")
+		result.RealAfter, result.RealUnchanged, result.RealDifference = after, !guard.incomplete, diff
+		err = errors.Join(err, guardErr, context.Cause(ctx))
 		result.Status = "passed"
 		for _, state := range result.Scenarios {
 			if state == "partially-verified" {
@@ -295,19 +381,10 @@ func Run(ctx context.Context, opt Options) (result Result, err error) {
 		if ctx.Err() != nil {
 			return result, errors.Join(err, ctx.Err())
 		}
-		sub, stop := context.WithTimeout(ctx, opt.Timeout)
 		fmt.Printf("native acceptance: %s\n", name)
-		c, e := newCase(sub, opt, name, filepath.Join(out, name), opt.Root, opt.Endpoint)
+		c, e := newCase(ctx, opt, name, filepath.Join(out, name), opt.Root, opt.Endpoint, verifyRealData)
 		if e == nil {
 			fn := all[name]
-			if name == "ui-single-instance" {
-				fn = func(c *Case) error {
-					caseErr := singleInstance(c)
-					end, fingerprintErr := Fingerprint(real)
-					c.check("real_data_untouched", fingerprintErr == nil && end == before, "SHA-256 tree fingerprint of the OS user's TokenScope directory")
-					return errors.Join(caseErr, fingerprintErr)
-				}
-			}
 			names := contractCases(name)
 			if opt.Probe != "" {
 				for _, p := range names {
@@ -329,7 +406,6 @@ func Run(ctx context.Context, opt Options) (result Result, err error) {
 				result.Proofs[id] = append(result.Proofs[id], proof...)
 			}
 		}
-		stop()
 		if e != nil {
 			result.Scenarios[name] = "failed"
 			err = errors.Join(err, fmt.Errorf("%s: %w", name, e))
@@ -354,7 +430,7 @@ func Run(ctx context.Context, opt Options) (result Result, err error) {
 		if len(result.Missing) != 0 {
 			err = errors.Join(err, fmt.Errorf("missing native contract evidence: %s", strings.Join(result.Missing, ", ")))
 		}
-		if e = negativePreflight(ctx, opt, out); e != nil {
+		if e = negativePreflight(ctx, opt, out, verifyRealData); e != nil {
 			err = errors.Join(err, e)
 		}
 	}

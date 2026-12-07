@@ -328,8 +328,20 @@ class RecycleIntentCase(unittest.TestCase):
         original = self.root.stat()
         replacement = self.parent.stat()
         backend = mock.Mock(return_value=(0x80270028, False))
-        with (mock.patch.object(recycle.time, "sleep"),
-              mock.patch.object(recycle.os, "lstat", side_effect=[original, replacement])):
+        actual = os.lstat
+        waited = False
+
+        def wait(_):
+            nonlocal waited
+            waited = True
+
+        def info(path, *args, **kwargs):
+            if Path(path) == self.root:
+                return replacement if waited else original
+            return actual(path, *args, **kwargs)
+
+        with (mock.patch.object(recycle.time, "sleep", side_effect=wait),
+              mock.patch.object(recycle.os, "lstat", side_effect=info)):
             error = recycle._send_to_recycle_bin(str(self.root), _file_operation=backend)
         self.assertIn("目标已变化", error)
         backend.assert_called_once()

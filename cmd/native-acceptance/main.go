@@ -22,7 +22,7 @@ func main() {
 	flag.StringVar(&o.Root, "root", os.Getenv("TOKENSCOPE_ACCEPTANCE_ROOT"), "existing isolated root for a single scenario")
 	flag.StringVar(&o.Endpoint, "endpoint", os.Getenv("MYGO_AUTOMATION"), "AF_UNIX path under an explicitly supplied root")
 	list := flag.Bool("list", false, "list the native scenarios")
-	flag.DurationVar(&o.Timeout, "timeout", 0, "cap per scene (default 3m)")
+	flag.DurationVar(&o.Timeout, "timeout", 0, "execution cap per scene or subscene, excluding protected data verification (default 3m)")
 	flag.Parse()
 	if *list {
 		fmt.Println(strings.Join(e2e.Scenarios(), "\n"))

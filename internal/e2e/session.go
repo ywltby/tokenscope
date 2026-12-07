@@ -368,6 +368,20 @@ func (s *Session) stop() error {
 	}
 }
 
+// Only consult the waiter-owned fields after it has published process exit.
+// Incomplete shutdown must still produce a durable failure record.
+func (c *Case) launchEvidence() (launches []*Session) {
+	for _, s := range c.sessions {
+		select {
+		case <-s.done:
+			launches = append(launches, s)
+		default:
+			launches = append(launches, &Session{PID: s.PID, Window: s.Window, Endpoint: s.Endpoint})
+		}
+	}
+	return launches
+}
+
 // limitJSON decodes a single bounded record written by the controlled builder.
 func limitJSON(path string, v any) error {
 	f, err := os.Open(path)

@@ -45,7 +45,7 @@ jobs:
       - name: Adjudicate single-instance evidence and keep tray pending explicit
         shell: pwsh
         run: |
-          python -B scripts/check_native_single_instance_evidence.py --evidence qa-artifacts/go-native-e2e/ui-single-instance/evidence.json --allow-pending tray
+          python -B scripts/check_native_single_instance_evidence.py --evidence qa-artifacts/go-native-e2e/ui-single-instance/evidence.json --allow-pending tray --require-cleanup
           exit $LASTEXITCODE
       - name: Upload native UI evidence
         if: always()

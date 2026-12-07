@@ -12,12 +12,8 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/acceptance"
 )
 
-func negativePreflight(ctx context.Context, opt Options, out string) error {
-	c, err := newCase(ctx, opt, "preflight-negative", filepath.Join(out, "preflight-negative"), "", "")
-	if err != nil {
-		return err
-	}
-	return c.run(func(c *Case) error {
+func negativePreflight(ctx context.Context, opt Options, out string, verifyRealData realDataVerifier) error {
+	return runNegativePreflight(ctx, opt, out, verifyRealData, func(c *Case) error {
 		real, err := acceptance.RealDataDirectory()
 		if err != nil {
 			return err
@@ -54,7 +50,7 @@ func negativePreflight(ctx context.Context, opt Options, out string) error {
 			refused := opt
 			refused.Name = "ui-refresh"
 			refused.Root, refused.Endpoint, refused.Out = tc.root, tc.endpoint, unmade
-			if _, err = Run(ctx, refused); !errors.Is(err, ErrPreflight) {
+			if _, err = Run(c.Ctx, refused); !errors.Is(err, ErrPreflight) {
 				return fmt.Errorf("driver unexpectedly accepted invalid native paths: %v", err)
 			}
 			for _, p := range []string{outside, unmade} {
@@ -76,7 +72,7 @@ func negativePreflight(ctx context.Context, opt Options, out string) error {
 			if err != nil {
 				return err
 			}
-			wait, cancel := context.WithTimeout(ctx, 8*time.Second)
+			wait, cancel := context.WithTimeout(c.Ctx, 8*time.Second)
 			var window bool
 			ticker := time.NewTicker(2 * time.Millisecond)
 			for {
@@ -93,6 +89,11 @@ func negativePreflight(ctx context.Context, opt Options, out string) error {
 			ticker.Stop()
 			err = s.waitExit(wait)
 			cancel()
+			select {
+			case <-s.done:
+			default:
+				return fmt.Errorf("invalid root direct launch (%s): exit unconfirmed: %w", tc.stage, err)
+			}
 			if s.ExitCode == nil || *s.ExitCode != 2 || window {
 				return fmt.Errorf("invalid root direct launch (%s): code=%v window=%v err=%v", tc.stage, s.ExitCode, window, err)
 			}
@@ -103,4 +104,12 @@ func negativePreflight(ctx context.Context, opt Options, out string) error {
 		c.check("entry_refuses_invalid_root_without_application_effects", true, "three direct launches without MYGO_AUTOMATION returned 2, with no windows or tree changes")
 		return nil
 	})
+}
+
+func runNegativePreflight(ctx context.Context, opt Options, out string, verifyRealData realDataVerifier, probe scenarioFunc) error {
+	c, err := newCase(ctx, opt, "preflight-negative", filepath.Join(out, "preflight-negative"), "", "", verifyRealData)
+	if err != nil {
+		return err
+	}
+	return c.run(probe)
 }
