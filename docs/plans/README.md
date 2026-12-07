@@ -5,6 +5,7 @@
 
 ## 当前切流 · 0.12.0
 
+- 当前整合批次已获[用户授权](audits/2026-12-06-preserved-work-handoff.md#12-2026-12-07-用户裁决与分支交付授权)，可串行提交并推送同名分支。P1 首次指纹不一致与单实例首次提前恢复永久保留为历史未归因失败，不改判为通过，不替代远端 `gate` 和 `native-ui`。候选版本仍为 `0.12.1`，未授权合并或发布，见[整合计划](active/2026-12-06-preserved-work-integration.md)。原 Go + MyGo [迁移定稿与审查记录](archive/partial/2026-12-03-migrate-go-mygo.md)已恢复归档。
 - 现行实现为 Go 1.27+、原版 MyGo v0.11.1 Native UI、sqlc v1.31.1 与 ncruces/go-sqlite3 v0.38.2。新版本以修订 7 做前置共同同意；仍只有五个应用总开关和按需单应用重置，计价继续用精确十进制。
 - 旧栈基准为 [v0.11.0 源码](https://github.com/ywltby/tokenscope/tree/566b2664c9d74dfe6bc06589093fb8c46b76c0e5)。[七组离线金标](../../testdata/golden/README.md)以该基线裁决，不依赖旧工具链；合成夹具在 `testdata/fixtures/`。实际交互契约为 39 项，以[逐项核销台账](../../internal/ui/views/interaction-contracts.tsv)和 `internal/e2e` 的原生场景为准，原样保留真实系统 DPI 与原生缩放探查的证据边界。
 - 发布与升级的证据单独核对。PR 必需检查为 `gate` 和 `native-ui`；正式进入合入判断前，取同一 Install test 运行的 `upgrade-test` 与 `upgrade-chain`，核对安装包 SHA-256 与构建提交一致。远端验收、合入和发布只有取得相应证据后才登记。旧候选路径、验收编号和当时记录均不代表新版本已通过。
@@ -13,6 +14,8 @@
 ## 历史交付记录
 
 以下结论和指令保留当时语境。旧栈构建命令、壳接口、原生验收场景和测试数量不作为当前执行入口。
+
+**v0.7.1 历史运行记录补录（2026-12-06）**。从 `docs/roadmap-v071` 的 `e389dfd` 恢复当时记录：[Release 42345987483](https://github.com/ywltby/tokenscope/actions/runs/42345987483) 的构建、安装五场景、12 组单跳、present/deleted 两条连续链与 publish 成功；[main CI 42345987465](https://github.com/ywltby/tokenscope/actions/runs/42345987465) 成功。[main Native 42345987384](https://github.com/ywltby/tokenscope/actions/runs/42345987384) 第二次运行成功，PR 原生作业 [42344497470](https://github.com/ywltby/tokenscope/actions/runs/42344497470) 也在一次受控重跑后恢复；两轮首次分别在 collection-status/source-paths 启动阶段停于 `about:blank`，根因未定位。本条仅恢复原分支的历史记录，未重新执行这些运行，也不作为当前 Go 版本的验收证明。
 
 **2026-12-02 数据源设置精简与精确计费（0.11.0）**。五应用总开关、旧配置单应用重置、统一故障诊断和共同同意修订 6 已实现。精确十进制金额贯通解析、计费、CCS、汇总与界面，设置及历史表格式不变。见[实施计划与本地证据](active/2026-12-01-simplify-source-settings.md)。该版是 0.12.0 迁移的旧栈参照。
 
