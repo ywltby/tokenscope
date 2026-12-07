@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // Fingerprint reads a tree without following redirects. The evidence contains
@@ -64,15 +65,20 @@ func scanFingerprint(ctx context.Context, root string, entries map[string]finger
 		if err != nil {
 			return err
 		}
-		// Windows directory enumeration can report a cached write time
-		// for newly modified directories. Lstat reads the current path
-		// metadata without following the entry's final link.
+		// Prefer a path query over Windows enumeration's cached write time,
+		// without following the entry's final link.
 		info, err := os.Lstat(path)
 		if err != nil {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
 		entry := fingerprintEntry{mode: info.Mode(), size: info.Size(), mtime: info.ModTime().UnixNano()}
+		if runtime.GOOS == "windows" && info.IsDir() {
+			// GetFileAttributesEx's size fields have no meaning for directories.
+			// NTFS can report 0 or an allocation size for the same unchanged
+			// directory. Keep its mode, mtime and children in the fingerprint.
+			entry.size = 0
+		}
 		fmt.Fprintf(h, "%q|%v|%d|%d\n", rel, entry.mode, entry.size, entry.mtime)
 		if info.Mode()&os.ModeSymlink != 0 {
 			target, err := os.Readlink(path)
