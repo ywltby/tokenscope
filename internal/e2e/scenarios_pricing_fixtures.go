@@ -12,15 +12,19 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/openrouter"
 )
 
-// The source rates intentionally disagree. A request must use one complete
-// candidate rather than the most expensive individual rate from each source.
+// The source rates intentionally disagree. Claude uses its confirmed official
+// quote, while the unrelated fallback probe keeps cross-source highest-cost,
+// same-as-input and excluded-incomplete-candidate checks independent.
 const businessModelsBody = `{"anthropic":{"models":{
 	"claude-opus-5.5":{"name":"Synthetic Opus 5.5","cost":{"input":5,"output":25,"cache_read":0.5,"cache_write":6.25}},
 	"gpt-5.6":{"name":"Synthetic GPT 5.6","cost":{"input":4,"output":20,"cache_read":0.4,"cache_write":5}}
+}},"synthetic":{"models":{
+	"highest-fallback-probe":{"name":"Synthetic fallback probe","cost":{"input":5,"output":25,"cache_read":0.5,"cache_write":6.25}}
 }}}`
 const businessRouterBody = `{"data":[
 	{"id":"synthetic/claude-opus-5.5","name":"Synthetic Opus 5.5","pricing":{"prompt":"0.000006","completion":"0.000030","input_cache_read":"0.0000006","input_cache_write":"0.0000075"}},
-	{"id":"synthetic/gpt-5.6","name":"Synthetic GPT 5.6","pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_read":"0.0000003","input_cache_write":"0.000004"}}
+	{"id":"synthetic/gpt-5.6","name":"Synthetic GPT 5.6","pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_read":"0.0000003","input_cache_write":"0.000004"}},
+	{"id":"synthetic/highest-fallback-probe","name":"Synthetic fallback probe","pricing":{"prompt":"0.000006","completion":"0.000030","input_cache_read":"0.0000006","input_cache_write":"0.0000075"}}
 ]}`
 
 type businessPricingFixture struct {
@@ -89,6 +93,22 @@ prefix = "incomplete/claude-opus-5-5"
 input = 999.0
 
 [[model]]
+prefix = "external/highest-fallback-probe"
+input = 12.0
+output = 35.0
+cache_write = 10.0
+
+[[model]]
+prefix = "incomplete/highest-fallback-probe"
+input = 999.0
+
+[[model_policy]]
+prefix = "highest-fallback-probe"
+channel = "external"
+source = "external"
+cache_read = "same_as_input"
+
+[[model]]
 prefix = "external/gpt-5.6"
 input = 4.0
 output = 20.0
@@ -146,7 +166,8 @@ func writePricingFixture(root string) error {
 	}
 	return writeBusinessRows(filepath.Join(businessClaudeDir(root), "schedule.jsonl"),
 		businessClaude("msg-pricing-schedule-0", "schedule-only-probe", "2026-10-08T01:00:00Z", "C:/acceptance/workspace/pricing", 1000, 100, 10, 50, nil),
-		businessClaude("msg-pricing-schedule-1", "schedule-only-probe", "2026-10-08T17:00:00Z", "C:/acceptance/workspace/pricing", 1000, 100, 10, 50, nil))
+		businessClaude("msg-pricing-schedule-1", "schedule-only-probe", "2026-10-08T17:00:00Z", "C:/acceptance/workspace/pricing", 1000, 100, 10, 50, nil),
+		businessClaude("msg-pricing-fallback", "highest-fallback-probe", "2026-10-06T01:00:00Z", "C:/acceptance/workspace/pricing", 1200, 640, 100, 3000, nil))
 }
 
 func writeCacheTiersFixture(root, data string) error {

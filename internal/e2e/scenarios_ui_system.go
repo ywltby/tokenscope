@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-	"github.com/ywltby/tokenscope/internal/core/settings"
 	"github.com/ywltby/tokenscope/internal/ui/components"
 	"github.com/ywltby/tokenscope/internal/ui/theme"
 )
@@ -420,7 +419,7 @@ func uiDateColors(s *Session, mode string, expected color.NRGBA) error {
 
 func uiDateKeys(s *Session) error {
 	c := s.Case
-	before, err := settings.Load(uiSettingsPath(c))
+	before, err := loadBusinessSettings(c.Ctx, uiSettingsPath(c))
 	if err != nil {
 		return err
 	}
@@ -477,7 +476,7 @@ func uiDateKeys(s *Session) error {
 	if err != nil {
 		return err
 	}
-	after, err := settings.Load(uiSettingsPath(c))
+	after, err := loadBusinessSettings(c.Ctx, uiSettingsPath(c))
 	if err != nil || !reflect.DeepEqual(before.UI.ViewFilters, after.UI.ViewFilters) {
 		return fmt.Errorf("invalid/Escape keyboard draft changed saved date filter: %v", err)
 	}

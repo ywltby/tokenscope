@@ -3,7 +3,6 @@ package e2e
 import (
 	"bytes"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -41,6 +40,9 @@ func uiSourcePaths(c *Case) error {
 	if err = uiSourcesLayoutOnScreen(s, true); err != nil {
 		return err
 	}
+	if err = uiAntigravityDefaultSource(s, "before_restart"); err != nil {
+		return err
+	}
 	if err = uiSourceIntervalChoices(s); err != nil {
 		return err
 	}
@@ -55,7 +57,7 @@ func uiSourcePaths(c *Case) error {
 	var disabled settings.Settings
 	path := uiSettingsPath(c)
 	if err = uiEventually(c.Ctx, 7*time.Second, "Claude disabled before reset", func() (bool, error) {
-		prefs, err := settings.Load(path)
+		prefs, err := loadBusinessSettings(c.Ctx, path)
 		disabled = prefs
 		return prefs.Sources.Claude != nil && !prefs.Sources.Claude.Enabled, err
 	}); err != nil {
@@ -65,7 +67,7 @@ func uiSourcePaths(c *Case) error {
 	if err != nil {
 		return err
 	}
-	original, err := os.ReadFile(path)
+	original, err := readFixtureFile(c.Ctx, path)
 	if err != nil {
 		return err
 	}
@@ -84,7 +86,7 @@ func uiSourcePaths(c *Case) error {
 	if err = s.WaitGone("Confirm reset"); err != nil {
 		return err
 	}
-	canceled, err := os.ReadFile(path)
+	canceled, err := readFixtureFile(c.Ctx, path)
 	if err != nil {
 		return err
 	}
@@ -108,7 +110,7 @@ func uiSourcePaths(c *Case) error {
 	// asynchronous reset has reached disk.
 	if err = uiEventually(c.Ctx, 8*time.Second, "source reset restored discovery and kept Claude disabled on disk", func() (bool, error) {
 		var loadErr error
-		prefs, loadErr = settings.Load(path)
+		prefs, loadErr = loadBusinessSettings(c.Ctx, path)
 		return uiResetSettled(prefs.Sources.Claude), loadErr
 	}); err != nil {
 		return fmt.Errorf("%w (last observed %+v)", err, prefs.Sources.Claude)
@@ -151,6 +153,9 @@ func uiSourcePaths(c *Case) error {
 	if err = uiSourcesLayoutOnScreen(s, false); err != nil {
 		return err
 	}
+	if err = uiAntigravityDefaultSource(s, "after_restart"); err != nil {
+		return err
+	}
 	if err = uiSourceToggle(s, "Claude Code", true); err != nil {
 		return err
 	}
@@ -177,6 +182,53 @@ func uiSourcePaths(c *Case) error {
 	c.Record("restored_effective_projects_path", expected)
 	c.Prove("source_paths_management_contract", "原生读取间隔置顶，五行各一个总开关；只有旧自定义项显示重置。取消逐字节不落盘，确认只恢复 Claude 发现规则并保留关闭；重启后规则不反弹，旧记录保留，启用后默认目录可再次采集。")
 	return uiClose(s)
+}
+
+func uiAntigravityDefaultSource(s *Session, phase string) error {
+	switchNode, err := uiWaitNode(s, "enabled Antigravity default source switch", func(n Node) bool {
+		return n.Label == "Antigravity CLI" && n.Role == "switch" && n.Supports("press") &&
+			slices.Contains(n.States, "checked") && !slices.Contains(n.States, "disabled")
+	})
+	if err != nil {
+		return err
+	}
+	if err = s.Press("Usage data"); err != nil {
+		return err
+	}
+	if err = s.Press("Technical details"); err != nil {
+		return err
+	}
+	expected := filepath.Join(s.Case.Root, "sources", "antigravity-cli")
+	var detailNodes []Node
+	if err = uiEventually(s.Case.Ctx, 8*time.Second, "enabled Antigravity default source inside the case root", func() (bool, error) {
+		var treeErr error
+		detailNodes, treeErr = s.Tree()
+		if treeErr != nil {
+			return false, treeErr
+		}
+		return uiValidateAntigravityDefault(switchNode, detailNodes, expected) == nil, nil
+	}); err != nil {
+		return fmt.Errorf("%s: %w: %v", phase, err, uiValidateAntigravityDefault(switchNode, detailNodes, expected))
+	}
+	s.Case.Record("antigravity_default_source_"+phase, expected)
+	s.Case.check("antigravity_default_source_"+phase, true, "enabled switch and effective directory verified in native settings")
+	if err = s.Press("Technical details"); err != nil {
+		return err
+	}
+	return s.Press("Data sources")
+}
+
+func uiValidateAntigravityDefault(toggle Node, details []Node, expected string) error {
+	if toggle.Label != "Antigravity CLI" || toggle.Role != "switch" ||
+		!slices.Contains(toggle.States, "checked") || slices.Contains(toggle.States, "disabled") {
+		return fmt.Errorf("Antigravity default source is not enabled: %+v", toggle)
+	}
+	for _, n := range details {
+		if strings.EqualFold(filepath.ToSlash(n.Label), filepath.ToSlash(expected)) {
+			return nil
+		}
+	}
+	return fmt.Errorf("Antigravity effective directory is missing: %s", expected)
 }
 
 func uiSourcesLayoutOnScreen(s *Session, custom bool) error {
@@ -228,7 +280,7 @@ func uiSourceToggle(s *Session, label string, enable bool) error {
 func uiSourceRejected(s *Session) error {
 	c := s.Case
 	path := uiSettingsPath(c)
-	keep, err := os.ReadFile(path)
+	keep, err := readFixtureFile(c.Ctx, path)
 	if err != nil {
 		return err
 	}
@@ -262,7 +314,7 @@ func uiSourceRejected(s *Session) error {
 		slices.Contains(initial.States, "checked") != slices.Contains(codex.States, "checked") {
 		return fmt.Errorf("save error not placed in the Codex row or toggle not restored: alert=%+v, Codex=%+v, WorkBuddy=%+v", alert.Bounds, codex.Bounds, next.Bounds)
 	}
-	still, err := os.ReadFile(path)
+	still, err := readFixtureFile(c.Ctx, path)
 	if err != nil {
 		return err
 	}

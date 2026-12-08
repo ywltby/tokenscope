@@ -1,0 +1,38 @@
+[
+  {
+    "fixture": "import_migrate",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:missing|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/v1_observed_at_backfill/drills/same_day/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:missing|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  },
+  {
+    "fixture": "import_migrate",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:missing|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/v1_observed_at_backfill/events/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:missing|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  },
+  {
+    "fixture": "import_migrate",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:missing|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/v1_observed_at_backfill/summary/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:missing|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  },
+  {
+    "fixture": "import_migrate",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:missing|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/v1_preserved_facts/drills/project/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:missing|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  },
+  {
+    "fixture": "import_migrate",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:missing|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/v1_preserved_facts/events/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:missing|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  },
+  {
+    "fixture": "import_migrate",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:missing|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/v1_preserved_facts/summary/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:missing|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  }
+]

@@ -19,6 +19,7 @@ import (
 
 	"github.com/ywltby/tokenscope/internal/core/aggregate"
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/pricing"
 	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
 	"github.com/ywltby/tokenscope/internal/core/settings"
@@ -112,12 +113,17 @@ func TestIdentityFixtureUsesAllFiveIsolatedAdapters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pricePath := filepath.Join(root, "tokenscope", "pricing.toml")
+	if err := writeBusinessFixtureFile(pricePath, []byte(businessAntigravityPricing)); err != nil {
+		t.Fatal(err)
+	}
 	service := report.NewService(report.ServiceConfig{})
 	defer service.Close()
 	dc := discovery.ContextForAcceptance(root, discovery.StartupEnv{})
 	opts := report.SummaryOptions{
 		DataDir: filepath.Join(root, "tokenscope"), AcceptanceRoot: root,
-		Discovery: &dc, By: aggregate.ByProject, AsOf: time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC),
+		PricingPaths: pricing.SourcePaths{External: pricePath},
+		Discovery:    &dc, By: aggregate.ByProject, AsOf: time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC),
 	}
 	handle, err := service.QueryBegin(t.Context(), opts, true)
 	if err != nil {
@@ -128,12 +134,22 @@ func TestIdentityFixtureUsesAllFiveIsolatedAdapters(t *testing.T) {
 		t.Fatalf("fixture baseline: %+v, %v", view, err)
 	}
 	var sameLabel int
+	sharedProject := false
 	for _, group := range view.Groups {
 		if group.Label != nil && *group.Label == "tokenscope" {
 			sameLabel++
 		}
+		if group.Key == businessProjectC {
+			sharedProject = true
+			if group.Requests != 14 || len(group.Agents) != 5 ||
+				!slices.Contains(group.Agents, "claude-code") || !slices.Contains(group.Agents, "codex") ||
+				!slices.Contains(group.Agents, "workbuddy") || !slices.Contains(group.Agents, "workbuddy-ai") ||
+				!slices.Contains(group.Agents, "antigravity-cli") {
+				t.Fatalf("shared project must contain fourteen requests from all five apps: %+v", group)
+			}
+		}
 	}
-	if sameLabel != 2 {
+	if sameLabel != 2 || !sharedProject {
 		t.Fatalf("project label should match two different persisted roots: %+v", view.Groups)
 	}
 	rows, err := service.QueryEvents(t.Context(), handle.QueryID, query.EventFilter{})
@@ -152,6 +168,88 @@ func TestIdentityFixtureUsesAllFiveIsolatedAdapters(t *testing.T) {
 	if filepath.Dir(source) != filepath.Join(root, "sources", "claude", "projects", "-acceptance-workspace-tokenscope") ||
 		!slices.ContainsFunc(rows.Rows, func(row query.EventRow) bool { return row.Model == "Claude_Opus_5.5" }) {
 		t.Errorf("fixture does not exercise legacy spelling or standard discovery: %s", source)
+	}
+	assertIdentityAntigravityEvents(t, rows.Rows)
+	service.Release(handle.QueryID)
+	agent := model.AntigravityCLI
+	opts.Agent, opts.By = &agent, aggregate.ByModel
+	handle, err = service.QueryBegin(t.Context(), opts, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Release(handle.QueryID)
+	view, err = service.QuerySummary(t.Context(), handle.QueryID)
+	if err != nil || view.Totals.Requests != 5 || view.Totals.Tokens.Input.String() != "110" ||
+		view.Totals.Tokens.Output.String() != "38" || view.Totals.Tokens.CacheWrite.String() != "5" ||
+		view.Totals.Tokens.CacheRead.String() != "26" {
+		t.Fatalf("Antigravity fresh buckets: %+v, %v", view.Totals, err)
+	}
+	if !slices.ContainsFunc(view.Groups, func(g aggregate.Group) bool {
+		return g.Key == "unknown" && g.Requests == 1 && g.UnknownPricing && g.TotalCostUSD == nil &&
+			g.Label != nil && *g.Label == "unknown"
+	}) {
+		t.Fatalf("unknown model must remain unpriced despite provider/unknown: %+v", view.Groups)
+	}
+	unknown := model.UnknownProject
+	drill, err := service.QueryEvents(t.Context(), handle.QueryID, query.EventFilter{Project: &unknown})
+	if err != nil || drill.Total != 1 || len(drill.Rows) != 1 || drill.Rows[0].SessionID != "agy-fixture-unmapped" ||
+		drill.Rows[0].Project != unknown || drill.Rows[0].SessionInitialCWD != nil || drill.Rows[0].EventCWD != nil {
+		t.Fatalf("unmapped project drill fabricated a workspace: %+v, %v", drill, err)
+	}
+}
+
+func assertIdentityAntigravityEvents(t *testing.T, rows []query.EventRow) {
+	t.Helper()
+	expected := []struct {
+		session, record, model, project       string
+		tokens                                [4]string
+		cost, inputCost, outputCost, readCost string
+	}{
+		{"agy-fixture-main", "1", "synthetic-agy-model-high", businessProjectC, [4]string{"40", "20", "0", "10"}, "0.00015", "0.00008", "0.00006", "0.00001"},
+		{"agy-fixture-main", "3", "synthetic-agy-model-high", businessProjectC, [4]string{"9", "2", "0", "3"}, "0.000027", "0.000018", "0.000006", "0.000003"},
+		{"agy-fixture-main", "4", "agy-fixture-explicit", businessProjectC, [4]string{"31", "5", "0", "2"}, "", "", "", ""},
+		{"agy-fixture-child", "0", "unknown", businessProjectC, [4]string{"13", "7", "0", "11"}, "", "", "", ""},
+		{"agy-fixture-unmapped", "0", "agy-fixture-explicit", model.UnknownProject, [4]string{"17", "4", "5", "0"}, "", "", "", ""},
+	}
+	for _, want := range expected {
+		matched := slices.IndexFunc(rows, func(row query.EventRow) bool {
+			return row.Agent == model.AntigravityCLI && row.SessionID == want.session && row.RecordID == want.record
+		})
+		if matched < 0 {
+			t.Fatalf("missing Antigravity request %s/%s", want.session, want.record)
+		}
+		row := rows[matched]
+		if row.Model != want.model || row.Project != want.project ||
+			[4]string{row.Input.String(), row.Output.String(), row.CacheWrite.String(), row.CacheRead.String()} != want.tokens {
+			t.Fatalf("Antigravity request changed identity or fresh buckets: %+v, want %+v", row, want)
+		}
+		if want.project == model.UnknownProject {
+			if row.SessionInitialCWD != nil || row.EventCWD != nil {
+				t.Fatalf("unmapped request acquired a workspace: %+v", row)
+			}
+		} else if row.SessionInitialCWD == nil || row.EventCWD == nil ||
+			*row.SessionInitialCWD != businessProjectC || *row.EventCWD != businessProjectC {
+			t.Fatalf("known workspace was not preserved: %+v", row)
+		}
+		if want.cost == "" {
+			if row.CostUSD != nil || row.CostBreakdown != nil {
+				t.Fatalf("unpriced request acquired a cost or breakdown: %+v", row)
+			}
+			continue
+		}
+		if row.CostUSD == nil || row.CostUSD.String() != want.cost || row.CostBreakdown == nil ||
+			row.CostBreakdown.CostUSD.String() != want.cost || !row.CostBreakdown.Complete {
+			t.Fatalf("priced request lost its exact fee and complete breakdown: %+v", row)
+		}
+		for kind, amount := range map[pricing.CostLineKind]string{
+			pricing.CostInput: want.inputCost, pricing.CostOutput: want.outputCost, pricing.CostCacheRead: want.readCost,
+		} {
+			if !slices.ContainsFunc(row.CostBreakdown.Lines, func(line query.EventCostLine) bool {
+				return line.Kind == kind && line.Priced && !line.Overflow && line.Subtotal.String() == amount
+			}) {
+				t.Fatalf("missing exact %s charge %s: %+v", kind, amount, row.CostBreakdown)
+			}
+		}
 	}
 }
 

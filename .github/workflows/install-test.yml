@@ -160,8 +160,26 @@ jobs:
             $include += [pscustomobject]@{ origin='0.2.0'; source_state='present' }
           }
           if ($target -gt [Version]'0.11.0') {
-            if ($include.origin -notcontains '0.11.0') { throw '必须先登记真实 0.11.0 起点' }
-            $include += [pscustomobject]@{ origin='0.11.0'; source_state='present'; legacy_preferences='tombstone' }
+            $registry = python -B scripts/upgrade_baselines.py entries
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $published = @(($registry | ConvertFrom-Json).entries | Where-Object {
+              $_.version -ceq '0.11.0' -and $_.status -ceq 'published'
+            })
+            if ($published.Count -ne 1) { throw '必须先登记真实 0.11.0 起点（published）' }
+            # 固定闭环用例，不改变由持久格式选择的起点及其上限。
+            foreach ($state in @('present', 'deleted')) {
+              if (-not ($include | Where-Object {
+                $_.origin -eq '0.11.0' -and $_.source_state -eq $state -and
+                  ([string]$_.legacy_preferences -in @('', 'auto'))
+              })) {
+                $include += [pscustomobject]@{ origin='0.11.0'; source_state=$state }
+              }
+            }
+            if (-not ($include | Where-Object {
+              $_.origin -eq '0.11.0' -and $_.source_state -eq 'present' -and $_.legacy_preferences -eq 'tombstone'
+            })) {
+              $include += [pscustomobject]@{ origin='0.11.0'; source_state='present'; legacy_preferences='tombstone' }
+            }
           }
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ("include=" + ($include | ConvertTo-Json -Compress -Depth 5 -AsArray))
 

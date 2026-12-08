@@ -84,6 +84,7 @@ type MatchedCandidate struct {
 	RawKey                       string    `json:"raw_key"`
 	Channel                      *string   `json:"channel"`
 	Source                       string    `json:"source"`
+	Official                     bool      `json:"official,omitempty"`
 	MatchedKey                   string    `json:"matched_key"`
 	MatchMode                    MatchMode `json:"match_mode"`
 	CandidateCount               int       `json:"candidate_count"`
@@ -138,6 +139,10 @@ func (e CostEstimate) CoversUsedTokens(used model.TokenCounts) bool {
 }
 
 func (p *Pricing) collectCandidates(raw string) []candidate {
+	return preferOfficial(p.matchCandidates(raw))
+}
+
+func (p *Pricing) matchCandidates(raw string) []candidate {
 	id := modelid.Parse(raw)
 	if id.IsEmptyKey() {
 		return nil
@@ -232,9 +237,10 @@ func chooseRequestRule(c candidate, tokens model.TokenCounts, at time.Time, basi
 	return best
 }
 
-// Estimate selects the highest complete cost within the first applicable
-// match stage. A partial estimate competes only when no complete candidate
-// exists. Rates are never borrowed from a second candidate.
+// Estimate prefers confirmed official channels within the first applicable
+// match stage, falling back to all matching channels when none is recognized.
+// Within that pool it selects the highest complete cost, or the highest partial
+// cost if none is complete. Rates are never borrowed from a second candidate.
 func (p *Pricing) Estimate(raw string, tokens model.TokenCounts, at time.Time) *CostEstimate {
 	candidates := p.collectCandidates(raw)
 	if len(candidates) == 0 {
@@ -279,6 +285,7 @@ func makeMatched(c candidate, reason string, total, complete, incomplete, exclud
 	e := c.entry
 	out := &MatchedCandidate{
 		RawKey: e.Display, Source: tierName(e.Tier), MatchedKey: e.Prefix, MatchMode: c.mode,
+		Official:       officialCandidate(e),
 		CandidateCount: total, Reason: reason, CompleteCandidateCount: complete,
 		IncompleteCandidateCount: incomplete, IncompleteCandidatesExcluded: excluded,
 	}

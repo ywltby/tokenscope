@@ -21,6 +21,7 @@ SHA = "a" * 40
 WORKFLOWS = {"install-test.yml": "install-test", "release.yml": "gate"}
 MARKER = "      - name: Run real upgrade from ${{ matrix.origin }}\n"
 CHAIN_MARKER = "      - name: Run chained upgrades\n"
+PLAN_MARKER = "      - name: Select upgrade origins from the checked-in registry\n"
 
 
 def job_block(text, name):
@@ -42,6 +43,66 @@ def run_block(text, marker):
 class UpgradeMatrixCase(unittest.TestCase):
     def workflow(self, name):
         return (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+
+    def test_plan_preserves_published_011_closure_outside_selected_origins(self):
+        pwsh = shutil.which("pwsh")
+        self.assertIsNotNone(pwsh, "升级契约要求 PowerShell 7")
+        with workflow_directory() as directory:
+            workspace = Path(directory)
+            registry = workspace / "scripts/fixtures/upgrade_baselines.json"
+            registry.parent.mkdir(parents=True)
+            for name in ("upgrade_baselines.py", "bump_version.py", "release_assets.py", "release_metadata.py",
+                         "build_inputs.py", "run_go_tests.py", "windows_recycle_target.py"):
+                shutil.copyfile(ROOT / "scripts" / name, workspace / "scripts" / name)
+            original = (ROOT / "scripts/fixtures/upgrade_baselines.json").read_text(encoding="utf-8")
+            output = workspace / "github-output"
+            env = dict(os.environ, GITHUB_OUTPUT=str(output), PYTHONUTF8="1")
+            runner = workspace / "plan.ps1"
+            for status in ("published", "missing", "unpublished"):
+                payload = json.loads(original)
+                if status == "missing":
+                    payload["entries"] = [e for e in payload["entries"] if e["version"] != "0.11.0"]
+                elif status == "unpublished":
+                    entry = next(e for e in payload["entries"] if e["version"] == "0.11.0")
+                    entry.update(status=status, assets=[])
+                registry.write_text(json.dumps(payload), encoding="utf-8", newline="\n")
+                targets = ("0.12.1", "0.12.0") if status == "published" else ("0.12.1",)
+                for target in targets:
+                    selected = subprocess.check_output(
+                        ["python", "-B", "scripts/upgrade_baselines.py", "select", "--current-version", target],
+                        cwd=workspace, env=env)
+                    matrix = json.loads(selected)
+                    self.assertEqual("0.11.0" in matrix["origins"], target == "0.12.0")
+                    self.assertLessEqual(len(matrix["origins"]), 7)
+
+                    for workflow, dependency in WORKFLOWS.items():
+                        with self.subTest(workflow=workflow, target=target, status=status):
+                            block = run_block(self.workflow(workflow), PLAN_MARKER)
+                            block = block.replace("${{ needs." + dependency + ".outputs.version }}", target)
+                            self.assertNotIn("${{", block)
+                            runner.write_text('$ErrorActionPreference="Stop"\n' + block,
+                                              encoding="utf-8", newline="\n")
+                            output.write_text("", encoding="utf-8")
+                            result = subprocess.run([pwsh, "-NoProfile", "-File", str(runner)],
+                                                    cwd=workspace, env=env, capture_output=True)
+                            stderr = result.stderr.decode("utf-8")
+                            if status != "published":
+                                self.assertNotEqual(result.returncode, 0, stderr)
+                                self.assertIn("必须先登记真实", stderr)
+                                self.assertIn("0.11.0", stderr)
+                                self.assertEqual(output.read_text(encoding="utf-8"), "")
+                                continue
+                            self.assertEqual(result.returncode, 0, stderr)
+                            line, = output.read_text(encoding="utf-8").splitlines()
+                            self.assertTrue(line.startswith("include="), line)
+                            def key(row):
+                                return row["origin"], row["source_state"], row.get("legacy_preferences", "auto")
+                            rows = [key(row) for row in json.loads(line.removeprefix("include="))]
+                            self.assertCountEqual(rows, set(rows))
+                            self.assertEqual(set(rows), {key(row) for row in matrix["include"]} | {
+                                ("0.2.0", "present", "auto"), ("0.11.0", "present", "auto"),
+                                ("0.11.0", "deleted", "auto"), ("0.11.0", "present", "tombstone"),
+                            })
 
     def test_both_workflows_select_origins_offline_and_refuse_empty_matrix(self):
         for name in WORKFLOWS:

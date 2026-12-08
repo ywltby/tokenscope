@@ -55,7 +55,7 @@ func businessCCSWorkflow(c *Case) (err error) {
 	if err = businessGroupBy(s, "By app", "Usage by app"); err != nil {
 		return err
 	}
-	prior, err := businessTrace(c.Root)
+	prior, err := businessTrace(c)
 	if err != nil {
 		return err
 	}
@@ -70,7 +70,7 @@ func businessCCSWorkflow(c *Case) (err error) {
 	if _, err = businessReveal(s, source, nil); err != nil {
 		return err
 	}
-	trace, err := businessTrace(c.Root)
+	trace, err := businessTrace(c)
 	if err != nil {
 		return err
 	}
@@ -92,7 +92,7 @@ func businessCCSWorkflow(c *Case) (err error) {
 			return err
 		}
 	}
-	trace, err = businessTrace(c.Root)
+	trace, err = businessTrace(c)
 	if err != nil {
 		return err
 	}

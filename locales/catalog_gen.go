@@ -1378,6 +1378,26 @@ func (msgs Messages) RequestEstimate() string {
 	return Catalog.Format(msgs.locale, "requestEstimate", nil)
 }
 
+// PricingOfficialReference says "官方渠道参考价"
+// in the language the app shows.
+func PricingOfficialReference() string { return In(i18n.Locale()).PricingOfficialReference() }
+
+// PricingOfficialReference says "官方渠道参考价"
+// in the language of msgs.
+func (msgs Messages) PricingOfficialReference() string {
+	return Catalog.Format(msgs.locale, "pricingOfficialReference", nil)
+}
+
+// PricingHighestFallback says "未确认可用官方渠道，按最高费用估算"
+// in the language the app shows.
+func PricingHighestFallback() string { return In(i18n.Locale()).PricingHighestFallback() }
+
+// PricingHighestFallback says "未确认可用官方渠道，按最高费用估算"
+// in the language of msgs.
+func (msgs Messages) PricingHighestFallback() string {
+	return Catalog.Format(msgs.locale, "pricingHighestFallback", nil)
+}
+
 // HistoricalCost says "日汇总来源记录费用"
 // in the language the app shows.
 func HistoricalCost() string { return In(i18n.Locale()).HistoricalCost() }
@@ -1768,6 +1788,26 @@ func CacheWriteTierEstimate() string { return In(i18n.Locale()).CacheWriteTierEs
 // in the language of msgs.
 func (msgs Messages) CacheWriteTierEstimate() string {
 	return Catalog.Format(msgs.locale, "cacheWriteTierEstimate", nil)
+}
+
+// CachePriceZeroEstimate says "缺失缓存价按 0 估算"
+// in the language the app shows.
+func CachePriceZeroEstimate() string { return In(i18n.Locale()).CachePriceZeroEstimate() }
+
+// CachePriceZeroEstimate says "缺失缓存价按 0 估算"
+// in the language of msgs.
+func (msgs Messages) CachePriceZeroEstimate() string {
+	return Catalog.Format(msgs.locale, "cachePriceZeroEstimate", nil)
+}
+
+// PriceAssumedZero says "按 0 估算"
+// in the language the app shows.
+func PriceAssumedZero() string { return In(i18n.Locale()).PriceAssumedZero() }
+
+// PriceAssumedZero says "按 0 估算"
+// in the language of msgs.
+func (msgs Messages) PriceAssumedZero() string {
+	return Catalog.Format(msgs.locale, "priceAssumedZero", nil)
 }
 
 // PriceRuleDetails says "{model} 档位计价明细"

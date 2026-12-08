@@ -2,6 +2,8 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -9,18 +11,36 @@ import (
 	"time"
 )
 
-func recycleCase(repo, root string) error {
+type directoryIdentity [3]string
+
+func recycleCase(ctx context.Context, repo, root string, identity directoryIdentity) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	parent := filepath.Join(repo, "target", "_g")
 	if !filepath.IsAbs(root) || filepath.Dir(root) != parent || !strings.HasPrefix(filepath.Base(root), "e-") {
 		return fmt.Errorf("refusing to recycle unknown fixture root %q", root)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	if identity == (directoryIdentity{}) {
+		return fmt.Errorf("missing creation identity for fixture %q", root)
+	}
+	encoded, err := json.Marshal(identity)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "python", "-B", "-X", "utf8", "-c", recycleCaseScript, root, parent)
+	cmd := exec.CommandContext(ctx, "python", "-B", "-X", "utf8", "-c", recycleCaseScript, root, parent, string(encoded))
 	noLaunchConsole(cmd)
 	cmd.Dir = repo
-	if b, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("recycle fixture %s (retained on failure): %w: %s", root, err, strings.TrimSpace(string(b)))
+	b, err := cmd.CombinedOutput()
+	if contextErr := ctx.Err(); contextErr != nil && cmd.Process == nil {
+		return contextErr
+	}
+	if err = errors.Join(err, ctx.Err()); err != nil {
+		// Once the helper started, cancellation cannot attest to whether
+		// Shell dispatch already happened.
+		return fmt.Errorf("cleanup outcome unconfirmed for fixture %s: %w: %s", root, err, strings.TrimSpace(string(b)))
 	}
 	return nil
 }
@@ -29,10 +49,13 @@ func recycleCase(repo, root string) error {
 // repository's Recycle Bin helper on the whole, newly allocated sandbox.
 const recycleCaseScript = `
 from pathlib import Path
-import os, stat, sys
-from scripts.windows_recycle_target import recycle_directory
+import json, os, stat, sys
+from scripts.windows_recycle_target import directory_identity, recycle_directory
 
-root, parent = (Path(p) for p in sys.argv[1:])
+root, parent = (Path(p) for p in sys.argv[1:3])
+identity = tuple(int(value) for value in json.loads(sys.argv[3]))
+if directory_identity(root) != identity:
+    raise OSError("native acceptance creation identity changed")
 reparse = stat.FILE_ATTRIBUTE_REPARSE_POINT
 if (root.parent != parent or not root.name.startswith("e-") or
     root.resolve(strict=True) != root or parent.resolve(strict=True) != parent or
@@ -59,5 +82,5 @@ for path in redirects:
     if root not in dest.parents or dest in path.parents or any(
             link == dest or link in dest.parents for link in redirects):
         raise OSError("refusing to recycle a redirect outside the disposable sandbox")
-recycle_directory(root, parent)
+recycle_directory(root, parent, expected_identity=identity)
 `

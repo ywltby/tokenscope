@@ -382,5 +382,23 @@
     "go": "0.2469135780246913578",
     "pointer": "/queries/copies/summary/totals/total_cost_usd",
     "rust": "0.1234567890123456789"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:sha:b9a80c8d0cba1afe|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/copies/drills/same_day/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:b9a80c8d0cba1afe|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:sha:b9a80c8d0cba1afe|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/copies/events/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:b9a80c8d0cba1afe|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:sha:b9a80c8d0cba1afe|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
+    "pointer": "/queries/copies/summary/pricing_revision",
+    "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:b9a80c8d0cba1afe|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
   }
 ]

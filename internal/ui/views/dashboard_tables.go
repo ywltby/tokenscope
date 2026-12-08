@@ -231,8 +231,15 @@ func eventCost(row query.EventRow, m locales.Messages, lang string) components.C
 		if d.CacheWriteSplitEstimated {
 			o.Details = append(o.Details, m.CacheWriteTierUnknown(), m.CacheWriteTierEstimate())
 		}
+		if d.CachePriceZeroEstimated {
+			o.Details = append(o.Details, m.CachePriceZeroEstimate())
+		}
 		if x := d.Matched; x != nil {
-			o.Details = append(o.Details, x.RawKey+" · "+x.Source, x.Reason)
+			selection := m.PricingHighestFallback()
+			if x.Official {
+				selection = m.PricingOfficialReference()
+			}
+			o.Details = append(o.Details, x.RawKey+" · "+x.Source, selection)
 			for _, p := range []*string{x.Channel, x.ScheduleLabel, x.ScheduleTimezone, d.SegmentLabel, d.ExcludedCandidateWarning} {
 				if p != nil && *p != "" {
 					o.Details = append(o.Details, *p)
@@ -262,6 +269,9 @@ func eventCost(row query.EventRow, m locales.Messages, lang string) components.C
 			}
 			if line.RateKind == pricing.RateSameAsInput {
 				o.Details = append(o.Details, label+" · "+m.SameAsInput())
+			}
+			if line.RateKind == pricing.RateAssumedZero {
+				label += " · " + m.PriceAssumedZero()
 			}
 			o.Formulas = append(o.Formulas, components.CostFormula{Label: label, Tokens: line.Tokens.String(), UnitPrice: decimalText(line.UnitPrice), Subtotal: line.Subtotal.String()})
 		}

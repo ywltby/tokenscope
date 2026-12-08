@@ -3,12 +3,14 @@ package e2e
 import (
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ywltby/tokenscope/internal/core/aggregate"
 	"github.com/ywltby/tokenscope/internal/core/modelsdev"
 	"github.com/ywltby/tokenscope/internal/core/openrouter"
+	"github.com/ywltby/tokenscope/internal/core/pricing"
 	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
@@ -40,10 +42,10 @@ func TestPricingFixtureUsesExactBoundaryAndScheduleRates(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, err := service.QueryEvents(t.Context(), handle.QueryID, query.EventFilter{})
-	if err != nil || rows.Total != 18 {
+	if err != nil || rows.Total != 19 {
 		t.Fatalf("fixture event count: %d, %v", rows.Total, err)
 	}
-	want := map[string]string{"msg-acceptance-1": "0.0738", "msg-acceptance-5": "1.0884", "msg-acceptance-6": "2.176608",
+	want := map[string]string{"msg-acceptance-1": "0.024125", "msg-pricing-fallback": "0.0738", "msg-acceptance-5": "1.0884", "msg-acceptance-6": "2.176608",
 		"msg-pricing-schedule-0": "0.015535", "msg-pricing-schedule-1": "0.003035"}
 	for _, row := range rows.Rows {
 		exact, ok := want[row.RecordID]
@@ -52,6 +54,32 @@ func TestPricingFixtureUsesExactBoundaryAndScheduleRates(t *testing.T) {
 		}
 		if row.CostUSD == nil || row.CostUSD.String() != exact {
 			t.Errorf("%s amount: want %s, got %v; breakdown: %+v", row.RecordID, exact, row.CostUSD, row.CostBreakdown)
+		}
+		d := row.CostBreakdown
+		if d == nil || d.Matched == nil {
+			t.Fatalf("%s missing pricing basis: %+v", row.RecordID, row)
+		}
+		switch row.RecordID {
+		case "msg-acceptance-1":
+			if !d.Matched.Official || d.Matched.RawKey != "anthropic/claude-opus-5.5" || d.Matched.CandidateCount != 1 ||
+				d.Complete || !d.CacheWriteSplitEstimated || d.ExcludedCandidateWarning != nil {
+				t.Errorf("official candidate lost priority or missing-tier disclosure: %+v / %+v", d, d.Matched)
+			}
+		case "msg-pricing-fallback":
+			if d.Matched.Official || d.Matched.RawKey != "external/highest-fallback-probe" || d.Matched.CandidateCount != 4 ||
+				d.Matched.Reason != "highest_complete_cost" || d.Matched.CompleteCandidateCount != 3 || d.Matched.IncompleteCandidatesExcluded != 1 ||
+				!d.Complete || d.ExcludedCandidateWarning == nil || !strings.Contains(*d.ExcludedCandidateWarning, "incomplete/highest-fallback-probe") {
+				t.Errorf("nonofficial fallback no longer checks whole complete candidates: %+v / %+v", d, d.Matched)
+			}
+			var found bool
+			for _, line := range d.Lines {
+				if line.Kind == pricing.CostCacheRead {
+					found = line.RateKind == pricing.RateSameAsInput && line.UnitPrice != nil && line.UnitPrice.String() == "12" && line.Subtotal.String() == "0.036"
+				}
+			}
+			if !found {
+				t.Errorf("fallback lost same-as-input evidence: %+v", d.Lines)
+			}
 		}
 		delete(want, row.RecordID)
 	}

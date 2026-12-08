@@ -12,7 +12,8 @@
   - `checks` 里 `ok=false` 的项必须全部出现在 `failed`（明细与汇总一致）；
   - 托盘六项必须**明确出现在 `checks` 或 `pending` 之一**（缺项即阻断，
     防止"六项都不存在"被当成"没有失败"）；
-  - 关键项必须出现在 `checks` 且 `ok=true`。
+  - 关键项必须出现在 `checks` 且 `ok=true`；
+  - 新 evidence 引用的同目录清理记录必须匹配夹具路径、身份与场景结果。
 
 放行只表示"未验证项在允许集合内"，**不表示 AC10 通过**：输出固定
 `ac10_conclusion=none`、`verdict=partial`，并列出未验证项。
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import stat
 import sys
 from pathlib import Path
 
@@ -70,17 +72,101 @@ REQUIRED_OK = (
 REQUIRED_PRESENT = TRAY_CHECKS | frozenset(REQUIRED_OK)
 
 
+class _EvidenceFromFile(dict):
+    """来源路径属于加载上下文，不能由 JSON 中的“已验证”字段替代。"""
+
+    def __init__(self, value: dict, source_path: Path) -> None:
+        super().__init__(value)
+        self.source_path = source_path
+
+
 def load_evidence(path: Path) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))
+    source_path = path.resolve(strict=True)
+    value = json.loads(source_path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("evidence 必须是 JSON 对象")
+    return _EvidenceFromFile(value, source_path)
 
 
-def evaluate(evidence: dict, allow: frozenset[str]) -> dict:
-    checks = evidence.get("checks") or []
-    by_name = {row.get("name"): row for row in checks}
-    failed = list(evidence.get("failed") or [])
-    pending = list(evidence.get("pending") or [])
+def _cleanup_reasons(evidence: dict, require_cleanup: bool) -> list[str]:
+    # Live callers never downgrade to the historical format.
+    if "cleanup_record" not in evidence:
+        if require_cleanup or any(key in evidence for key in ("fixture", "fixture_identity", "status_scope", "retained_fixture")):
+            return ["新证据缺少清理记录引用"]
+        return []
+    if not isinstance(evidence, _EvidenceFromFile):
+        return ["清理记录缺少 evidence 文件来源，请先使用 load_evidence 加载"]
+    if evidence["cleanup_record"] != "cleanup.json":
+        return ["清理记录必须引用 evidence 同目录的 cleanup.json"]
+
+    fixture = evidence.get("fixture")
+    if not isinstance(fixture, str) or not Path(fixture).is_absolute():
+        return ["清理证据缺少有效的绝对 fixture 路径"]
+    identity = evidence.get("fixture_identity")
+    if not (
+        isinstance(identity, list)
+        and len(identity) == 3
+        and all(isinstance(part, str) and part.isascii() and part.isdecimal() for part in identity)
+    ):
+        return ["清理证据的 fixture_identity 必须是三个十进制字符串"]
+
+    try:
+        directory = evidence.source_path.parent
+        record_path = directory / "cleanup.json"
+        if record_path.resolve(strict=True) != record_path:
+            return ["清理记录必须是 evidence 同目录的原始文件"]
+        info = record_path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return ["清理记录必须是无链接的普通文件"]
+        cleanup = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RuntimeError) as error:
+        return [f"清理记录读取失败：{error}"]
+    if not isinstance(cleanup, dict):
+        return ["清理记录必须是 JSON 对象"]
 
     reasons: list[str] = []
+    if cleanup.get("fixture") != fixture or cleanup.get("identity") != identity:
+        reasons.append("清理记录的 fixture 或 identity 与 evidence 不匹配")
+    status = evidence.get("status")
+    pending = evidence.get("pending")
+    retained = evidence.get("retained_fixture")
+    if status == "passed" and not pending and retained == "":
+        expected = "recycled"
+    elif status == "partially-verified" and pending and retained == fixture:
+        expected = "retained"
+    else:
+        expected = None
+        reasons.append("清理证据的场景状态、待验项与保留路径不一致")
+    if expected is not None and cleanup.get("status") != expected:
+        reasons.append(f"清理状态与场景结果不符：需要 {expected}，实际为 {cleanup.get('status')}")
+    if cleanup.get("error") != "":
+        reasons.append(f"清理记录含错误或缺少明确的无错误记录：{cleanup.get('error')}")
+    return reasons
+
+
+def evaluate(evidence: object, allow: frozenset[str], *, require_cleanup: bool = False) -> dict:
+    reasons: list[str] = []
+    if not isinstance(evidence, dict):
+        reasons.append("evidence 必须是 JSON 对象")
+        evidence = {}
+    reasons.extend(_cleanup_reasons(evidence, require_cleanup))
+
+    def read_list(field: str, valid_element) -> list:
+        value = evidence.get(field, [])
+        if not isinstance(value, list):
+            reasons.append(f"{field} 必须是数组")
+            return []
+        if not all(valid_element(element) for element in value):
+            reasons.append(f"{field} 包含无效条目")
+            return []
+        return value
+
+    checks = read_list("checks", lambda row: isinstance(row, dict) and isinstance(row.get("name"), str))
+    failed = read_list("failed", lambda name: isinstance(name, str))
+    pending = read_list("pending", lambda name: isinstance(name, str))
+    by_name = {row["name"]: row for row in checks}
+
     # A caller-supplied subset may narrow the waiver, never extend it.
     allow = TRAY_CHECKS & allow
     status = evidence.get("status")
@@ -135,9 +221,12 @@ def evaluate(evidence: dict, allow: frozenset[str]) -> dict:
 
     # checks 里无结论（ok 为空）的项必须计入 pending——真实驱动器对 pending 项
     # 会写 checks 条目但不带 ok；这类项不得悄悄消失，也不得计入 failed。
-    checks_null = [
-        name for name, row in by_name.items() if row.get("ok") not in (True, False)
+    invalid_ok = [
+        name for name, row in by_name.items() if row.get("ok") is not None and not isinstance(row["ok"], bool)
     ]
+    if invalid_ok:
+        reasons.append(f"checks 里 ok 不是布尔值或空值：{', '.join(invalid_ok)}")
+    checks_null = [name for name, row in by_name.items() if row.get("ok") is None]
     null_not_pending = [name for name in checks_null if name not in pending]
     if null_not_pending:
         reasons.append(
@@ -226,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
         help="允许 pending 的检查项集合：tray（默认托盘六项）/none/逗号分隔的已知托盘项名",
     )
     parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
+    parser.add_argument("--require-cleanup", action="store_true", help="要求本轮产物包含独立清理收据")
     args = parser.parse_args(argv)
 
     raw = args.allow_pending.strip()
@@ -250,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[ac10-evidence] evidence 解析失败：{error}", file=sys.stderr)
         return 1
 
-    result = evaluate(evidence, allow)
+    result = evaluate(evidence, allow, require_cleanup=args.require_cleanup)
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:

@@ -6,8 +6,9 @@ type ModelPrice struct {
 	Plan PricePlan
 }
 
-// Lookup returns the best-ranked static plan for a model. Source precedence
-// applies even when quotes differ. Use Estimate to price concrete usage.
+// Lookup returns the best-ranked static plan in the official-first candidate
+// pool. Source precedence applies within that pool even when quotes differ.
+// Use Estimate to price concrete usage.
 func (p *Pricing) Lookup(raw string) *ModelPrice {
 	var best candidate
 	for _, c := range p.collectCandidates(raw) {

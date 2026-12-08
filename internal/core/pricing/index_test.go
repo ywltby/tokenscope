@@ -33,7 +33,7 @@ func TestPricingDigestMatchesRustByteSliceHash(t *testing.T) {
 	}
 }
 
-func TestPricingIndexVersion12ExactAndVersion11Rebuilt(t *testing.T) {
+func TestPricingIndexCurrentExactAndVersion12Rebuilt(t *testing.T) {
 	dir := testutil.RecycledTempDir(t)
 	path := filepath.Join(dir, "pricing-index.json")
 	external := filepath.Join(dir, "pricing.toml")
@@ -42,9 +42,9 @@ func TestPricingIndexVersion12ExactAndVersion11Rebuilt(t *testing.T) {
 		t.Fatal(err)
 	}
 	sources := SourcePaths{External: external}
-	sig := fmt.Sprintf("rules:12|%s:sha:%s|-:none|-:none", external, pricingDigest(price))
-	v11 := fmt.Sprintf(`{"v":11,"sig":%q,"synced_at":"frozen","warnings":["old warning"],"entries":[{"prefix":"alpha1","display":"synthetic/Alpha-1","name":null,"tier":0,"input":"9","output":null,"cache_write":null,"cache_read":null}]}`, sig)
-	if err := os.WriteFile(path, []byte(v11), 0600); err != nil {
+	sig := fmt.Sprintf("rules:%d|%s:sha:%s|-:none|-:none", IndexVersion, external, pricingDigest(price))
+	legacy := fmt.Sprintf(`{"v":12,"sig":%q,"synced_at":"frozen","warnings":["old warning"],"entries":[{"prefix":"alpha1","display":"synthetic/Alpha-1","name":null,"tier":0,"input":"9","output":null,"cache_write":null,"cache_read":null}]}`, sig)
+	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var l Loader
@@ -53,13 +53,13 @@ func TestPricingIndexVersion12ExactAndVersion11Rebuilt(t *testing.T) {
 		t.Fatalf("rebuild status: %+v", rebuilt)
 	}
 	raw, err := os.ReadFile(path)
-	if err != nil || !bytes.Contains(raw, []byte(`"0.1234567890123456789"`)) || !bytes.Contains(raw, []byte(`"v": 12`)) {
+	if err != nil || !bytes.Contains(raw, []byte(`"0.1234567890123456789"`)) || !bytes.Contains(raw, []byte(fmt.Sprintf(`"v": %d`, IndexVersion))) {
 		t.Fatalf("rebuilt index: %s (%v)", raw, err)
 	}
 	var other Loader
 	fromDisk := other.LoadCached(sources, path)
 	if !fromDisk.CacheHit || fromDisk.Pricing.byPrefix["alpha1"][0].Plan.Base.Input.Value.String() != "0.1234567890123456789" {
-		t.Fatalf("could not restore v12 exactly: %+v", fromDisk)
+		t.Fatalf("could not restore current index exactly: %+v", fromDisk)
 	}
 	if got := other.LoadCached(sources, path); !got.CacheHit || got.Pricing != fromDisk.Pricing {
 		t.Fatal("did not reuse healthy unchanged memory index")
@@ -164,7 +164,7 @@ func TestPricingIndexRejectsMalformedCurrentPlanRatherThanRestoringUnknownRates(
 		`{"base":{},"schedules":[{"prices":{},"periods":[{"start_time":"01:00","prices":{}}]}]}`,
 		`{"base":{"cache_write_tiers":{"five_min":null}}}`,
 	} {
-		body := fmt.Sprintf(`{"v":12,"sig":"frozen","synced_at":"frozen","entries":[{"prefix":"sample","display":"sample","tier":0,"plan":%s}]}`, plan)
+		body := fmt.Sprintf(`{"v":%d,"sig":"frozen","synced_at":"frozen","entries":[{"prefix":"sample","display":"sample","tier":0,"plan":%s}]}`, IndexVersion, plan)
 		if err := os.WriteFile(index, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}

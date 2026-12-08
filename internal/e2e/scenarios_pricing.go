@@ -154,13 +154,13 @@ func businessSnapshotHashes(data string) ([2]string, error) {
 	}
 	if raw, e := os.ReadFile(models); e != nil {
 		return hashes, e
-	} else if snap, e := modelsdev.ParseSnapshot(raw); e != nil || len(snap.Entries) != 2 {
-		return hashes, fmt.Errorf("real models.dev snapshot, expected two price entries: %v", e)
+	} else if snap, e := modelsdev.ParseSnapshot(raw); e != nil || len(snap.Entries) != 3 {
+		return hashes, fmt.Errorf("real models.dev snapshot, expected three price entries: %v", e)
 	}
 	if raw, e := os.ReadFile(router); e != nil {
 		return hashes, e
-	} else if snap, e := openrouter.ParseSnapshot(raw); e != nil || len(snap.Entries) != 2 {
-		return hashes, fmt.Errorf("real OpenRouter snapshot, expected two price entries: %v", e)
+	} else if snap, e := openrouter.ParseSnapshot(raw); e != nil || len(snap.Entries) != 3 {
+		return hashes, fmt.Errorf("real OpenRouter snapshot, expected three price entries: %v", e)
 	}
 	return hashes, nil
 }
@@ -197,7 +197,7 @@ func businessPricingRulesCase(c *Case) (err error) {
 	if err != nil {
 		return err
 	}
-	if err = uiWaitRequests(s, 18, 15*time.Second); err != nil {
+	if err = uiWaitRequests(s, 19, 15*time.Second); err != nil {
 		return err
 	}
 	const missing = "No usable pricing. Sync online to estimate cost."
@@ -232,7 +232,7 @@ func businessPricingRulesCase(c *Case) (err error) {
 		return err
 	}
 	if err = businessCheck(c, "single_source_failure_is_partial",
-		f.modelsHits.Load() == 1 && f.routerHits.Load() == 1 && len(modelSnap.Entries) == 2 && modelSnap.SyncedAt != "",
+		f.modelsHits.Load() == 1 && f.routerHits.Load() == 1 && len(modelSnap.Entries) == 3 && modelSnap.SyncedAt != "",
 		"隔离回环实际收到两源请求，仅 models.dev 快照落盘，实窗显示部分同步提示"); err != nil {
 		return err
 	}
@@ -315,7 +315,8 @@ func businessPricingRulesCase(c *Case) (err error) {
 	probes := []businessPriceProbe{
 		{"segment-272000", "gpt-5.6", "2026-10-08T01:00", []string{"Through 272K", "Input (excluding cache) · 272000 × $4 / M = $1.088", "Output · 20 × $20 / M = $0.0004", "$1.0884"}, []string{"Over 272K"}},
 		{"segment-272001", "gpt-5.6", "2026-10-08T01:01", []string{"Over 272K", "Input (excluding cache) · 272001 × $8 / M = $2.176008", "Output · 20 × $30 / M = $0.0006", "$2.176608"}, []string{"Through 272K"}},
-		{"highest-complete", "claude-opus-5-5", "2026-10-06T01:00", []string{"external/claude-opus-5-5 · external", "highest_complete_cost", "Cache hit · Same as input", "Cache hit · 3000 × $12 / M = $0.036", "$0.0738"}, []string{" × $999"}},
+		{"official-first", "claude-opus-5-5", "2026-10-06T01:00", []string{"anthropic/claude-opus-5.5 · models.dev", "Official channel reference price", "Input (excluding cache) · 1200 × $5 / M = $0.006", "Output · 640 × $25 / M = $0.016", "Cache write · 100 × $6.25 / M = $0.000625", "Cache hit · 3000 × $0.5 / M = $0.0015", "$0.024125"}, []string{"external/claude-opus-5-5 · external", "incomplete/claude-opus-5-5", "No confirmed official channel", "highest_partial_cost", " × $999"}},
+		{"highest-complete", "highest-fallback-probe", "2026-10-06T01:00", []string{"external/highest-fallback-probe · external", "No confirmed official channel; estimated using the highest cost.", "Cache hit · Same as input", "Cache hit · 3000 × $12 / M = $0.036", "$0.0738"}, []string{"Official channel reference price", "highest_complete_cost", " × $999"}},
 		{"schedule-peak", "schedule-only-probe", "2026-10-08T01:00", []string{"B2 peak", "Asia/Shanghai", "Input (excluding cache) · 1000 × $12 / M = $0.012", "Output · 100 × $35 / M = $0.0035", "$0.015535"}, []string{"B2 off-peak"}},
 		{"schedule-off-peak", "schedule-only-probe", "2026-10-08T17:00", []string{"B2 off-peak", "Asia/Shanghai", "Input (excluding cache) · 1000 × $2 / M = $0.002", "Output · 100 × $10 / M = $0.001", "$0.003035"}, []string{"B2 peak"}},
 	}
@@ -328,7 +329,7 @@ func businessPricingRulesCase(c *Case) (err error) {
 			return err
 		}
 		if probe.Name == "highest-complete" {
-			if !slices.ContainsFunc(labels, func(label string) bool { return strings.Contains(label, "incomplete/claude-opus-5-5") }) {
+			if !slices.ContainsFunc(labels, func(label string) bool { return strings.Contains(label, "incomplete/highest-fallback-probe") }) {
 				return fmt.Errorf("missing actual excluded incomplete candidate: %v", labels)
 			}
 			if err = s.Capture("pricing-breakdown"); err != nil {
@@ -340,6 +341,7 @@ func businessPricingRulesCase(c *Case) (err error) {
 		}
 	}
 	c.check("segment_boundary_272000_272001", true, "相邻 token 数匹配两个不同费率，逐式核验 $1.0884 与 $2.176608")
+	c.check("official_channel_precedes_expensive_complete_resellers", true, "Claude 实窗逐桶核验官方 $0.024125；官方写档估算仍优先于更贵且完整的外置候选，非官方不误报为缺价排除")
 	c.check("candidate_highest_without_cross_source_mix", true, "整个外部完整候选胜出，没有逐桶拼接在线价")
 	c.check("same_as_input_and_excluded_incomplete_in_tooltip", true, "真实浮层显式提示同输入价，排除仅给 $999 输入价的候选")
 	c.check("schedule_by_event_time", true, "同模型按具体请求时刻选峰谷，精确显示 $0.015535 与 $0.003035")
@@ -400,7 +402,7 @@ func businessPricingRulesCase(c *Case) (err error) {
 		return err
 	}
 	if err = uiEventually(c.Ctx, 8*time.Second, "isolated pricing template and managed opener", func() (bool, error) {
-		trace, e := businessTrace(c.Root)
+		trace, e := businessTrace(c)
 		if e != nil {
 			return false, e
 		}
@@ -546,7 +548,7 @@ func businessPricingStatus(c *Case) (err error) {
 	if _, err = businessMetricCost(s, "$"); err != nil {
 		return err
 	}
-	trace, err := businessTrace(c.Root)
+	trace, err := businessTrace(c)
 	if err != nil {
 		return err
 	}
@@ -580,7 +582,7 @@ func businessLargePricing(c *Case) (err error) {
 		return err
 	}
 	if err = uiEventually(c.Ctx, 8*time.Second, "startup pricing view entered its real asynchronous gate", func() (bool, error) {
-		tr, e := businessTrace(c.Root)
+		tr, e := businessTrace(c)
 		return businessTraceCount(tr, "pricing_view_waiting") > 0, e
 	}); err != nil {
 		return err
@@ -643,7 +645,7 @@ func businessLargePricing(c *Case) (err error) {
 
 func businessRefreshLargePrices(s *Session, hold, phase, key string, y float64, rate string) error {
 	c := s.Case
-	before, err := businessTrace(c.Root)
+	before, err := businessTrace(c)
 	if err != nil {
 		return err
 	}
@@ -654,7 +656,7 @@ func businessRefreshLargePrices(s *Session, hold, phase, key string, y float64, 
 		return err
 	}
 	if err := uiEventually(c.Ctx, 8*time.Second, "price table began "+phase+" refresh", func() (bool, error) {
-		after, err := businessTrace(c.Root)
+		after, err := businessTrace(c)
 		return businessTraceCount(after, "pricing_view_waiting") > businessTraceCount(before, "pricing_view_waiting"), err
 	}); err != nil {
 		return err

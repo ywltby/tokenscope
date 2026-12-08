@@ -173,6 +173,12 @@ function Save-JumpResult {
         registered_version=(Get-UninstallEntry).DisplayVersion; executable_sha256=$Case.InstalledExeHash })
 }
 
+function Test-GoNativeUpgradeVersion {
+    param([Parameter(Mandatory=$true)][string]$Version)
+    # 0.12.0 是首个 Go + MyGo 发布版。运行时分类不等于当前构建包身份。
+    return [Version]$Version -ge [Version]'0.12.0'
+}
+
 function Invoke-UpgradeLifecycle {
     param([Parameter(Mandatory=$true)]$Case,
         [Parameter(Mandatory=$true)][string]$Phase,
@@ -182,7 +188,7 @@ function Invoke-UpgradeLifecycle {
     $evidence = Prepare-LaunchEvidence -DataDir $Case.DataDir -EvidenceRoot $Case.EvidenceRoot `
         -Scenario $Phase -RunId ($Phase+"-1")
     try {
-        $isNative = $Case.JumpOrigin -eq $Case.AppVersion
+        $isNative = Test-GoNativeUpgradeVersion -Version $Case.JumpOrigin
         $gatePaths = @($Case.DataDir,$Case.SourcesRoot)
         if ($Case.LegacyDb) { $gatePaths += $Case.LegacyDb }
         if ($isNative -and $ExpectNativeGate -and $Case.NativePriorRevision -eq 6) {
@@ -205,7 +211,8 @@ function Invoke-UpgradeLifecycle {
                     -ExpectedRevision $expectation.Revision -ExpectedPriorRevision $Case.NativePriorRevision `
                     -SnapshotPaths $gatePaths -BeforeSnapshot $snapshot -FileReadAudit:($null -ne $audit)
             }
-            Wait-NativeSummary -Context $context -ExpectedRequests (Get-NativeExpectedRequests -Case $Case)
+            $oldStage = $Phase -in @('old','chain-00-old')
+            Wait-NativeSummary -Context $context -ExpectedRequests (Get-NativeExpectedRequests -Case $Case -OldStage:$oldStage)
             if ($null -ne $audit) { Confirm-UpgradeFileAudit -Audit $audit -Case $Case -Context $context -Start $started }
         } else {
             Wait-CurrentSummary -Context $context -ExpectedRequests $Case.ExpectedRequests -TimeoutSeconds 180 | Out-Null
@@ -242,6 +249,9 @@ function Install-UpgradePackage {
     if ($null -eq $entry -or $entry.DisplayVersion -ne $Origin) {
         throw "覆盖升级后的注册版本不一致：期望 $Origin，实际 $($entry.DisplayVersion)"
     }
+    if ($Origin -ne $Case.AppVersion -and (Test-GoNativeUpgradeVersion -Version $Origin)) {
+        Assert-NativeUninstallRegistration -AppVersion $Origin -Entry $entry
+    }
     $Case.InstalledExeHash = Test-InstalledExecutable -Case $Case
     if ($null -ne $previous -and $Case.InstalledExeHash -eq $previous) {
         throw "覆盖升级没有替换主程序：$Origin"
@@ -271,6 +281,9 @@ function Install-UpgradeBaseline {
     $entry = Get-UninstallEntry
     if ($null -eq $entry -or $entry.DisplayVersion -ne $Case.Origin) {
         throw "旧包实际安装版本与登记起点不一致"
+    }
+    if (Test-GoNativeUpgradeVersion -Version $Case.Origin) {
+        Assert-NativeUninstallRegistration -AppVersion $Case.Origin -Entry $entry
     }
     if ($hasCustom) { New-OldCustomDirEvidence -Case $Case -Entry $entry }
 }
@@ -564,9 +577,10 @@ function Test-ConsentGateApplies {
 }
 
 function Grant-UpgradeConsent {
-    # 仅用于连续链的历史目标。正式 Go 目标只接受独立 UIA InvokePattern 的真实交互。
+    # 仅用于连续链的历史 Rust/Tauri 目标。Go 跳需要新同意时走独立 UIA。
     param($Case)
     if ($Case.JumpOrigin -eq $Case.AppVersion) { throw "不得通过修改设置预先授权正式包" }
+    if (Test-GoNativeUpgradeVersion -Version $Case.JumpOrigin) { throw "不得通过修改设置预先授权 Go 原生中间跳" }
     $arguments = @((Join-Path $Case.RepoRoot "scripts/upgrade_fixture.py"), "ensure-consent",
         "--data-dir", $Case.DataDir)
     $expectation = Get-TargetConsentExpectation -Case $Case
@@ -767,6 +781,8 @@ function Invoke-UpgradeChain {
             if ($version -eq $Case.AppVersion) {
                 Assert-InstalledUpgrade -Case $Case
                 Assert-PreservedBeforeLaunch -Case $Case
+            }
+            if ($version -eq $Case.AppVersion -or (Test-GoNativeUpgradeVersion -Version $version)) {
                 $mustReconsent = Test-ConsentGateApplies -Case $Case
                 if ($Case.NativePriorRevision -and -not $mustReconsent) { throw "旧共同同意未触发新版闸门" }
                 Invoke-UpgradeLifecycle -Case $Case -Phase ("chain-"+$suffix) -ExpectNativeGate:$mustReconsent `
