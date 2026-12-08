@@ -15,13 +15,13 @@ import (
 
 const repoModule = "module github.com/ywltby/tokenscope"
 
-// GoFixtureParent keeps short Windows fixture paths beneath target, under a
-// directory omitted by Go's wildcard package walk. This keeps package discovery
+// GoFixtureParent keeps short Windows fixture paths under a dot-prefixed
+// root omitted by Go's wildcard package walk. This keeps package discovery
 // independent of fixtures being created or recycled by concurrent test runs.
-func GoFixtureParent(repo string) string { return filepath.Join(repo, "target", "_g") }
+func GoFixtureParent(repo string) string { return filepath.Join(repo, ".tmp") }
 
 // RecycledTempDir returns a new ordinary directory under this checkout's
-// target. Successful test fixtures go to the Windows Recycle Bin, with a
+// .tmp root. Successful test fixtures go to the Windows Recycle Bin, with a
 // receipt. Failed tests leave their fixture in place for diagnosis.
 // Register handles opened inside the fixture for close before this cleanup
 // (defer in the test or a subsequent t.Cleanup).
@@ -32,14 +32,11 @@ func RecycledTempDir(t testing.TB) string {
 	}
 
 	repo := CheckoutRoot(t)
-	target := filepath.Join(repo, "target")
 	parent := GoFixtureParent(repo)
-	for _, dir := range []string{target, parent} {
-		if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
-			t.Fatalf("create fixture parent: %v", err)
-		}
-		requirePlainDirectory(t, dir)
+	if err := os.Mkdir(parent, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("create fixture parent: %v", err)
 	}
+	requirePlainDirectory(t, parent)
 	root, err := os.MkdirTemp(parent, "ts-go-")
 	if err != nil {
 		t.Fatalf("create fixture: %v", err)

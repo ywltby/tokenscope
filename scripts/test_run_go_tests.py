@@ -46,7 +46,8 @@ class GoTestRunnerCase(unittest.TestCase):
                     self.assertEqual(env["GOFLAGS"], "-tags=mygo_nowebview" + (",acceptance" if acceptance else ""))
 
     def test_success_recycles_and_failed_test_retains_its_own_root(self):
-        parent = Path(__file__).resolve().parents[1] / "target" / "_g"
+        repo = Path(__file__).resolve().parents[1]
+        parent = repo / ".tmp"
         fixture = parent / "r-simulated"
         for test_status in (0, 19):
             with self.subTest(status=test_status), contextlib.redirect_stderr(io.StringIO()), \
@@ -55,7 +56,7 @@ class GoTestRunnerCase(unittest.TestCase):
                     patch.object(runner, "go_cache_paths", return_value={}), \
                     patch.object(runner, "recycle_directory") as recycle, \
                     patch.object(runner.subprocess, "run", return_value=subprocess.CompletedProcess([], test_status)) as execute:
-                self.assertEqual(runner.run(cwd=parent.parent.parent, race=False, acceptance=True), test_status)
+                self.assertEqual(runner.run(cwd=repo, race=False, acceptance=True), test_status)
                 env = execute.call_args.kwargs["env"]
                 for name in ("TMP", "TEMP", "TMPDIR", "GOTMPDIR"):
                     self.assertEqual(Path(env[name]), fixture)
@@ -67,7 +68,8 @@ class GoTestRunnerCase(unittest.TestCase):
                     recycle.assert_called_once_with(fixture, parent, expected_identity=(1, 2, 3))
 
     def test_identity_is_captured_before_any_child_process(self):
-        parent = Path(__file__).resolve().parents[1] / "target" / "_g"
+        repo = Path(__file__).resolve().parents[1]
+        parent = repo / ".tmp"
         fixture = parent / "r-simulated"
         order = []
         with (contextlib.redirect_stderr(io.StringIO()),
@@ -76,5 +78,5 @@ class GoTestRunnerCase(unittest.TestCase):
               patch.object(runner, "go_cache_paths", side_effect=lambda *_: order.append("cache") or {}),
               patch.object(runner, "recycle_directory"),
               patch.object(runner.subprocess, "run", return_value=subprocess.CompletedProcess([], 0))):
-            self.assertEqual(runner.run(cwd=parent.parent.parent, race=False, acceptance=False), 0)
+            self.assertEqual(runner.run(cwd=repo, race=False, acceptance=False), 0)
         self.assertEqual(order, ["identity", "cache"])

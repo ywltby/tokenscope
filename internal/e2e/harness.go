@@ -75,7 +75,7 @@ func newCase(ctx context.Context, opt Options, name, out, externalRoot, endpoint
 	if err = os.MkdirAll(out, 0700); err != nil {
 		return nil, err
 	}
-	parent, err := acceptance.CheckOutputDirectory(filepath.Join(opt.Repo, "target", "_g"))
+	parent, err := acceptance.CheckOutputDirectory(fixtureParent(opt.Repo))
 	if err != nil {
 		return nil, err
 	}

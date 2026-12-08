@@ -253,7 +253,8 @@ class CiLayoutCase(unittest.TestCase):
             self.assertNotIn(legacy, patterns)
 
     def test_gitignore_keeps_native_builds_and_probe_evidence_out_of_the_checkout(self):
-        artifacts = ["build/windows-amd64/tokenscope.exe", "build/acceptance/tokenscope.exe",
+        artifacts = [".tmp/ts-go-smoke", "build/windows-amd64/tokenscope.exe",
+                     "build/acceptance/tokenscope.exe",
                      "qa-artifacts/contract/go-package-smoke.json"]
         result = subprocess.run(["git", "check-ignore", "--", *artifacts], cwd=ROOT,
                                 capture_output=True, encoding="utf-8", check=True)
