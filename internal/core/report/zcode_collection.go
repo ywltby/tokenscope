@@ -1,0 +1,181 @@
+package report
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ywltby/tokenscope/internal/core/history"
+	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/source/discovery"
+	"github.com/ywltby/tokenscope/internal/core/source/zcode"
+	"github.com/ywltby/tokenscope/internal/core/sqliteengine"
+	"github.com/ywltby/tokenscope/internal/core/timeutil"
+)
+
+type zcodeRound struct {
+	order           []int
+	files           []string
+	remainingEvents int
+	remainingBytes  int64
+}
+
+func newZCodeRound(stage sourceClaims) zcodeRound {
+	r := zcodeRound{remainingEvents: zcode.MaxRoundEvents, remainingBytes: zcode.MaxRoundBytes}
+	var slots []int
+	for i, row := range stage.Resolved.Roots {
+		r.order = append(r.order, i)
+		if row.App == model.ZCode {
+			slots = append(slots, i)
+			r.files = append(r.files, stage.Attribution.FilesByRoot[i]...)
+		}
+	}
+	ordered := append([]int(nil), slots...)
+	sort.SliceStable(ordered, func(a, b int) bool {
+		left, right := stage.Resolved.Roots[ordered[a]], stage.Resolved.Roots[ordered[b]]
+		l, r := zcodePriority(left), zcodePriority(right)
+		if l != r {
+			return l < r
+		}
+		return strings.ToLower(left.DiscoveryPath()) < strings.ToLower(right.DiscoveryPath())
+	})
+	for i, slot := range slots {
+		r.order[slot] = ordered[i]
+	}
+	return r
+}
+
+func zcodePriority(row discovery.ResolvedRoot) int {
+	best := 2
+	for _, origin := range row.Origins {
+		if !origin.Enabled {
+			continue
+		}
+		if origin.Kind == discovery.EnvOrigin {
+			return 0
+		}
+		if origin.Kind == discovery.DefaultOrigin {
+			best = 1
+		}
+	}
+	return best
+}
+
+type zcodeRead struct {
+	zcode.Result
+	digest string
+}
+
+func (r *zcodeRound) read(ctx context.Context, path string, key history.SourceFileKey, old history.StoredSourceFile, opts SummaryOptions, now time.Time) (zcodeRead, *history.SourceFileRecord, error) {
+	var read zcodeRead
+	frozen, err := zcode.Freeze(ctx, path, opts.AcceptanceRoot)
+	if err != nil {
+		read.Stats.IOErrors++
+		return read, nil, err
+	}
+	read.digest = frozen.Digest()
+	// Recompare all observed replicas when several databases are selected.
+	// A change in the accepted source can turn an unchanged copy into a conflict.
+	if len(r.files) == 1 && !opts.Refresh && old.State == "present" && old.ContextRevision == zcode.ParseRevision && old.Fingerprint == read.digest {
+		read.Stats = cachedSourceStats(old.Stats)
+		return read, nil, nil
+	}
+	read.Result, err = zcode.Parse(ctx, frozen, r.remainingEvents, r.remainingBytes)
+	if err != nil {
+		read.Stats.IOErrors++
+		return read, nil, err
+	}
+	r.remainingEvents -= len(read.Events)
+	r.remainingBytes -= read.StagedBytes
+	fp := read.digest
+	if read.Running {
+		fp = ""
+	}
+	success := timeutil.FormatTimestampUTC(now)
+	rec := &history.SourceFileRecord{Key: key, Fingerprint: fp, SizeBytes: frozen.SizeBytes(), ContextRevision: zcode.ParseRevision, LastSuccessUTC: &success, Stats: calcSourceStats(read.Stats)}
+	return read, rec, nil
+}
+
+func zcodeReadFault(err error) SourceFaultKind {
+	switch {
+	case errors.Is(err, sqliteengine.ErrSharingViolation), errors.Is(err, sqliteengine.ErrHotJournal):
+		return FaultZCodeBusy
+	case errors.Is(err, zcode.ErrMissingLedger):
+		return FaultZCodeNoLedger
+	case errors.Is(err, zcode.ErrStageLimit), errors.Is(err, sqliteengine.ErrSnapshotTooLarge):
+		return FaultZCodeLimit
+	default:
+		return FaultZCodeInvalid
+	}
+}
+
+func (s *CollectionSnapshot) addZCodeFault(path string, kind SourceFaultKind, cause error) {
+	fault := SourceFault{Kind: kind, Path: path}
+	var message string
+	switch kind {
+	case FaultZCodeBusy:
+		message = "来源占用，稍后补采"
+	case FaultZCodeNoLedger:
+		message = "此库没有请求账本，早期会话可能缺失"
+	case FaultZCodeLimit:
+		var snapshot *sqliteengine.SnapshotLimitError
+		var stage *zcode.StageLimitError
+		switch {
+		case errors.As(cause, &snapshot):
+			fault.Actual, fault.Limit, fault.Unit = snapshot.Actual, snapshot.Limit, "bytes"
+		case errors.As(cause, &stage):
+			fault.Actual, fault.Limit, fault.Unit = uint64(stage.Actual), uint64(stage.Limit), stage.Unit
+		}
+		message = "超过读取预算"
+		if fault.Unit != "" {
+			message = fmt.Sprintf("%s（%d %s，上限 %d）", message, fault.Actual, fault.Unit, fault.Limit)
+		}
+	case FaultZCodePartial:
+		message = "部分用量行字段无效，已统计其余请求"
+	case FaultZCodeConflict:
+		message = "请求证据冲突，保留已采信来源"
+	default:
+		message = "数据库或请求表无法读取"
+	}
+	fault.WarningText = fmt.Sprintf("ZCode %s：%s", path, message)
+	s.zcodeFaults = append(s.zcodeFaults, fault)
+	s.Warnings = append(s.Warnings, CollectionWarning{Agent: model.ZCode, Message: fault.WarningText})
+	s.RetryRequired = true
+}
+
+// SourceStatuses adds the last collection's runtime diagnoses for the
+// currently selected files without opening a usage database from settings.
+func (s *Service) SourceStatuses(ctx context.Context, opts SummaryOptions) ([]SourceStatus, error) {
+	opts, err := opts.withSourceScope()
+	if err != nil {
+		return nil, err
+	}
+	stage, err := listSourceClaims(ctx, resolvedSources(opts), opts.AcceptanceRoot)
+	if err != nil {
+		return nil, err
+	}
+	rows := BuildSourceStatuses(opts.Settings, stage.Resolved, stage.Attribution.Observations)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if opts.DataDir != s.zcodeStatusDir {
+		return rows, nil
+	}
+	for i := range rows {
+		if rows[i].Agent != model.ZCode || !rows[i].Enabled {
+			continue
+		}
+		for _, fault := range s.zcodeFaults {
+			for _, root := range stage.Resolved.Roots {
+				if root.App == model.ZCode && root.SelectedForCollection() && strings.EqualFold(filepath.Clean(fault.Path), filepath.Clean(root.DiscoveryPath())) {
+					rows[i].Diagnostics = append(rows[i].Diagnostics, fault)
+					break
+				}
+			}
+		}
+	}
+	return rows, nil
+}

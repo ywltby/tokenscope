@@ -351,17 +351,21 @@ func TestPortSourcePathsSettingsFormatV4(t *testing.T) {
 		}
 		assertSourceMigrationNew(t, f.load(t).SourceConfig(model.ClaudeCode), true, settings.AdditionalSourcePath{Path: custom, Enabled: true})
 	})
-	t.Run("settings_format_revision_is_4", func(t *testing.T) {
+	t.Run("zcode_configuration_migrates_and_roundtrips", func(t *testing.T) {
 		f := newSourceMigrationFixture(t)
 		f.write(t, "[sources.antigravity_cli]\nenabled = false\n")
-		if settings.SettingsFormatRevision != 4 || f.load(t).SourceConfig(model.AntigravityCLI).Enabled {
+		if !f.load(t).SourceConfig(model.ZCode).Enabled {
+			t.Fatal("missing ZCode key must default to enabled")
+		}
+		f.write(t, "[sources.antigravity_cli]\nenabled = false\n[sources.zcode]\nenabled = false\n")
+		if settings.SettingsFormatRevision != 5 || f.load(t).SourceConfig(model.AntigravityCLI).Enabled {
 			t.Fatal("settings format revision or disabled Antigravity lost")
 		}
 		if err := settings.Update(f.path, func(*settings.Settings) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
-		if f.load(t).SourceConfig(model.AntigravityCLI).Enabled {
-			t.Fatal("disabled Antigravity did not roundtrip")
+		if f.load(t).SourceConfig(model.AntigravityCLI).Enabled || f.load(t).SourceConfig(model.ZCode).Enabled {
+			t.Fatal("disabled Antigravity or ZCode did not roundtrip")
 		}
 	})
 	t.Run("workbuddy_source_keys_roundtrip", func(t *testing.T) {

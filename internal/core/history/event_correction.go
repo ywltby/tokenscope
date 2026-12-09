@@ -41,12 +41,15 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	defer collectedWrites.lock(key)()
 	regular := make([]EventWrite, 0, len(writes))
 	var observations []EventWrite
+	var zcode []EventWrite
 	for _, w := range writes {
 		if err := validateWrite(w); err != nil {
 			return WriteSummary{}, err
 		}
 		if w.App == model.AntigravityCLI {
 			observations = append(observations, w)
+		} else if w.App == model.ZCode {
+			zcode = append(zcode, w)
 		} else {
 			regular = append(regular, w)
 		}
@@ -90,10 +93,14 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err != nil {
 		return WriteSummary{}, err
 	}
-	if err := touchCollectedFilesInTx(ctx, q, files, d.utcNow); err != nil {
+	zcodeChanged, err := writeZCodeEvents(ctx, q, zcode, gen, &summary)
+	if err != nil {
 		return WriteSummary{}, err
 	}
-	if wrote || observed {
+	if err := touchCollectedFilesInTx(ctx, q, files, summary.ZCodeConflicts, d.utcNow); err != nil {
+		return WriteSummary{}, err
+	}
+	if wrote || observed || zcodeChanged {
 		if err := bumpGeneration(ctx, q); err != nil {
 			return WriteSummary{}, err
 		}
@@ -324,6 +331,10 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 			switch class {
 			case Update:
 				payload := w
+				if w.App == model.ZCode && old.ProjectKey != nil {
+					// The session's current directory can move between scans.
+					payload.ProjectKey = old.ProjectKey
+				}
 				if !(w.App == model.Codex && old.RecordID == nil && w.RecordID != nil) {
 					payload.EventKey = old.EventKey
 				}
@@ -336,6 +347,13 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				summary.Unchanged++
 			case Conflict:
 				summary.Conflicts++
+				if w.App == model.ZCode {
+					if summary.ZCodeConflicts == nil {
+						summary.ZCodeConflicts = make(map[string]uint64)
+					}
+					summary.ZCodeConflicts[w.SourceFile]++
+					continue
+				}
 			case Stale:
 				summary.Stale++
 			}

@@ -10,8 +10,32 @@ import tempfile
 import tomllib
 import unittest
 
+try:
+    from .workflow_test_temp import workflow_directory
+except ImportError:
+    from workflow_test_temp import workflow_directory
+
 
 class UnifiedProfileTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "requires Windows paths")
+    def test_zcode_overrides_and_sidecars_cannot_become_acceptance_roots(self):
+        script = Path(__file__).with_name("prepare-native-acceptance.ps1")
+        with workflow_directory("tokenscope-zcode-preflight-") as temporary:
+            profile = temporary / "profile"
+            profile.mkdir()
+            db = temporary / "custom.sqlite"
+            env = {**os.environ, "USERPROFILE": str(profile),
+                   "ZCODE_SESSION_DB_PATH": str(db), "ZCODE_SESSION_DB": str(temporary / "legacy.sqlite")}
+            for target in (db, Path(str(db) + "-wal"), Path(str(db) + "-shm"),
+                           Path(str(db) + "-journal"), temporary / "legacy.sqlite", profile / ".zcode"):
+                with self.subTest(target=target.name):
+                    result = subprocess.run(
+                        ["pwsh", "-NoProfile", "-File", str(script), "-Root", str(target)],
+                        cwd=script.parent.parent, env=env, capture_output=True, timeout=30)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("受保护用户目录冲突", result.stderr.decode("utf-8", errors="replace"))
+                    self.assertFalse(target.exists())
+
     @unittest.skipUnless(os.name == "nt", "requires Windows junction and NTFS hard links")
     def test_direct_prepare_rejects_reused_root_reparse_and_hardlinks_without_writes(self):
         for scenario in ("outside-junction", "outside-hardlink"):

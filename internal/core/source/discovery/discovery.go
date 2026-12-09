@@ -17,7 +17,7 @@ import (
 )
 
 var orderedApps = [...]model.AgentKind{
-	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI,
+	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.ZCode,
 }
 
 type ProbeState uint8
@@ -27,6 +27,7 @@ const (
 	Missing
 	NoPermission
 	NotADirectory
+	NotAFile
 )
 
 type RootProbe struct {
@@ -36,6 +37,8 @@ type RootProbe struct {
 }
 
 type StartupEnv struct {
+	ZCodeDBPath, ZCodeDB             string
+	ZCodeDBPathSet, ZCodeDBSet       bool
 	CodexHome, ClaudeConfigDir       string
 	CodexHomeSet, ClaudeConfigDirSet bool
 	AcceptanceIsolated               bool
@@ -46,11 +49,15 @@ type StartupEnv struct {
 func CaptureStartupEnv() StartupEnv {
 	codex, codexSet := os.LookupEnv("CODEX_HOME")
 	claude, claudeSet := os.LookupEnv("CLAUDE_CONFIG_DIR")
-	return StartupEnv{CodexHome: codex, CodexHomeSet: codexSet, ClaudeConfigDir: claude, ClaudeConfigDirSet: claudeSet}
+	path, pathSet := os.LookupEnv("ZCODE_SESSION_DB_PATH")
+	legacy, legacySet := os.LookupEnv("ZCODE_SESSION_DB")
+	return StartupEnv{CodexHome: codex, CodexHomeSet: codexSet, ClaudeConfigDir: claude, ClaudeConfigDirSet: claudeSet,
+		ZCodeDBPath: path, ZCodeDBPathSet: pathSet, ZCodeDB: legacy, ZCodeDBSet: legacySet}
 }
 
 type Context struct {
 	Home           string
+	DataDir        string
 	DefaultRoots   map[model.AgentKind][]string
 	ClaudeMapping  string
 	Env            StartupEnv
@@ -68,6 +75,7 @@ func ContextForHome(home string, env StartupEnv) Context {
 			model.WorkBuddy:      {filepath.Join(home, ".workbuddy", "projects")},
 			model.WorkBuddyAI:    {filepath.Join(home, ".workbuddy-ai", "projects")},
 			model.AntigravityCLI: {filepath.Join(home, ".gemini", "antigravity-cli")},
+			model.ZCode:          {zcodeDB(filepath.Join(home, ".zcode"))},
 		},
 	}
 }
@@ -87,6 +95,7 @@ func ContextForAcceptance(root string, env StartupEnv) Context {
 			model.WorkBuddy:      {source("workbuddy", "projects")},
 			model.WorkBuddyAI:    {source("workbuddy-ai", "projects")},
 			model.AntigravityCLI: {source("antigravity-cli")},
+			model.ZCode:          {zcodeDB(source("zcode"))},
 		},
 	}
 }
@@ -183,6 +192,9 @@ func (r ResolvedRoot) SelectedForCollection() bool {
 	if !r.EffectiveEnabled || r.ConflictWith != "" {
 		return false
 	}
+	if r.App == model.ZCode {
+		return r.State == Ready
+	}
 	for _, origin := range r.Origins {
 		if origin.Kind == ManualOrigin && origin.Enabled {
 			return true
@@ -192,12 +204,15 @@ func (r ResolvedRoot) SelectedForCollection() bool {
 }
 
 type ResolvedSources struct {
-	Roots     []ResolvedRoot
-	Signature string
+	Roots              []ResolvedRoot
+	Signature          string
+	ZCodeIgnoredEnv    string
+	ZCodeEnvPreference bool
 }
 
 type sourceCandidate struct {
 	app             model.AgentKind
+	displayPath     string
 	probe           RootProbe
 	origin          RootOrigin
 	mapping         string
@@ -206,14 +221,15 @@ type sourceCandidate struct {
 }
 
 type resolver struct {
-	ctx        Context
-	scope      *acceptanceScope
-	isolated   bool
-	candidates []sourceCandidate
+	ctx          Context
+	scope        *acceptanceScope
+	isolated     bool
+	zcodeEnabled bool
+	candidates   []sourceCandidate
 }
 
 func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
-	r := resolver{ctx: ctx, isolated: ctx.Env.AcceptanceIsolated || ctx.AcceptanceRoot != ""}
+	r := resolver{ctx: ctx, isolated: ctx.Env.AcceptanceIsolated || ctx.AcceptanceRoot != "", zcodeEnabled: configured.SourceConfig(model.ZCode).Enabled}
 	if r.isolated {
 		r.scope, _ = newAcceptanceScope(ctx.AcceptanceRoot)
 	}
@@ -233,18 +249,21 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 			continue
 		}
 		var defaultDiagnostics []string
+		if app == model.ZCode && r.ctx.Env.ZCodeDBPathSet && r.ctx.Env.ZCodeDBSet && r.ctx.Env.ZCodeDB != r.ctx.Env.ZCodeDBPath {
+			defaultDiagnostics = append(defaultDiagnostics, "ZCODE_SESSION_DB_PATH 优先于兼容名 ZCODE_SESSION_DB")
+		}
 		if env, path, set := r.appEnvironment(app); set {
 			base, diag := environmentCandidate(path)
 			defaultDiagnostics = append(defaultDiagnostics, diag...)
 			switch {
 			case r.isolated:
 				defaultDiagnostics = append(defaultDiagnostics, "验收隔离模式：环境变量 "+env+" 已忽略（不把隔离根之外的目录当作来源）")
-			case base == "":
+			case base == "" && len(diag) == 0:
 				defaultDiagnostics = append(defaultDiagnostics, "环境变量 "+env+" 为空串，已忽略")
-			default:
+			case base != "":
 				for _, p := range envPaths(app, base) {
 					r.add(app, RootOrigin{Kind: EnvOrigin, EnvVar: env, ConfigPath: p,
-						Enabled: cfg.AutoDiscover && !r.excluded(cfg, p)}, "", true, nil, true)
+						Enabled: r.autoEnabled(app, cfg, p)}, "", true, nil, true)
 				}
 			}
 		}
@@ -253,7 +272,7 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 			if app == model.ClaudeCode {
 				mapping = r.ctx.ClaudeMapping
 			}
-			r.add(app, RootOrigin{Kind: DefaultOrigin, ConfigPath: p, Enabled: cfg.AutoDiscover && !r.excluded(cfg, p)},
+			r.add(app, RootOrigin{Kind: DefaultOrigin, ConfigPath: p, Enabled: r.autoEnabled(app, cfg, p)},
 				mapping, false, defaultDiagnostics, true)
 		}
 		for _, entry := range cfg.AdditionalPaths {
@@ -270,11 +289,43 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 		rows[i].EffectiveEnabled = rows[i].EffectiveEnabled && configured.SourceConfig(rows[i].App).Enabled
 	}
 	markOwnership(rows)
-	return ResolvedSources{Roots: rows, Signature: signature}
+	result := ResolvedSources{Roots: rows, Signature: signature}
+	if !r.isolated && configured.SourceConfig(model.ZCode).AutoDiscover {
+		name, value, set := r.appEnvironment(model.ZCode)
+		if set && !validDBPath(strings.TrimSpace(value)) {
+			result.ZCodeIgnoredEnv = name
+		}
+		env := r.ctx.Env
+		result.ZCodeEnvPreference = (env.ZCodeDBPathSet || env.ZCodeDBPath != "") &&
+			(env.ZCodeDBSet || env.ZCodeDB != "") && env.ZCodeDBPath != env.ZCodeDB
+	}
+	return result
+}
+
+// ZCode uses the exact database file to arbitrate automatic exclusions.
+// No filesystem lookup is needed for an invalid or redirected pathname.
+func (r resolver) autoEnabled(app model.AgentKind, cfg settings.SourceConfig, path string) bool {
+	if !cfg.AutoDiscover {
+		return false
+	}
+	if app != model.ZCode {
+		return !r.excluded(cfg, path)
+	}
+	for _, excluded := range cfg.ExcludedAutoPaths {
+		if strings.EqualFold(filepath.Clean(path), filepath.Clean(excluded)) {
+			return false
+		}
+	}
+	return true
 }
 
 func (r resolver) appEnvironment(app model.AgentKind) (name, value string, set bool) {
 	switch app {
+	case model.ZCode:
+		if r.ctx.Env.ZCodeDBPathSet || r.ctx.Env.ZCodeDBPath != "" {
+			return "ZCODE_SESSION_DB_PATH", r.ctx.Env.ZCodeDBPath, true
+		}
+		return "ZCODE_SESSION_DB", r.ctx.Env.ZCodeDB, r.ctx.Env.ZCodeDBSet || r.ctx.Env.ZCodeDB != ""
 	case model.ClaudeCode:
 		value = r.ctx.Env.ClaudeConfigDir
 		return "CLAUDE_CONFIG_DIR", value, r.ctx.Env.ClaudeConfigDirSet || value != ""
@@ -295,6 +346,9 @@ func environmentCandidate(raw string) (string, []string) {
 }
 
 func envPaths(app model.AgentKind, home string) []string {
+	if app == model.ZCode {
+		return []string{home}
+	}
 	if app == model.Codex {
 		return []string{filepath.Join(home, "sessions"), filepath.Join(home, "archived_sessions")}
 	}
@@ -382,11 +436,39 @@ func isolationDiagnostic(path string, placeholder bool) string {
 }
 
 func (r *resolver) add(app model.AgentKind, origin RootOrigin, mapping string, mappingDisabled bool, diagnostics []string, keepPlaceholder bool) bool {
-	path, allowed := r.allowed(origin.ConfigPath)
+	display := origin.ConfigPath
+	if app == model.ZCode && origin.Kind == ManualOrigin && validDBPath(display) {
+		display = zcodeDB(display)
+	}
+	path, allowed := display, true
+	if app != model.ZCode {
+		path, allowed = r.allowed(display)
+	} else if r.isolated {
+		allowed = false
+		if r.scope != nil && validDBPath(display) {
+			_, err := r.scope.relativeParts(display)
+			allowed = err == nil
+		}
+	}
 	info := RootProbe{State: Missing}
 	diag := append([]string(nil), diagnostics...)
 	if allowed {
-		info = r.probe(path)
+		if app == model.ZCode {
+			if r.ctx.BlocksDatabasePath(path) {
+				info = RootProbe{State: NoPermission, Detail: "ZCode 来源必须是独立的本地数据库文件"}
+			} else if !origin.Enabled || !r.zcodeEnabled {
+				info = RootProbe{State: Missing}
+			} else if r.ctx.Probe != nil {
+				info = r.ctx.Probe(path)
+			} else {
+				info = ProbeDatabaseFile(path, r.ctx.AcceptanceRoot)
+			}
+			if info.Detail != "" {
+				diag = append(diag, info.Detail)
+			}
+		} else {
+			info = r.probe(path)
+		}
 		if r.isolated && info.Canonical != "" {
 			// Only independently checked physical paths are trusted here.
 			info.Canonical = path
@@ -397,7 +479,7 @@ func (r *resolver) add(app model.AgentKind, origin RootOrigin, mapping string, m
 		origin.Enabled = false
 		diag = append(diag, isolationDiagnostic(origin.ConfigPath, true))
 	}
-	r.candidates = append(r.candidates, sourceCandidate{app: app, probe: info, origin: origin, mapping: mapping, mappingDisabled: mappingDisabled, diagnostics: diag})
+	r.candidates = append(r.candidates, sourceCandidate{app: app, displayPath: display, probe: info, origin: origin, mapping: mapping, mappingDisabled: mappingDisabled, diagnostics: diag})
 	return true
 }
 
@@ -468,10 +550,15 @@ func (r resolver) merge() []ResolvedRoot {
 		key := c.probe.Canonical
 		if key != "" {
 			key = unprefix(key)
+		} else if c.app == model.ZCode {
+			key = filepath.Clean(c.displayPath)
 		} else {
 			key = r.comparisonKey(c.origin.ConfigPath)
 		}
 		k := identity{c.app, key}
+		if c.app == model.ZCode {
+			k.key = strings.ToLower(key)
+		}
 		if i, ok := positions[k]; ok {
 			row := &rows[i]
 			row.Origins = append(row.Origins, c.origin)
@@ -480,13 +567,16 @@ func (r resolver) merge() []ResolvedRoot {
 				row.MappingPath = c.mapping
 			}
 			mappingDisabled[i] = mappingDisabled[i] || c.mappingDisabled
+			if c.app == model.ZCode && c.probe.State == Ready && row.State != Ready {
+				row.State, row.Detail, row.IdentityConfirmed = Ready, c.probe.Detail, true
+			}
 			if row.State != c.probe.State || row.Detail != c.probe.Detail {
 				row.Diagnostics = append(row.Diagnostics, fmt.Sprintf("同一根在不同候选下探测状态不同：%s / %s", stateDebug(row.State, row.Detail), stateDebug(c.probe.State, c.probe.Detail)))
 			}
 			continue
 		}
 		positions[k] = len(rows)
-		rows = append(rows, ResolvedRoot{App: c.app, DisplayPath: c.origin.ConfigPath, IdentityKey: key, IdentityConfirmed: c.probe.Canonical != "",
+		rows = append(rows, ResolvedRoot{App: c.app, DisplayPath: c.displayPath, IdentityKey: key, IdentityConfirmed: c.probe.Canonical != "",
 			State: c.probe.State, Detail: c.probe.Detail, Origins: []RootOrigin{c.origin}, MappingPath: c.mapping, Diagnostics: c.diagnostics})
 		mappingDisabled = append(mappingDisabled, c.mappingDisabled)
 	}
@@ -541,6 +631,8 @@ func stateDebug(state ProbeState, detail string) string {
 		return "NoPermission(" + strconv.Quote(detail) + ")"
 	case NotADirectory:
 		return "NotADirectory(" + strconv.Quote(detail) + ")"
+	case NotAFile:
+		return "NotAFile(" + strconv.Quote(detail) + ")"
 	default:
 		return "Missing"
 	}
@@ -582,11 +674,11 @@ func markOwnership(rows []ResolvedRoot) {
 		keys[i] = lexicalKey(rows[i].IdentityKey)
 	}
 	for i := range rows {
-		if !rows[i].EffectiveEnabled {
+		if !rows[i].EffectiveEnabled || rows[i].App == model.ZCode && rows[i].State != Ready {
 			continue
 		}
 		for j := i + 1; j < len(rows); j++ {
-			if !rows[j].EffectiveEnabled || rows[i].App == rows[j].App || !rootsNest(keys[i], keys[j]) {
+			if !rows[j].EffectiveEnabled || rows[j].App == model.ZCode && rows[j].State != Ready || rows[i].App == rows[j].App || !rootsNest(keys[i], keys[j]) {
 				continue
 			}
 			for _, pair := range [][2]int{{i, j}, {j, i}} {
@@ -608,6 +700,17 @@ func markOwnership(rows []ResolvedRoot) {
 			}
 			parent := rows[j].DisplayPath
 			addDiagnostic(&rows[i], fmt.Sprintf("与 %s 重叠，文件由 %s 读取", parent, parent))
+		}
+	}
+}
+
+// MarkDatabaseOwnership applies the normal cross-app ownership rules to
+// explicit source plans whose ZCode candidates were probed.
+func MarkDatabaseOwnership(rows []ResolvedRoot) {
+	for _, row := range rows {
+		if row.App == model.ZCode && row.SelectedForCollection() {
+			markOwnership(rows)
+			return
 		}
 	}
 }

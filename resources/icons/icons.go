@@ -1,4 +1,4 @@
-// Package icons bundles the original, offline tool logos.
+// Package icons bundles offline source icons.
 package icons
 
 import (
@@ -19,9 +19,13 @@ var workbuddy []byte
 //go:embed antigravity.svg
 var antigravity []byte
 
+//go:embed zcode.svg
+var zcode []byte
+
 var (
 	Claude      = ui.MustParseSVG(claude)
 	OpenAI      = ui.MustParseSVG(openai)
 	WorkBuddy   = ui.MustParseSVG(workbuddy)
 	Antigravity = ui.MustParseSVG(antigravity)
+	ZCode       = ui.MustParseSVG(zcode)
 )

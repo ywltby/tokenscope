@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	SettingsFormatRevision       = 4
-	PrivacyPolicyRevision  uint8 = 7
+	SettingsFormatRevision       = 5
+	PrivacyPolicyRevision  uint8 = 8
 )
 
 type AdditionalSourcePath struct {
@@ -44,6 +44,7 @@ type AgentSources struct {
 	WorkBuddy      *SourceConfig
 	WorkBuddyAI    *SourceConfig
 	AntigravityCLI *SourceConfig
+	ZCode          *SourceConfig
 }
 
 var sources = []struct {
@@ -55,6 +56,7 @@ var sources = []struct {
 	{"workbuddy", model.WorkBuddy},
 	{"workbuddy_ai", model.WorkBuddyAI},
 	{"antigravity_cli", model.AntigravityCLI},
+	{"zcode", model.ZCode},
 }
 
 func (s *AgentSources) slot(agent model.AgentKind) **SourceConfig {
@@ -69,6 +71,8 @@ func (s *AgentSources) slot(agent model.AgentKind) **SourceConfig {
 		return &s.WorkBuddyAI
 	case model.AntigravityCLI:
 		return &s.AntigravityCLI
+	case model.ZCode:
+		return &s.ZCode
 	}
 	return nil
 }

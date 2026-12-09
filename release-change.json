@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
-  "kind": "patch",
-  "summary": "整合采集恢复与工作树回归，费用估算优先官方渠道并在缺失时回退最高价"
+  "kind": "minor",
+  "summary": "新增 ZCode 原生请求用量统计，支持缓存分桶、项目归属和历史去重。"
 }

@@ -154,11 +154,11 @@ func (msgs Messages) LegalAuthority() string {
 	return Catalog.Format(msgs.locale, "legalAuthority", nil)
 }
 
-// PairedConsent says "请阅读并同意两份修订 7 法律文档后继续。"
+// PairedConsent says "请阅读并同意两份修订 8 法律文档后继续。"
 // in the language the app shows.
 func PairedConsent() string { return In(i18n.Locale()).PairedConsent() }
 
-// PairedConsent says "请阅读并同意两份修订 7 法律文档后继续。"
+// PairedConsent says "请阅读并同意两份修订 8 法律文档后继续。"
 // in the language of msgs.
 func (msgs Messages) PairedConsent() string {
 	return Catalog.Format(msgs.locale, "pairedConsent", nil)
@@ -1212,6 +1212,154 @@ func SourceUnreadable(app string, path string) string {
 // in the language of msgs.
 func (msgs Messages) SourceUnreadable(app string, path string) string {
 	return Catalog.Format(msgs.locale, "sourceUnreadable", map[string]any{"app": app, "path": path})
+}
+
+// ZcodeCoverage says "ZCode 仅统计请求账本，早期会话可能缺少记录。"
+// in the language the app shows.
+func ZcodeCoverage() string { return In(i18n.Locale()).ZcodeCoverage() }
+
+// ZcodeCoverage says "ZCode 仅统计请求账本，早期会话可能缺少记录。"
+// in the language of msgs.
+func (msgs Messages) ZcodeCoverage() string {
+	return Catalog.Format(msgs.locale, "zcodeCoverage", nil)
+}
+
+// ZcodeEnvIgnored says "{path} 为空或未指定绝对路径，已忽略。请改为绝对数据库文件路径并重启 TokenScope。"
+// in the language the app shows.
+func ZcodeEnvIgnored(path string) string { return In(i18n.Locale()).ZcodeEnvIgnored(path) }
+
+// ZcodeEnvIgnored says "{path} 为空或未指定绝对路径，已忽略。请改为绝对数据库文件路径并重启 TokenScope。"
+// in the language of msgs.
+func (msgs Messages) ZcodeEnvIgnored(path string) string {
+	return Catalog.Format(msgs.locale, "zcodeEnvIgnored", map[string]any{"path": path})
+}
+
+// ZcodeEnvPreference says "同时设置两个 ZCode 数据库环境变量时，优先采用 {path}。"
+// in the language the app shows.
+func ZcodeEnvPreference(path string) string { return In(i18n.Locale()).ZcodeEnvPreference(path) }
+
+// ZcodeEnvPreference says "同时设置两个 ZCode 数据库环境变量时，优先采用 {path}。"
+// in the language of msgs.
+func (msgs Messages) ZcodeEnvPreference(path string) string {
+	return Catalog.Format(msgs.locale, "zcodeEnvPreference", map[string]any{"path": path})
+}
+
+// ZcodeBusy says "ZCode 数据库正在占用，释放后将重试采集。{path}"
+// in the language the app shows.
+func ZcodeBusy(path string) string { return In(i18n.Locale()).ZcodeBusy(path) }
+
+// ZcodeBusy says "ZCode 数据库正在占用，释放后将重试采集。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeBusy(path string) string {
+	return Catalog.Format(msgs.locale, "zcodeBusy", map[string]any{"path": path})
+}
+
+// ZcodeNoLedger says "此 ZCode 数据库缺少请求账本，早期会话可能缺少用量记录。{path}"
+// in the language the app shows.
+func ZcodeNoLedger(path string) string { return In(i18n.Locale()).ZcodeNoLedger(path) }
+
+// ZcodeNoLedger says "此 ZCode 数据库缺少请求账本，早期会话可能缺少用量记录。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeNoLedger(path string) string {
+	return Catalog.Format(msgs.locale, "zcodeNoLedger", map[string]any{"path": path})
+}
+
+// ZcodeLimitBytes says "ZCode 需要读取或暂存 {actual} 字节，上限为 {limit} 字节。{path}"
+// in the language the app shows.
+func ZcodeLimitBytes(actual string, limit string, path string) string {
+	return In(i18n.Locale()).ZcodeLimitBytes(actual, limit, path)
+}
+
+// ZcodeLimitBytes says "ZCode 需要读取或暂存 {actual} 字节，上限为 {limit} 字节。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeLimitBytes(actual string, limit string, path string) string {
+	return Catalog.Format(msgs.locale, "zcodeLimitBytes", map[string]any{"actual": actual, "limit": limit, "path": path})
+}
+
+// ZcodeLimitEvents says "ZCode 需要暂存 {actual} 条请求，上限为 {limit} 条。{path}"
+// in the language the app shows.
+func ZcodeLimitEvents(actual string, limit string, path string) string {
+	return In(i18n.Locale()).ZcodeLimitEvents(actual, limit, path)
+}
+
+// ZcodeLimitEvents says "ZCode 需要暂存 {actual} 条请求，上限为 {limit} 条。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeLimitEvents(actual string, limit string, path string) string {
+	return Catalog.Format(msgs.locale, "zcodeLimitEvents", map[string]any{"actual": actual, "limit": limit, "path": path})
+}
+
+// ZcodeLimit says "此 ZCode 数据库超出采集上限，已采集的用量仍可查看。{path}"
+// in the language the app shows.
+func ZcodeLimit(path string) string { return In(i18n.Locale()).ZcodeLimit(path) }
+
+// ZcodeLimit says "此 ZCode 数据库超出采集上限，已采集的用量仍可查看。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeLimit(path string) string {
+	return Catalog.Format(msgs.locale, "zcodeLimit", map[string]any{"path": path})
+}
+
+// ZcodeInvalid says "无法读取此 ZCode 数据库或其中的请求账本。{path}"
+// in the language the app shows.
+func ZcodeInvalid(path string) string { return In(i18n.Locale()).ZcodeInvalid(path) }
+
+// ZcodeInvalid says "无法读取此 ZCode 数据库或其中的请求账本。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeInvalid(path string) string {
+	return Catalog.Format(msgs.locale, "zcodeInvalid", map[string]any{"path": path})
+}
+
+// ZcodeConflict says "ZCode 副本的请求记录存在冲突，保留已采信的用量。{path}"
+// in the language the app shows.
+func ZcodeConflict(path string) string { return In(i18n.Locale()).ZcodeConflict(path) }
+
+// ZcodeConflict says "ZCode 副本的请求记录存在冲突，保留已采信的用量。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeConflict(path string) string {
+	return Catalog.Format(msgs.locale, "zcodeConflict", map[string]any{"path": path})
+}
+
+// ZcodePartial says "部分 ZCode 请求的字段无效，其余有效请求已采集。{path}"
+// in the language the app shows.
+func ZcodePartial(path string) string { return In(i18n.Locale()).ZcodePartial(path) }
+
+// ZcodePartial says "部分 ZCode 请求的字段无效，其余有效请求已采集。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodePartial(path string) string {
+	return Catalog.Format(msgs.locale, "zcodePartial", map[string]any{"path": path})
+}
+
+// SourceNotFile says "{app} 需要数据库文件：{path}"
+// in the language the app shows.
+func SourceNotFile(app string, path string) string { return In(i18n.Locale()).SourceNotFile(app, path) }
+
+// SourceNotFile says "{app} 需要数据库文件：{path}"
+// in the language of msgs.
+func (msgs Messages) SourceNotFile(app string, path string) string {
+	return Catalog.Format(msgs.locale, "sourceNotFile", map[string]any{"app": app, "path": path})
+}
+
+// SourceDatabaseMissing says "找不到 {app} 数据库：{path}"
+// in the language the app shows.
+func SourceDatabaseMissing(app string, path string) string {
+	return In(i18n.Locale()).SourceDatabaseMissing(app, path)
+}
+
+// SourceDatabaseMissing says "找不到 {app} 数据库：{path}"
+// in the language of msgs.
+func (msgs Messages) SourceDatabaseMissing(app string, path string) string {
+	return Catalog.Format(msgs.locale, "sourceDatabaseMissing", map[string]any{"app": app, "path": path})
+}
+
+// SourceDatabaseUnreadable says "无法访问 {app} 数据库：{path}"
+// in the language the app shows.
+func SourceDatabaseUnreadable(app string, path string) string {
+	return In(i18n.Locale()).SourceDatabaseUnreadable(app, path)
+}
+
+// SourceDatabaseUnreadable says "无法访问 {app} 数据库：{path}"
+// in the language of msgs.
+func (msgs Messages) SourceDatabaseUnreadable(app string, path string) string {
+	return Catalog.Format(msgs.locale, "sourceDatabaseUnreadable", map[string]any{"app": app, "path": path})
 }
 
 // SourceNotDir says "{app} 的数据路径不是目录：{path}"

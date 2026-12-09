@@ -257,6 +257,15 @@ func withFrozenSnapshotFiles(path string, opts FreezeOptions, read func(main, wa
 		return err
 	}
 	defer closeSnapshotFile(main, &err)
+	if opts.ExactPath {
+		canonical, err := canonicalSnapshotPath(windows.Handle(main.file.Fd()))
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(canonical, path) {
+			return fmt.Errorf("%w: SQLite main file has a different canonical name", ErrUnsafeSnapshot)
+		}
+	}
 	journal, err := emptySnapshotJournal(path+"-journal", classifySharing)
 	if err != nil {
 		return err
@@ -285,7 +294,7 @@ func captureFrozen(path string, limit uint64, opts FreezeOptions) (key string, d
 			walBytes = walFile.length
 		}
 		if main.length > limit || walBytes > limit-main.length {
-			return fmt.Errorf("%w: main=%d WAL=%d limit=%d", ErrSnapshotTooLarge, main.length, walBytes, limit)
+			return &SnapshotLimitError{Actual: main.length + walBytes, Limit: limit}
 		}
 		canonical, err := canonicalSnapshotPath(windows.Handle(main.file.Fd()))
 		if err != nil {

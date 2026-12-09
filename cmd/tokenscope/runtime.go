@@ -196,7 +196,7 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 			if err != nil {
 				return nil, err
 			}
-			return report.SourceStatuses(ctx, o)
+			return r.service.SourceStatuses(ctx, o)
 		},
 		ReadPricingStatus: func(ctx context.Context) (pricing.PricingStatus, error) {
 			if probe.name == "pricing-status-error" {

@@ -34,7 +34,7 @@ jobs:
         run: |
           pwsh -NoProfile -File scripts/prepare-native-display.ps1 -EvidencePath qa-artifacts/native-display.json
           exit $LASTEXITCODE
-      - name: Run all 19 native scenarios with isolated fixtures
+      - name: Run all 20 native scenarios with isolated fixtures
         shell: pwsh
         env:
           CGO_ENABLED: '0'

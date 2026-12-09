@@ -238,9 +238,16 @@ function New-AcceptanceDirectory([string]$Path) {
 
 $homeDir = [TokenScopeAcceptancePath]::Resolve($env:USERPROFILE)
 $protected = @('.tokenscope', '.claude', '.codex', '.cc-switch', '.workbuddy',
-    '.workbuddy-ai', '.gemini\antigravity-cli') | ForEach-Object {
+    '.workbuddy-ai', '.zcode', '.gemini\antigravity-cli') | ForEach-Object {
     [TokenScopeAcceptancePath]::Resolve((Join-Path $homeDir $_))
 }
+$protected += @(foreach ($zcodeFile in @($env:ZCODE_SESSION_DB_PATH, $env:ZCODE_SESSION_DB)) {
+    if ($zcodeFile -and [IO.Path]::IsPathFullyQualified($zcodeFile)) {
+        foreach ($suffix in @('', '-wal', '-shm', '-journal')) {
+            [TokenScopeAcceptancePath]::Resolve($zcodeFile + $suffix)
+        }
+    }
+})
 $rootFull = [TokenScopeAcceptancePath]::Resolve($Root)
 Assert-UnprotectedAcceptancePath $rootFull
 $manifestPath = Join-Path $rootFull 'manifest.json'

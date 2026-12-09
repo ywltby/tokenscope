@@ -21,6 +21,8 @@ func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
 	}
 	synthetic := testutil.RecycledTempDir(t)
 	t.Setenv("USERPROFILE", synthetic)
+	customDB := filepath.Join(synthetic, "alternate", "renamed.db")
+	t.Setenv("ZCODE_SESSION_DB_PATH", customDB)
 	// Only exercise lexical rejection of the OS-owned paths. Do not stat,
 	// open, or create anything at these paths.
 	for _, raw := range []string{
@@ -30,6 +32,12 @@ func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
 		filepath.Join(profile, ".cc-switch"),
 		filepath.Join(profile, ".workbuddy"),
 		filepath.Join(profile, ".workbuddy-ai"),
+		filepath.Join(profile, ".zcode"),
+		customDB,
+		customDB + "-wal",
+		customDB + "-shm",
+		customDB + "-journal",
+		filepath.Dir(customDB),
 		filepath.Join(profile, ".gemini"),
 		profile,
 		filepath.Join(synthetic, ".tokenscope"),

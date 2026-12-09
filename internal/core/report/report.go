@@ -61,17 +61,18 @@ type SummaryOptions struct {
 }
 
 type SummaryReport struct {
-	QueryID         string                   `json:"query_id"`
-	PricingRevision string                   `json:"pricing_revision"`
-	Timezone        string                   `json:"timezone"`
-	By              aggregate.GroupBy        `json:"by"`
-	Groups          []aggregate.Group        `json:"groups"`
-	Totals          aggregate.Group          `json:"totals"`
-	Sources         []SourceReport           `json:"sources"`
-	Warnings        []string                 `json:"warnings"`
-	RollupCoverage  aggregate.RollupCoverage `json:"rollup_coverage"`
-	GeneratedAt     string                   `json:"generated_at"`
-	Range           *query.RangeView         `json:"range"`
+	QueryID          string                   `json:"query_id"`
+	PricingRevision  string                   `json:"pricing_revision"`
+	Timezone         string                   `json:"timezone"`
+	By               aggregate.GroupBy        `json:"by"`
+	Groups           []aggregate.Group        `json:"groups"`
+	Totals           aggregate.Group          `json:"totals"`
+	Sources          []SourceReport           `json:"sources"`
+	Warnings         []string                 `json:"warnings"`
+	ZCodeDiagnostics []SourceFault            `json:"-"`
+	RollupCoverage   aggregate.RollupCoverage `json:"rollup_coverage"`
+	GeneratedAt      string                   `json:"generated_at"`
+	Range            *query.RangeView         `json:"range"`
 }
 
 type ServiceConfig struct {
@@ -106,12 +107,14 @@ type Service struct {
 	now     func() time.Time
 	resolve func(*string) (*time.Location, string, error)
 
-	mu       sync.Mutex
-	history  map[string]*history.DB
-	closed   bool
-	flightMu sync.Mutex
-	flights  map[string]*collectionFlight
-	recent   recentCollection // guarded by collectionGate
+	mu             sync.Mutex
+	history        map[string]*history.DB
+	closed         bool
+	flightMu       sync.Mutex
+	flights        map[string]*collectionFlight
+	recent         recentCollection // guarded by collectionGate
+	zcodeStatusDir string
+	zcodeFaults    []SourceFault // guarded by mu
 }
 
 // Serializes source state and the Antigravity projection-to-pin interval.
@@ -366,7 +369,7 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 		}
 	}
 	prices := s.prices.LoadCached(opts.PricingPaths, opts.PricingIndexPath)
-	key, antigravitySelected := collectionKey(opts, prices.Signature)
+	key, needsSourceCheck := collectionKey(opts, prices.Signature)
 	gen, err := db.Generation(ctx)
 	if err != nil {
 		start().FinishError(err.Error())
@@ -375,7 +378,7 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 	current := s.recent.value
 	requestedAgent := collectionAgent(opts.Agent)
 	covered := s.recent.agent == "" || s.recent.agent == requestedAgent
-	if collect || opts.Refresh || current == nil || key != s.recent.key || !covered || gen != current.Generation || current.RetryRequired || antigravitySelected || !prices.Cacheable {
+	if collect || opts.Refresh || current == nil || key != s.recent.key || !covered || gen != current.Generation || current.RetryRequired || needsSourceCheck || !prices.Cacheable {
 		tracker := start()
 		if err := acceptance.Record("collect_round_start", nil); err != nil {
 			tracker.FinishError(err.Error())
@@ -390,6 +393,11 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 		if err != nil {
 			tracker.FinishError(err.Error())
 			return pinnedCollection{}, err
+		}
+		if includeAgent(opts.Agent, model.ZCode) {
+			s.mu.Lock()
+			s.zcodeStatusDir, s.zcodeFaults = opts.DataDir, slices.Clone(current.zcodeFaults)
+			s.mu.Unlock()
 		}
 		if legacy != "" {
 			current.Warnings = append(current.Warnings, CollectionWarning{Message: legacy})
@@ -413,7 +421,7 @@ func collectionKey(opts SummaryOptions, priceSignature string) (string, bool) {
 	part(opts.HistoryPath)
 	part(priceSignature)
 	part(opts.AcceptanceRoot)
-	var ag bool
+	var needsSourceCheck bool
 	resolved := resolvedSources(opts)
 	for _, row := range resolved.Roots {
 		part(row.App.String())
@@ -425,11 +433,11 @@ func collectionKey(opts SummaryOptions, priceSignature string) (string, bool) {
 		fault, _ := activeRootConflict(row)
 		part(fault.Path)
 		part(fault.Peer)
-		if row.App == model.AntigravityCLI && row.SelectedForCollection() && includeAgent(opts.Agent, row.App) {
-			ag = true
+		if (row.App == model.AntigravityCLI || row.App == model.ZCode) && row.SelectedForCollection() && includeAgent(opts.Agent, row.App) {
+			needsSourceCheck = true
 		}
 	}
-	return key.String(), ag
+	return key.String(), needsSourceCheck
 }
 
 func collectionAgent(agent *model.AgentKind) model.AgentKind {
@@ -443,6 +451,10 @@ func collectionBytes(c *CollectionSnapshot) int {
 	n := int(unsafe.Sizeof(*c)) + len(c.PricingRevision) + len(c.SourceFingerprint) + 64
 	n += cap(c.Sources) * int(unsafe.Sizeof(SourceReport{}))
 	n += cap(c.Warnings) * int(unsafe.Sizeof(CollectionWarning{}))
+	n += cap(c.zcodeFaults) * int(unsafe.Sizeof(SourceFault{}))
+	for _, fault := range c.zcodeFaults {
+		n += len(fault.Path) + len(fault.Peer) + len(fault.Unit)
+	}
 	for _, s := range c.Sources {
 		n += len(s.Agent)
 	}
@@ -497,7 +509,11 @@ func (s *Service) QuerySummary(ctx context.Context, id string) (result SummaryRe
 				sources = append(sources, source)
 			}
 		}
-		result = SummaryReport{QueryID: id, PricingRevision: state.collection.PricingRevision, Timezone: snapshot.TZLabel(), By: finished.By,
+		var zcodeDiagnostics []SourceFault
+		if state.agent == "" || state.agent == model.ZCode {
+			zcodeDiagnostics = slices.Clone(state.collection.zcodeFaults)
+		}
+		result = SummaryReport{ZCodeDiagnostics: zcodeDiagnostics, QueryID: id, PricingRevision: state.collection.PricingRevision, Timezone: snapshot.TZLabel(), By: finished.By,
 			Groups: finished.Groups, Totals: finished.Totals, Sources: sources, Warnings: snapshot.Warnings(),
 			RollupCoverage: copyRollupCoverage(rollups.Coverage), GeneratedAt: snapshot.AsOfText(), Range: snapshot.RangeView()}
 		return nil

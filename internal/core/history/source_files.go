@@ -141,7 +141,7 @@ func touchSourceFile(ctx context.Context, q *sqlcgen.Queries, rec SourceFileReco
 // retractions. Antigravity's physical file may be observed through more than
 // one context. A stable new observation invalidates another root's cache
 // only when the captured byte fingerprint or context no longer matches.
-func touchCollectedFilesInTx(ctx context.Context, q *sqlcgen.Queries, registrations []SourceFileRecord, clock func() string) error {
+func touchCollectedFilesInTx(ctx context.Context, q *sqlcgen.Queries, registrations []SourceFileRecord, zcodeConflicts map[string]uint64, clock func() string) error {
 	const app = model.AntigravityCLI
 	roots := make(map[string]struct{})
 	for _, rec := range registrations {
@@ -172,6 +172,9 @@ func touchCollectedFilesInTx(ctx context.Context, q *sqlcgen.Queries, registrati
 	}
 	slices.Sort(ordered)
 	for _, rec := range registrations {
+		if rec.Key.App == model.ZCode && zcodeConflicts[rec.Key.Path] != 0 {
+			rec.Fingerprint = ""
+		}
 		if err := touchSourceFile(ctx, q, rec, clock()); err != nil {
 			return err
 		}

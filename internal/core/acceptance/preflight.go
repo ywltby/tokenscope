@@ -226,13 +226,24 @@ func cleanPath(raw string) (string, error) {
 
 func denied(root string, homes []string) bool {
 	fold := runtime.GOOS == "windows"
+	for _, key := range []string{"ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"} {
+		path, err := cleanPath(os.Getenv(key))
+		if err != nil {
+			continue
+		}
+		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+			if protected, err := volumeIdentity(path + suffix); err == nil && (contains(root, protected, fold) || contains(protected, root, fold)) {
+				return true
+			}
+		}
+	}
 	for _, home := range homes {
 		if contains(root, home, fold) {
 			return true
 		}
 		for _, relative := range []string{
 			".tokenscope", ".claude", ".codex", ".cc-switch", ".workbuddy",
-			".workbuddy-ai", filepath.Join(".gemini", "antigravity-cli"),
+			".workbuddy-ai", ".zcode", filepath.Join(".gemini", "antigravity-cli"),
 		} {
 			protected := home + string(filepath.Separator) + relative
 			if contains(root, protected, fold) || contains(protected, root, fold) {

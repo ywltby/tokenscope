@@ -10,7 +10,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
-func TestEmbeddedRevisionSevenDocuments(t *testing.T) {
+func TestEmbeddedRevisionEightDocuments(t *testing.T) {
 	for _, doc := range []struct {
 		name  string
 		title string
@@ -32,17 +32,17 @@ func TestEmbeddedRevisionSevenDocuments(t *testing.T) {
 				!strings.HasPrefix(lines[2], "更新日期：") ||
 				!strings.HasPrefix(lines[3], "生效日期：") ||
 				!strings.HasPrefix(lines[4], "适用范围：") ||
-				!strings.Contains(lines[4], "共同同意修订号：7") {
-				t.Fatalf("共同同意修订 7 文档标题或头信息不完整")
+				!strings.Contains(lines[4], "共同同意修订号：8") {
+				t.Fatalf("共同同意修订 8 文档标题或头信息不完整")
 			}
 			for _, requirement := range []string{
-				"原生 GPU", "不依赖 WebView2 运行时", "同意修订 7 后",
+				"原生 GPU", "不依赖 WebView2 运行时", "同意修订 8 后",
 				"一次性只读迁移", "主题", "四桶配色", "筛选偏好", "tokenscope-tz",
 				"~/.tokenscope/settings.toml", "不修改或删除旧目录", "不读取其他应用",
-				"修订 1–6", "v0.11.0", "明确同意",
+				"修订 1–7", "明确同意", "ZCode", "model_usage", "WAL",
 			} {
 				if !strings.Contains(doc.text, requirement) {
-					t.Errorf("缺少修订 7 披露 %q", requirement)
+					t.Errorf("缺少修订 8 披露 %q", requirement)
 				}
 			}
 			for _, obsolete := range []string{

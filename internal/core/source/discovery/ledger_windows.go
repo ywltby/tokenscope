@@ -116,6 +116,9 @@ func openWindowsAcceptanceRoot(path string) (*os.Root, func(), error) {
 		}
 		h, err = openScopedRootChild(h, part, i == len(parts)-1)
 		if err != nil {
+			if err == windows.STATUS_OBJECT_NAME_NOT_FOUND || err == windows.STATUS_OBJECT_PATH_NOT_FOUND {
+				err = fs.ErrNotExist
+			}
 			return nil, nil, &os.PathError{Op: "pin acceptance root component", Path: part, Err: err}
 		}
 		pins = append(pins, h)

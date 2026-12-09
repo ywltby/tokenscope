@@ -8,6 +8,7 @@ import (
 	"math/bits"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ywltby/tokenscope/internal/core/bigint"
 )
@@ -26,6 +27,7 @@ const (
 	WorkBuddy      AgentKind = "workbuddy"
 	WorkBuddyAI    AgentKind = "workbuddy-ai"
 	AntigravityCLI AgentKind = "antigravity-cli"
+	ZCode          AgentKind = "zcode"
 
 	// DefaultAgentKind is only for callers requesting the historical default.
 	// Invalid stored identifiers must never be interpreted as Claude Code.
@@ -34,10 +36,10 @@ const (
 
 func (a AgentKind) String() string { return string(a) }
 
-// IsUnknownModel reports the Antigravity placeholder only. An incidental
-// spelling of that model by another agent does not opt out of its catalog.
+// IsUnknownModel recognizes a missing model only for sources with this
+// placeholder in their parsing contract.
 func (a AgentKind) IsUnknownModel(raw string) bool {
-	if a != AntigravityCLI {
+	if a != AntigravityCLI && a != ZCode {
 		return false
 	}
 	raw = strings.TrimSpace(raw)
@@ -55,7 +57,7 @@ func (a AgentKind) IsUnknownModel(raw string) bool {
 func ParseAgentKind(text string) (AgentKind, error) {
 	a := AgentKind(text)
 	switch a {
-	case ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI:
+	case ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, ZCode:
 		return a, nil
 	default:
 		return "", fmt.Errorf("未知应用标识: %q", text)
@@ -147,6 +149,12 @@ func (e UsageEvent) ValidateBuckets() error {
 // NativeIdentity returns only a proven cross-source identity. Codex weak
 // observations can participate in same-source replay, but have no alias here.
 func (e UsageEvent) NativeIdentity() (scheme, value string, ok bool) {
+	if e.Agent == ZCode {
+		if strings.TrimSpace(e.RecordID) == "" || strings.IndexByte(e.RecordID, 0) >= 0 || !utf8.ValidString(e.RecordID) {
+			return "", "", false
+		}
+		return "zcode-usage", e.RecordID, true
+	}
 	if e.SessionID == "" || e.RecordID == "" {
 		return "", "", false
 	}

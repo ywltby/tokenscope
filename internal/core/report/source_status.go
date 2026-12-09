@@ -14,20 +14,34 @@ import (
 type SourceFaultKind string
 
 const (
-	FaultMissing      SourceFaultKind = "missing"
-	FaultUnreadable   SourceFaultKind = "unreadable"
-	FaultNotDirectory SourceFaultKind = "not_directory"
-	FaultRootConflict SourceFaultKind = "root_conflict"
-	FaultFileConflict SourceFaultKind = "file_conflict"
+	FaultMissing            SourceFaultKind = "missing"
+	FaultUnreadable         SourceFaultKind = "unreadable"
+	FaultNotDirectory       SourceFaultKind = "not_directory"
+	FaultNotFile            SourceFaultKind = "not_file"
+	FaultZCodeBusy          SourceFaultKind = "zcode_busy"
+	FaultZCodeNoLedger      SourceFaultKind = "zcode_no_ledger"
+	FaultZCodeLimit         SourceFaultKind = "zcode_limit"
+	FaultZCodeInvalid       SourceFaultKind = "zcode_invalid"
+	FaultZCodeConflict      SourceFaultKind = "zcode_conflict"
+	FaultZCodePartial       SourceFaultKind = "zcode_partial"
+	FaultZCodeEnvIgnored    SourceFaultKind = "zcode_env_ignored"
+	FaultZCodeEnvPreference SourceFaultKind = "zcode_env_preference"
+	FaultRootConflict       SourceFaultKind = "root_conflict"
+	FaultFileConflict       SourceFaultKind = "file_conflict"
 )
 
 // SourceFault contains structured display parameters, not OS error prose.
 // A file conflict identifies each affected configured root, not its linked
 // file. The collection warning retains the individual file's path.
 type SourceFault struct {
-	Kind SourceFaultKind `json:"kind"`
-	Path string          `json:"path"`
-	Peer string          `json:"peer,omitempty"`
+	// WarningText identifies the same diagnostic in the plain-text API warnings.
+	WarningText string          `json:"-"`
+	Kind        SourceFaultKind `json:"kind"`
+	Path        string          `json:"path"`
+	Peer        string          `json:"peer,omitempty"`
+	Actual      uint64          `json:"actual,omitempty"`
+	Limit       uint64          `json:"limit,omitempty"`
+	Unit        string          `json:"unit,omitempty"`
 }
 
 type SourceStatus struct {
@@ -50,7 +64,7 @@ func (s SourceStatus) RepresentativeFirstDiagnostics() []SourceFault {
 			continue
 		}
 		match := (s.State == "conflict" && (f.Kind == FaultRootConflict || f.Kind == FaultFileConflict)) ||
-			(s.State == "inaccessible" && (f.Kind == FaultUnreadable || f.Kind == FaultNotDirectory)) ||
+			(s.State == "inaccessible" && (f.Kind == FaultUnreadable || f.Kind == FaultNotDirectory || f.Kind == FaultNotFile)) ||
 			(s.State == "missing" && f.Kind == FaultMissing)
 		if match {
 			copy(faults[1:i+1], faults[:i])
@@ -71,7 +85,7 @@ type SourceRootObservation struct {
 }
 
 var statusAgentOrder = [...]model.AgentKind{
-	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI,
+	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.ZCode,
 }
 
 // BuildSourceStatuses combines resolved metadata and the already arbitrated
@@ -84,7 +98,16 @@ func BuildSourceStatuses(configured settings.Settings, resolved discovery.Resolv
 	}
 	out := make([]SourceStatus, 0, len(statusAgentOrder))
 	for _, app := range statusAgentOrder {
-		out = append(out, buildSourceStatus(app, configured.SourceConfig(app), resolved.Roots, byRoot))
+		status := buildSourceStatus(app, configured.SourceConfig(app), resolved.Roots, byRoot)
+		if app == model.ZCode && status.Enabled {
+			if name := resolved.ZCodeIgnoredEnv; name != "" {
+				status.Diagnostics = append(status.Diagnostics, SourceFault{Kind: FaultZCodeEnvIgnored, Path: name})
+			}
+			if resolved.ZCodeEnvPreference {
+				status.Diagnostics = append(status.Diagnostics, SourceFault{Kind: FaultZCodeEnvPreference, Path: "ZCODE_SESSION_DB_PATH"})
+			}
+		}
+		out = append(out, status)
 	}
 	return out
 }
@@ -124,7 +147,7 @@ func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, rows [
 		if row.ConflictWith != "" && (rootConflict == nil || (rootConflict.State != discovery.Ready && row.State == discovery.Ready)) {
 			rootConflict = row
 		}
-		if inaccessible == nil && (row.State == discovery.NoPermission || row.State == discovery.NotADirectory) {
+		if inaccessible == nil && (row.State == discovery.NoPermission || row.State == discovery.NotADirectory || row.State == discovery.NotAFile) {
 			inaccessible = row
 		}
 		if row.SelectedForCollection() {
@@ -151,6 +174,8 @@ func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, rows [
 			out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultUnreadable, Path: row.DisplayPath})
 		case discovery.NotADirectory:
 			out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultNotDirectory, Path: row.DisplayPath})
+		case discovery.NotAFile:
+			out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultNotFile, Path: row.DisplayPath})
 		}
 	}
 	for _, row := range active {

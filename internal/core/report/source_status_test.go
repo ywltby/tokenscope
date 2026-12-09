@@ -54,7 +54,7 @@ func TestSourceStatusDefaultMissingVsLegacyExplicitAndManual(t *testing.T) {
 	cfg := settings.Default()
 	ctx := statusContext(t, discovery.StartupEnv{}, nil)
 	result := BuildSourceStatuses(cfg, discovery.Resolve(ctx, cfg), nil)
-	if len(result) != 5 {
+	if len(result) != 6 || result[5].Agent != model.ZCode {
 		t.Fatal(result)
 	}
 	for _, s := range result {
