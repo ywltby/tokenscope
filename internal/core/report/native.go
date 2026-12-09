@@ -58,7 +58,7 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 	out := nativeBatch{Dropped: result.Dropped, Writes: make([]history.EventWrite, 0, len(pending)), Rejected: make(map[model.AgentKind]uint64)}
 	for _, item := range pending {
 		w := nativeWrite(item.event)
-		if projection != nil && item.event.Agent.IsUnknownModel(item.event.Model) {
+		if projection != nil && item.event.Agent == model.AntigravityCLI && item.event.Agent.IsUnknownModel(item.event.Model) {
 			if name, ok := projection(item.event); ok {
 				// Source identity and ties came from the original transcript.
 				w.ModelRaw, w.ModelIdentity = name, modelid.IdentityKey(name)

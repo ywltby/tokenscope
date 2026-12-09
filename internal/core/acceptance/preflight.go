@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/ywltby/tokenscope/internal/core/fsutil"
 )
 
 const maxSocketPathBytes = len(syscall.RawSockaddrUnix{}.Path) - 1
@@ -48,11 +50,11 @@ func ValidateAcceptanceEnv(root, endpoint string, mode Mode) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("acceptance root volume: %w", err)
 	}
-	homes, err := protectedHomes()
+	locations, err := loadProtectedLocations()
 	if err != nil {
 		return Config{}, err
 	}
-	if denied(rootIdentity, homes) {
+	if denied(rootIdentity, locations) {
 		return Config{}, errors.New("acceptance root overlaps a protected path")
 	}
 
@@ -81,7 +83,7 @@ func ValidateAcceptanceEnv(root, endpoint string, mode Mode) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if denied(rootIdentity, homes) {
+	if denied(rootIdentity, locations) {
 		return Config{}, errors.New("canonical acceptance root overlaps a protected path")
 	}
 
@@ -180,18 +182,23 @@ func scanRoot(root, endpoint string, mode Mode) error {
 	})
 }
 
-func protectedHomes() ([]string, error) {
+type protectedLocations struct {
+	homes         []string
+	codeBuddyRoot string
+}
+
+func loadProtectedLocations() (protectedLocations, error) {
 	home, err := authoritativeHome()
 	if err != nil {
-		return nil, fmt.Errorf("locate protected profile: %w", err)
+		return protectedLocations{}, fmt.Errorf("locate protected profile: %w", err)
 	}
 	home, err = cleanPath(home)
 	if err != nil {
-		return nil, fmt.Errorf("protected profile: %w", err)
+		return protectedLocations{}, fmt.Errorf("protected profile: %w", err)
 	}
 	identity, err := volumeIdentity(home)
 	if err != nil {
-		return nil, fmt.Errorf("protected profile volume: %w", err)
+		return protectedLocations{}, fmt.Errorf("protected profile volume: %w", err)
 	}
 	homes := []string{identity}
 	// An injected profile makes synthetic tests useful, but can only add
@@ -201,7 +208,35 @@ func protectedHomes() ([]string, error) {
 			homes = append(homes, extra)
 		}
 	}
-	return homes, nil
+	locations := protectedLocations{homes: homes}
+	if raw := strings.TrimSpace(os.Getenv("CODEBUDDY_CONFIG_DIR")); filepath.IsAbs(raw) {
+		physical, err := protectedSourcePath(filepath.Clean(raw))
+		if err != nil {
+			return protectedLocations{}, fmt.Errorf("resolve protected CodeBuddy path: %w", err)
+		}
+		locations.codeBuddyRoot, err = volumeIdentity(physical)
+		if err != nil {
+			return protectedLocations{}, fmt.Errorf("protected CodeBuddy volume: %w", err)
+		}
+	}
+	return locations, nil
+}
+
+// Resolve the longest existing prefix, so an absent directory below a junction
+// is compared to the same physical spelling as the acceptance write target.
+func protectedSourcePath(path string) (string, error) {
+	current, suffix := path, ""
+	for {
+		canonical, err := fsutil.CanonicalPath(current)
+		if err == nil {
+			return filepath.Join(canonical, suffix), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) || current == filepath.Dir(current) {
+			return "", err
+		}
+		suffix = filepath.Join(filepath.Base(current), suffix)
+		current = filepath.Dir(current)
+	}
 }
 
 func cleanPath(raw string) (string, error) {
@@ -224,15 +259,18 @@ func cleanPath(raw string) (string, error) {
 	return clean, nil
 }
 
-func denied(root string, homes []string) bool {
+func denied(root string, locations protectedLocations) bool {
 	fold := runtime.GOOS == "windows"
-	for _, home := range homes {
+	if extra := locations.codeBuddyRoot; extra != "" && (contains(root, extra, fold) || contains(extra, root, fold)) {
+		return true
+	}
+	for _, home := range locations.homes {
 		if contains(root, home, fold) {
 			return true
 		}
 		for _, relative := range []string{
 			".tokenscope", ".claude", ".codex", ".cc-switch", ".workbuddy",
-			".workbuddy-ai", filepath.Join(".gemini", "antigravity-cli"),
+			".workbuddy-ai", ".codebuddy", filepath.Join(".gemini", "antigravity-cli"),
 		} {
 			protected := home + string(filepath.Separator) + relative
 			if contains(root, protected, fold) || contains(protected, root, fold) {

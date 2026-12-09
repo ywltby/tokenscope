@@ -78,4 +78,10 @@ const settingsTemplate = `# TokenScope 设置文件（~/.tokenscope/settings.tom
 #     auto_discover = true | false
 #         自动候选只有 ~/.gemini/antigravity-cli，不读取桌面版、IDE 或 ACP。
 #         旧配置或手工配置仍可指定 CLI 根或其 brain 目录。
+#
+# [sources.codebuddy_cli]
+#     enabled = true | false    CodeBuddy CLI 的总开关（缺失 = 启用）。
+#     auto_discover = true | false
+#         自动候选为 ~/.codebuddy/projects 及绝对 CODEBUDDY_CONFIG_DIR 下的 projects。
+#         主会话与对应 subagents 子目录均按各自的调用步骤统计。
 `

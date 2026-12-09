@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
-  "kind": "patch",
-  "summary": "整合采集恢复与工作树回归，费用估算优先官方渠道并在缺失时回退最高价"
+  "kind": "minor",
+  "summary": "新增 CodeBuddy CLI 本地会话用量统计"
 }

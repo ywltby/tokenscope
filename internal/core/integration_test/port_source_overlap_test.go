@@ -34,6 +34,7 @@ func TestPortSourceOverlapIncludesImplicitDefaultAndArchivedRoots(t *testing.T) 
 		model.WorkBuddy:      {filepath.Join(home, ".workbuddy", "projects")},
 		model.WorkBuddyAI:    {filepath.Join(home, ".workbuddy-ai", "projects")},
 		model.AntigravityCLI: {filepath.Join(home, ".gemini", "antigravity-cli")},
+		model.CodeBuddyCLI:   {filepath.Join(home, ".codebuddy", "projects")},
 	}
 	resolved := discovery.Resolve(d, settings.Settings{})
 	var enabled = make(map[model.AgentKind][]string)
@@ -44,8 +45,9 @@ func TestPortSourceOverlapIncludesImplicitDefaultAndArchivedRoots(t *testing.T) 
 		enabled[row.App] = append(enabled[row.App], row.DisplayPath)
 	}
 	if !reflect.DeepEqual(enabled, want) {
-		t.Fatalf("six default/implicit roots=%v want %v", enabled, want)
+		t.Fatalf("default/implicit roots=%v want %v", enabled, want)
 	}
+	rootCount := len(resolved.Roots)
 	cfg := settings.Settings{Sources: settings.AgentSources{Claude: &settings.SourceConfig{Enabled: false, AutoDiscover: true}}}
 	resolved = discovery.Resolve(d, cfg)
 	for _, row := range resolved.Roots {
@@ -68,7 +70,7 @@ func TestPortSourceOverlapIncludesImplicitDefaultAndArchivedRoots(t *testing.T) 
 				contested++
 			}
 		}
-		if len(rows) != 6 || contested != tc.wantContested {
+		if len(rows) != rootCount || contested != tc.wantContested {
 			t.Fatalf("explicit %q vs implicit Codex defaults: roots=%d contested=%d want %d", tc.path, len(rows), contested, tc.wantContested)
 		}
 	}

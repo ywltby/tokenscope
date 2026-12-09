@@ -782,30 +782,41 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         function Save-ScenarioResult { param($Context,$Pass,$Stage,$Detail) }
         function Invoke-UpgradeLifecycle { param($Case,$Phase,$Verify,[switch]$ExpectNativeGate)
             $script:Trace.Add("ran:$($Case.JumpOrigin):$Phase")
-            if ($Case.JumpOrigin -in @('0.12.0','0.12.1')) {
+            if (Test-GoNativeUpgradeVersion -Version $Case.JumpOrigin) {
                 & $script:RealUpgradeLifecycle -Case $Case -Phase $Phase -Verify $Verify -ExpectNativeGate:$ExpectNativeGate
             } else {
                 & $Verify $Case $null | Out-Null
             }
         }
+        $appVersion = (Get-Content -LiteralPath (Join-Path $repoRoot 'mygo.json') -Raw -Encoding utf8 | ConvertFrom-Json).version
+        $currentRevision = Get-ConsentRevision -RepoRoot $repoRoot
         foreach ($state in @('present','deleted')) {
             $path = Join-Path $contractRoot ("go-chain-" + $state)
             New-Item -ItemType Directory -Path $path | Out-Null
-            $case = New-UpgradeCase -RepoRoot $repoRoot -InstallerPath 'not-run.exe' -AppVersion '0.12.1' `
+            $case = New-UpgradeCase -RepoRoot $repoRoot -InstallerPath 'not-run.exe' -AppVersion $appVersion `
                 -ExpectedCommit ('a'*40) -SourceState $state -Origin '0.1.0' -EvidenceRoot (Join-Path $path 'evidence') `
                 -DataDir $path -TempRoot $tempRoot `
-                -Metadata ([pscustomobject]@{ executable_sha256=('b'*64); persistent_format=[pscustomobject]@{ settings_format=4 } })
+                -Metadata ([pscustomobject]@{ executable_sha256=('b'*64); persistent_format=[pscustomobject]@{ settings_format=5 } })
+            [IO.File]::WriteAllText((Join-Path $path 'settings.toml'),
+                "privacy_policy_accepted = true`nprivacy_policy_revision = 7`nuser_agreement_accepted = true`nuser_agreement_revision = 7`n",
+                [Text.UTF8Encoding]::new($false))
+            foreach ($version in @('0.12.0','0.12.1')) {
+                Set-UpgradeJump -Case $case -Version $version | Out-Null
+                Check-GoUpgrade (-not (Test-ConsentGateApplies -Case $case)) "$state：历史 Go $version 接受已有的修订 7"
+            }
             $script:Trace.Clear()
             Invoke-UpgradeChain -Case $case
-            Check-GoUpgrade ($script:Trace.Contains('grant:0.9.10') -and $script:Trace.Contains('uia:0.12.0:3->7') -and
-                $script:Trace.Contains('native:0.12.0:3') -and $script:Trace.Contains('closed:0.12.0') -and
-                -not $script:Trace.Contains('legacy:0.12.0') -and -not $script:Trace.Contains('grant:0.12.0')) `
-                "$state：真实链 0.9.10 的修订 3 进入 0.12.0 原生 UIA 取证，不预写修订 7"
-            Check-GoUpgrade ($script:Trace.Contains('installer-identity') -and $script:Trace.Contains('ran:0.12.1:restart') -and
-                @($script:Trace | Where-Object { $_ -ceq 'native:0.12.1:3' }).Count -eq 2 -and
-                @($script:Trace | Where-Object { $_ -like 'uia:0.12.1:*' -or $_ -eq 'grant:0.12.1' }).Count -eq 0 -and
-                -not (Test-ConsentGateApplies -Case $case)) "$state：Go 修订 7→7 不重复同意，当前包仍核对身份和重启"
-            foreach ($version in @('0.12.0','0.12.1')) {
+            Check-GoUpgrade ($script:Trace.Contains('grant:0.9.10') -and $script:Trace.Contains('uia:0.12.1:3->7') -and
+                $script:Trace.Contains('native:0.12.1:3') -and $script:Trace.Contains('closed:0.12.1') -and
+                -not $script:Trace.Contains('legacy:0.12.1') -and -not $script:Trace.Contains('grant:0.12.1')) `
+                "$state：真实链 0.9.10 的修订 3 进入 0.12.1 时经原生 UIA 同意修订 7"
+            Check-GoUpgrade ($script:Trace.Contains('installer-identity') -and $script:Trace.Contains("ran:${appVersion}:restart") -and
+                @($script:Trace | Where-Object { $_ -ceq "native:${appVersion}:3" }).Count -eq 2 -and
+                @($script:Trace | Where-Object { $_ -like "uia:${appVersion}:*" }).Count -eq 1 -and
+                $script:Trace.Contains("uia:${appVersion}:7->$currentRevision") -and
+                -not $script:Trace.Contains("grant:$appVersion") -and -not (Test-ConsentGateApplies -Case $case)) `
+                "$state：当前包经原生 UIA 同意修订 $currentRevision 一次，核对安装身份、用量和重启"
+            foreach ($version in @('0.12.0','0.12.1',$appVersion)) {
                 Set-UpgradeJump -Case $case -Version $version | Out-Null
                 $denied = $false
                 try { & $script:RealGrantConsent -Case $case } catch { $denied = $true }

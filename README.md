@@ -2,11 +2,11 @@
 
 TokenScope 是一个本地用量统计桌面应用。它只读扫描 AI 编程工具的会话日志，将精简用量保存在本地，按日、模型、项目和应用统计 token、请求数与估算费用。
 
-本分支以 `0.12.0` 为目标版本，采用 Go 1.27+、MyGo Native UI 与 SQLite，无需 WebView2 运行时。迁移与验收状态见[计划总账](docs/plans/README.md)，统计和计费的完整口径见[统计语义](docs/stats-semantics.md)。
+本分支以 `0.13.0` 为目标版本，采用 Go 1.27+、MyGo Native UI 与 SQLite。迁移与验收状态见[计划总账](docs/plans/README.md)，统计和计费的完整口径见[统计语义](docs/stats-semantics.md)。
 
 ## 功能
 
-- **多 agent 统计**：默认合并全部已装 agent，也可单看某个（Claude Code、Codex、WorkBuddy 国内版、WorkBuddy AI 与 Antigravity CLI）
+- **多 agent 统计**：默认合并全部已装 agent，也可单看 Claude Code、Codex、WorkBuddy 国内版、WorkBuddy AI、Antigravity CLI 或 CodeBuddy CLI。
 - **多维度聚合**：按日 / 模型 / 项目 / 应用分组；时间支持预设（近 N 天，统计时区下 `[起始自然日, 今天]` 闭区间）与**自定义区间**（日期区间选择器）
 - **下钻明细**：点击汇总行可查看去重后的请求明细与实际纳入统计的 CCS 日汇总。按模型时，已确认的同版本渠道及计费档（如 Hy3 普通/免费档）合为一行，明细仍可追溯原始模型 ID
 - **Dashboard**：概览卡片、按日堆叠趋势图、明细表、来源采集统计
@@ -28,15 +28,16 @@ TokenScope 是一个本地用量统计桌面应用。它只读扫描 AI 编程�
 | WorkBuddy（国内版） | ✅ | `~/.workbuddy/projects/**/*.jsonl`，含子 agent 日志 |
 | WorkBuddy AI（国际版） | ✅ | `~/.workbuddy-ai/projects/**/*.jsonl`，含子 agent 日志 |
 | Antigravity CLI | ✅ | `~/.gemini/antigravity-cli/brain/<conv_id>/.system_generated/logs/transcript.jsonl`，含子代理日志，不读取桌面版、IDE 或 ACP 数据 |
+| CodeBuddy CLI | ✅ | `~/.codebuddy/projects/<项目>/<会话>.jsonl` 和同名会话目录下的 `subagents/*.jsonl`，按模型调用的步骤统计 |
 | Gemini CLI / OpenCode 等 | 规划中 | — |
 
-这里的 `~` 表示当前登录用户的主目录；`**/*.jsonl` 表示在该来源目录内递归查找日志。自动发现使用当前用户的默认目录，Claude Code 与 Codex 也读取启动时的 `CLAUDE_CONFIG_DIR` 与 `CODEX_HOME`。设置页提供五个应用的采集总开关；已有自定义目录仍然有效，可在对应应用下确认重置。实际生效目录见「用量数据 → 技术详情」。
+这里的 `~` 表示当前登录用户的主目录。`**/*.jsonl` 表示在该来源目录内递归查找日志。自动发现使用默认目录，并按应用追加启动时的 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 或 `CODEBUDDY_CONFIG_DIR` 对应的日志目录。设置页提供六个应用各自的采集开关。已有自定义目录仍然有效，可在对应应用下确认重置。实际生效目录见「用量数据 → 技术详情」。
 
 ## 使用
 
 从 [GitHub Releases](https://github.com/ywltby/tokenscope/releases) 下载已公开的 Windows x64 安装包，核对同一发布页的 `SHA256SUMS.txt`。首次运行或共同同意修订号变化时，在应用内阅读并明确同意隐私政策和许可协议后才能开始统计。
 
-从旧版升级时，新版不会复用旧自选安装目录。升级仅清理可识别的旧程序文件，保留目录中无关文件；升级和卸载不删除 `~/.tokenscope`。旧版有效修订 6 仍须重新同意修订 7。重同意前不读取历史、来源日志或旧偏好；同意后才从旧版 WebView2 偏好库一次性只读迁移主题、四桶颜色、筛选与时区。已有显式 TOML 时区优先。
+从旧版升级时，新版不会复用旧自选安装目录。升级仅清理可识别的旧程序文件，保留目录中无关文件和 `~/.tokenscope`。旧版用户须重新同意修订 8，之后才读取历史、来源日志和待迁移的旧偏好。一次性只读迁移包括主题、四桶颜色、筛选与时区。已有显式 TOML 时区优先。
 
 ## 统计口径
 
@@ -110,7 +111,7 @@ python -B scripts/bump_version.py --check --base-ref origin/main
 ### 隐私政策与授权说明
 本软件秉持本地离线优先原则，相关数据处理受 [TokenScope 隐私政策](docs/privacy.md) 约束与保护。本软件在客户端内置前置知情同意机制：
 - 本软件在首次启动或隐私政策发生重大修订（政策修订号递增）时，将通过交互界面完整呈现最新政策并请求用户明确授权；
-- 共同同意修订 7 适用于原生桌面版与旧偏好只读迁移。修订 1–6 的记录须重新确认，重同意前不读取业务数据、旧版偏好，不进行价格联网。
+- 共同同意修订 8 包含 CodeBuddy CLI 主会话与子代理的用量读取范围。修订 1–7 的记录须重新确认。
 
 ### 准据语言声明
 本项目的所有法律文件（包括但不限于许可协议与隐私政策）均以简体中文版本为唯一权威依据并具有排他性法律效力；任何其他语言的翻译版本仅供用户阅读参考，若存在任何分歧或不一致，一律以简体中文版本为准。

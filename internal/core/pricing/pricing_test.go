@@ -35,6 +35,21 @@ func coreTime(t *testing.T, s string) time.Time {
 
 func coreText(s string) *string { return &s }
 
+func TestCodeBuddyCustomModelPriceRetainsSourceScope(t *testing.T) {
+	p := New()
+	rates := PriceRates{Input: coreRate(t, "2"), Output: coreRate(t, "0")}
+	coreAdd(p, "deepseek-flash", TierExternal, rates)
+	coreAdd(p, "unknown", TierExternal, rates)
+	usage := model.TokenCounts{Input: 1_000_000}
+	at := coreTime(t, "2026-12-09T08:00:00Z")
+	coreWant(t, p.EstimateForAgent(model.CodeBuddyCLI, "custom-local:deepseek-flash", usage, at), "2", "deepseek-flash", MatchFull, true)
+	for _, raw := range []string{"unknown", "custom-local:unknown", "custom-local:"} {
+		if got := p.EstimateForAgent(model.CodeBuddyCLI, raw, usage, at); got != nil {
+			t.Errorf("placeholder or empty custom model %q received price %+v", raw, got)
+		}
+	}
+}
+
 func coreAdd(p *Pricing, display string, tier uint8, rates PriceRates) {
 	p.AddEntry(Entry{Display: display, Tier: tier, Plan: PricePlan{Base: rates}})
 }

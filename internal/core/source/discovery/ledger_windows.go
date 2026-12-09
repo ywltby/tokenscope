@@ -10,46 +10,18 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/ywltby/tokenscope/internal/core/fsutil"
 )
 
 func init() {
 	openAcceptanceRoot = openWindowsAcceptanceRoot
-	canonicalLedgerPath = canonicalWindowsLedgerPath
+	canonicalLedgerPath = fsutil.CanonicalPath
 	scopedReparse = windowsScopedReparse
 	validScopedComponent = windowsScopedComponent
 	sameScopedComponent = strings.EqualFold
 	finishScopedEntry = finishWindowsScopedEntry
 	validateScopedInput = validateWindowsScopedInput
-}
-
-// filepath.EvalSymlinks does not follow a junction that os.Lstat represents
-// as ModeIrregular. A regular Win32 open follows it explicitly, then queries
-// the handle's actual name (matching Rust's Windows canonicalization).
-func canonicalWindowsLedgerPath(path string) (string, error) {
-	path, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	path = filepath.Clean(path)
-	if len(path) >= 248 && !strings.HasPrefix(path, `\\?\`) && !strings.HasPrefix(path, `\\.\`) {
-		if tail, ok := strings.CutPrefix(path, `\\`); ok {
-			path = `\\?\UNC\` + tail
-		} else {
-			path = `\\?\` + path
-		}
-	}
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return "", err
-	}
-	h, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
-		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-	if err != nil {
-		return "", err
-	}
-	defer windows.CloseHandle(h)
-	return scopedWindowsName(h)
 }
 
 func windowsScopedReparse(info fs.FileInfo) bool {
@@ -106,7 +78,7 @@ func openWindowsAcceptanceRoot(path string) (*os.Root, func(), error) {
 	if err := ordinaryScopedDirectory(h); err != nil {
 		return nil, nil, err
 	}
-	if real, err := scopedWindowsName(h); err != nil || !strings.EqualFold(real, drive) {
+	if real, err := fsutil.FinalPathByHandle(h); err != nil || !strings.EqualFold(real, drive) {
 		return nil, nil, fmt.Errorf("acceptance drive is redirected: %q", drive)
 	}
 	parts := splitLedgerPath(path[len(drive):])
@@ -123,7 +95,7 @@ func openWindowsAcceptanceRoot(path string) (*os.Root, func(), error) {
 			return nil, nil, err
 		}
 	}
-	if real, err := scopedWindowsName(h); err != nil || !strings.EqualFold(real, path) {
+	if real, err := fsutil.FinalPathByHandle(h); err != nil || !strings.EqualFold(real, path) {
 		return nil, nil, fmt.Errorf("acceptance root name is redirected: %q", path)
 	}
 	// Every ancestor is pinned without delete sharing. The last directory is
@@ -215,7 +187,7 @@ func inspectWindowsScopedFile(root *os.Root, f *os.File, before fs.FileInfo, nam
 	if !after.IsDir() && info.NumberOfLinks != 1 {
 		return "", fmt.Errorf("acceptance source file is hard-linked: %q", name)
 	}
-	real, err := scopedWindowsName(handle)
+	real, err := fsutil.FinalPathByHandle(handle)
 	if err != nil {
 		return "", err
 	}
@@ -223,26 +195,4 @@ func inspectWindowsScopedFile(root *os.Root, f *os.File, before fs.FileInfo, nam
 		return "", fmt.Errorf("%w: %q", errAcceptanceEscape, real)
 	}
 	return real, nil
-}
-
-func scopedWindowsName(h windows.Handle) (string, error) {
-	buf := make([]uint16, 260)
-	for {
-		count, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
-		if err != nil {
-			return "", err
-		}
-		if int(count) >= len(buf) {
-			buf = make([]uint16, int(count)+1)
-			continue
-		}
-		raw := windows.UTF16ToString(buf[:count])
-		if path, ok := strings.CutPrefix(raw, `\\?\UNC\`); ok {
-			return `\\` + path, nil
-		}
-		if path, ok := strings.CutPrefix(raw, `\\?\`); ok {
-			return path, nil
-		}
-		return "", fmt.Errorf("cannot establish a canonical Windows path: %q", raw)
-	}
 }

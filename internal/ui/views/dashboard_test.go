@@ -79,7 +79,7 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 		if !ok {
 			t.Fatalf("no all-app icon: %v", tt.Texts())
 		}
-		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI"} {
+		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI"} {
 			n, ok := tt.AccessByRole(ui.RoleRadio, app)
 			if !ok || n.Bounds.Y != first.Bounds.Y || n.Bounds.W < 32 || n.Bounds.X+n.Bounds.W > float32(tc.w) {
 				t.Fatalf("icon %q outside row: %+v", app, n)
@@ -121,6 +121,20 @@ func TestDashboardCollectionClockAndStickyNavigation(t *testing.T) {
 	tt.Scroll(450, 550, 0, 510)
 	if got := present(t, tt, "TokenScope"); got != before {
 		t.Fatalf("navigation moved: %v -> %v", before, got)
+	}
+}
+
+func TestCodeBuddyFilterWithKeyboard(t *testing.T) {
+	b, _ := testUsage(t)
+	var options report.SummaryOptions
+	b.OnQueryChange = func(current report.SummaryOptions) { options = current }
+	tt := newViewTester(readyRoot(t, b).Render, 980, 620)
+	tt.SetLocale("en")
+	click(t, tt, "Antigravity CLI")
+	tt.Key(0, ui.KeyRight)
+	last, ok := tt.AccessByRole(ui.RoleRadio, "CodeBuddy CLI")
+	if !ok || !last.Focused || !last.Checked || options.Agent == nil || *options.Agent != model.CodeBuddyCLI {
+		t.Fatalf("keyboard did not select CodeBuddy: radio=%+v, agent=%v", last, options.Agent)
 	}
 }
 

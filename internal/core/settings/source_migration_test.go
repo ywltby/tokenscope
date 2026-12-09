@@ -76,7 +76,7 @@ func assertSourceMigrationNew(t *testing.T, s settings.SourceConfig, enabled boo
 	}
 }
 
-func TestPortSourcePathsSettingsFormatV4(t *testing.T) {
+func TestPortSourcePathsSettingsFormatV5(t *testing.T) {
 	t.Run("legacy_empty_dir_migrates_to_new_format_without_additional_entry", func(t *testing.T) {
 		f := newSourceMigrationFixture(t)
 		f.write(t, sourceMigrationText("claude", "  ", true))
@@ -351,10 +351,10 @@ func TestPortSourcePathsSettingsFormatV4(t *testing.T) {
 		}
 		assertSourceMigrationNew(t, f.load(t).SourceConfig(model.ClaudeCode), true, settings.AdditionalSourcePath{Path: custom, Enabled: true})
 	})
-	t.Run("settings_format_revision_is_4", func(t *testing.T) {
+	t.Run("settings_format_revision_is_5", func(t *testing.T) {
 		f := newSourceMigrationFixture(t)
 		f.write(t, "[sources.antigravity_cli]\nenabled = false\n")
-		if settings.SettingsFormatRevision != 4 || f.load(t).SourceConfig(model.AntigravityCLI).Enabled {
+		if settings.SettingsFormatRevision != 5 || f.load(t).SourceConfig(model.AntigravityCLI).Enabled {
 			t.Fatal("settings format revision or disabled Antigravity lost")
 		}
 		if err := settings.Update(f.path, func(*settings.Settings) error { return nil }); err != nil {
@@ -362,6 +362,22 @@ func TestPortSourcePathsSettingsFormatV4(t *testing.T) {
 		}
 		if f.load(t).SourceConfig(model.AntigravityCLI).Enabled {
 			t.Fatal("disabled Antigravity did not roundtrip")
+		}
+	})
+	t.Run("codebuddy_default_and_explicit_disable_survive_upgrade", func(t *testing.T) {
+		f := newSourceMigrationFixture(t)
+		const app = model.CodeBuddyCLI
+		f.write(t, "[sources.codex]\nenabled = false\n")
+		if cfg := f.load(t).SourceConfig(app); !cfg.Enabled || !cfg.AutoDiscover {
+			t.Fatalf("missing CodeBuddy section: %+v", cfg)
+		}
+		f.write(t, "[sources.codebuddy_cli]\nenabled = false\nauto_discover = true\n[sources.codex]\nenabled = false\n")
+		if err := settings.AcceptPrivacyPolicy(f.path); err != nil {
+			t.Fatal(err)
+		}
+		got := f.load(t)
+		if got.SourceConfig(app).Enabled || !got.SourceConfig(app).AutoDiscover || got.SourceConfig(model.Codex).Enabled {
+			t.Fatalf("paired consent changed source preferences: %s", f.body(t))
 		}
 	})
 	t.Run("workbuddy_source_keys_roundtrip", func(t *testing.T) {

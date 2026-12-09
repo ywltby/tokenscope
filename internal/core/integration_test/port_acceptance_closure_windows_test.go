@@ -280,6 +280,7 @@ func portNativeAcceptanceDefaultsChild(t *testing.T, cfg acceptance.Config) {
 	expected := map[model.AgentKind][]string{
 		model.ClaudeCode: {"claude/projects"}, model.Codex: {"codex/sessions", "codex/archived_sessions"},
 		model.WorkBuddy: {"workbuddy/projects"}, model.WorkBuddyAI: {"workbuddy-ai/projects"}, model.AntigravityCLI: {"antigravity-cli"},
+		model.CodeBuddyCLI: {"codebuddy-cli/projects"},
 	}
 	for app, relative := range expected {
 		want := make([]string, len(relative))
@@ -301,7 +302,7 @@ func portNativeAcceptanceDefaultsChild(t *testing.T, cfg acceptance.Config) {
 	o.Discovery, o.By, o.AsOf = &d, aggregate.ByDay, time.Date(2026, 8, 4, 0, 0, 0, 0, time.UTC)
 	statuses, err := report.SourceStatuses(t.Context(), o)
 	if err != nil || len(statuses) != len(expected) {
-		t.Fatalf("cannot resolve all five sources %+v %v", statuses, err)
+		t.Fatalf("cannot resolve all sources %+v %v", statuses, err)
 	}
 	for _, status := range statuses {
 		leaf, err := filepath.Rel(filepath.Join(root, "sources"), status.Dir)

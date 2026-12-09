@@ -24,6 +24,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source"
 	"github.com/ywltby/tokenscope/internal/core/source/antigravity"
 	"github.com/ywltby/tokenscope/internal/core/source/claude"
+	"github.com/ywltby/tokenscope/internal/core/source/codebuddy"
 	"github.com/ywltby/tokenscope/internal/core/source/codex"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/core/source/workbuddy"
@@ -142,6 +143,8 @@ func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, a
 			walk = workbuddy.Discover(workbuddy.Options{App: r.App, ProjectsRoot: root}, ledger, acceptanceRoot)
 		case model.AntigravityCLI:
 			walk = antigravity.NewAdapter(root, acceptanceRoot, nil).Discover(ledger)
+		case model.CodeBuddyCLI:
+			walk = codebuddy.Discover(root, ledger, acceptanceRoot)
 		}
 		stage.Diagnostics[i] = append(stage.Diagnostics[i], walk.Diagnostics...)
 		for _, path := range walk.Files {
@@ -176,15 +179,23 @@ func SourceStatuses(ctx context.Context, opts SummaryOptions) ([]SourceStatus, e
 }
 
 type fileStamp struct {
-	size  uint64
-	mtime int64
-	valid bool
+	size           uint64
+	mtime          int64
+	subMillisecond int
+	valid          bool
 }
 
-func stampFile(path, acceptanceRoot string) fileStamp {
+func stampFile(path string, row discovery.ResolvedRoot, acceptanceRoot string) fileStamp {
 	var info os.FileInfo
 	var err error
-	if acceptanceRoot != "" {
+	if row.App == model.CodeBuddyCLI {
+		f, openErr := codebuddy.OpenInput(path, row.DiscoveryPath(), acceptanceRoot)
+		if openErr != nil {
+			return fileStamp{}
+		}
+		defer f.Close()
+		info, err = f.Stat()
+	} else if acceptanceRoot != "" {
 		f, openErr := discovery.OpenAcceptanceInput(path, acceptanceRoot)
 		if openErr != nil {
 			return fileStamp{}
@@ -197,7 +208,11 @@ func stampFile(path, acceptanceRoot string) fileStamp {
 	if err != nil || !info.Mode().IsRegular() || info.Size() < 0 || info.ModTime().UnixMilli() < 0 {
 		return fileStamp{}
 	}
-	return fileStamp{size: uint64(info.Size()), mtime: info.ModTime().UnixMilli(), valid: true}
+	stamp := fileStamp{size: uint64(info.Size()), mtime: info.ModTime().UnixMilli(), valid: true}
+	if row.App == model.CodeBuddyCLI {
+		stamp.subMillisecond = info.ModTime().Nanosecond() % 1_000_000
+	}
+	return stamp
 }
 
 func (s fileStamp) fingerprint(digest string) string {
@@ -205,6 +220,9 @@ func (s fileStamp) fingerprint(digest string) string {
 		return ""
 	}
 	text := strconv.FormatUint(s.size, 10) + ":" + strconv.FormatInt(s.mtime, 10)
+	if s.subMillisecond != 0 {
+		text += "." + strconv.Itoa(s.subMillisecond)
+	}
 	if digest != "" {
 		text += ":" + digest
 	}
@@ -222,6 +240,14 @@ func parseFile(path string, row discovery.ResolvedRoot, root string, mapping *cl
 	}
 	if err := acceptance.RecordPath("source_file_read", path, map[string]any{"agent": row.App.String()}); err != nil {
 		return source.FileParse{Stats: source.CollectStats{IOErrors: 1}}, err
+	}
+	if row.App == model.CodeBuddyCLI {
+		r, err := codebuddy.OpenInput(path, row.DiscoveryPath(), root)
+		if err != nil {
+			return source.FileParse{Stats: source.CollectStats{IOErrors: 1}}, err
+		}
+		defer r.Close()
+		return codebuddy.Parse(r, path, row.DiscoveryPath())
 	}
 	r, err := source.OpenInput(path, root)
 	if err != nil {
@@ -264,6 +290,8 @@ func sourceDisplayName(a model.AgentKind) string {
 		return "WorkBuddy AI"
 	case model.AntigravityCLI:
 		return "Antigravity CLI"
+	case model.CodeBuddyCLI:
+		return "CodeBuddy CLI"
 	default:
 		return a.String()
 	}
@@ -349,6 +377,9 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		for _, w := range stage.Diagnostics[i] {
 			warn(row.App, w)
 		}
+		if row.App == model.CodeBuddyCLI && len(stage.Diagnostics[i]) != 0 {
+			out.RetryRequired = true
+		}
 		if len(files) == 0 && row.State != discovery.Ready && !sourceIsDir(root, opts.AcceptanceRoot) {
 			warn(row.App, fmt.Sprintf("%s 目录不存在：%s", sourceDisplayName(row.App), root))
 		}
@@ -375,7 +406,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 			seen[keyPath] = true
 			key := history.SourceFileKey{App: row.App, Root: rootKey, Path: keyPath}
-			before := stampFile(path, opts.AcceptanceRoot)
+			before := stampFile(path, row, opts.AcceptanceRoot)
 			rev, textHash := contextRev, ""
 			var frozen frozenAGFile
 			if ag != nil {
@@ -400,7 +431,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			if parseErr != nil && parsed.Stats.IOErrors == 0 {
 				parsed.Stats.IOErrors = 1
 			}
-			after := stampFile(path, opts.AcceptanceRoot)
+			after := stampFile(path, row, opts.AcceptanceRoot)
 			stable := before.valid && after == before
 			if ag != nil && stable && parsed.Stats.IOErrors == 0 {
 				verified, err := ag.ContentFingerprint(path)
@@ -411,8 +442,8 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 			stats.AddFile(parsed)
 			switch {
-			case ag != nil && parsed.Stats.IOErrors > 0:
-				warn(row.App, "Antigravity CLI 转写读取失败，本轮不采入该文件")
+			case (ag != nil || row.App == model.CodeBuddyCLI) && parsed.Stats.IOErrors > 0:
+				warn(row.App, sourceDisplayName(row.App)+" 转写读取失败，本轮不采入该文件")
 			case !stable:
 				warn(row.App, fmt.Sprintf("采集期间文件变化，本轮不登记指纹: %s", path))
 			case parsed.Stats.IOErrors > 0:
@@ -422,8 +453,10 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				registrations = append(registrations, history.SourceFileRecord{Key: key, Fingerprint: after.fingerprint(textHash), SizeBytes: after.size,
 					MTimeMS: after.mtime, ContextRevision: rev, LastSuccessUTC: &success, Stats: calcSourceStats(parsed.Stats)})
 			}
-			out.RetryRequired = out.RetryRequired || ag != nil && (!stable || parsed.Stats.IOErrors != 0)
-			if ag == nil || stable && parsed.Stats.IOErrors == 0 {
+			requiresStable := ag != nil || row.App == model.CodeBuddyCLI
+			if requiresStable && (!stable || parsed.Stats.IOErrors != 0) {
+				out.RetryRequired = true
+			} else {
 				events = append(events, parsed.Events...)
 				for _, id := range parsed.Retractions {
 					retractions = append(retractions, history.EventRetraction{StrongID: id, SourceFile: keyPath})

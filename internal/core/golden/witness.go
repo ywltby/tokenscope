@@ -12,6 +12,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source"
 	"github.com/ywltby/tokenscope/internal/core/source/antigravity"
 	"github.com/ywltby/tokenscope/internal/core/source/claude"
+	"github.com/ywltby/tokenscope/internal/core/source/codebuddy"
 	"github.com/ywltby/tokenscope/internal/core/source/codex"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/core/source/workbuddy"
@@ -100,6 +101,8 @@ func observeNativeFile(root, path, inputPath string, spec sourcePlan, ag *antigr
 			original, err = claude.Parse(bytes.NewReader(data), path, project, mapping)
 		case model.Codex:
 			original, err = codex.Parse(bytes.NewReader(data), path)
+		case model.CodeBuddyCLI:
+			original, err = codebuddy.Parse(bytes.NewReader(data), path, project)
 		case model.WorkBuddy, model.WorkBuddyAI:
 			original, err = workbuddy.Parse(bytes.NewReader(data), path, workbuddy.Options{App: spec.Agent, ProjectsRoot: project})
 		}
@@ -152,6 +155,8 @@ func historyWitnesses(root string, plans []sourcePlan) (nativeWitnesses, error) 
 			found = claude.Discover(p.Path, ledger, root)
 		case model.Codex:
 			found = codex.Discover([]string{p.Path}, ledger, root)
+		case model.CodeBuddyCLI:
+			found = codebuddy.Discover(p.Path, ledger, root)
 		case model.WorkBuddy, model.WorkBuddyAI:
 			found = workbuddy.Discover(workbuddy.Options{App: p.Agent, ProjectsRoot: p.Path}, ledger, root)
 		case model.AntigravityCLI:

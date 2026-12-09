@@ -107,8 +107,8 @@ func Events(input []model.UsageEvent) Result {
 			// Strong records store the original response thread and
 			// response ID in the normalized session and record fields.
 			wins = replayWins
-		case model.AntigravityCLI:
-			wins = antigravityWins
+		case model.AntigravityCLI, model.CodeBuddyCLI:
+			wins = latestSourceKeyWins
 		default:
 			continue
 		}
@@ -179,7 +179,7 @@ func Events(input []model.UsageEvent) Result {
 	for i := range out.Copies {
 		out.Copies[i].KeptIndex = newIndex[out.Copies[i].KeptIndex]
 	}
-	for _, app := range [...]model.AgentKind{model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI} {
+	for _, app := range [...]model.AgentKind{model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI} {
 		if count := dropped[app]; count != 0 {
 			out.Dropped = append(out.Dropped, DropCount{Agent: app, Count: count})
 		}
@@ -244,7 +244,7 @@ func replayWins(a, b model.UsageEvent) bool {
 	return sameInstantWins(a, b)
 }
 
-func antigravityWins(a, b model.UsageEvent) bool {
+func latestSourceKeyWins(a, b model.UsageEvent) bool {
 	if n := a.TS.Round(0).Compare(b.TS.Round(0)); n != 0 {
 		return n > 0
 	}

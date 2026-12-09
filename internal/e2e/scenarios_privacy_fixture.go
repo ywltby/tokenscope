@@ -525,6 +525,34 @@ func seedPrivacyClaude(c *Case) error {
 	return privacyWrite(filepath.Join(c.Root, "sources", "claude", "projects", "privacy-project", "session.jsonl"), []byte(line))
 }
 
+func privacyCodeBuddyPath(c *Case) string {
+	return filepath.Join(c.Root, "sources", "codebuddy-cli", "projects", "fixture-project", "privacy-session.jsonl")
+}
+
+func seedPrivacyCodeBuddy(c *Case) error {
+	const line = `{"sessionId":"privacy-codebuddy","cwd":"/fixture/codebuddy","timestamp":1791900000000,"type":"message","role":"assistant","providerData":{"messageId":"m1","stepSeq":1,"model":"fixture-model","rawUsage":{"prompt_tokens":50,"prompt_cache_hit_tokens":30,"completion_tokens":5}}}`
+	return privacyWrite(privacyCodeBuddyPath(c), []byte(line+"\n"))
+}
+
+func privacyCheckCodeBuddy(c *Case) (retErr error) {
+	db, err := sqliteengine.OpenReadOnly(filepath.Join(c.Data, "history.db"), time.Second)
+	if err != nil {
+		return err
+	}
+	defer func() { retErr = errors.Join(retErr, db.Close()) }()
+	var requests, input, output, read, write int64
+	err = db.QueryRowContext(c.Ctx, `SELECT count(*), coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
+		coalesce(sum(cache_read_tokens),0), coalesce(sum(cache_write_tokens),0)
+		FROM usage_events WHERE app='codebuddy-cli' AND session_id='privacy-codebuddy'`).Scan(&requests, &input, &output, &read, &write)
+	if err != nil {
+		return err
+	}
+	if requests != 1 || input != 20 || output != 5 || read != 30 || write != 0 {
+		return fmt.Errorf("CodeBuddy after consent: requests=%d input=%d output=%d read=%d write=%d", requests, input, output, read, write)
+	}
+	return nil
+}
+
 func privacyDelay(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()

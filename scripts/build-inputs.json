@@ -186,6 +186,20 @@
       ]
     },
     {
+      "path": "resources/icons/codebuddy.svg",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
       "path": "resources/icons/openai.svg",
       "kind": "file",
       "consumers": [

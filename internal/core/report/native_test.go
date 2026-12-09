@@ -74,3 +74,25 @@ func TestClaudeCopyNativeAliasesSurviveMovedReplayWithoutCopyEvidence(t *testing
 		t.Fatalf("got %d facts, %s tokens", facts, tokens.Total())
 	}
 }
+func TestCodeBuddyRequestReplayUsesStableKey(t *testing.T) {
+	a := model.UsageEvent{Agent: model.CodeBuddyCLI, TS: time.Unix(100, 0), SessionID: "s", RecordID: `["step","m",1]`, Model: "a", InputTokens: 4, SourcePath: "file"}
+	b := a
+	b.Model, b.Line, a.Line = "b", 10, 2
+	step2 := a
+	step2.RecordID = `["step","m",2]`
+	want := a
+	if b.NativeSourceKey() > a.NativeSourceKey() {
+		want = b
+	}
+	for _, order := range [][]model.UsageEvent{{a, b, step2}, {step2, b, a}} {
+		batch := buildNativeBatch(order)
+		if len(batch.Writes) != 2 || len(batch.Dropped) != 1 || batch.Dropped[0].Count != 1 {
+			t.Fatalf("batch: %+v", batch)
+		}
+		for _, w := range batch.Writes {
+			if *w.RecordID == a.RecordID && w.EventKey != want.NativeSourceKey() {
+				t.Fatalf("tie winner %q, want %q", w.EventKey, want.NativeSourceKey())
+			}
+		}
+	}
+}

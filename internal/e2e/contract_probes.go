@@ -144,7 +144,7 @@ func settingsRetry(c *Case) error {
 	if err = s.Press("Data sources"); err != nil {
 		return err
 	}
-	for _, label := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "Automatic read interval"} {
+	for _, label := range append(uiAppLabels[:], "Automatic read interval") {
 		if _, err = panelControl(s, label, true); err != nil {
 			return err
 		}
@@ -152,7 +152,7 @@ func settingsRetry(c *Case) error {
 	if err = s.Capture("settings-retry-writable.png"); err != nil {
 		return err
 	}
-	c.Prove("settings_failure_retry_restores_all_controls", "Recoverable read error disabled dependent controls. Native Retry restored time zone, close action, language, all five source switches and interval.")
+	c.Prove("settings_failure_retry_restores_all_controls", "Recoverable read error disabled dependent controls. Native Retry restored time zone, close action, language, all six source switches and interval.")
 	return uiClose(s)
 }
 func settingsLateRead(c *Case, fail bool) error {

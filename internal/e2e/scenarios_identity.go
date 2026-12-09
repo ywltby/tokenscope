@@ -468,7 +468,7 @@ func businessIdentityHistory(c *Case) (err error) {
 	if err != nil {
 		return err
 	}
-	if err = uiWaitRequests(s, 21, 15*time.Second); err != nil {
+	if err = uiWaitRequests(s, 23, 15*time.Second); err != nil {
 		return err
 	}
 	baseline, err := readIdentityFacts(c.Ctx, businessHistory(c))
@@ -498,7 +498,7 @@ func businessIdentityHistory(c *Case) (err error) {
 	for _, fact := range baseline {
 		projects[fact.Project] = append(projects[fact.Project], fact)
 	}
-	shared, err := businessGroup(s, "tokenscope", 14)
+	shared, err := businessGroup(s, "tokenscope", 16)
 	if err != nil {
 		return err
 	}
@@ -506,7 +506,7 @@ func businessIdentityHistory(c *Case) (err error) {
 	if err != nil {
 		return err
 	}
-	if err = businessCheck(c, "project_same_path_merges_across_agents", len(projects[businessProjectC]) == 14 &&
+	if err = businessCheck(c, "project_same_path_merges_across_agents", len(projects[businessProjectC]) == 16 &&
 		shared.Node.ID != other.Node.ID && len(projects[businessProjectD]) == 2,
 		fmt.Sprintf("distinct native rows %s / %s, shared project=%v", shared.Node.ID, other.Node.ID, projects[businessProjectC])); err != nil {
 		return err
@@ -561,7 +561,7 @@ func businessIdentityHistory(c *Case) (err error) {
 		label string
 		n     int
 	}{
-		{"WorkBuddy", 3}, {"WorkBuddy AI", 3}, {"Antigravity CLI", 5}, {"Claude Code", 8}, {"All apps", 21},
+		{"WorkBuddy", 3}, {"WorkBuddy AI", 3}, {"Antigravity CLI", 5}, {"CodeBuddy CLI", 2}, {"Claude Code", 8}, {"All apps", 23},
 	} {
 		if err = businessAppFilter(s, filter.label); err != nil {
 			return err
@@ -587,6 +587,15 @@ func businessIdentityHistory(c *Case) (err error) {
 	if err = businessCheckAntigravity(s, baseline); err != nil {
 		return err
 	}
+	for _, want := range []identityFact{
+		{App: "codebuddy-cli", Session: "cli-session", Record: `["step","m1",1]`, Model: "hy4-preview", Tokens: [4]string{"200", "40", "0", "1000"}, Project: businessProjectC, CWD: businessProjectC},
+		{App: "codebuddy-cli", Session: "cli-session", Record: `["step","m1",2]`, Model: "glm-5.3", Tokens: [4]string{"100", "7", "0", "400"}, Project: businessProjectC, CWD: businessProjectC + "/src"},
+	} {
+		if !slices.Contains(baseline, want) {
+			return fmt.Errorf("missing CodeBuddy CLI step and fresh buckets: %+v", want)
+		}
+	}
+	c.check("codebuddy_cli_distinct_steps", true, "2 requests from one message, with fresh input 300, output 47, cache read 1400 and cache write 0")
 	trace, err := businessTrace(c)
 	if err != nil {
 		return err
@@ -856,7 +865,7 @@ func businessCheckAntigravity(s *Session, facts []identityFact) error {
 	if err := businessAppFilter(s, "All apps"); err != nil {
 		return err
 	}
-	return uiWaitRequests(s, 21, 8*time.Second)
+	return uiWaitRequests(s, 23, 8*time.Second)
 }
 
 func businessConfirmHistory(s *Session, check string, before []identityFact) error {
