@@ -1264,13 +1264,13 @@ func (msgs Messages) ZcodeNoLedger(path string) string {
 	return Catalog.Format(msgs.locale, "zcodeNoLedger", map[string]any{"path": path})
 }
 
-// ZcodeLimitBytes says "ZCode 需要读取或暂存 {actual} 字节，上限为 {limit} 字节。{path}"
+// ZcodeLimitBytes says "ZCode 需要暂存 {actual} 字节，上限为 {limit} 字节。{path}"
 // in the language the app shows.
 func ZcodeLimitBytes(actual string, limit string, path string) string {
 	return In(i18n.Locale()).ZcodeLimitBytes(actual, limit, path)
 }
 
-// ZcodeLimitBytes says "ZCode 需要读取或暂存 {actual} 字节，上限为 {limit} 字节。{path}"
+// ZcodeLimitBytes says "ZCode 需要暂存 {actual} 字节，上限为 {limit} 字节。{path}"
 // in the language of msgs.
 func (msgs Messages) ZcodeLimitBytes(actual string, limit string, path string) string {
 	return Catalog.Format(msgs.locale, "zcodeLimitBytes", map[string]any{"actual": actual, "limit": limit, "path": path})
@@ -1288,11 +1288,11 @@ func (msgs Messages) ZcodeLimitEvents(actual string, limit string, path string) 
 	return Catalog.Format(msgs.locale, "zcodeLimitEvents", map[string]any{"actual": actual, "limit": limit, "path": path})
 }
 
-// ZcodeLimit says "此 ZCode 数据库超出采集上限，已采集的用量仍可查看。{path}"
+// ZcodeLimit says "此批 ZCode 待写请求超出采集上限，已采集的用量仍可查看。{path}"
 // in the language the app shows.
 func ZcodeLimit(path string) string { return In(i18n.Locale()).ZcodeLimit(path) }
 
-// ZcodeLimit says "此 ZCode 数据库超出采集上限，已采集的用量仍可查看。{path}"
+// ZcodeLimit says "此批 ZCode 待写请求超出采集上限，已采集的用量仍可查看。{path}"
 // in the language of msgs.
 func (msgs Messages) ZcodeLimit(path string) string {
 	return Catalog.Format(msgs.locale, "zcodeLimit", map[string]any{"path": path})

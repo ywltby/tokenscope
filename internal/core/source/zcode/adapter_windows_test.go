@@ -56,27 +56,24 @@ func TestZCodeResourceEnvelope(t *testing.T) {
 			runtime.GC()
 			var coldStats, hotStats sqliteengine.CaptureStats
 			start := time.Now()
-			cold, err := sqliteengine.FreezeReadOnly(path, MaxSnapshotBytes, sqliteengine.FreezeOptions{ExactPath: true, Stats: &coldStats})
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := Parse(t.Context(), cold, MaxRoundEvents, MaxRoundBytes)
+			got, err := readLedger(t.Context(), path, "", MaxRoundEvents, MaxRoundBytes, &coldStats)
 			if err != nil {
 				t.Fatal(err)
 			}
 			duration := time.Since(start)
 			start = time.Now()
-			hot, err := sqliteengine.FreezeReadOnly(path, MaxSnapshotBytes, sqliteengine.FreezeOptions{ExactPath: true, Stats: &hotStats})
-			if err != nil || hot.Digest() != cold.Digest() {
-				t.Fatalf("capture differs: %v", err)
+			hot, err := readLedger(t.Context(), path, "", MaxRoundEvents, MaxRoundBytes, &hotStats)
+			if err != nil || *hot.ContentSHA256 != *got.ContentSHA256 {
+				t.Fatalf("ledger projection changed: %v", err)
 			}
 			hotDuration := time.Since(start)
-			// A short warm capture can finish within one Windows clock tick.
-			if coldStats.Opened != 1 || hotStats.Opened != 1 ||
-				uint64(coldStats.BytesRead) != cold.SizeBytes() || hotStats.BytesRead != coldStats.BytesRead {
+			if coldStats.Opened != 1 || hotStats.Opened != 1 || coldStats.BytesRead == 0 || hotStats.BytesRead != coldStats.BytesRead {
 				t.Fatalf("uncounted I/O: %+v %+v", coldStats, hotStats)
 			}
-			t.Logf("rows=%d size_bytes=%d staged_bytes=%d cold=%v cold_guard=%v hot=%v hot_guard=%v hot_read_bytes=%d peak_capture_buffers=%d peak_process_working_set=%d", len(got.Events), cold.SizeBytes(), got.StagedBytes, duration, coldStats.GuardDuration, hotDuration, hotStats.GuardDuration, hotStats.BytesRead, coldStats.PeakBytes, peakWorkingSet(t))
+			if sample.name == "large" && uint64(coldStats.BytesRead) >= got.SizeBytes/4 {
+				t.Fatalf("read unrelated conversation pages: read=%d file=%d", coldStats.BytesRead, got.SizeBytes)
+			}
+			t.Logf("rows=%d size_bytes=%d staged_bytes=%d cold=%v cold_guard=%v hot=%v hot_guard=%v hot_read_bytes=%d peak_capture_buffers=%d peak_process_working_set=%d", len(got.Events), got.SizeBytes, got.StagedBytes, duration, coldStats.GuardDuration, hotDuration, hotStats.GuardDuration, hotStats.BytesRead, coldStats.PeakBytes, peakWorkingSet(t))
 		})
 	}
 }
@@ -150,14 +147,14 @@ func TestWALChangesAndSourceZeroWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Freeze(t.Context(), path, ""); !errors.Is(err, sqliteengine.ErrSharingViolation) {
+	if _, err := readFixture(t, path, MaxRoundEvents, MaxRoundBytes); !errors.Is(err, sqliteengine.ErrSharingViolation) {
 		_ = w.Close()
 		t.Fatalf("writer still open: %v", err)
 	}
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Freeze(t.Context(), path, ""); err != nil {
+	if _, err := readFixture(t, path, MaxRoundEvents, MaxRoundBytes); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
@@ -171,21 +168,33 @@ func TestWALChangesAndSourceZeroWrites(t *testing.T) {
 	}
 }
 
-func TestSnapshotAndRowBudgets(t *testing.T) {
-	root := testutil.RecycledTempDir(t)
-	path := filepath.Join(root, "large.sqlite")
-	if err := os.WriteFile(path, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Truncate(path, MaxSnapshotBytes+1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Freeze(t.Context(), path, ""); !errors.Is(err, sqliteengine.ErrSnapshotTooLarge) {
-		t.Fatalf("oversized source: %v", err)
-	} else {
-		var detail *sqliteengine.SnapshotLimitError
-		if !errors.As(err, &detail) || detail.Actual != uint64(MaxSnapshotBytes+1) || detail.Limit != uint64(MaxSnapshotBytes) {
-			t.Fatalf("oversized source lacks quantitative diagnostic: %v", err)
+func TestLedgerDigestIgnoresUnrelatedGrowthAndDetectsSameMetadataEdit(t *testing.T) {
+	path := filepath.Join(testutil.RecycledTempDir(t), "digest.sqlite")
+	createFixture(t, path, fixtureDDL(t)+"UPDATE model_usage SET status='completed' WHERE id='B'")
+	read := func() Result {
+		t.Helper()
+		r, err := readFixture(t, path, MaxRoundEvents, MaxRoundBytes)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return r
+	}
+	first := read()
+	createFixture(t, path, "INSERT INTO message VALUES ('unused', zeroblob(1048576))")
+	unrelated := read()
+	if *unrelated.ContentSHA256 != *first.ContentSHA256 || unrelated.SizeBytes <= first.SizeBytes {
+		t.Fatal("unrelated file growth changed the ledger fingerprint")
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createFixture(t, path, "UPDATE model_usage SET input_tokens=950 WHERE id='A'")
+	if err := os.Chtimes(path, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	corrected := read()
+	if *corrected.ContentSHA256 == *unrelated.ContentSHA256 || corrected.SizeBytes != unrelated.SizeBytes {
+		t.Fatal("same-size, same-mtime ledger correction was not detected")
 	}
 }

@@ -3,8 +3,13 @@ package zcode
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,12 +24,11 @@ import (
 )
 
 const (
-	ParseRevision          = "zcode-ledger-v1"
-	MaxSnapshotBytes int64 = 256 << 20
-	MaxFileEvents          = 100_000
-	MaxFileBytes     int64 = 64 << 20
-	MaxRoundEvents         = 200_000
-	MaxRoundBytes    int64 = 128 << 20
+	ParseRevision        = "zcode-ledger-v2"
+	MaxFileEvents        = 100_000
+	MaxFileBytes   int64 = 64 << 20
+	MaxRoundEvents       = 200_000
+	MaxRoundBytes  int64 = 128 << 20
 )
 
 var (
@@ -50,47 +54,75 @@ type Result struct {
 	source.FileParse
 	Running     bool
 	StagedBytes int64
+	SizeBytes   uint64
 }
 
-// Freeze owns no live source handles on return. The returned digest applies
-// to the exact main/WAL bytes consumed by Parse, even if the writer resumes.
-func Freeze(ctx context.Context, path, acceptanceRoot string) (*sqliteengine.FrozenSQLite, error) {
+// Read borrows the same protected main/WAL view for schema and row queries.
+// Only the requested ledger fields survive after source handles are released.
+func Read(ctx context.Context, path, acceptanceRoot string, remainingEvents int, remainingBytes int64) (Result, error) {
+	return readLedger(ctx, path, acceptanceRoot, remainingEvents, remainingBytes, nil)
+}
+
+func readLedger(ctx context.Context, path, acceptanceRoot string, remainingEvents int, remainingBytes int64, stats *sqliteengine.CaptureStats) (Result, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return Result{}, err
 	}
 	if err := discovery.ValidateDatabasePath(path, acceptanceRoot); err != nil {
-		return nil, err
+		return Result{}, err
 	}
 	if err := acceptance.RecordPath("source_file_read", path, map[string]any{"agent": model.ZCode.String()}); err != nil {
-		return nil, err
-	}
-	frozen, err := sqliteengine.FreezeReadOnly(path, MaxSnapshotBytes, sqliteengine.FreezeOptions{ExactPath: true})
-	if err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return frozen, nil
-}
-
-// Parse consumes one frozen snapshot. Errors discard the entire file,
-// including valid rows already staged before a table or budget failure.
-func Parse(ctx context.Context, frozen *sqliteengine.FrozenSQLite, remainingEvents int, remainingBytes int64) (Result, error) {
-	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	s, err := frozen.Open()
+	var result Result
+	err := sqliteengine.WithProtectedSnapshot(ctx, path, sqliteengine.FreezeOptions{ExactPath: true, Stats: stats}, func(s *sqliteengine.Snapshot, info sqliteengine.ProtectedSnapshotInfo) error {
+		var err error
+		result, err = readRows(ctx, s, info.Key, min(remainingEvents, MaxFileEvents), min(remainingBytes, MaxFileBytes))
+		result.SizeBytes = info.SizeBytes
+		return err
+	})
 	if err != nil {
 		return Result{}, err
 	}
-	result, readErr := readRows(ctx, s, frozen.Key(), min(remainingEvents, MaxFileEvents), min(remainingBytes, MaxFileBytes))
-	if err = errors.Join(readErr, s.Close(), ctx.Err()); err != nil {
+	digest, err := ledgerDigest(ctx, result)
+	if err != nil {
 		return Result{}, err
 	}
-	digest := frozen.Digest()
 	result.ContentSHA256 = &digest
 	return result, nil
+}
+
+// ledgerDigest covers all state consumed downstream. Changes to unrelated
+// tables, unused columns, or page layout alone do not invalidate history.
+func ledgerDigest(ctx context.Context, r Result) (string, error) {
+	slices.SortFunc(r.Events, func(a, b model.UsageEvent) int { return strings.Compare(a.RecordID, b.RecordID) })
+	h := sha256.New()
+	var word [8]byte
+	put := func(n uint64) {
+		binary.BigEndian.PutUint64(word[:], n)
+		_, _ = h.Write(word[:])
+	}
+	put(r.Stats.LinesSeen)
+	put(r.Stats.BadLines)
+	put(r.Stats.SkippedZeroUsage)
+	put(r.Stats.Events)
+	if r.Running {
+		put(1)
+	} else {
+		put(0)
+	}
+	for _, e := range r.Events {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		for _, field := range [...]string{e.RecordID, e.SessionID, e.Model, e.Project} {
+			put(uint64(len(field)))
+			_, _ = io.WriteString(h, field)
+		}
+		for _, n := range [...]uint64{uint64(e.TS.UnixMilli()), e.InputTokens, e.OutputTokens, e.CacheReadTokens, e.CacheWriteTokens} {
+			put(n)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), ctx.Err()
 }
 
 const usageProjection = `SELECT m.id,m.session_id,m.model_id,m.started_at,m.status,

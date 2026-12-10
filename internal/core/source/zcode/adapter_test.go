@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ncruces/go-sqlite3"
@@ -35,27 +36,18 @@ func createFixture(t *testing.T, path, ddl string) {
 
 func readFixture(t *testing.T, path string, events int, bytes int64) (Result, error) {
 	t.Helper()
-	f, err := Freeze(t.Context(), path, "")
-	if err != nil {
-		return Result{}, err
-	}
-	return Parse(t.Context(), f, events, bytes)
+	return Read(t.Context(), path, "", events, bytes)
 }
 
-func TestLedgerFrozenProjection(t *testing.T) {
+func TestLedgerProtectedProjection(t *testing.T) {
 	path := filepath.Join(testutil.RecycledTempDir(t), "db.sqlite")
 	createFixture(t, path, fixtureDDL(t))
-	frozen, err := Freeze(t.Context(), path, "")
+	got, err := readFixture(t, path, MaxRoundEvents, MaxRoundBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	createFixture(t, path, "UPDATE model_usage SET status='completed' WHERE id='B'")
-	got, err := Parse(t.Context(), frozen, MaxRoundEvents, MaxRoundBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if frozen.SizeBytes() == 0 {
-		t.Fatal("captured file size was lost when the snapshot was consumed")
+	if got.SizeBytes == 0 {
+		t.Fatal("source file size was lost when the snapshot was closed")
 	}
 	if len(got.Events) != 2 || got.Stats.LinesSeen != 5 || got.Stats.SkippedZeroUsage != 2 || !got.Running || got.StagedBytes <= 0 {
 		t.Fatalf("initial ledger: %+v", got)
@@ -63,7 +55,7 @@ func TestLedgerFrozenProjection(t *testing.T) {
 	var sum uint64
 	for _, e := range got.Events {
 		sum += e.InputTokens + e.OutputTokens + e.CacheReadTokens + e.CacheWriteTokens
-		if e.Agent.String() != "zcode" || e.Project != "C:/fixture/project" || e.SourcePath != frozen.Key() || e.SessionID != "s" || e.SessionInitialCWD != nil || e.EventCWD != nil {
+		if e.Agent.String() != "zcode" || e.Project != "C:/fixture/project" || e.SourcePath != strings.ToLower(path) || e.SessionID != "s" || e.SessionInitialCWD != nil || e.EventCWD != nil {
 			t.Fatalf("identity or project: %+v", e)
 		}
 		if e.RecordID == "A" && (e.InputTokens != 500 || e.CacheReadTokens != 300 || e.CacheWriteTokens != 200 || e.OutputTokens != 100 || e.Model != "example" || e.TS.UnixMilli() != 1700000000123) {
@@ -73,6 +65,7 @@ func TestLedgerFrozenProjection(t *testing.T) {
 	if sum != 1143 {
 		t.Fatalf("sum = %d", sum)
 	}
+	createFixture(t, path, "UPDATE model_usage SET status='completed' WHERE id='B'")
 	next, err := readFixture(t, path, MaxRoundEvents, MaxRoundBytes)
 	if err != nil || next.Running || len(next.Events) != 3 {
 		t.Fatalf("updated ledger: %+v, %v", next, err)
@@ -152,28 +145,21 @@ func TestSchemaAndBudget(t *testing.T) {
 			t.Fatalf("missing staging size and limit: %v", err)
 		}
 	}
-	f, err := Freeze(t.Context(), path, "")
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := Parse(ctx, f, MaxRoundEvents, MaxRoundBytes); !errors.Is(err, context.Canceled) {
+	if _, err := Read(ctx, path, "", MaxRoundEvents, MaxRoundBytes); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if _, err := Freeze(ctx, path, ""); !errors.Is(err, context.Canceled) {
+	if _, err := Read(t.Context(), filepath.Join(root, "absent.sqlite"), "", MaxRoundEvents, MaxRoundBytes); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	if _, err := Freeze(t.Context(), filepath.Join(root, "absent.sqlite"), ""); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
-	}
-	if _, err := Freeze(t.Context(), path, filepath.Join(root, "other")); err == nil {
+	if _, err := Read(t.Context(), path, filepath.Join(root, "other"), MaxRoundEvents, MaxRoundBytes); err == nil {
 		t.Fatal("escaped acceptance scope")
 	}
 	if err := os.WriteFile(path+"-journal", []byte("dirty"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Freeze(t.Context(), path, ""); !errors.Is(err, sqliteengine.ErrHotJournal) {
+	if _, err := Read(t.Context(), path, "", MaxRoundEvents, MaxRoundBytes); !errors.Is(err, sqliteengine.ErrHotJournal) {
 		t.Fatalf("journal error: %v", err)
 	}
 }

@@ -72,22 +72,19 @@ type zcodeRead struct {
 
 func (r *zcodeRound) read(ctx context.Context, path string, key history.SourceFileKey, old history.StoredSourceFile, opts SummaryOptions, now time.Time) (zcodeRead, *history.SourceFileRecord, error) {
 	var read zcodeRead
-	frozen, err := zcode.Freeze(ctx, path, opts.AcceptanceRoot)
+	var err error
+	read.Result, err = zcode.Read(ctx, path, opts.AcceptanceRoot, r.remainingEvents, r.remainingBytes)
 	if err != nil {
 		read.Stats.IOErrors++
 		return read, nil, err
 	}
-	read.digest = frozen.Digest()
-	// Recompare all observed replicas when several databases are selected.
-	// A change in the accepted source can turn an unchanged copy into a conflict.
-	if len(r.files) == 1 && !opts.Refresh && old.State == "present" && old.ContextRevision == zcode.ParseRevision && old.Fingerprint == read.digest {
-		read.Stats = cachedSourceStats(old.Stats)
+	read.digest = *read.ContentSHA256
+	// Compare the observed ledger, never just file metadata. Even an
+	// unchanged replica must be considered again on a multi-file round.
+	if len(r.files) == 1 && !opts.Refresh && !read.Running && old.State == "present" &&
+		old.ContextRevision == zcode.ParseRevision && old.Fingerprint == read.digest {
+		read.Events = nil
 		return read, nil, nil
-	}
-	read.Result, err = zcode.Parse(ctx, frozen, r.remainingEvents, r.remainingBytes)
-	if err != nil {
-		read.Stats.IOErrors++
-		return read, nil, err
 	}
 	r.remainingEvents -= len(read.Events)
 	r.remainingBytes -= read.StagedBytes
@@ -96,7 +93,7 @@ func (r *zcodeRound) read(ctx context.Context, path string, key history.SourceFi
 		fp = ""
 	}
 	success := timeutil.FormatTimestampUTC(now)
-	rec := &history.SourceFileRecord{Key: key, Fingerprint: fp, SizeBytes: frozen.SizeBytes(), ContextRevision: zcode.ParseRevision, LastSuccessUTC: &success, Stats: calcSourceStats(read.Stats)}
+	rec := &history.SourceFileRecord{Key: key, Fingerprint: fp, SizeBytes: read.SizeBytes, ContextRevision: zcode.ParseRevision, LastSuccessUTC: &success, Stats: calcSourceStats(read.Stats)}
 	return read, rec, nil
 }
 
@@ -106,7 +103,7 @@ func zcodeReadFault(err error) SourceFaultKind {
 		return FaultZCodeBusy
 	case errors.Is(err, zcode.ErrMissingLedger):
 		return FaultZCodeNoLedger
-	case errors.Is(err, zcode.ErrStageLimit), errors.Is(err, sqliteengine.ErrSnapshotTooLarge):
+	case errors.Is(err, zcode.ErrStageLimit):
 		return FaultZCodeLimit
 	default:
 		return FaultZCodeInvalid
@@ -122,15 +119,11 @@ func (s *CollectionSnapshot) addZCodeFault(path string, kind SourceFaultKind, ca
 	case FaultZCodeNoLedger:
 		message = "此库没有请求账本，早期会话可能缺失"
 	case FaultZCodeLimit:
-		var snapshot *sqliteengine.SnapshotLimitError
 		var stage *zcode.StageLimitError
-		switch {
-		case errors.As(cause, &snapshot):
-			fault.Actual, fault.Limit, fault.Unit = snapshot.Actual, snapshot.Limit, "bytes"
-		case errors.As(cause, &stage):
+		if errors.As(cause, &stage) {
 			fault.Actual, fault.Limit, fault.Unit = uint64(stage.Actual), uint64(stage.Limit), stage.Unit
 		}
-		message = "超过读取预算"
+		message = "超过用量暂存预算"
 		if fault.Unit != "" {
 			message = fmt.Sprintf("%s（%d %s，上限 %d）", message, fault.Actual, fault.Unit, fault.Limit)
 		}

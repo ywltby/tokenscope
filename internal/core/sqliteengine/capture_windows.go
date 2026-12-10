@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -326,4 +327,23 @@ func frozenUserVersion(path string) (version int64, err error) {
 		return readErr
 	})
 	return version, err
+}
+
+func withProtectedPages(path string, opts FreezeOptions, visit func(ProtectedSnapshotInfo, io.ReaderAt, io.ReaderAt, int64, int64) error) error {
+	return withFrozenSnapshotFiles(path, opts, func(main, wal *lockedSnapshotFile) error {
+		canonical, err := canonicalSnapshotPath(windows.Handle(main.file.Fd()))
+		if err != nil {
+			return err
+		}
+		var walReader io.ReaderAt
+		var walSize uint64
+		if wal != nil {
+			walReader, walSize = wal.file, wal.length
+		}
+		if main.length > math.MaxInt64 || walSize > math.MaxInt64 {
+			return fmt.Errorf("%w: file length cannot be represented", ErrInvalidSnapshot)
+		}
+		info := ProtectedSnapshotInfo{Key: strings.ToLower(canonical), SizeBytes: main.length + walSize}
+		return visit(info, main.file, walReader, int64(main.length), int64(walSize))
+	})
 }
