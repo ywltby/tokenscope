@@ -349,6 +349,16 @@ class VerifyManifestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(json.loads(result.stdout)["summary"]["requests"], 1)
 
+    def test_codebuddy_steps_are_distinct(self):
+        events = [base_event(f'["step","m1",{step}]', "cli-session", "C:/work/p", "C:/work/p", None, 20, 4)
+                  for step in (1, 2)]
+        for event in events:
+            event["app"] = "codebuddy-cli"
+        self.expected_path.write_text(json.dumps({"schema_version": 1, "events": events}), encoding="utf-8")
+        result = self.run_verify(self.make_db(events), str(self.expected_path))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["summary"]["requests"], 2)
+
     def test_unknown_app_still_rejected(self):
         # 未知 app 的拒绝校验保留（不能因扩展白名单而放开）。
         events = expected_events()

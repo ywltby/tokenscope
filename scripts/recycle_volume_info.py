@@ -70,7 +70,7 @@ def measure_volume(path):
 
 
 def collect(workspace, sandbox_parent, *, measure=measure_volume):
-    # Go 的 integration 夹具在 checkout/target/_g，测试进程临时根在另一块盘时也分开记。
+    # Go 的 integration 夹具在 checkout/.tmp，测试进程临时根在另一块盘时也分开记。
     return {"integration_fixtures": measure(workspace), "go_process_temp": measure(sandbox_parent)}
 
 

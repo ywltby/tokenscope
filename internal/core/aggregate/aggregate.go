@@ -81,7 +81,7 @@ type groupState struct {
 	group              Group
 	representative     string
 	haveRepresentative bool
-	antigravityUnknown bool
+	unknownModel       bool
 }
 
 type coveredKey struct {
@@ -230,7 +230,7 @@ func (s *State) Push(e Event) error {
 	if g.CostDetail == "" {
 		g.CostDetail = "detail"
 	}
-	acc.antigravityUnknown = acc.antigravityUnknown || e.Agent.IsUnknownModel(e.Model)
+	acc.unknownModel = acc.unknownModel || e.Agent.IsUnknownModel(e.Model)
 	s.remember(key, acc, e.Model, e.Agent)
 	return nil
 }
@@ -394,7 +394,7 @@ func (s *State) Finish() (Aggregated, error) {
 		switch s.by {
 		case ByModel:
 			label := model.UnknownModel
-			if !acc.antigravityUnknown {
+			if !acc.unknownModel {
 				label = ModelLabel(g.Key, acc.representative, s.pricing)
 			}
 			g.Label = &label

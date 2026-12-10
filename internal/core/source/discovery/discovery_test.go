@@ -64,9 +64,11 @@ func TestDefaultRootsAndStartupEnvironmentSnapshot(t *testing.T) {
 	ambient := filepath.Join(home, "not-in-the-startup-snapshot")
 	t.Setenv("CODEX_HOME", ambient)
 	t.Setenv("CLAUDE_CONFIG_DIR", ambient)
+	t.Setenv("CODEBUDDY_CONFIG_DIR", ambient)
+	buddyEnv := filepath.Join(home, "custom-buddy")
 	ctx := discovery.Context{
 		Home: home,
-		Env:  discovery.StartupEnv{CodexHome: " " + codexEnv + " ", ClaudeConfigDir: claudeEnv},
+		Env:  discovery.StartupEnv{CodexHome: " " + codexEnv + " ", ClaudeConfigDir: claudeEnv, CodeBuddyConfigDir: buddyEnv},
 		Probe: func(path string) discovery.RootProbe {
 			if strings.HasPrefix(path, ambient) {
 				t.Fatalf("resolution reread ambient environment: %q", path)
@@ -84,6 +86,7 @@ func TestDefaultRootsAndStartupEnvironmentSnapshot(t *testing.T) {
 		model.WorkBuddy:      {filepath.Join(home, ".workbuddy", "projects"): true},
 		model.WorkBuddyAI:    {filepath.Join(home, ".workbuddy-ai", "projects"): true},
 		model.AntigravityCLI: {filepath.Join(home, ".gemini", "antigravity-cli"): true},
+		model.CodeBuddyCLI:   {filepath.Join(home, ".codebuddy", "projects"): true, filepath.Join(buddyEnv, "projects"): true},
 	} {
 		if have := discoveryPaths(got, app); !reflect.DeepEqual(have, want) {
 			t.Errorf("%s roots = %v, want %v", app, have, want)

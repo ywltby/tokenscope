@@ -183,7 +183,7 @@ func uiFirstCanvas(c *Case) error {
 	if err != nil {
 		return err
 	}
-	if _, err = s.Wait("Read and accept both revision 7 legal documents to continue."); err != nil {
+	if _, err = s.Wait("Read and accept both revision 8 legal documents to continue."); err != nil {
 		return err
 	}
 	frame, err := uiReadFrameTheme(s)
@@ -657,8 +657,8 @@ func uiVerifyAbout(s *Session, chinese bool) error {
 		if err = s.Press(entry.label); err != nil {
 			return err
 		}
-		if _, err = uiWaitNode(s, "embedded revision seven "+entry.file, func(n Node) bool {
-			return strings.Contains(n.Label, "共同同意修订号：7")
+		if _, err = uiWaitNode(s, "embedded revision eight "+entry.file, func(n Node) bool {
+			return strings.Contains(n.Label, "共同同意修订号：8")
 		}); err != nil {
 			return err
 		}

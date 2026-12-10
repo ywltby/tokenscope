@@ -19,9 +19,13 @@ var workbuddy []byte
 //go:embed antigravity.svg
 var antigravity []byte
 
+//go:embed codebuddy.svg
+var codebuddy []byte
+
 var (
 	Claude      = ui.MustParseSVG(claude)
 	OpenAI      = ui.MustParseSVG(openai)
 	WorkBuddy   = ui.MustParseSVG(workbuddy)
 	Antigravity = ui.MustParseSVG(antigravity)
+	CodeBuddy   = ui.MustParseSVG(codebuddy)
 )

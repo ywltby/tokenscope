@@ -134,7 +134,8 @@ func readPlan(root string) (inputPlan, error) {
 func materializeSources(root string, input []sourcePlan) ([]sourcePlan, []report.SourcePlan, settings.Settings, discovery.Context, error) {
 	s := settings.Default()
 	s.Sources = settings.AgentSources{Claude: &settings.SourceConfig{Enabled: true}, Codex: &settings.SourceConfig{Enabled: true},
-		WorkBuddy: &settings.SourceConfig{Enabled: true}, WorkBuddyAI: &settings.SourceConfig{Enabled: true}, AntigravityCLI: &settings.SourceConfig{Enabled: true}}
+		WorkBuddy: &settings.SourceConfig{Enabled: true}, WorkBuddyAI: &settings.SourceConfig{Enabled: true},
+		AntigravityCLI: &settings.SourceConfig{Enabled: true}, CodeBuddyCLI: &settings.SourceConfig{Enabled: true}}
 	ctx := discovery.Context{Home: filepath.Join(root, "fixture-home"), AcceptanceRoot: root, Env: discovery.StartupEnv{AcceptanceIsolated: true}}
 	sources := make([]sourcePlan, 0, len(input))
 	plans := make([]report.SourcePlan, 0, len(input))
@@ -165,6 +166,8 @@ func materializeSources(root string, input []sourcePlan) ([]sourcePlan, []report
 			a = s.Sources.WorkBuddyAI
 		case model.AntigravityCLI:
 			a = s.Sources.AntigravityCLI
+		case model.CodeBuddyCLI:
+			a = s.Sources.CodeBuddyCLI
 		}
 		a.AdditionalPaths = append(a.AdditionalPaths, settings.AdditionalSourcePath{Path: r, Enabled: true})
 		sources = append(sources, x)

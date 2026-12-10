@@ -3,22 +3,22 @@
     "id": "claude-alias-tuple",
     "mode": "exact_pairs",
     "fixture": "claude_approved/alias",
-    "exact_pairs": 4,
-    "notes": "按 app、scheme、value 保存副本的第二个会话别名，不增加请求。 2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 3 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。"
+    "exact_pairs": 5,
+    "notes": "按 app、scheme、value 保存副本的第二个会话别名，不增加请求。 2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 3 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。 CodeBuddy CLI 新增一条精确核销的来源状态，冻结的 Rust 输出缺少此行。"
   },
   {
     "id": "claude-pipe-copy",
     "mode": "exact_pairs",
     "fixture": "claude_approved/delimiter",
-    "exact_pairs": 35,
-    "notes": "含 | 的证据不建立跨会话副本键，两次请求保持独立。 2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 3 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。"
+    "exact_pairs": 36,
+    "notes": "含 | 的证据不建立跨会话副本键，两次请求保持独立。 2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 3 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。 CodeBuddy CLI 新增一条精确核销的来源状态，冻结的 Rust 输出缺少此行。"
   },
   {
     "id": "ccs-source-timezone-bucket",
     "mode": "exact_pairs",
     "fixture": "mixed_zone",
-    "exact_pairs": 30,
-    "notes": "按四元组保留来源时区，实测 2 次请求、input 40、output 60。 2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 4 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。"
+    "exact_pairs": 31,
+    "notes": "按四元组保留来源时区，实测 2 次请求、input 40、output 60。 2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 4 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。 CodeBuddy CLI 新增一条精确核销的来源状态，冻结的 Rust 输出缺少此行。"
   },
   {
     "id": "rollup-fallback-cartesian-budget",
@@ -77,28 +77,28 @@
     "id": "official-pricing-v13-core",
     "mode": "exact_pairs",
     "fixture": "core",
-    "exact_pairs": 17,
-    "notes": "2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 17 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。"
+    "exact_pairs": 18,
+    "notes": "2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 17 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。 CodeBuddy CLI 新增一条精确核销的来源状态，冻结的 Rust 输出缺少此行。"
   },
   {
     "id": "official-pricing-v13-import-migrate",
     "mode": "exact_pairs",
     "fixture": "import_migrate",
-    "exact_pairs": 6,
-    "notes": "2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 6 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。"
+    "exact_pairs": 7,
+    "notes": "2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 6 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。 CodeBuddy CLI 新增一条精确核销的来源状态，冻结的 Rust 输出缺少此行。"
   },
   {
     "id": "official-pricing-v13-import-precision",
     "mode": "exact_pairs",
     "fixture": "import_precision",
-    "exact_pairs": 7,
-    "notes": "2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 7 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。"
+    "exact_pairs": 8,
+    "notes": "2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 7 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。 CodeBuddy CLI 新增一条精确核销的来源状态，冻结的 Rust 输出缺少此行。"
   },
   {
     "id": "official-pricing-v13-junction-conflict",
     "mode": "exact_pairs",
     "fixture": "junction_conflict",
-    "exact_pairs": 3,
-    "notes": "2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 3 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。"
+    "exact_pairs": 4,
+    "notes": "2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 3 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。 CodeBuddy CLI 新增一条精确核销的来源状态，冻结的 Rust 输出缺少此行。"
   }
 ]

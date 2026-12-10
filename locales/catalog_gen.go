@@ -154,11 +154,11 @@ func (msgs Messages) LegalAuthority() string {
 	return Catalog.Format(msgs.locale, "legalAuthority", nil)
 }
 
-// PairedConsent says "请阅读并同意两份修订 7 法律文档后继续。"
+// PairedConsent says "请阅读并同意两份修订 8 法律文档后继续。"
 // in the language the app shows.
 func PairedConsent() string { return In(i18n.Locale()).PairedConsent() }
 
-// PairedConsent says "请阅读并同意两份修订 7 法律文档后继续。"
+// PairedConsent says "请阅读并同意两份修订 8 法律文档后继续。"
 // in the language of msgs.
 func (msgs Messages) PairedConsent() string {
 	return Catalog.Format(msgs.locale, "pairedConsent", nil)

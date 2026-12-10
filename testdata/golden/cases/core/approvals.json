@@ -100,5 +100,17 @@
     "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:sha:f1eade83fd6176b3|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:sha:c5f5f16aef9a1b4a|<WORKSPACE_ROOT>/data/pricing-openrouter.json:sha:de7852e3c9c7892e",
     "pointer": "/queries/until_now/summary/pricing_revision",
     "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:f1eade83fd6176b3|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:sha:c5f5f16aef9a1b4a|<WORKSPACE_ROOT>/data/pricing-openrouter.json:sha:de7852e3c9c7892e"
+  },
+  {
+    "fixture": "core",
+    "go": {
+      "agent": "codebuddy-cli",
+      "dir": "<WORKSPACE_ROOT>/fixture-home/.codebuddy/projects",
+      "enabled": true,
+      "exists": false,
+      "files": 0,
+      "state": "disabled"
+    },
+    "pointer": "/source_status/5"
   }
 ]

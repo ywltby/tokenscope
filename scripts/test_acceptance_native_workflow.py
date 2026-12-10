@@ -15,7 +15,7 @@ except ImportError:
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github/workflows/ui-e2e.yml"
 PROOF_ROOT = "qa-artifacts/go-native-e2e"
-STEP = "Run all 19 native scenarios with isolated fixtures"
+STEP = "Run all native scenarios with isolated fixtures"
 
 
 class AcceptanceNativeWorkflowCase(unittest.TestCase):

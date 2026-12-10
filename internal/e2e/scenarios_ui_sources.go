@@ -27,11 +27,14 @@ func uiSourcePaths(c *Case) error {
 	if err := uiClaudeEvent(manual, "legacy", "retained", time.Now().Add(-2*time.Minute)); err != nil {
 		return err
 	}
+	if err := writeCodeBuddySteps(c.Root, "before-disable"); err != nil {
+		return err
+	}
 	s, err := c.Start()
 	if err != nil {
 		return err
 	}
-	if err = uiWaitRequests(s, 1, 12*time.Second); err != nil {
+	if err = uiWaitRequests(s, 3, 12*time.Second); err != nil {
 		return err
 	}
 	if err = uiSettingsSection(s, "Data sources"); err != nil {
@@ -44,6 +47,9 @@ func uiSourcePaths(c *Case) error {
 		return err
 	}
 	if err = uiSourceIntervalChoices(s); err != nil {
+		return err
+	}
+	if err = uiSourceToggle(s, "CodeBuddy CLI", false); err != nil {
 		return err
 	}
 	if _, err = uiWaitNode(s, "custom reset action scoped to Claude Code", func(n Node) bool {
@@ -131,7 +137,7 @@ func uiSourcePaths(c *Case) error {
 	if err = s.Press("Summary"); err != nil {
 		return err
 	}
-	if err = uiWaitRequests(s, 1, 8*time.Second); err != nil {
+	if err = uiWaitRequests(s, 3, 8*time.Second); err != nil {
 		return err
 	}
 	if err = uiClose(s); err != nil {
@@ -140,11 +146,14 @@ func uiSourcePaths(c *Case) error {
 	if err = uiClaudeEvent(uiDefaultClaude(c), "defaults", "discovered-after-reset", time.Now().Add(-time.Second)); err != nil {
 		return err
 	}
+	if err = writeCodeBuddySteps(c.Root, "while-disabled"); err != nil {
+		return err
+	}
 	s, err = c.Start()
 	if err != nil {
 		return err
 	}
-	if err = uiWaitRequests(s, 1, 10*time.Second); err != nil {
+	if err = uiWaitRequests(s, 3, 10*time.Second); err != nil {
 		return err
 	}
 	if err = uiSettingsSection(s, "Data sources"); err != nil {
@@ -159,6 +168,9 @@ func uiSourcePaths(c *Case) error {
 	if err = uiSourceToggle(s, "Claude Code", true); err != nil {
 		return err
 	}
+	if err = uiSourceToggle(s, "CodeBuddy CLI", true); err != nil {
+		return err
+	}
 	if err = s.Press("Usage data"); err != nil {
 		return err
 	}
@@ -171,16 +183,29 @@ func uiSourcePaths(c *Case) error {
 	}); err != nil {
 		return err
 	}
+	codeBuddyRoot := filepath.Join(c.Root, "sources", "codebuddy-cli", "projects")
+	if _, err = uiWaitNode(s, "isolated CodeBuddy projects directory", func(n Node) bool {
+		return strings.EqualFold(filepath.ToSlash(n.Label), filepath.ToSlash(codeBuddyRoot))
+	}); err != nil {
+		return err
+	}
 	if err = s.Press("Summary"); err != nil {
 		return err
 	}
-	if err = uiWaitRequests(s, 2, 14*time.Second); err != nil {
+	if err = uiWaitRequests(s, 6, 14*time.Second); err != nil {
 		return err
 	}
+	if err = businessAppFilter(s, "CodeBuddy CLI"); err != nil {
+		return err
+	}
+	if err = uiWaitRequests(s, 4, 8*time.Second); err != nil {
+		return err
+	}
+	c.check("codebuddy_cli_disabled_retains_history", true, "The disabled source kept its two steps across restart and collected two new steps only after re-enabling.")
 	c.Record("source_cancel_settings_byte_count", len(canceled))
 	c.Record("source_cancel_file_identity_before_and_after", []uint64{originalFile.FileIndex, canceledFile.FileIndex})
 	c.Record("restored_effective_projects_path", expected)
-	c.Prove("source_paths_management_contract", "原生读取间隔置顶，五行各一个总开关；只有旧自定义项显示重置。取消逐字节不落盘，确认只恢复 Claude 发现规则并保留关闭；重启后规则不反弹，旧记录保留，启用后默认目录可再次采集。")
+	c.Prove("source_paths_management_contract", "原生读取间隔置顶，六行各一个总开关。取消保留原设置，确认恢复 Claude 发现规则并保留关闭状态。CodeBuddy 重启后保留旧记录，重新启用后采集新增步骤。")
 	return uiClose(s)
 }
 
@@ -233,7 +258,7 @@ func uiValidateAntigravityDefault(toggle Node, details []Node, expected string) 
 
 func uiSourcesLayoutOnScreen(s *Session, custom bool) error {
 	var assertion error
-	err := uiEventually(s.Case.Ctx, 8*time.Second, "five compact data source controls", func() (bool, error) {
+	err := uiEventually(s.Case.Ctx, 8*time.Second, "six compact data source controls", func() (bool, error) {
 		nodes, err := s.Tree()
 		if err != nil {
 			return false, err

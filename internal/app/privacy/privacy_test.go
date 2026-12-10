@@ -22,7 +22,7 @@ func pairedConsent(policy, agreement int) string {
 func TestUnacceptedGateDoesNotInitializeOrChangeFiles(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	path := filepath.Join(root, "settings.toml")
-	if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte(`{"privacy_policy_accepted":true,"privacy_policy_revision":7,"user_agreement_accepted":true,"user_agreement_revision":7}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte(`{"privacy_policy_accepted":true,"privacy_policy_revision":8,"user_agreement_accepted":true,"user_agreement_revision":8}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	newGate := func(t *testing.T) *privacy.Gate[int] {
@@ -48,7 +48,7 @@ func TestUnacceptedGateDoesNotInitializeOrChangeFiles(t *testing.T) {
 		t.Fatalf("bootstrap created %s: %v", path, err)
 	}
 
-	for _, revs := range [][2]int{{1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}, {6, 6}, {7, 6}, {8, 8}} {
+	for _, revs := range [][2]int{{1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}, {6, 6}, {7, 7}, {8, 7}, {7, 8}, {9, 9}} {
 		t.Run(fmt.Sprint(revs), func(t *testing.T) {
 			body := pairedConsent(revs[0], revs[1])
 			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
@@ -145,7 +145,7 @@ func TestConcurrentAcceptPersistsPairedConsentBeforeSingleInitialization(t *test
 
 func TestBootstrapOfCurrentConsentDoesNotRewriteSettings(t *testing.T) {
 	path := filepath.Join(testutil.RecycledTempDir(t), "settings.toml")
-	body := "# preserve this exact source\n" + pairedConsent(7, 7)
+	body := "# preserve this exact source\n" + pairedConsent(8, 8)
 	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}

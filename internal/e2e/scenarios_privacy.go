@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -30,6 +31,7 @@ func privacyScenarios() map[string]scenarioFunc {
 		"privacy-variants-corrupt":  privacyCorrupt,
 		"privacy-variants-close":    privacyClose,
 		"privacy-revision6-consent": privacyRevisionSix,
+		"privacy-revision7-consent": func(c *Case) error { return privacyReconsent(c, 7, "") },
 	}
 	for revision := 2; revision <= 5; revision++ {
 		rev := revision
@@ -616,6 +618,11 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 		return err
 	}
 	projected := revision == 4
+	if revision == 7 {
+		if err := seedPrivacyCodeBuddy(c); err != nil {
+			return err
+		}
+	}
 	if projected {
 		if _, err := seedPrivacyAntigravity(c); err != nil {
 			return err
@@ -730,6 +737,17 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 			return err
 		}
 	}
+	if revision == 7 {
+		ctx, cancel := context.WithTimeout(c.Ctx, 12*time.Second)
+		err := until(ctx, s.done, func() (bool, error) {
+			err := privacyCheckCodeBuddy(c)
+			return err == nil, err
+		})
+		cancel()
+		if err != nil {
+			return fmt.Errorf("waiting for committed CodeBuddy usage: %w", err)
+		}
+	}
 	if shape != "" {
 		if err := privacyReadTimezoneFromWindow(s, shape); err != nil {
 			return err
@@ -752,6 +770,13 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 		return err
 	}
 	var projectedBefore []privacyProjectionRow
+	if revision == 7 {
+		if !slices.ContainsFunc(rows, func(e privacyTraceEntry) bool {
+			return e.Event == "source_file_read" && strings.EqualFold(e.Path, privacyCodeBuddyPath(c))
+		}) {
+			return errors.New("CodeBuddy transcript was not observed after renewed consent")
+		}
+	}
 	if projected {
 		projectedBefore, err = privacyProjectionFacts(c)
 		if err != nil {
@@ -782,6 +807,12 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 		}
 		if err := keepFixtures(); err != nil {
 			return err
+		}
+		if revision == 7 {
+			if err := privacyCheckCodeBuddy(c); err != nil {
+				return err
+			}
+			c.Record("codebuddy_after_reconsent_and_restart", map[string]any{"requests": 1, "total_tokens": 55})
 		}
 		if projectedBefore != nil {
 			after, err := privacyProjectionFacts(c)

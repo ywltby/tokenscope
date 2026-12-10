@@ -66,7 +66,7 @@ Microsoft 的 [`WIN32_FILE_ATTRIBUTE_DATA` 文档](https://learn.microsoft.com/e
 
 独立合成大目录实验记录在 `qa-artifacts/_fingerprint-metadata-probe-20261208/size-observations.json`：共 90 个样本，其中 72 个样本的 `Lstat` 目录大小非零，而对应父目录枚举大小均为 `0`。实验覆盖不同文件数量、名称长度及目录操作，支持目录大小不适合参与 Windows 指纹的判断；这些合成样本不替代前述真实保护树的脱敏摘要重建。
 
-该实验中的长名采样已成功，随后 Windows 回收站对超长路径回收失败，因此保留 `target/_g/ts-go-1857413086` 和包装器根 `tokenscope-go-hbc4n_eo`。该失败属于实验夹具回收限制，未据此判定产品功能失败，也未放宽回收规则或改用永久删除。
+该实验中的长名采样已成功，随后 Windows 回收站对超长路径回收失败，因此保留 `qa-artifacts/retained/ts-go-1857413086`（原路径 `target/_g/ts-go-1857413086`，2026-12-09 同盘归档，NTFS 身份不变）和包装器根 `tokenscope-go-hbc4n_eo`。该失败属于实验夹具回收限制，未据此判定产品功能失败，也未放宽回收规则或改用永久删除。
 
 正式回归采用 32 个短名合成文件，避免把长名实验的回收限制带入测试：
 
@@ -75,7 +75,7 @@ Microsoft 的 [`WIN32_FILE_ATTRIBUTE_DATA` 文档](https://learn.microsoft.com/e
 | 修复前红灯 | `qa-artifacts/official-pricing-20261208-metadata-probe/regression-red-package.log`：`TestFingerprintIgnoresUndefinedWindowsDirectorySize` 实测合成 `profile` 目录大小 `4096`，预期指纹值 `0`；条目大小和完整摘要断言均失败。包装器报告测试退出码 `1`，E2E 包耗时 `29.626s`。 |
 | 修复后绿灯 | 同目录 `regression-green.log`：`python -B scripts/run_go_tests.py ./internal/e2e` 退出码 `0`，E2E 包通过，耗时 `27.444s`；包装器根 `tokenscope-go-6_1lmorz` 的 Windows 回收站条目已核实。 |
 
-红灯夹具 `target/_g/ts-go-3750990145` 和包装器根 `tokenscope-go-pxmadam8` 按失败保留。另有两次向包装器传入 `-run` 参数的调用，被包装器接口以退出码 `2` 拒绝，未执行测试；对应 `regression-red.log`、`regression-red-assertion.log` 保留为调用错误记录，**不作为红灯回归证据**。
+红灯夹具 `qa-artifacts/retained/ts-go-3750990145`（原路径 `target/_g/ts-go-3750990145`，2026-12-09 同盘归档，NTFS 身份不变）和包装器根 `tokenscope-go-pxmadam8` 按失败保留。另有两次向包装器传入 `-run` 参数的调用，被包装器接口以退出码 `2` 拒绝，未执行测试；对应 `regression-red.log`、`regression-red-assertion.log` 保留为调用错误记录，**不作为红灯回归证据**。
 
 新增负例分别修改目录 `mtime`、目录 `mode` 和普通文件大小，均验证摘要改变、守卫报错并锁存失败。既有同大小文件内容变更及 `content`、`added`、`removed` 等差异测试保留并在上述包测试中通过，未忽略整个元数据类别。
 

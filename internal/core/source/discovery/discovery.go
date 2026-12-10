@@ -17,7 +17,7 @@ import (
 )
 
 var orderedApps = [...]model.AgentKind{
-	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI,
+	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI,
 }
 
 type ProbeState uint8
@@ -38,6 +38,8 @@ type RootProbe struct {
 type StartupEnv struct {
 	CodexHome, ClaudeConfigDir       string
 	CodexHomeSet, ClaudeConfigDirSet bool
+	CodeBuddyConfigDir               string
+	CodeBuddyConfigDirSet            bool
 	AcceptanceIsolated               bool
 }
 
@@ -46,7 +48,9 @@ type StartupEnv struct {
 func CaptureStartupEnv() StartupEnv {
 	codex, codexSet := os.LookupEnv("CODEX_HOME")
 	claude, claudeSet := os.LookupEnv("CLAUDE_CONFIG_DIR")
-	return StartupEnv{CodexHome: codex, CodexHomeSet: codexSet, ClaudeConfigDir: claude, ClaudeConfigDirSet: claudeSet}
+	codebuddy, codebuddySet := os.LookupEnv("CODEBUDDY_CONFIG_DIR")
+	return StartupEnv{CodexHome: codex, CodexHomeSet: codexSet, ClaudeConfigDir: claude, ClaudeConfigDirSet: claudeSet,
+		CodeBuddyConfigDir: codebuddy, CodeBuddyConfigDirSet: codebuddySet}
 }
 
 type Context struct {
@@ -68,6 +72,7 @@ func ContextForHome(home string, env StartupEnv) Context {
 			model.WorkBuddy:      {filepath.Join(home, ".workbuddy", "projects")},
 			model.WorkBuddyAI:    {filepath.Join(home, ".workbuddy-ai", "projects")},
 			model.AntigravityCLI: {filepath.Join(home, ".gemini", "antigravity-cli")},
+			model.CodeBuddyCLI:   {filepath.Join(home, ".codebuddy", "projects")},
 		},
 	}
 }
@@ -87,6 +92,7 @@ func ContextForAcceptance(root string, env StartupEnv) Context {
 			model.WorkBuddy:      {source("workbuddy", "projects")},
 			model.WorkBuddyAI:    {source("workbuddy-ai", "projects")},
 			model.AntigravityCLI: {source("antigravity-cli")},
+			model.CodeBuddyCLI:   {source("codebuddy-cli", "projects")},
 		},
 	}
 }
@@ -281,6 +287,9 @@ func (r resolver) appEnvironment(app model.AgentKind) (name, value string, set b
 	case model.Codex:
 		value = r.ctx.Env.CodexHome
 		return "CODEX_HOME", value, r.ctx.Env.CodexHomeSet || value != ""
+	case model.CodeBuddyCLI:
+		value = r.ctx.Env.CodeBuddyConfigDir
+		return "CODEBUDDY_CONFIG_DIR", value, r.ctx.Env.CodeBuddyConfigDirSet || value != ""
 	default:
 		return "", "", false
 	}

@@ -13,7 +13,7 @@ import run_go_tests as runner
 class GoTestRunnerCase(unittest.TestCase):
     def test_protected_temp_is_rejected_before_allocating_a_fixture(self):
         profile = Path(__file__).resolve().parents[1]
-        for directory in (".tokenscope", ".claude", ".codex", ".antigravity"):
+        for directory in (".tokenscope", ".claude", ".codex", ".codebuddy", ".antigravity"):
             with self.subTest(directory=directory), \
                     patch.dict(os.environ, {"TMPDIR": str(profile / directory / "temp")}), \
                     patch.object(runner, "real_user_profile", return_value=profile), \
@@ -22,6 +22,16 @@ class GoTestRunnerCase(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "用户数据或来源目录"):
                     runner.new_sandbox()
                 create.assert_not_called()
+
+    def test_codebuddy_env_root_is_protected_before_temp_allocation(self):
+        profile = Path(__file__).resolve().parents[1]
+        custom = profile / "custom-profile"
+        with (patch.dict(os.environ, {"TMPDIR": str(custom / "temp"), "CODEBUDDY_CONFIG_DIR": f" {custom} "}),
+              patch.object(runner, "real_user_profile", return_value=profile),
+              patch.object(runner.tempfile, "mkdtemp") as create):
+            with self.assertRaisesRegex(OSError, "用户数据或来源目录"):
+                runner.new_sandbox()
+            create.assert_not_called()
 
     @unittest.skipUnless(os.name == "nt", "Windows TEMP 与回收站契约")
     def test_gcc_uses_a_private_ascii_temp_outside_the_checkout(self):
@@ -40,13 +50,15 @@ class GoTestRunnerCase(unittest.TestCase):
                 with self.subTest(race=race, acceptance=acceptance):
                     cmd, env = runner.test_command(race=race, acceptance=acceptance,
                                                    packages=["./internal/example"],
-                                                   environment={"GOFLAGS": "-modfile=wrong", "CGO_ENABLED": "9"})
+                                                   environment={"GOFLAGS": "-modfile=wrong", "CGO_ENABLED": "9", "CODEBUDDY_CONFIG_DIR": "foreign"})
+                    self.assertNotIn("CODEBUDDY_CONFIG_DIR", env)
                     self.assertEqual(cmd, ["go", "test", *(["-race"] if race else []), "./internal/example"])
                     self.assertEqual(env["CGO_ENABLED"], "1" if race else "0")
                     self.assertEqual(env["GOFLAGS"], "-tags=mygo_nowebview" + (",acceptance" if acceptance else ""))
 
     def test_success_recycles_and_failed_test_retains_its_own_root(self):
-        parent = Path(__file__).resolve().parents[1] / "target" / "_g"
+        repo = Path(__file__).resolve().parents[1]
+        parent = repo / ".tmp"
         fixture = parent / "r-simulated"
         for test_status in (0, 19):
             with self.subTest(status=test_status), contextlib.redirect_stderr(io.StringIO()), \
@@ -55,7 +67,7 @@ class GoTestRunnerCase(unittest.TestCase):
                     patch.object(runner, "go_cache_paths", return_value={}), \
                     patch.object(runner, "recycle_directory") as recycle, \
                     patch.object(runner.subprocess, "run", return_value=subprocess.CompletedProcess([], test_status)) as execute:
-                self.assertEqual(runner.run(cwd=parent.parent.parent, race=False, acceptance=True), test_status)
+                self.assertEqual(runner.run(cwd=repo, race=False, acceptance=True), test_status)
                 env = execute.call_args.kwargs["env"]
                 for name in ("TMP", "TEMP", "TMPDIR", "GOTMPDIR"):
                     self.assertEqual(Path(env[name]), fixture)
@@ -67,7 +79,8 @@ class GoTestRunnerCase(unittest.TestCase):
                     recycle.assert_called_once_with(fixture, parent, expected_identity=(1, 2, 3))
 
     def test_identity_is_captured_before_any_child_process(self):
-        parent = Path(__file__).resolve().parents[1] / "target" / "_g"
+        repo = Path(__file__).resolve().parents[1]
+        parent = repo / ".tmp"
         fixture = parent / "r-simulated"
         order = []
         with (contextlib.redirect_stderr(io.StringIO()),
@@ -76,5 +89,5 @@ class GoTestRunnerCase(unittest.TestCase):
               patch.object(runner, "go_cache_paths", side_effect=lambda *_: order.append("cache") or {}),
               patch.object(runner, "recycle_directory"),
               patch.object(runner.subprocess, "run", return_value=subprocess.CompletedProcess([], 0))):
-            self.assertEqual(runner.run(cwd=parent.parent.parent, race=False, acceptance=False), 0)
+            self.assertEqual(runner.run(cwd=repo, race=False, acceptance=False), 0)
         self.assertEqual(order, ["identity", "cache"])

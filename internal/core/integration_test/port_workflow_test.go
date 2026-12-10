@@ -243,7 +243,7 @@ func TestPortQueryCursorCannotCrossProcessRestart(t *testing.T) {
 }
 
 func portQueryCursorRestartChild(t *testing.T, root string) {
-	// Only the ordinary target/_g/ts-go-* fixture created by the parent may be
+	// Only the ordinary .tmp/ts-go-* fixture created by the parent may be
 	// opened. The child never trusts an injected arbitrary filesystem root.
 	clean, err := filepath.Abs(root)
 	parent := testutil.GoFixtureParent(portCheckoutRoot(t))

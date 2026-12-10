@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ const (
 	WorkBuddy      AgentKind = "workbuddy"
 	WorkBuddyAI    AgentKind = "workbuddy-ai"
 	AntigravityCLI AgentKind = "antigravity-cli"
+	CodeBuddyCLI   AgentKind = "codebuddy-cli"
 
 	// DefaultAgentKind is only for callers requesting the historical default.
 	// Invalid stored identifiers must never be interpreted as Claude Code.
@@ -34,10 +36,9 @@ const (
 
 func (a AgentKind) String() string { return string(a) }
 
-// IsUnknownModel reports the Antigravity placeholder only. An incidental
-// spelling of that model by another agent does not opt out of its catalog.
+// IsUnknownModel identifies sources that explicitly preserve unlabelled usage.
 func (a AgentKind) IsUnknownModel(raw string) bool {
-	if a != AntigravityCLI {
+	if a != AntigravityCLI && a != CodeBuddyCLI {
 		return false
 	}
 	raw = strings.TrimSpace(raw)
@@ -55,7 +56,7 @@ func (a AgentKind) IsUnknownModel(raw string) bool {
 func ParseAgentKind(text string) (AgentKind, error) {
 	a := AgentKind(text)
 	switch a {
-	case ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI:
+	case ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, CodeBuddyCLI:
 		return a, nil
 	default:
 		return "", fmt.Errorf("未知应用标识: %q", text)
@@ -166,9 +167,32 @@ func (e UsageEvent) NativeIdentity() (scheme, value string, ok bool) {
 		return "workbuddy-message", e.SessionID + "|" + e.RecordID, true
 	case AntigravityCLI:
 		return "antigravity-cli-step", e.SessionID + "|" + e.RecordID, true
+	case CodeBuddyCLI:
+		return e.codeBuddyIdentity()
 	default:
 		return "", "", false
 	}
+}
+
+func (e UsageEvent) codeBuddyIdentity() (string, string, bool) {
+	var fields []json.RawMessage
+	var id string
+	if json.Unmarshal([]byte(e.RecordID), &fields) != nil || len(fields) < 2 ||
+		json.Unmarshal(fields[1], &id) != nil || strings.TrimSpace(id) == "" {
+		return "", "", false
+	}
+	switch {
+	case len(fields) == 3 && string(fields[0]) == `"step"`:
+		step, err := strconv.ParseInt(string(fields[2]), 10, 64)
+		if err == nil {
+			value, _ := json.Marshal([3]any{e.SessionID, id, step})
+			return "codebuddy-step", string(value), true
+		}
+	case len(fields) == 2 && string(fields[0]) == `"record"`:
+		value, _ := json.Marshal([2]string{e.SessionID, id})
+		return "codebuddy-record", string(value), true
+	}
+	return "", "", false
 }
 
 // TokenCounts holds the individually bounded buckets of a request or daily row.

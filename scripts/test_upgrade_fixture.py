@@ -547,6 +547,14 @@ class UpgradeFixtureCase(unittest.TestCase):
         kinds_2_3 = {op["kind"] for op in rules[(2, 3)]}
         self.assertEqual(kinds_2_3, {"default"})
 
+    def test_format_5_preserves_history_and_adds_codebuddy_default(self):
+        rules = fixture.load_migrations()
+        for old in range(1, 5):
+            self.assertEqual(rules[old, 5], [*rules[old, 4],
+                             {"kind": "default", "path": "sources.codebuddy_cli.enabled",
+                              "value": True, "allow_missing": True}])
+        self.assertEqual(rules[5, 5], [])
+
     def test_format_4_preserves_existing_source_switches(self):
         rules = fixture.load_migrations()
         for old in (1, 2, 3):

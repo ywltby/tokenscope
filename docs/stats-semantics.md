@@ -28,7 +28,7 @@
   生效。处于自定义状态的应用才可确认「重置为默认」，清除该应用的自定义
   规则、保留总开关和已保存历史。生效目录见「用量数据 → 技术详情」。每轮
   采集先解析候选并冻结根集合，再整轮遍历（见 §2.2）。
-- `source_status` 提供五个应用各自的状态与故障诊断，供设置和总览共用。未
+- `source_status` 提供六个应用各自的状态与故障诊断，供设置和总览共用。未
   安装、停用、可读空目录默认静默；显式缺失、不可访问、跨应用根重叠及文件
   归属冲突会披露，有可用日志的应用仍保留 `ready` 与有效文件数，同一应用
   其余真正故障可并列报告。`CODEX_HOME` 两个候选之一可读时，不因另一个
@@ -221,6 +221,19 @@ Anthropic Messages API 的 usage 四字段本身就是互斥桶，逐一映射�
   无法取得写保护或一致视图就不读取该映射。无可信工作区的新记录归 `(未知)`；已有项目
   的保留与更正规则见 §3.3.2。每轮查询与采集全过程共用同一冻结映射；缓存按
   规范化库路径与内容摘要隔离，只有映射状态或规范化工作区关系变化才改变修订。
+
+### 2.5 CodeBuddy CLI
+
+固定根为 `~/.codebuddy/projects`、启动时绝对路径 `CODEBUDDY_CONFIG_DIR` 下的 `projects` 及启用的手动根。读取每个项目的主会话 `<会话>.jsonl`，并仅对已发现的主会话读取 `<会话>/subagents/*.jsonl`。完整换行记录中，助手 `message` 与 `function_call` 可结束一次计量步骤。合法非零用量以行内 Unix 毫秒时间入库。
+
+| 容器 | 普通输入 | 输出 | 缓存读 | 缓存写 |
+| --- | --- | --- | --- | --- |
+| `providerData.rawUsage` | `prompt_tokens − 读 − 写` | `completion_tokens`（已含推理） | `prompt_cache_hit_tokens`、`cache_read_input_tokens`、`cached_tokens`、`prompt_tokens_details.cached_tokens` 取最大 | `prompt_cache_write_tokens`、`cache_creation_input_tokens` 取最大 |
+| 原始容器缺失或 null，改取 `providerData.usage` | `inputTokens − 读` | `outputTokens` | `inputTokensDetails[].cached_tokens` 求和 | 0 |
+
+一次只采一个容器，所有算术受检。全零跳过，畸形或扣减下溢计坏行。普通请求按 `(sessionId, messageId, stepSeq)` 去重；缺少步骤身份时用另一种别名 `(sessionId, 行.id)`。两种身份独立，源若先写回退行再补齐步骤可能计两条。子代理保留自己的会话 ID。相同身份有不同观察时按事件时间、四桶总数、稳定来源键依次选大，查询只计一个请求。
+
+项目沿行内会话的可信 cwd 推进，缺 cwd 时以 `codebuddy-cli:<项目目录名>` 兜底。模型优先取非空 `requestModelId`，再取 `model`。明细保留原始 ID，仅在该应用查价时解一层 `custom-local:` 包装。缺模型的有效请求保留用量，费用为未知。CLI 的合成两步样例涵盖普通输入 300、输出 47、缓存读 1,400、缓存写 0。[源码研究与证据](research/2026-12-09-codebuddy-token-usage.md)
 
 ### 2.1 异常 token 算术（SF08）
 

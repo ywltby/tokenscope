@@ -28,11 +28,11 @@ import (
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
-func TestPrivacyScenariosRegisterExactlyTen(t *testing.T) {
+func TestPrivacyScenariosRegisterUpgradePaths(t *testing.T) {
 	want := []string{
 		"privacy-accept-order", "privacy-denied-business", "privacy-preseeded",
 		"privacy-revision2-consent", "privacy-revision3-consent", "privacy-revision4-consent",
-		"privacy-revision5-consent", "privacy-revision6-consent", "privacy-variants-close",
+		"privacy-revision5-consent", "privacy-revision6-consent", "privacy-revision7-consent", "privacy-variants-close",
 		"privacy-variants-corrupt",
 	}
 	all := privacyScenarios()
@@ -48,29 +48,29 @@ func TestPrivacyScenariosRegisterExactlyTen(t *testing.T) {
 }
 
 func TestPrivacyConsentFixtureShapes(t *testing.T) {
-	for revision := 2; revision <= 7; revision++ {
+	for revision := 2; revision <= 8; revision++ {
 		raw := privacyConsentFixture(revision, "")
 		if err := verifyPrivacyConsentBytes(raw, revision); err != nil {
 			t.Fatalf("revision %d: %v", revision, err)
 		}
-		if revision < 7 && verifyPrivacyConsentBytes(raw, 7) == nil {
+		if revision < 8 && verifyPrivacyConsentBytes(raw, 8) == nil {
 			t.Fatalf("revision %d was accepted as current", revision)
 		}
 	}
 	for _, invalid := range [][]byte{
-		[]byte("privacy_policy_accepted = \"true\"\nprivacy_policy_revision = 7\n"),
-		bytes.Replace(privacyConsentFixture(7, ""), []byte("user_agreement_revision = 7"), []byte("user_agreement_revision = 6"), 1),
-		append(privacyConsentFixture(7, ""), 0xff),
-		append(privacyConsentFixture(7, ""), []byte("[broken]\nx =\n")...),
+		[]byte("privacy_policy_accepted = \"true\"\nprivacy_policy_revision = 8\n"),
+		bytes.Replace(privacyConsentFixture(8, ""), []byte("user_agreement_revision = 8"), []byte("user_agreement_revision = 6"), 1),
+		append(privacyConsentFixture(8, ""), 0xff),
+		append(privacyConsentFixture(8, ""), []byte("[broken]\nx =\n")...),
 	} {
-		if verifyPrivacyConsentBytes(invalid, 7) == nil {
+		if verifyPrivacyConsentBytes(invalid, 8) == nil {
 			t.Errorf("invalid paired consent accepted: %q", invalid)
 		}
 	}
 }
 
 func TestPrivacyTraceRequiresSingleOrderedVerifiedConsentWrite(t *testing.T) {
-	raw := privacyConsentFixture(7, "")
+	raw := privacyConsentFixture(8, "")
 	h := fnv.New64a()
 	_, _ = h.Write(raw)
 	path := filepath.Join(testutil.RecycledTempDir(t), "settings.toml")
@@ -150,7 +150,7 @@ func TestPrivacyLegacyFixtureIsReadableByProduct(t *testing.T) {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(isolated, "settings.toml")
-	if err := os.WriteFile(dest, privacyConsentFixture(7, ""), 0600); err != nil {
+	if err := os.WriteFile(dest, privacyConsentFixture(8, ""), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ok, err := settings.MigrateLegacyWebViewPrefs(dest, &cfg)
@@ -225,6 +225,27 @@ func TestPrivacyRevisionFourFixturePreservesFiveFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := privacyProjectionFacts(c); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrivacyRevisionSevenFixtureProducesCodeBuddyUsage(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	c := &Case{Ctx: t.Context(), Root: root, Data: filepath.Join(root, "tokenscope")}
+	if err := seedPrivacyCodeBuddy(c); err != nil {
+		t.Fatal(err)
+	}
+	svc := report.NewService(report.ServiceConfig{})
+	defer svc.Close()
+	agent := model.CodeBuddyCLI
+	_, err := svc.Summary(c.Ctx, report.SummaryOptions{
+		DataDir: c.Data, Agent: &agent, By: aggregate.ByModel,
+		SourcePlans: []report.SourcePlan{{Agent: agent, Root: filepath.Join(root, "sources", agent.String(), "projects")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := privacyCheckCodeBuddy(c); err != nil {
 		t.Fatal(err)
 	}
 }

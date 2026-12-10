@@ -213,5 +213,17 @@
     "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:sha:849dc0896eae39f7|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
     "pointer": "/queries/mixed/summary/pricing_revision",
     "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:849dc0896eae39f7|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  },
+  {
+    "fixture": "mixed_zone",
+    "go": {
+      "agent": "codebuddy-cli",
+      "dir": "<WORKSPACE_ROOT>/fixture-home/.codebuddy/projects",
+      "enabled": true,
+      "exists": false,
+      "files": 0,
+      "state": "disabled"
+    },
+    "pointer": "/source_status/5"
   }
 ]

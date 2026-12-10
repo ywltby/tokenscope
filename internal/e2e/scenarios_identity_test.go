@@ -107,7 +107,7 @@ func TestBusinessFixtureMoveWaitsForRealWindowsSharingLock(t *testing.T) {
 	}
 }
 
-func TestIdentityFixtureUsesAllFiveIsolatedAdapters(t *testing.T) {
+func TestIdentityFixtureUsesAllSixIsolatedAdapters(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	source, err := writeIdentityFixture(root, true)
 	if err != nil {
@@ -130,7 +130,7 @@ func TestIdentityFixtureUsesAllFiveIsolatedAdapters(t *testing.T) {
 		t.Fatal(err)
 	}
 	view, err := service.QuerySummary(t.Context(), handle.QueryID)
-	if err != nil || view.Totals.Requests != 21 {
+	if err != nil || view.Totals.Requests != 23 {
 		t.Fatalf("fixture baseline: %+v, %v", view, err)
 	}
 	var sameLabel int
@@ -141,11 +141,11 @@ func TestIdentityFixtureUsesAllFiveIsolatedAdapters(t *testing.T) {
 		}
 		if group.Key == businessProjectC {
 			sharedProject = true
-			if group.Requests != 14 || len(group.Agents) != 5 ||
+			if group.Requests != 16 || len(group.Agents) != 6 ||
 				!slices.Contains(group.Agents, "claude-code") || !slices.Contains(group.Agents, "codex") ||
 				!slices.Contains(group.Agents, "workbuddy") || !slices.Contains(group.Agents, "workbuddy-ai") ||
-				!slices.Contains(group.Agents, "antigravity-cli") {
-				t.Fatalf("shared project must contain fourteen requests from all five apps: %+v", group)
+				!slices.Contains(group.Agents, "antigravity-cli") || !slices.Contains(group.Agents, "codebuddy-cli") {
+				t.Fatalf("shared project must contain sixteen requests from all six apps: %+v", group)
 			}
 		}
 	}
@@ -153,14 +153,14 @@ func TestIdentityFixtureUsesAllFiveIsolatedAdapters(t *testing.T) {
 		t.Fatalf("project label should match two different persisted roots: %+v", view.Groups)
 	}
 	rows, err := service.QueryEvents(t.Context(), handle.QueryID, query.EventFilter{})
-	if err != nil || rows.Total != 21 {
+	if err != nil || rows.Total != 23 {
 		t.Fatalf("details: %+v, %v", rows, err)
 	}
 	seen := make(map[string]int)
 	for _, row := range rows.Rows {
 		seen[row.Agent.String()]++
 	}
-	for app, n := range map[string]int{"claude-code": 8, "codex": 2, "workbuddy": 3, "workbuddy-ai": 3, "antigravity-cli": 5} {
+	for app, n := range map[string]int{"claude-code": 8, "codex": 2, "workbuddy": 3, "workbuddy-ai": 3, "antigravity-cli": 5, "codebuddy-cli": 2} {
 		if seen[app] != n {
 			t.Errorf("%s: got %d requests, want %d", app, seen[app], n)
 		}

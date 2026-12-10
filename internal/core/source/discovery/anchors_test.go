@@ -45,8 +45,9 @@ func TestProductionRootAnchorsAreFixedWithoutEnumeratingHome(t *testing.T) {
 		model.WorkBuddy:      {filepath.Join(home, ".workbuddy", "projects")},
 		model.WorkBuddyAI:    {filepath.Join(home, ".workbuddy-ai", "projects")},
 		model.AntigravityCLI: {filepath.Join(home, ".gemini", "antigravity-cli")},
+		model.CodeBuddyCLI:   {filepath.Join(home, ".codebuddy", "projects")},
 	}
-	if len(result.Roots) != 6 {
+	if len(result.Roots) != 7 {
 		t.Fatalf("fixed candidate count: %d", len(result.Roots))
 	}
 	for _, root := range result.Roots {

@@ -125,7 +125,10 @@ class HostedGoUpgradeCase(unittest.TestCase):
     def test_python_fixture_and_receipt_use_the_product_leveldb_reader(self):
         # 把临时测试叠加到真实 Go package，既不修改产品代码也不启动 GUI。
         from scripts.hosted_upgrade_evidence import MODES, build_leveldb, snapshot, verify
+        from upgrade_baselines import read_current_privacy_revision
 
+        revision = read_current_privacy_revision(ROOT)
+        self.assertIsNotNone(revision)
         with workflow_directory("tokenscope-hosted-leveldb-") as temp:
             source = temp / "reader_test.go"
             source.write_text(r'''package settings
@@ -167,8 +170,8 @@ func TestHostedPhysicalLevelDBFixture(t *testing.T) {
                 seed = case / "seed.json"
                 seed.write_text(json.dumps({"leveldb_entries": snapshot(db)}), encoding="utf-8")
                 originals[mode] = (seed, expected)
-                settings = ("privacy_policy_accepted = true\nprivacy_policy_revision = 7\n"
-                            "user_agreement_accepted = true\nuser_agreement_revision = 7\n")
+                settings = (f"privacy_policy_accepted = true\nprivacy_policy_revision = {revision}\n"
+                            f"user_agreement_accepted = true\nuser_agreement_revision = {revision}\n")
                 if mode == "toml-wins":
                     settings += 'timezone = "Asia/Shanghai"\n'
                 (case / "settings.toml").write_text(settings, encoding="utf-8")
