@@ -168,6 +168,8 @@ func materializeSources(root string, input []sourcePlan) ([]sourcePlan, []report
 			a = s.Sources.AntigravityCLI
 		case model.CodeBuddyCLI:
 			a = s.Sources.CodeBuddyCLI
+		default:
+			return nil, nil, s, ctx, fmt.Errorf("source %q is outside the v0.11 parity contract", x.Agent)
 		}
 		a.AdditionalPaths = append(a.AdditionalPaths, settings.AdditionalSourcePath{Path: r, Enabled: true})
 		sources = append(sources, x)
@@ -331,6 +333,11 @@ func ExportWorkspace(ctx context.Context, root string, at time.Time, tz string) 
 	if err != nil {
 		return Evidence{}, err
 	}
+	// Keep the v0.11 differential contract scoped to the five agents that
+	// produced the archived Rust evidence.
+	out.SourceStatus = slices.DeleteFunc(out.SourceStatus, func(row report.SourceStatus) bool {
+		return row.Agent == model.ZCode
+	})
 	out.Pricing, err = report.PricingViewFor(ctx, statement)
 	if err != nil {
 		return Evidence{}, err

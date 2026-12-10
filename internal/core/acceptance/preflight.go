@@ -264,13 +264,24 @@ func denied(root string, locations protectedLocations) bool {
 	if extra := locations.codeBuddyRoot; extra != "" && (contains(root, extra, fold) || contains(extra, root, fold)) {
 		return true
 	}
+	for _, key := range []string{"ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"} {
+		path, err := cleanPath(os.Getenv(key))
+		if err != nil {
+			continue
+		}
+		for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+			if protected, err := volumeIdentity(path + suffix); err == nil && (contains(root, protected, fold) || contains(protected, root, fold)) {
+				return true
+			}
+		}
+	}
 	for _, home := range locations.homes {
 		if contains(root, home, fold) {
 			return true
 		}
 		for _, relative := range []string{
 			".tokenscope", ".claude", ".codex", ".cc-switch", ".workbuddy",
-			".workbuddy-ai", ".codebuddy", filepath.Join(".gemini", "antigravity-cli"),
+			".workbuddy-ai", ".codebuddy", ".zcode", filepath.Join(".gemini", "antigravity-cli"),
 		} {
 			protected := home + string(filepath.Separator) + relative
 			if contains(root, protected, fold) || contains(protected, root, fold) {

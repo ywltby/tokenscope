@@ -35,7 +35,7 @@ func uiPixelRect(node, content Rect, pixels image.Rectangle) image.Rectangle {
 	).Intersect(pixels)
 }
 
-var uiAppLabels = [...]string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI"}
+var uiAppLabels = [...]string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI", "ZCode"}
 
 func uiValidateSources(nodes []Node, custom bool) error {
 	switches := map[string]Node{}
@@ -59,7 +59,7 @@ func uiValidateSources(nodes []Node, custom bool) error {
 		}
 	}
 	if intervalY < 0 || len(switches) != len(uiAppLabels) {
-		return fmt.Errorf("expected read interval and %d app switches, got interval y=%g and %d switches", len(uiAppLabels), intervalY, len(switches))
+		return fmt.Errorf("expected read interval and exactly %d app switches, got interval y=%g and %d switches", len(uiAppLabels), intervalY, len(switches))
 	}
 	prevY := intervalY
 	for _, label := range uiAppLabels {

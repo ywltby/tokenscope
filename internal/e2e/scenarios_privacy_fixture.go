@@ -228,6 +228,7 @@ type privacyTraceEntry struct {
 	Path          string `json:"path,omitempty"`
 	Origin        string `json:"origin,omitempty"`
 	Entry         string `json:"entry,omitempty"`
+	Agent         string `json:"agent,omitempty"`
 	Projection    string `json:"projection,omitempty"`
 	Component     string `json:"component,omitempty"`
 	Detail        string `json:"detail,omitempty"`
@@ -564,6 +565,71 @@ func privacyDelay(ctx context.Context, d time.Duration) error {
 	}
 }
 
+func privacyZCodePath(c *Case) string {
+	return filepath.Join(c.Root, "sources", "zcode", "cli", "db", "db.sqlite")
+}
+
+func seedPrivacyZCode(c *Case) error {
+	path := privacyZCodePath(c)
+	if err := privacyRequireFreshSQLite(path); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	db, err := sqliteengine.OpenReadWrite(path, time.Second)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(c.Ctx, `CREATE TABLE model_usage (
+    id TEXT PRIMARY KEY, session_id TEXT, model_id TEXT, started_at INTEGER,
+    status TEXT, input_tokens INTEGER, output_tokens INTEGER,
+    cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);
+INSERT INTO model_usage VALUES
+    ('A','z-session','zcode-fixture-model',1796169600000,'completed',1000,100,300,200),
+    ('B','z-session','zcode-fixture-model',1796169600000,'running',1000,100,300,200),
+    ('C','z-session','zcode-fixture-model',1796169600001,'error',40,3,0,0);`)
+	return errors.Join(err, db.Close())
+}
+
+func privacyCheckZCode(s *Session) error {
+	if err := businessAppFilter(s, "ZCode"); err != nil {
+		return err
+	}
+	if err := uiWaitRequests(s, 2, 12*time.Second); err != nil {
+		return err
+	}
+	if err := businessGroupBy(s, "By model", "Usage by model"); err != nil {
+		return err
+	}
+	if _, err := businessGroup(s, "zcode-fixture-model", 2); err != nil {
+		return err
+	}
+	_, err := businessFindRow(s, "Request details", "ZCode request with ordinary input and cache tokens", func(r businessTableRow) bool {
+		return slices.Contains(r.Text, "zcode-fixture-model") && slices.Contains(r.Text, "500") && slices.Contains(r.Text, "100") &&
+			slices.Contains(r.Text, "300") && slices.Contains(r.Text, "200")
+	})
+	return err
+}
+
+func privacyZCodeFacts(c *Case) ([]privacyProjectionRow, error) {
+	rows, err := privacyReadProjection(c, "zcode")
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) != 2 {
+		return nil, fmt.Errorf("expected two ZCode terminal requests, got %+v", rows)
+	}
+	for i, want := range [][5]string{{"A", "500", "100", "200", "300"}, {"C", "40", "3", "0", "0"}} {
+		r := rows[i]
+		if r.ID <= 0 || r.Key == "" || r.Session != "z-session" || r.Model != "zcode-fixture-model" ||
+			[5]string{r.Record, r.Input, r.Output, r.Write, r.Read} != want {
+			return nil, fmt.Errorf("unexpected ZCode request: %+v", r)
+		}
+	}
+	return rows, nil
+}
+
 const privacyAntigravitySession = "agy-fixture-child"
 const privacyProjectedModel = "claude-sonnet-4-5"
 
@@ -650,14 +716,14 @@ type privacyProjectionRow struct {
 	Input, Output, Write, Read  string
 }
 
-func privacyProjectionFacts(c *Case) (out []privacyProjectionRow, retErr error) {
+func privacyReadProjection(c *Case, app string) (out []privacyProjectionRow, retErr error) {
 	db, err := sqliteengine.OpenReadOnly(filepath.Join(c.Data, "history.db"), time.Second)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { retErr = errors.Join(retErr, db.Close()) }()
 	rows, err := db.QueryContext(c.Ctx, `SELECT id,event_key,session_id,record_id,model_raw,input_tokens,output_tokens,cache_write_tokens,cache_read_tokens
-	FROM usage_events WHERE app='antigravity-cli' ORDER BY session_id,record_id`)
+	FROM usage_events WHERE app=? ORDER BY session_id,record_id`, app)
 	if err != nil {
 		return nil, err
 	}
@@ -670,6 +736,14 @@ func privacyProjectionFacts(c *Case) (out []privacyProjectionRow, retErr error) 
 		out = append(out, row)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func privacyProjectionFacts(c *Case) ([]privacyProjectionRow, error) {
+	out, err := privacyReadProjection(c, "antigravity-cli")
+	if err != nil {
 		return nil, err
 	}
 	want := []struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -13,6 +14,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/report"
 	"github.com/ywltby/tokenscope/internal/core/settings"
 	"github.com/ywltby/tokenscope/internal/testutil"
+	"github.com/ywltby/tokenscope/locales"
 )
 
 func readyRoot(t *testing.T, b *Business) *RootView {
@@ -44,7 +46,7 @@ func TestSettingsSourceResetCancellationAndPersistence(t *testing.T) {
 	click(t, tt, "Settings")
 	click(t, tt, "Data sources")
 	name := present(t, tt, "Automatic read interval")
-	for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI"} {
+	for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI", "ZCode"} {
 		n, ok := tt.AccessByRole(ui.RoleSwitch, app)
 		if !ok || n.Bounds.Y <= name.Y {
 			t.Fatalf("source switch %q: %+v", app, n)
@@ -65,6 +67,41 @@ func TestSettingsSourceResetCancellationAndPersistence(t *testing.T) {
 	cfg := got.SourceConfig(model.Codex)
 	if !cfg.AutoDiscover || cfg.Enabled {
 		t.Fatalf("reset changed total switch or left old config: %+v", cfg)
+	}
+}
+
+func TestZCodeSourceNoticesRenderInBothLocales(t *testing.T) {
+	const path = "C:/fixture/zcode.sqlite"
+	for _, tc := range []struct {
+		kind   report.SourceFaultKind
+		unit   string
+		en, zh string
+	}{
+		{report.FaultZCodeEnvIgnored, "", "empty or relative", "请改为绝对数据库文件路径"},
+		{report.FaultZCodeEnvPreference, "", "takes precedence", "优先采用"},
+		{report.FaultNotFile, "", "requires a database file", "需要数据库文件"},
+		{report.FaultMissing, "", "database not found", "找不到 ZCode 数据库"},
+		{report.FaultUnreadable, "", "Cannot access", "无法访问"},
+		{report.FaultZCodeBusy, "", "database is busy", "正在占用"},
+		{report.FaultZCodeNoLedger, "", "no request ledger", "缺少请求账本"},
+		{report.FaultZCodeLimit, "", "collection limit", "超出采集上限"},
+		{report.FaultZCodeLimit, "bytes", "123 bytes. The limit is 100 bytes", "123 字节，上限为 100 字节"},
+		{report.FaultZCodeLimit, "events", "123 requests. The limit is 100 requests", "123 条请求，上限为 100 条"},
+		{report.FaultZCodeInvalid, "", "Unable to read", "无法读取"},
+		{report.FaultZCodeConflict, "", "copies disagree", "存在冲突"},
+		{report.FaultZCodePartial, "", "invalid fields", "字段无效"},
+	} {
+		fault := report.SourceFault{Kind: tc.kind, Path: path, Unit: tc.unit}
+		if tc.unit != "" {
+			fault.Actual, fault.Limit = 123, 100
+		}
+		rows := []report.SourceStatus{{Agent: model.ZCode, Diagnostics: []report.SourceFault{fault}}}
+		for locale, want := range map[string]string{"en": tc.en, "zh-Hans": tc.zh} {
+			items := dashboardSourceNotices(locales.In(locale), rows, []report.SourceFault{fault})
+			if len(items) != 1 || !strings.Contains(items[0].Text, want) || !strings.Contains(items[0].Text, path) {
+				t.Fatalf("%s %s %s: %+v", locale, tc.kind, tc.unit, items)
+			}
+		}
 	}
 }
 

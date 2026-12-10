@@ -161,6 +161,12 @@
           "path": "sources.codebuddy_cli.enabled",
           "value": true,
           "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.zcode.enabled",
+          "value": true,
+          "allow_missing": true
         }
       ]
     },
@@ -189,6 +195,12 @@
           "path": "sources.codebuddy_cli.enabled",
           "value": true,
           "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.zcode.enabled",
+          "value": true,
+          "allow_missing": true
         }
       ]
     },
@@ -205,6 +217,12 @@
           "path": "sources.codebuddy_cli.enabled",
           "value": true,
           "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.zcode.enabled",
+          "value": true,
+          "allow_missing": true
         }
       ]
     },
@@ -213,6 +231,12 @@
         {
           "kind": "default",
           "path": "sources.codebuddy_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.zcode.enabled",
           "value": true,
           "allow_missing": true
         }

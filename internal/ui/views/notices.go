@@ -1,11 +1,13 @@
 package views
 
 import (
+	"slices"
 	"strconv"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/ywltby/tokenscope/internal/app/controller"
 	"github.com/ywltby/tokenscope/internal/core/collectionstatus"
+	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/report"
 	"github.com/ywltby/tokenscope/internal/ui/components"
 	"github.com/ywltby/tokenscope/internal/ui/theme"
@@ -26,8 +28,41 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 			switch f.Kind {
 			case report.FaultMissing:
 				msg = m.SourceMissing(app, f.Path)
+				if row.Agent == model.ZCode {
+					msg = m.SourceDatabaseMissing(app, f.Path)
+				}
 			case report.FaultUnreadable:
 				msg = m.SourceUnreadable(app, f.Path)
+				if row.Agent == model.ZCode {
+					msg = m.SourceDatabaseUnreadable(app, f.Path)
+				}
+			case report.FaultNotFile:
+				msg = m.SourceNotFile(app, f.Path)
+			case report.FaultZCodeEnvIgnored:
+				msg = m.ZcodeEnvIgnored(f.Path)
+			case report.FaultZCodeEnvPreference:
+				msg = m.ZcodeEnvPreference(f.Path)
+			case report.FaultZCodeBusy:
+				msg = m.ZcodeBusy(f.Path)
+			case report.FaultZCodeNoLedger:
+				msg = m.ZcodeNoLedger(f.Path)
+			case report.FaultZCodeLimit:
+				msg = m.ZcodeLimit(f.Path)
+				if f.Actual > 0 && f.Limit > 0 {
+					actual, limit := strconv.FormatUint(f.Actual, 10), strconv.FormatUint(f.Limit, 10)
+					switch f.Unit {
+					case "bytes":
+						msg = m.ZcodeLimitBytes(actual, limit, f.Path)
+					case "events":
+						msg = m.ZcodeLimitEvents(actual, limit, f.Path)
+					}
+				}
+			case report.FaultZCodeInvalid:
+				msg = m.ZcodeInvalid(f.Path)
+			case report.FaultZCodeConflict:
+				msg = m.ZcodeConflict(f.Path)
+			case report.FaultZCodePartial:
+				msg = m.ZcodePartial(f.Path)
 			case report.FaultNotDirectory:
 				msg = m.SourceNotDir(app, f.Path)
 			case report.FaultRootConflict:
@@ -42,6 +77,22 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 	}
 	return out
 }
+
+// The query carries the diagnoses from the collection it displays. Status reads
+// can finish before a collection, so the dashboard also considers both results.
+func dashboardSourceNotices(m locales.Messages, rows []report.SourceStatus, frozen []report.SourceFault) []components.Notice {
+	items := sourceNotices(m, rows)
+	var missing []report.SourceFault
+	for _, f := range frozen {
+		if !slices.ContainsFunc(rows, func(r report.SourceStatus) bool {
+			return r.Agent == model.ZCode && slices.Contains(r.Diagnostics, f)
+		}) {
+			missing = append(missing, f)
+		}
+	}
+	return append(items, sourceNotices(m, []report.SourceStatus{{Agent: model.ZCode, Diagnostics: missing}})...)
+}
+
 func priceNotice(m locales.Messages, s controller.PricingSnapshot, res *controller.Resources) []components.Notice {
 	if res == nil {
 		return nil
@@ -70,7 +121,7 @@ func priceNotice(m locales.Messages, s controller.PricingSnapshot, res *controll
 	}
 }
 func (v *DashboardView) notices(c *ui.Context, p theme.Tokens, m locales.Messages, d controller.Dashboard, b *Business, source controller.SourceSnapshot, price controller.PricingSnapshot, goSources func()) {
-	items := sourceNotices(m, source.Rows)
+	items := dashboardSourceNotices(m, source.Rows, d.Summary.ZCodeDiagnostics)
 	for i := range items {
 		items[i].Actions = []components.NoticeAction{{Label: m.GoSettings(), Run: goSources}}
 	}
@@ -106,7 +157,9 @@ func (v *DashboardView) notices(c *ui.Context, p theme.Tokens, m locales.Message
 		items = append(items, components.Notice{Text: m.DetailOnlyNote(), Actions: []components.NoticeAction{{Label: m.RestoreRollups(), Run: func() { setRollups(report.RollupsAuto) }}}})
 	}
 	for _, warn := range d.Summary.Warnings {
-		items = append(items, components.Notice{Text: warn, Severity: components.NoticeWarning})
+		if !slices.ContainsFunc(d.Summary.ZCodeDiagnostics, func(f report.SourceFault) bool { return f.WarningText == warn }) {
+			items = append(items, components.Notice{Text: warn, Severity: components.NoticeWarning})
+		}
 	}
 	if coverage.RollupBuckets > 0 {
 		items = append(items, components.Notice{Text: m.DailyOnly()})

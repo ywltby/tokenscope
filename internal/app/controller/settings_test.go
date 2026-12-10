@@ -210,7 +210,7 @@ func TestSettingsRetryRestoresAllDependentControls(t *testing.T) {
 	settleSettings(t, c, p, settings.Settings{}, want)
 	got := c.Snapshot()
 	if !errors.Is(got.ReadError, want) || got.CloseAction.Known || got.PriceAutoSync.Known ||
-		len(got.Sources) != 6 || !got.Sources[model.ClaudeCode].Enabled.Value || got.Sources[model.ClaudeCode].Enabled.Known {
+		len(got.Sources) != 7 || !got.Sources[model.ClaudeCode].Enabled.Value || got.Sources[model.ClaudeCode].Enabled.Known {
 		t.Fatalf("first failure must leave controls unknown without hiding six sources: %+v", got)
 	}
 	if c.SetCloseAction(CloseQuit) != nil || c.SetPriceAutoSync(false) != nil || c.SetSourceEnabled(model.ClaudeCode, false) != nil {
@@ -225,7 +225,7 @@ func TestSettingsRetryRestoresAllDependentControls(t *testing.T) {
 	}, nil)
 	got = c.Snapshot()
 	if got.ReadError != nil || !got.CloseAction.Known || got.CloseAction.Value != CloseQuit || !got.PriceAutoSync.Known ||
-		!got.PriceAutoSync.Value || got.CollectInterval.Value != interval || len(got.Sources) != 6 ||
+		!got.PriceAutoSync.Value || got.CollectInterval.Value != interval || len(got.Sources) != 7 ||
 		!got.Sources[model.ClaudeCode].Enabled.Known || !got.Sources[model.ClaudeCode].Enabled.Value ||
 		!got.Sources[model.Codex].Enabled.Known || got.Sources[model.Codex].Enabled.Value || !got.Sources[model.Codex].HasLegacyCustom {
 		t.Fatalf("one retry must restore all settings-dependent controls: %+v", got)

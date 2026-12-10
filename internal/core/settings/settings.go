@@ -45,6 +45,7 @@ type AgentSources struct {
 	WorkBuddyAI    *SourceConfig
 	AntigravityCLI *SourceConfig
 	CodeBuddyCLI   *SourceConfig
+	ZCode          *SourceConfig
 }
 
 var sources = []struct {
@@ -57,6 +58,7 @@ var sources = []struct {
 	{"workbuddy_ai", model.WorkBuddyAI},
 	{"antigravity_cli", model.AntigravityCLI},
 	{"codebuddy_cli", model.CodeBuddyCLI},
+	{"zcode", model.ZCode},
 }
 
 func (s *AgentSources) slot(agent model.AgentKind) **SourceConfig {
@@ -73,6 +75,8 @@ func (s *AgentSources) slot(agent model.AgentKind) **SourceConfig {
 		return &s.AntigravityCLI
 	case model.CodeBuddyCLI:
 		return &s.CodeBuddyCLI
+	case model.ZCode:
+		return &s.ZCode
 	}
 	return nil
 }

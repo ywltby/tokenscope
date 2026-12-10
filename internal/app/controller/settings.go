@@ -126,7 +126,7 @@ func NewSettingsController(deps SettingsDeps) *SettingsController {
 		},
 		sources: make(map[model.AgentKind]*sourceSetting, 6),
 	}
-	for _, agent := range [...]model.AgentKind{model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI} {
+	for _, agent := range [...]model.AgentKind{model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode} {
 		c.sources[agent] = &sourceSetting{enabled: settingField[bool]{state: SettingState[bool]{Value: true}, settled: true}}
 	}
 	return c
@@ -333,6 +333,8 @@ func (c *SettingsController) SetSourceEnabled(agent model.AgentKind, enabled boo
 				s.Sources.AntigravityCLI = &config
 			case model.CodeBuddyCLI:
 				s.Sources.CodeBuddyCLI = &config
+			case model.ZCode:
+				s.Sources.ZCode = &config
 			}
 		})
 }

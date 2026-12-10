@@ -84,4 +84,10 @@ const settingsTemplate = `# TokenScope 设置文件（~/.tokenscope/settings.tom
 #     auto_discover = true | false
 #         自动候选为 ~/.codebuddy/projects 及绝对 CODEBUDDY_CONFIG_DIR 下的 projects。
 #         主会话与对应 subagents 子目录均按各自的调用步骤统计。
+#
+# [sources.zcode]
+#     enabled = true | false    ZCode 请求账本总开关（缺失 = 启用）。
+#     auto_discover = true | false
+#         默认库 ~/.zcode/cli/db/db.sqlite。启动环境可用 ZCODE_SESSION_DB_PATH
+#         追加一个绝对库文件路径，兼容旧名 ZCODE_SESSION_DB。手动目录按 ZCode 配置根解释。
 `

@@ -328,9 +328,31 @@ func TestUnknownModelPlaceholderIsAgentScopedAndASCII(t *testing.T) {
 		{model.AntigravityCLI, "unknown:free", false},
 		{model.ClaudeCode, "unknown", false},
 		{model.WorkBuddyAI, "UNKNOWN", false},
+		{model.AgentKind("zcode"), "UNKNOWN", true},
 	} {
 		if got := sample.app.IsUnknownModel(sample.raw); got != sample.want {
 			t.Errorf("%s %q: %t, want %t", sample.app, sample.raw, got, sample.want)
 		}
+	}
+}
+
+func TestZCodeNativeIdentityUsesOnlyLedgerID(t *testing.T) {
+	app, err := model.ParseAgentKind("zcode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := model.UsageEvent{Agent: app, RecordID: "attempt|1", SourcePath: "a|db"}
+	scheme, value, ok := e.NativeIdentity()
+	if !ok || scheme != "zcode-usage" || value != e.RecordID {
+		t.Fatalf("identity = %q, %q, %t", scheme, value, ok)
+	}
+	key := e.NativeSourceKey()
+	e.Line, e.InputTokens, e.SessionID = 999, 42, "s"
+	if key != e.NativeSourceKey() {
+		t.Fatal("row order or content changed source ownership")
+	}
+	e.SourcePath, e.RecordID = "a", "db|attempt|1"
+	if e.NativeSourceKey() == key {
+		t.Fatal("ambiguous source file and request boundary")
 	}
 }

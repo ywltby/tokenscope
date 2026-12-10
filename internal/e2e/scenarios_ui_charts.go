@@ -143,7 +143,7 @@ func uiColdSegment(s *Session, currentTheme string) error {
 		return fmt.Errorf("cold-start radio highlight lacks a drawn accent: selected px=%d, unselected px=%d", selected, other)
 	}
 	s.Case.Record("cold_start_accent_pixel_counts", []int{selected, other})
-	s.Case.Prove("segmented_cold_start_highlight", "尚未改变筛选时的原生 PNG，六应用分段上选中项有实画的强调色边条，旁边未选中项没有；不是仅凭可访问性选中标记。")
+	s.Case.Prove("segmented_cold_start_highlight", "尚未改变筛选时的原生 PNG，应用筛选分段上选中项有实画的强调色边条，旁边未选中项没有；不是仅凭可访问性选中标记。")
 	return nil
 }
 

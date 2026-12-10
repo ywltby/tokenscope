@@ -313,8 +313,8 @@ func Run(ctx context.Context, opt Options) (result Result, err error) {
 	}
 	selection := Scenarios()
 	if opt.Name == "all" {
-		if len(selection) != 19 {
-			return result, fmt.Errorf("expected 19 native scenarios, got %d", len(selection))
+		if len(selection) != 20 {
+			return result, fmt.Errorf("expected 20 native scenarios, got %d", len(selection))
 		}
 	} else {
 		if !slices.Contains(selection, opt.Name) {

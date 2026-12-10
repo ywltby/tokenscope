@@ -43,11 +43,13 @@ def configured_temp_parent():
     candidate = candidate.resolve()
     profile = real_user_profile()
     protected = [profile / part for part in (".tokenscope", ".claude", ".codex", ".cc-switch",
-                                             ".workbuddy", ".workbuddy-ai", ".codebuddy", ".gemini", ".antigravity")]
+                                             ".workbuddy", ".workbuddy-ai", ".codebuddy", ".gemini", ".antigravity", ".zcode")]
     for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR"):
         source = Path(os.environ.get(key, "").strip())
         if source.is_absolute():
             protected.append(source)
+    protected.extend(Path(os.environ[key]) for key in ("ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB")
+                     if os.environ.get(key) and Path(os.environ[key]).is_absolute())
     if profile.is_relative_to(candidate) or any(candidate.is_relative_to(path.resolve()) for path in protected):
         raise OSError(f"Windows TEMP 指向用户数据或来源目录：{candidate}")
     if not str(candidate).isascii() or not candidate.is_dir():
@@ -93,6 +95,8 @@ def run(*, cwd, race, acceptance, packages=("./...",)):
     env.update({key: str(sandbox) for key in ("TMP", "TEMP", "TMPDIR", "GOTMPDIR")})
     env.update({"HOME": str(sandbox / "home"), "USERPROFILE": str(sandbox / "home"),
                 "LOCALAPPDATA": str(sandbox / "local"), "APPDATA": str(sandbox / "roaming")})
+    for key in ("ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"):
+        env.pop(key, None)
     print(f"[go-tests] CGO_ENABLED={env['CGO_ENABLED']} {env['GOFLAGS']}，临时根 {sandbox}",
           file=sys.stderr, flush=True)
     try:

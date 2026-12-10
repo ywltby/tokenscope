@@ -228,6 +228,20 @@
       ]
     },
     {
+      "path": "resources/icons/zcode.svg",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
       "path": "sqlc.yaml",
       "kind": "file",
       "consumers": [

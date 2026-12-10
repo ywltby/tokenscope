@@ -101,6 +101,10 @@ func Events(input []model.UsageEvent) Result {
 		}
 		var wins func(model.UsageEvent, model.UsageEvent) bool
 		switch e.Agent {
+		case model.ZCode:
+			// The history transaction compares every physical ledger against
+			// the accepted owner, including mirrors seen together this round.
+			continue
 		case model.ClaudeCode, model.WorkBuddy, model.WorkBuddyAI:
 			wins = latestWins
 		case model.Codex:

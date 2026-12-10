@@ -617,6 +617,12 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	if err := seedPrivacyClaude(c); err != nil {
 		return err
 	}
+	zcode := revision == 7
+	if zcode {
+		if err := seedPrivacyZCode(c); err != nil {
+			return err
+		}
+	}
 	projected := revision == 4
 	if revision == 7 {
 		if err := seedPrivacyCodeBuddy(c); err != nil {
@@ -732,6 +738,11 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	if err := privacyWaitBusiness(c, s); err != nil {
 		return err
 	}
+	if zcode {
+		if err := privacyCheckZCode(s); err != nil {
+			return err
+		}
+	}
 	if projected {
 		if err := privacyCheckAntigravity(c, s); err != nil {
 			return err
@@ -769,6 +780,18 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	if err := privacyCurrentSettings(c, path); err != nil {
 		return err
 	}
+	var zcodeBefore []privacyProjectionRow
+	if zcode {
+		if !slices.ContainsFunc(rows, func(e privacyTraceEntry) bool {
+			return e.Event == "source_file_read" && e.Agent == "zcode" && strings.EqualFold(e.Path, privacyZCodePath(c))
+		}) {
+			return errors.New("revision 7 did not read the isolated ZCode database after consent")
+		}
+		zcodeBefore, err = privacyZCodeFacts(c)
+		if err != nil {
+			return err
+		}
+	}
 	var projectedBefore []privacyProjectionRow
 	if revision == 7 {
 		if !slices.ContainsFunc(rows, func(e privacyTraceEntry) bool {
@@ -799,6 +822,9 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	c.Record(fmt.Sprintf("revision%d_receipt", revision), map[string]any{"old_revision": revision, "new_revision": settings.PrivacyPolicyRevision, "trace": rows})
 	if shape != "junction" {
 		var verifyRestart func(*Session) error
+		if zcode {
+			verifyRestart = privacyCheckZCode
+		}
 		if projected {
 			verifyRestart = func(next *Session) error { return privacyCheckAntigravity(c, next) }
 		}
@@ -813,6 +839,16 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 				return err
 			}
 			c.Record("codebuddy_after_reconsent_and_restart", map[string]any{"requests": 1, "total_tokens": 55})
+		}
+		if zcode {
+			after, err := privacyZCodeFacts(c)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(zcodeBefore, after) {
+				return fmt.Errorf("ZCode identity or buckets changed on restart: before=%+v after=%+v", zcodeBefore, after)
+			}
+			c.Record("zcode_facts_before_and_after_restart", after)
 		}
 		if projectedBefore != nil {
 			after, err := privacyProjectionFacts(c)

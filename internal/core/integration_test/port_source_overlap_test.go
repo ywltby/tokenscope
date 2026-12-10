@@ -35,6 +35,7 @@ func TestPortSourceOverlapIncludesImplicitDefaultAndArchivedRoots(t *testing.T) 
 		model.WorkBuddyAI:    {filepath.Join(home, ".workbuddy-ai", "projects")},
 		model.AntigravityCLI: {filepath.Join(home, ".gemini", "antigravity-cli")},
 		model.CodeBuddyCLI:   {filepath.Join(home, ".codebuddy", "projects")},
+		model.ZCode:          {filepath.Join(home, ".zcode", "cli", "db", "db.sqlite")},
 	}
 	resolved := discovery.Resolve(d, settings.Settings{})
 	var enabled = make(map[model.AgentKind][]string)

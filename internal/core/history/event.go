@@ -59,6 +59,7 @@ type WriteSummary struct {
 	Inserted, Updated, Deleted, Unchanged, Conflicts, Stale, AliasesAdded, OriginsAdded, Merged, OverlapCandidates uint64
 	ModelsCorrected, AmbiguousModels                                                                               uint64
 	InsertedTokens                                                                                                 model.BigTokenCounts
+	ZCodeConflicts                                                                                                 map[string]uint64
 }
 
 type WriteClass string
@@ -99,6 +100,9 @@ func validateWrite(w EventWrite) error {
 		if o.App != w.App || o.Kind == "" || o.Key == "" {
 			return fmt.Errorf("无效的事件来源（来源键 %s）", w.EventKey)
 		}
+	}
+	if w.App == model.ZCode {
+		return validateZCodeWrite(w)
 	}
 	return nil
 }
@@ -251,6 +255,9 @@ func classifyRow(row Row, w EventWrite, byCopy bool) (WriteClass, error) {
 	old, err := row.TokensParsed()
 	if err != nil {
 		return "", err
+	}
+	if w.App == model.ZCode {
+		return classifyZCodeRow(row, w, old), nil
 	}
 	rowTime := time.Unix(row.TsSeconds, row.TsNanos)
 	if byCopy && rowTime.Equal(w.TS) && row.ModelRaw == w.ModelRaw && old == w.Tokens {

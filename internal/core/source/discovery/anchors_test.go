@@ -3,6 +3,7 @@ package discovery
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ywltby/tokenscope/internal/core/model"
@@ -46,9 +47,14 @@ func TestProductionRootAnchorsAreFixedWithoutEnumeratingHome(t *testing.T) {
 		model.WorkBuddyAI:    {filepath.Join(home, ".workbuddy-ai", "projects")},
 		model.AntigravityCLI: {filepath.Join(home, ".gemini", "antigravity-cli")},
 		model.CodeBuddyCLI:   {filepath.Join(home, ".codebuddy", "projects")},
+		model.ZCode:          {filepath.Join(home, ".zcode", "cli", "db", "db.sqlite")},
 	}
-	if len(result.Roots) != 7 {
-		t.Fatalf("fixed candidate count: %d", len(result.Roots))
+	wantCount := 0
+	for _, paths := range expect {
+		wantCount += len(paths)
+	}
+	if len(result.Roots) != wantCount {
+		t.Fatalf("fixed candidate count: got %d, want %d", len(result.Roots), wantCount)
 	}
 	for _, root := range result.Roots {
 		paths := expect[root.App]
@@ -59,6 +65,59 @@ func TestProductionRootAnchorsAreFixedWithoutEnumeratingHome(t *testing.T) {
 		if root.App == model.ClaudeCode && root.MappingPath != filepath.Join(home, ".claude.json") {
 			t.Fatalf("incorrect Claude mapping: %q", root.MappingPath)
 		}
+	}
+}
+
+func TestZCodeFileOverrideAndIsolation(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	file := filepath.Join(root, "custom.sqlite")
+	if err := os.WriteFile(file, []byte("probe only"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZCODE_SESSION_DB_PATH", file)
+	t.Setenv("ZCODE_SESSION_DB", filepath.Join(root, "ignored"))
+	env := CaptureStartupEnv()
+	ctx := ContextForHome(root, env)
+	rows := Resolve(ctx, settings.Default()).Roots
+	var found bool
+	for _, row := range rows {
+		if row.App == model.ZCode && row.DisplayPath == file {
+			found = row.State == Ready && row.SelectedForCollection()
+		}
+	}
+	if !found {
+		t.Fatalf("exact file override missing: %+v", rows)
+	}
+	for _, row := range Resolve(ContextForAcceptance(root, env), settings.Default()).Roots {
+		if row.DiscoveryPath() == file {
+			t.Fatal("host override in acceptance scope")
+		}
+	}
+}
+
+func TestZCodeMissingAndExplicitFilesKeepSeparateDiscoveryStates(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	main := filepath.Join(root, "a.sqlite")
+	other := filepath.Join(root, "b.sqlite")
+	for _, file := range []string{main, other} {
+		if err := os.WriteFile(file, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := ContextForHome(root, StartupEnv{ZCodeDB: other, ZCodeDBSet: true})
+	ctx.DefaultRoots = map[model.AgentKind][]string{model.ZCode: {main, strings.ToUpper(main), zcodeDB(filepath.Join(root, "missing"))}}
+	result := Resolve(ctx, settings.Default())
+	want := map[ProbeState]int{Ready: 2, Missing: 1}
+	for _, row := range result.Roots {
+		want[row.State]--
+	}
+	if len(result.Roots) != 3 || want[Ready] != 0 || want[Missing] != 0 {
+		t.Fatal(result.Roots)
+	}
+	ctx.Env.ZCodeDBPath, ctx.Env.ZCodeDBPathSet = "relative.sqlite", true
+	result = Resolve(ctx, settings.Default())
+	if result.ZCodeIgnoredEnv != "ZCODE_SESSION_DB_PATH" || !result.ZCodeEnvPreference {
+		t.Fatal(result)
 	}
 }
 

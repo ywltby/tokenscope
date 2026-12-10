@@ -546,7 +546,7 @@ func uiDashboardResizing(s *Session) error {
 			return err
 		}
 	}
-	c.Prove("ui_adjustment_shapes", "在原生 980×620 与 1280×820 DIP 窗口测到六应用等高单行无溢出；日期与四维度位于独立的第二行。")
+	c.Prove("ui_adjustment_shapes", "在原生 980×620 与 1280×820 DIP 窗口测到「全部＋七应用」等高单行无溢出；日期与四维度位于独立的第二行。")
 
 	window, err := uiWindow(s)
 	if err != nil {

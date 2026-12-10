@@ -31,8 +31,12 @@ func (e UsageEvent) ContentFingerprint() string {
 	return fmt.Sprintf("%016x", h.Sum64())
 }
 
-// NativeSourceKey is a stable record position plus its content fingerprint.
+// NativeSourceKey identifies an observation inside its source. ZCode updates
+// a ledger row in place, so the file and ID alone identify its source owner.
 func (e UsageEvent) NativeSourceKey() string {
+	if e.Agent == ZCode {
+		return "native|zcode|" + strconv.Itoa(len(e.SourcePath)) + ":" + e.SourcePath + e.RecordID
+	}
 	return "native|" + e.Agent.String() + "|" + e.SourcePath + "|" + strconv.FormatUint(e.Line, 10) + "|" + e.ContentFingerprint()
 }
 

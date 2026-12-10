@@ -1,6 +1,7 @@
 package report
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -24,12 +25,17 @@ func buildNativeBatch(input []model.UsageEvent) nativeBatch {
 func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.UsageEvent) (string, bool)) nativeBatch {
 	result := dedupe.Events(input)
 	type eventAndCopies struct {
-		event  model.UsageEvent
-		copies []model.UsageEvent
+		event      model.UsageEvent
+		copies     []model.UsageEvent
+		zcodeOrder int
 	}
 	pending := make([]eventAndCopies, len(result.Events), len(result.Events)+len(result.AntigravityObservations))
 	for i, e := range result.Events {
 		pending[i].event = e
+		if e.Agent == model.ZCode {
+			// Discovery supplies ZCode observations in source preference order.
+			pending[i].zcodeOrder = i + 1
+		}
 	}
 	for _, c := range result.Copies {
 		pending[c.KeptIndex].copies = append(pending[c.KeptIndex].copies, c.Event)
@@ -38,6 +44,9 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 		pending = append(pending, eventAndCopies{event: e})
 	}
 	slices.SortStableFunc(pending, func(a, b eventAndCopies) int {
+		if order := cmp.Compare(a.zcodeOrder, b.zcodeOrder); order != 0 {
+			return order
+		}
 		if order := a.event.TS.Compare(b.event.TS); order != 0 {
 			return order
 		}
@@ -82,6 +91,11 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 }
 
 func nativeWrite(e model.UsageEvent) history.EventWrite {
+	if e.Agent == model.ZCode {
+		// The adapter already froze the canonical path. Never probe it again
+		// while preparing a row from that immutable snapshot.
+		e.SourcePath = strings.ToLower(e.SourcePath)
+	}
 	key := e.NativeSourceKey()
 	w := history.EventWrite{
 		EventKey: key, App: e.Agent, TS: e.TS, ObservedAt: e.TS, ModelRaw: e.Model, ModelIdentity: modelid.IdentityKey(e.Model),
@@ -91,9 +105,11 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 	}
 	if e.Agent == model.AntigravityCLI {
 		w.SourceFile = normalizePathKey(e.SourcePath)
-		if e.Project == model.UnknownProject {
-			w.ProjectKey = nil
-		}
+	} else if e.Agent == model.ZCode {
+		w.SourceFile = e.SourcePath
+	}
+	if (e.Agent == model.AntigravityCLI || e.Agent == model.ZCode) && e.Project == model.UnknownProject {
+		w.ProjectKey = nil
 	}
 	strong := addNativeIdentity(&w, e)
 	if e.Agent == model.Codex && !strong && e.SessionID != "" && e.Model != "" {

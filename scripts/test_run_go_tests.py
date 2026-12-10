@@ -13,7 +13,7 @@ import run_go_tests as runner
 class GoTestRunnerCase(unittest.TestCase):
     def test_protected_temp_is_rejected_before_allocating_a_fixture(self):
         profile = Path(__file__).resolve().parents[1]
-        for directory in (".tokenscope", ".claude", ".codex", ".codebuddy", ".antigravity"):
+        for directory in (".tokenscope", ".claude", ".codex", ".codebuddy", ".antigravity", ".zcode"):
             with self.subTest(directory=directory), \
                     patch.dict(os.environ, {"TMPDIR": str(profile / directory / "temp")}), \
                     patch.object(runner, "real_user_profile", return_value=profile), \
@@ -62,6 +62,7 @@ class GoTestRunnerCase(unittest.TestCase):
         fixture = parent / "r-simulated"
         for test_status in (0, 19):
             with self.subTest(status=test_status), contextlib.redirect_stderr(io.StringIO()), \
+                    patch.dict(os.environ, {"ZCODE_SESSION_DB_PATH": "host-only", "ZCODE_SESSION_DB": "host-only"}), \
                     patch.object(runner, "new_sandbox", return_value=(parent, fixture)), \
                     patch.object(runner, "directory_identity", return_value=(1, 2, 3), create=True), \
                     patch.object(runner, "go_cache_paths", return_value={}), \
@@ -69,6 +70,8 @@ class GoTestRunnerCase(unittest.TestCase):
                     patch.object(runner.subprocess, "run", return_value=subprocess.CompletedProcess([], test_status)) as execute:
                 self.assertEqual(runner.run(cwd=repo, race=False, acceptance=True), test_status)
                 env = execute.call_args.kwargs["env"]
+                self.assertNotIn("ZCODE_SESSION_DB_PATH", env)
+                self.assertNotIn("ZCODE_SESSION_DB", env)
                 for name in ("TMP", "TEMP", "TMPDIR", "GOTMPDIR"):
                     self.assertEqual(Path(env[name]), fixture)
                 for name in ("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"):

@@ -57,7 +57,7 @@ func (sum walChecksum) matches(expected []byte) bool {
 // selected by WAL magic, but writes stored checksums and frame metadata as BE.
 func replaySnapshotWAL(db, wal []byte, maxBytes int64) ([]byte, error) {
 	if int64(len(db)) > maxBytes {
-		return nil, fmt.Errorf("%w: %d-byte main image", ErrSnapshotTooLarge, len(db))
+		return nil, &SnapshotLimitError{Actual: uint64(len(db)), Limit: uint64(maxBytes)}
 	}
 	pageSize := snapshotPageSize(db)
 	if pageSize == 0 {
@@ -87,7 +87,7 @@ func replaySnapshotWAL(db, wal []byte, maxBytes int64) ([]byte, error) {
 		if pages != 0 {
 			size := int64(pages) * int64(pageSize)
 			if size > maxBytes {
-				return nil, fmt.Errorf("%w: WAL commit expands to %d bytes (limit %d)", ErrSnapshotTooLarge, size, maxBytes)
+				return nil, &SnapshotLimitError{Actual: uint64(size), Limit: uint64(maxBytes)}
 			}
 			commitOffset, commitSize = offset+frameSize, int(size)
 		}

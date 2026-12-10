@@ -88,9 +88,12 @@ func TestPortNativeAcceptanceDefaultPathsAndNoRealFallback(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	out := testutil.RecycledTempDir(t)
 	portWrite(t, filepath.Join(out, "sessions", "rollout-do-not-probe.jsonl"), `{"type":"sentinel"}`)
+	outsideDB := filepath.Join(out, "zcode-do-not-probe.sqlite")
+	portWrite(t, outsideDB, "external synthetic sentinel")
 	before := evidenceTree(t, out)
 	t.Setenv("CODEX_HOME", out)
 	t.Setenv("CLAUDE_CONFIG_DIR", out)
+	t.Setenv("ZCODE_SESSION_DB_PATH", outsideDB)
 	t.Setenv("USERPROFILE", out)
 	runClosureChild(t, root, "defaults", "", "")
 	if !sameHashes(before, evidenceTree(t, out)) {
@@ -100,6 +103,7 @@ func TestPortNativeAcceptanceDefaultPathsAndNoRealFallback(t *testing.T) {
 	for _, e := range []struct{ event, name string }{
 		{"settings_write", filepath.Join("tokenscope", "settings.toml")}, {"history_open", filepath.Join("tokenscope", "history.db")},
 		{"source_root_read", filepath.Join("sources", "antigravity-cli")},
+		{"source_file_read", filepath.Join("sources", "zcode", "cli", "db", "db.sqlite")},
 	} {
 		if !slices.ContainsFunc(trace, func(r closureRecord) bool { return r.Event == e.event && r.Path == filepath.Join(root, e.name) }) {
 			t.Fatalf("no in-root trace for %s %s: %+v", e.event, e.name, trace)
@@ -281,6 +285,7 @@ func portNativeAcceptanceDefaultsChild(t *testing.T, cfg acceptance.Config) {
 		model.ClaudeCode: {"claude/projects"}, model.Codex: {"codex/sessions", "codex/archived_sessions"},
 		model.WorkBuddy: {"workbuddy/projects"}, model.WorkBuddyAI: {"workbuddy-ai/projects"}, model.AntigravityCLI: {"antigravity-cli"},
 		model.CodeBuddyCLI: {"codebuddy-cli/projects"},
+		model.ZCode:        {"zcode/cli/db/db.sqlite"},
 	}
 	for app, relative := range expected {
 		want := make([]string, len(relative))
@@ -302,7 +307,7 @@ func portNativeAcceptanceDefaultsChild(t *testing.T, cfg acceptance.Config) {
 	o.Discovery, o.By, o.AsOf = &d, aggregate.ByDay, time.Date(2026, 8, 4, 0, 0, 0, 0, time.UTC)
 	statuses, err := report.SourceStatuses(t.Context(), o)
 	if err != nil || len(statuses) != len(expected) {
-		t.Fatalf("cannot resolve all sources %+v %v", statuses, err)
+		t.Fatalf("cannot resolve every supported source %+v %v", statuses, err)
 	}
 	for _, status := range statuses {
 		leaf, err := filepath.Rel(filepath.Join(root, "sources"), status.Dir)
@@ -351,5 +356,27 @@ func portNativeAcceptanceDefaultsChild(t *testing.T, cfg acceptance.Config) {
 		if g.Key != fmt.Sprintf("2026-08-0%d", i+1) || g.Requests != 1 || g.Tokens.Input.String() != want || g.Tokens.Output.String() != "10" {
 			t.Fatalf("active/archive attribution %+v wanted input %s", g, want)
 		}
+	}
+
+	zcode := d.DefaultRoots[model.ZCode][0]
+	if err := os.MkdirAll(filepath.Dir(zcode), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := sqliteengine.OpenReadWrite(zcode, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, seedErr := writer.ExecContext(t.Context(), `CREATE TABLE model_usage (
+		id TEXT PRIMARY KEY, session_id TEXT, model_id TEXT, started_at INTEGER, status TEXT,
+		input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);
+		INSERT INTO model_usage VALUES ('attempt','session','synthetic',1785574800000,'completed',40,3,10,5);`)
+	if closeErr := writer.Close(); seedErr != nil || closeErr != nil {
+		t.Fatalf("seed isolated ZCode: %v / %v", seedErr, closeErr)
+	}
+	agent := model.ZCode
+	o.Agent = &agent
+	got, err = s.Summary(t.Context(), o)
+	if err != nil || got.Totals.Requests != 1 || got.Totals.Tokens.Total().String() != "43" {
+		t.Fatalf("only the isolated ZCode should contribute: %+v %v", got, err)
 	}
 }

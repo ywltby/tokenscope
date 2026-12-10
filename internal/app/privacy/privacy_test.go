@@ -48,7 +48,7 @@ func TestUnacceptedGateDoesNotInitializeOrChangeFiles(t *testing.T) {
 		t.Fatalf("bootstrap created %s: %v", path, err)
 	}
 
-	for _, revs := range [][2]int{{1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}, {6, 6}, {7, 7}, {8, 7}, {7, 8}, {9, 9}} {
+	for _, revs := range [][2]int{{1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}, {6, 6}, {7, 7}, {7, 8}, {8, 7}, {9, 9}} {
 		t.Run(fmt.Sprint(revs), func(t *testing.T) {
 			body := pairedConsent(revs[0], revs[1])
 			if err := os.WriteFile(path, []byte(body), 0600); err != nil {

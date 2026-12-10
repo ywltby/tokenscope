@@ -79,7 +79,7 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 		if !ok {
 			t.Fatalf("no all-app icon: %v", tt.Texts())
 		}
-		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI"} {
+		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI", "ZCode"} {
 			n, ok := tt.AccessByRole(ui.RoleRadio, app)
 			if !ok || n.Bounds.Y != first.Bounds.Y || n.Bounds.W < 32 || n.Bounds.X+n.Bounds.W > float32(tc.w) {
 				t.Fatalf("icon %q outside row: %+v", app, n)

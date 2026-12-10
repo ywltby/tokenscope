@@ -272,6 +272,9 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 						}
 					})
 				})
+				if id == model.ZCode {
+					ui.Text(ctx, m.ZcodeCoverage()).FillWidth().TextColor(p.TextSecondary).FontSize(12)
+				}
 				writeFeedback(ctx.Key("write"), p, m, item.Enabled.Saving || item.Resetting, item.Enabled.Err)
 				inlineError(ctx.Key("reset-error"), p, m, item.ResetError, nil)
 				if item.HasLegacyCustom {

@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
   "kind": "minor",
-  "summary": "新增 CodeBuddy CLI 本地会话用量统计"
+  "summary": "新增 CodeBuddy CLI 本地会话与 ZCode 请求账本用量统计，统一设置和隐私同意升级。"
 }

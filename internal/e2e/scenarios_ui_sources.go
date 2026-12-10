@@ -30,11 +30,15 @@ func uiSourcePaths(c *Case) error {
 	if err := writeCodeBuddySteps(c.Root, "before-disable"); err != nil {
 		return err
 	}
+	if err := seedPrivacyZCode(c); err != nil {
+		return err
+	}
+	const seededRequests = 5 // One Claude request, two CodeBuddy steps and two ZCode requests.
 	s, err := c.Start()
 	if err != nil {
 		return err
 	}
-	if err = uiWaitRequests(s, 3, 12*time.Second); err != nil {
+	if err = uiWaitRequests(s, seededRequests, 12*time.Second); err != nil {
 		return err
 	}
 	if err = uiSettingsSection(s, "Data sources"); err != nil {
@@ -44,6 +48,9 @@ func uiSourcePaths(c *Case) error {
 		return err
 	}
 	if err = uiAntigravityDefaultSource(s, "before_restart"); err != nil {
+		return err
+	}
+	if err = uiSourceToggle(s, "ZCode", false); err != nil {
 		return err
 	}
 	if err = uiSourceIntervalChoices(s); err != nil {
@@ -65,7 +72,9 @@ func uiSourcePaths(c *Case) error {
 	if err = uiEventually(c.Ctx, 7*time.Second, "Claude disabled before reset", func() (bool, error) {
 		prefs, err := loadBusinessSettings(c.Ctx, path)
 		disabled = prefs
-		return prefs.Sources.Claude != nil && !prefs.Sources.Claude.Enabled, err
+		return prefs.Sources.Claude != nil && !prefs.Sources.Claude.Enabled &&
+			prefs.Sources.CodeBuddyCLI != nil && !prefs.Sources.CodeBuddyCLI.Enabled &&
+			prefs.Sources.ZCode != nil && !prefs.Sources.ZCode.Enabled, err
 	}); err != nil {
 		return err
 	}
@@ -137,7 +146,7 @@ func uiSourcePaths(c *Case) error {
 	if err = s.Press("Summary"); err != nil {
 		return err
 	}
-	if err = uiWaitRequests(s, 3, 8*time.Second); err != nil {
+	if err = uiWaitRequests(s, seededRequests, 8*time.Second); err != nil {
 		return err
 	}
 	if err = uiClose(s); err != nil {
@@ -153,7 +162,7 @@ func uiSourcePaths(c *Case) error {
 	if err != nil {
 		return err
 	}
-	if err = uiWaitRequests(s, 3, 10*time.Second); err != nil {
+	if err = uiWaitRequests(s, seededRequests, 10*time.Second); err != nil {
 		return err
 	}
 	if err = uiSettingsSection(s, "Data sources"); err != nil {
@@ -165,6 +174,9 @@ func uiSourcePaths(c *Case) error {
 	if err = uiAntigravityDefaultSource(s, "after_restart"); err != nil {
 		return err
 	}
+	if err = uiSourceToggle(s, "ZCode", true); err != nil {
+		return fmt.Errorf("ZCode switch did not retain the disabled setting across restart: %w", err)
+	}
 	if err = uiSourceToggle(s, "Claude Code", true); err != nil {
 		return err
 	}
@@ -175,6 +187,12 @@ func uiSourcePaths(c *Case) error {
 		return err
 	}
 	if err = s.Press("Technical details"); err != nil {
+		return err
+	}
+	wantDB := filepath.ToSlash(privacyZCodePath(c))
+	if _, err = uiWaitNode(s, "effective ZCode database file", func(n Node) bool {
+		return strings.EqualFold(filepath.ToSlash(n.Label), wantDB)
+	}); err != nil {
 		return err
 	}
 	expected := filepath.ToSlash(uiDefaultClaude(c))
@@ -192,7 +210,7 @@ func uiSourcePaths(c *Case) error {
 	if err = s.Press("Summary"); err != nil {
 		return err
 	}
-	if err = uiWaitRequests(s, 6, 14*time.Second); err != nil {
+	if err = uiWaitRequests(s, seededRequests+3, 14*time.Second); err != nil {
 		return err
 	}
 	if err = businessAppFilter(s, "CodeBuddy CLI"); err != nil {
@@ -205,7 +223,7 @@ func uiSourcePaths(c *Case) error {
 	c.Record("source_cancel_settings_byte_count", len(canceled))
 	c.Record("source_cancel_file_identity_before_and_after", []uint64{originalFile.FileIndex, canceledFile.FileIndex})
 	c.Record("restored_effective_projects_path", expected)
-	c.Prove("source_paths_management_contract", "原生读取间隔置顶，六行各一个总开关。取消保留原设置，确认恢复 Claude 发现规则并保留关闭状态。CodeBuddy 重启后保留旧记录，重新启用后采集新增步骤。")
+	c.Prove("source_paths_management_contract", "原生读取间隔置顶，七个应用各一个总开关。取消不写入设置，确认只恢复 Claude 发现规则。重启后保留旧请求和开关状态，重新启用 CodeBuddy CLI 后采集新增步骤。技术详情显示两个新来源的生效路径。")
 	return uiClose(s)
 }
 

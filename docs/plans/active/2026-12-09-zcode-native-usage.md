@@ -1,6 +1,6 @@
 # ZCode 原生用量接入实施计划
 
-**状态：待确认。** 目标是在 Windows 桌面端的设置、汇总和请求明细中接入 ZCode。设计基于 CC Switch v4.0.51、ZCode 请求表的写入源码和 TokenScope 当前 Go 实现。下列步骤和验收数字是实施要求，尚未执行。[前置研究与合成实验](../../research/2026-12-09-cc-switch-zcode-usage.md)
+**状态：已在独立分支实现、修复真实大库采集并完成本机只读对账。现纳入 `dev/zcode-codebuddy` 同版整合，待审查。** Windows 桌面端的设置、汇总和请求明细接入 ZCode。设计依据为 CC Switch v4.0.51、ZCode 请求表的写入源码和 TokenScope 当前 Go 实现。[前置研究与合成实验](../../research/2026-12-09-cc-switch-zcode-usage.md)
 
 ## 1. 首版的范围
 
@@ -23,9 +23,9 @@
 ## 3. 发现、冻结与采集
 
 1. **精确到文件。** 给 `discovery` 的候选增加文件类型，保留现有目录候选的判断。ZCode 默认库和显式绝对路径可以并存。启动时捕获 `ZCODE_SESSION_DB_PATH`，未设置时采用兼容名 `ZCODE_SESSION_DB`。两者不同时说明采用哪一个。空值、相对路径、目录或非法目标给出诊断，绝不拼接当前目录。沿用已有手动来源配置时，将 ZCode 手动目录解释为含有 `cli/db/db.sqlite` 的配置根，文件覆盖保留精确文件名。设备路径、重解析点、多硬链接及指向 TokenScope 自身数据或其他已认领来源的冲突依现有保护检查处理。两个文件位于同一父目录不自动冲突。总开关关闭时跳过用量文件读取。[候选发现](../../../internal/core/source/discovery/discovery.go) · [冲突认领与采集](../../../internal/core/report/collect.go)
-2. **在后台读取同一份快照。** 计划新增 `internal/core/source/zcode/adapter.go`，使用 `sqliteengine.FreezeReadOnly` 保护主库、检查热回滚日志并捕获 WAL，取得摘要后按需调用一次 `Open()`。用同一份不可变映像逐行解析，定期检查取消，及时释放句柄和内存。初版用有界的内存快照，整库页可能短暂包含会话内容，只保留上述投影。Windows 持续有人持写句柄时显示「来源占用，稍后补采」，下一正常采集周期或手动刷新再试。其他来源照常完成。普通 SQLite 只读连接可能触碰 SHM，直接拷贝主库会遗漏已提交的 WAL，均不作为忙库降级路径。[只读快照](../../../internal/core/sqliteengine/capture.go) · [Windows 共享模式](../../../internal/core/sqliteengine/capture_windows.go)
-3. **两层缓存都检查。** 新建查询或正常采集，在已选且有可读候选的 ZCode 来源上进入快照检查，避免 `recentCollection` 先行返回。文件缓存比较规范文件标识、主库与 WAL 的内容摘要及 ZCode 私有解析修订。命中时复用统计，强制重扫绕过命中。看到 `running` 时允许提交同一快照中的合法终态，但本轮不登记可复用的成功指纹，并使旧指纹失效。忙库、热日志、损坏、超限、取消都不能以空结果覆盖上次成功。旧查询的后续分页继续用原来的冻结历史。[整轮缓存](../../../internal/core/report/report.go) · [文件登记](../../../internal/core/history/source_files.go)
-4. **先验证资源开销。** 串行处理候选库，同一时刻只打开一份原始映像。实现时为主库加 WAL、回放后的映像、待写事件的数量和字节各设有界预算，另限整轮 ZCode 暂存总量。以合成小库、含大量无关内容的大库、超限库及持续写入库量测冷扫耗时、热扫读取字节、持锁时间与进程内存峰值，再确定随产品交付的上限并写入来源说明。摘要命中仍有读取成本。超过预算时整库暂缓，诊断中保留实际规模和限额。持续持锁情况下首版只能承诺释放后补采，若要支持写者常驻时实时采集，另需验证能在来源零写入下读出一致快照的方案。
+2. **在后台读取同一份受保护视图。** `sqliteengine.WithProtectedSnapshot` 持有只读句柄，保护主库和 WAL，检查热回滚日志。SQLite 从虚拟只读路径按需读主库页，WAL 顺序校验所有当前代完整帧，只将已提交的页位置覆盖到视图，不复制整库、不读取源 SHM。始终用同一份视图查询结构和用量，响应取消，及时释放句柄。只暂存上述投影。Windows 持续有人持写句柄时显示「来源占用，稍后补采」，下一正常采集周期或手动刷新再试。其他来源照常完成。普通 SQLite 只读连接可能触碰 SHM，直接拷贝主库会遗漏已提交的 WAL，均不作为忙库降级路径。[按页快照](../../../internal/core/sqliteengine/paged_snapshot.go) · [Windows 共享模式](../../../internal/core/sqliteengine/capture_windows.go)
+3. **两层缓存都检查。** 新建查询或正常采集，在已选且有可读候选的 ZCode 来源上进入快照检查，避免 `recentCollection` 先行返回。文件缓存比较规范文件标识、用量投影摘要及 ZCode 私有解析修订。每次从受保护视图复核请求标识、时间、模型、项目、四桶和诊断计数，避免用修改时间或文件大小漏掉更正，命中时跳过重复历史写入。强制重扫绕过命中。看到 `running` 时允许提交同一快照中的合法终态，但本轮不登记可复用的成功指纹，并使旧指纹失效。忙库、热日志、损坏、超限、取消都不能以空结果覆盖上次成功。旧查询的后续分页继续用原来的冻结历史。[整轮缓存](../../../internal/core/report/report.go) · [文件登记](../../../internal/core/history/source_files.go)
+4. **资源预算约束实际暂存请求。** 串行处理候选库，数据库与 WAL 不设整文件体积上限。校验 WAL 使用固定大小读缓冲，索引只保留页号和帧位置，大小随 WAL 中被修改的页数增长。主库不全量读取无关表。保留每库和整轮的待写请求数量与字节预算，超出时整库暂缓并报告限额。摘要命中仍要复核请求投影，持续持锁时仍是释放后补采。
 
 ## 4. 同一请求更新与副本冲突
 
@@ -49,7 +49,7 @@
 | 1. 固定统计与隔离契约 | 更新 `docs/stats-semantics.md`，在 `testdata/fixtures/zcode/` 放最小建库 SQL，在 `internal/core/source/zcode/` 增加适配器测试。为 `discovery` 的生产和验收上下文、`internal/core/acceptance/preflight.go`、`scripts/run_go_tests.py`、`scripts/prepare-native-acceptance.ps1` 加精确来源保护。 | 默认、两个环境名、自定义文件名、同库别名、冲突、缺库及相对路径都有断言。宿主环境覆盖不进入验收，允许范围之外零打开。 |
 | 2. 实现原生读取 | 在新适配器接入受保护快照、固定字段投影和校验，复用项目路径归一与 `model.UsageEvent.ValidateBuckets`。 | 合成库结果符合下表。覆盖仅 WAL 有提交、未提交帧、checkpoint、持写句柄与释放、热日志、结构漂移、预算和取消。对无写者夹具比对来源文件清单、内容和修改时间，确认没有新 SHM 或 journal。 |
 | 3. 接入历史与缓存 | 修改 `model/model.go`（位于 `internal/core/`）、`dedupe/dedupe.go`、`report/native.go`、`report/collect.go`、`report/report.go`、`history/event_correction.go`。为 ZCode 新增来源键与同来源更新逻辑。 | 重启、热扫、强制重扫、反转候选顺序、并发启动采集均不双计；向下更正、不同副本冲突、事务故障注入和旧查询分页都符合 §4。 |
-| 4. 上线第六个来源 | 在 `internal/core/settings/`、`internal/app/controller/settings.go`、`internal/core/report/source_status.go`、`internal/ui/views/` 及双语目录注册 `zcode`。新增设置开关和应用筛选，复用现有来源详情，区分库路径、缺账本、读取占用、超限和部分数据。更新 `DESIGN.md`、README、`CLAUDE.md`，登记合法可分发的图标资源与构建输入。 | 按当前基线拟将共同同意修订 7→8，隐私政策与用户协议同步披露新增范围。旧同意启动前零业务探测，双同意后才采。设置格式 4→5，为新 `[sources.zcode]` 提供默认启用与旧格式迁移规则，验证显式关闭跨重启有效、其他来源设置与历史保留。 |
+| 4. 上线第六个来源 | 在 `internal/core/settings/`、`internal/app/controller/settings.go`、`internal/core/report/source_status.go`、`internal/ui/views/` 及双语目录注册 `zcode`。新增设置开关和应用筛选，复用现有来源详情，区分库路径、缺账本、读取占用、超限和部分数据。更新 `DESIGN.md`、README、`CLAUDE.md`，登记合法可分发的图标资源与构建输入。 | 共同同意修订从 7 升为 8，隐私政策与用户协议同步披露新增范围。旧同意启动前零业务探测，双同意后才采。设置格式 4→5，为新 `[sources.zcode]` 提供默认启用与旧格式迁移规则，验证显式关闭跨重启有效、其他来源设置与历史保留。 |
 | 5. 整体验收 | 补 `internal/core/integration_test/`、`internal/e2e/` 和 `internal/ui/views/interaction-contracts.tsv`，更新 `scripts/fixtures/settings_migrations.json`。确认新版本的来源数、共同同意修订和设置格式与同期其他功能使用同一基线。 | 验收涵盖首次与升级、关闭再打开来源、只选 ZCode 与全部来源、价格已知/未知、来源只读和旧历史保留。最小窗口检查「全部＋六应用」的键盘、读屏名和中英文布局。正式实施为新功能，按当时基线做一次 minor 版本递增。 |
 
 ### 可复算的验收样例
@@ -75,3 +75,20 @@ python -B scripts/build_inputs.py --check
 ```
 
 收口按仓库现行 Go 门禁跑普通、acceptance、race 及两者组合。再按隔离构建脚本登记验收二进制，运行含 ZCode 的原生来源与隐私场景，回填运行证据及 Windows 持写、大库测试结果。涉及生成的翻译入口或 sqlc 查询时，使用项目生成器。[构建与验收命令](../../../CLAUDE.md) · [设置升级规则](../../../scripts/fixtures/settings_migrations.json)
+
+## 6. Windows 本地证据
+
+合成主库保留字节和修改时间，仅更新已提交的 WAL 文件后，新查询的用量随之更新。模拟持续持写时显示占用，使用既有历史。写句柄释放后成功增采，停用仍可查历史，重新开启后补采。读取前后比对数据库文件清单、哈希与修改时间，未新增 SHM。跨副本冲突保留先前采信的事实，同一来源下调从 2,243 变为 2,193 token，已打开的查询仍保留此前快照。[整链用例](../../../internal/core/report/zcode_wal_test.go) · [请求更正用例](../../../internal/core/report/zcode_collection_test.go)
+
+以下是**修复前整库快照实现**的合成量测，用于保留设计变更前的基线。热扫只复核原始字节摘要。保护时间覆盖持有只读保护句柄的阶段，进程峰值工作集包含夹具建库。
+
+| 库大小与有效请求数 | 冷扫 / 保护时间 | 热扫 / 实读字节 | 峰值工作集 |
+| --- | --- | --- | --- |
+| 24,576 B / 2 条 | 2.54 ms / ≤0.99 ms | 1.00 ms / 24,576 B | 11.6 MiB |
+| 34,340,864 B / 10,002 条，含 32 MiB 无关正文 | 113.55 ms / ≤35.56 ms | 57.77 ms / 34,340,864 B | 111.6 MiB |
+
+修复前，大库的捕获缓冲峰值是 68,681,728 B。真实对账发现本机 ZCode 3.17.2 的主库为 404,271,104 B，初版因 256 MiB 整库上限拒绝了全部请求。修复后，同一输入摘要前缀 `6171b4e242f7` 的真实库用正式采集函数成功读取，3,295 条有效请求逐条与独立核算一致，坏行 0，四桶依次为 37,424,240、1,686,882、1,580,295,168、0，共 1,619,406,290 token。与本机 CC Switch 4.0.48 的 17 组日期与模型汇总也一致。CCS 的 3,322 条多出 27 条零用量失败请求。真实源库及侧车前后指纹一致。
+
+合成回归使用超过旧上限的 275,562,496 B 库，修复前被拒、修复后读出预期的 2 条请求。含 32 MiB 无关正文的用例核对物理读取量低于文件大小四分之一。另验证 WAL 提交边界、校验和、分页读取、同体积同修改时间更正、取消与句柄回收。[大库回归](../../../internal/core/source/zcode/large_windows_test.go) · [读取量与 WAL 用例](../../../internal/core/source/zcode/adapter_windows_test.go)
+
+首次本地受控构建运行了 `privacy-revision7-consent`、`ui-source-paths` 和 `ui-system`，三项通过。分别验证修订 7 停在同意门禁、重启不双计、ZCode 四桶与应用筛选、来源停用跨重启和实际库路径、最小窗口控件及中英文切换。驱动报告三项保护范围的指纹均未变。这些证据来自本地工作树构建。正式安装、旧包升级矩阵及合并后远端检查等待整合分支。

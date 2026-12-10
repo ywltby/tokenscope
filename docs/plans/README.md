@@ -3,13 +3,13 @@
 > **用户明确要求 > 较新计划 > 较旧计划 > 未确认的设计建议。**
 > 常设待办见[剩余任务整合与验收计划](active/2026-10-11-consolidated-remaining-work.md)。其中旧栈命令和路径只代表原计划执行环境；当前开发和验收用 [CLAUDE.md](../../CLAUDE.md) 的纯 Go 入口。真实跨午夜、长时间休眠、跨显示器仍在[独立系统验收待办](system-acceptance-todo.md)跟踪，未排期或未测不写为通过。[审计索引](audits/README.md)保留历史时点结论。
 
-## 当前切流 · 0.12.0
+## 当前开发 · 0.13.0
 
-- **2026-12-09 CodeBuddy CLI 原生用量接入（独立分支待本地合并）**。合成整链验证 2 次请求、1,747 token。经授权的本机对账确认真实 CLI 日志、TokenScope 和 CC Switch 逐条吻合，均为 60 次请求、2,057,118 token。[实施计划、脱敏对账与同版合并交接](active/2026-12-09-codebuddy-cli-adapter.md)
-- **2026-12-09 ZCode 原生用量接入（设计待确认）**。[实施计划](active/2026-12-09-zcode-native-usage.md)列出请求账本的四桶映射、Windows 活库读取、同一请求更正与副本去重、设置升级和隔离验收。
+- **2026-12-09 CodeBuddy CLI 原生用量接入（0.13.0 整合分支）**。合成整链验证 2 次请求、1,747 token。经授权的本机对账确认真实 CLI 日志、TokenScope 和 CC Switch 逐条吻合，均为 60 次请求、2,057,118 token。[实施计划、脱敏对账与同版合并交接](active/2026-12-09-codebuddy-cli-adapter.md)
+- **2026-12-09 ZCode 原生用量接入（0.13.0 整合分支）**。[实施计划](active/2026-12-09-zcode-native-usage.md)列出请求账本的四桶映射、Windows 活库读取、同一请求更正与副本去重、设置升级和隔离验收。
 - **2026-12-07 官方渠道优先计价**：已实现“官方优先；官方缺失或无法确认时最高费用回退”，请求与日汇总共用择价，费用明细显示依据，价格索引 v13。[实施与验证记录](active/2026-12-07-official-pricing-priority.md)登记全量本地门禁和修复验收驱动后的独立原生价格场景结果。原运行因 Windows 目录大小误报仍记失败，详见[指纹审计](audits/2026-12-08-native-fingerprint-directory-size.md)。本地结果不替代待核对的远端门禁与安装升级验收。
-- 当前整合批次已获[用户授权](audits/2026-12-06-preserved-work-handoff.md#12-2026-12-07-用户裁决与分支交付授权)，可串行提交并推送同名分支。P1 首次指纹不一致与单实例首次提前恢复永久保留为历史未归因失败，不改判为通过，不替代远端 `gate` 和 `native-ui`。候选版本仍为 `0.12.1`，未授权合并或发布，见[整合计划](active/2026-12-06-preserved-work-integration.md)。原 Go + MyGo [迁移定稿与审查记录](archive/partial/2026-12-03-migrate-go-mygo.md)已恢复归档。
-- 现行实现为 Go 1.27+、原版 MyGo v0.11.1 Native UI、sqlc v1.31.1 与 ncruces/go-sqlite3 v0.38.2。新版本以修订 7 做前置共同同意；仍只有五个应用总开关和按需单应用重置，计价继续用精确十进制。
+- 当前整合批次已获[用户授权](audits/2026-12-06-preserved-work-handoff.md#12-2026-12-07-用户裁决与分支交付授权)，可串行提交并推送同名分支。P1 首次指纹不一致与单实例首次提前恢复永久保留为历史未归因失败，不改判为通过，不替代远端 `gate` 和 `native-ui`。该批次的版本为 `0.12.1`，见[整合计划](active/2026-12-06-preserved-work-integration.md)。原 Go + MyGo [迁移定稿与审查记录](archive/partial/2026-12-03-migrate-go-mygo.md)已恢复归档。
+- 现行实现为 Go 1.27+、原版 MyGo v0.11.1 Native UI、sqlc v1.31.1 与 ncruces/go-sqlite3 v0.38.2。`0.13.0` 以修订 8 做前置共同同意，设置格式 5 一次加入 CodeBuddy CLI 与 ZCode。七个应用各有总开关，按需单应用重置，计价继续用精确十进制。
 - 旧栈基准为 [v0.11.0 源码](https://github.com/ywltby/tokenscope/tree/566b2664c9d74dfe6bc06589093fb8c46b76c0e5)。[七组离线金标](../../testdata/golden/README.md)以该基线裁决，不依赖旧工具链；合成夹具在 `testdata/fixtures/`。实际交互契约为 39 项，以[逐项核销台账](../../internal/ui/views/interaction-contracts.tsv)和 `internal/e2e` 的原生场景为准，原样保留真实系统 DPI 与原生缩放探查的证据边界。
 - 发布与升级的证据单独核对。PR 必需检查为 `gate` 和 `native-ui`；正式进入合入判断前，取同一 Install test 运行的 `upgrade-test` 与 `upgrade-chain`，核对安装包 SHA-256 与构建提交一致。远端验收、合入和发布只有取得相应证据后才登记。旧候选路径、验收编号和当时记录均不代表新版本已通过。
 - 新版安装目录不继承旧自选目录。旧版清理以白名单为限、升级及卸载保留用户数据；Go 包在静默和交互模式均拒绝自身降级。已发布的 Tauri CLI ≤ 2.12.1 原包只在交互维护页读取护栏版本，不能用来证明静默拒绝，详见[发布指南](../releasing.md)。`v0.1.0` 未启用禁止降级，不应声称可以阻止它反装。

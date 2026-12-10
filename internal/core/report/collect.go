@@ -50,6 +50,7 @@ type CollectionWarning struct {
 }
 
 type CollectionSnapshot struct {
+	zcodeFaults       []SourceFault
 	Generation        uint64
 	RetryRequired     bool
 	Changed           bool
@@ -82,13 +83,32 @@ func resolvedSources(opts SummaryOptions) discovery.ResolvedSources {
 			return discovery.ResolvedSources{}
 		}
 		c := *opts.Discovery
+		c.DataDir = opts.DataDir
 		return discovery.Resolve(c, opts.Settings)
 	}
 	var result discovery.ResolvedSources
 	for _, p := range opts.SourcePlans {
 		state, display := discovery.Missing, p.Root
 		key := p.Root
-		if sourceIsDir(p.Root, opts.AcceptanceRoot) {
+		enabled := true
+		if p.Agent == model.ZCode {
+			enabled = opts.Settings.SourceConfig(model.ZCode).Enabled
+			guard := discovery.Context{DataDir: opts.DataDir}
+			if opts.Discovery != nil {
+				guard.Home = opts.Discovery.Home
+			}
+			switch {
+			case !enabled:
+			case guard.BlocksDatabasePath(p.Root):
+				state = discovery.NoPermission
+			default:
+				probe := discovery.ProbeDatabaseFile(p.Root, opts.AcceptanceRoot)
+				state = probe.State
+				if probe.Canonical != "" {
+					key = probe.Canonical
+				}
+			}
+		} else if sourceIsDir(p.Root, opts.AcceptanceRoot) {
 			state = discovery.Ready
 			if opts.AcceptanceRoot != "" {
 				if scoped, err := discovery.ScopedPath(p.Root, opts.AcceptanceRoot); err == nil {
@@ -100,9 +120,10 @@ func resolvedSources(opts SummaryOptions) discovery.ResolvedSources {
 		}
 		result.Roots = append(result.Roots, discovery.ResolvedRoot{
 			App: p.Agent, DisplayPath: display, IdentityKey: key, IdentityConfirmed: state == discovery.Ready, State: state,
-			EffectiveEnabled: true, MappingPath: p.ClaudeMapping, Origins: []discovery.RootOrigin{{Kind: discovery.ManualOrigin, ConfigPath: p.Root, Enabled: true}},
+			EffectiveEnabled: enabled, MappingPath: p.ClaudeMapping, Origins: []discovery.RootOrigin{{Kind: discovery.ManualOrigin, ConfigPath: p.Root, Enabled: enabled}},
 		})
 	}
+	discovery.MarkDatabaseOwnership(result.Roots)
 	return result
 }
 
@@ -135,6 +156,8 @@ func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, a
 		}
 		var walk discovery.WalkResult
 		switch r.App {
+		case model.ZCode:
+			walk.Files = []string{root}
 		case model.ClaudeCode:
 			walk = claude.Discover(root, ledger, acceptanceRoot)
 		case model.Codex:
@@ -149,7 +172,9 @@ func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, a
 		stage.Diagnostics[i] = append(stage.Diagnostics[i], walk.Diagnostics...)
 		for _, path := range walk.Files {
 			key := path
-			if acceptanceRoot != "" {
+			if r.App == model.ZCode {
+				key = filepath.Clean(path)
+			} else if acceptanceRoot != "" {
 				scoped, err := discovery.ScopedPath(path, acceptanceRoot)
 				if err != nil {
 					stage.Diagnostics[i] = append(stage.Diagnostics[i], fmt.Sprintf("验收来源隔离检查失败 %s：%v", path, err))
@@ -280,6 +305,8 @@ func cachedSourceStats(s history.SourceCollectStats) source.CollectStats {
 
 func sourceDisplayName(a model.AgentKind) string {
 	switch a {
+	case model.ZCode:
+		return "ZCode"
 	case model.ClaudeCode:
 		return "Claude"
 	case model.Codex:
@@ -348,7 +375,10 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	statsByAgent := make(map[model.AgentKind]source.CollectStats)
 	agModels := make(map[string]antigravity.NativeProjection)
 	digest := sha256.New()
-	for i, row := range stage.Resolved.Roots {
+	zround := newZCodeRound(stage)
+	// Process replicas in a stable authority order before history adjudication.
+	for _, i := range zround.order {
+		row := stage.Resolved.Roots[i]
 		if !row.SelectedForCollection() || !includeAgent(opts.Agent, row.App) {
 			continue
 		}
@@ -394,7 +424,9 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				return nil, err
 			}
 			var keyPath string
-			if opts.AcceptanceRoot != "" {
+			if row.App == model.ZCode {
+				keyPath = strings.ToLower(filepath.Clean(path))
+			} else if opts.AcceptanceRoot != "" {
 				guarded, err := discovery.ScopedPath(path, opts.AcceptanceRoot)
 				if err != nil {
 					warn(row.App, fmt.Sprintf("验收来源隔离检查失败 %s：%v", path, err))
@@ -406,6 +438,28 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 			seen[keyPath] = true
 			key := history.SourceFileKey{App: row.App, Root: rootKey, Path: keyPath}
+			if row.App == model.ZCode {
+				parsed, rec, parseErr := zround.read(ctx, path, key, known[key], opts, now)
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				stats.AddFile(parsed.FileParse)
+				hashCollectionPart(digest, keyPath)
+				if parseErr != nil {
+					out.addZCodeFault(path, zcodeReadFault(parseErr), parseErr)
+					continue
+				}
+				hashCollectionPart(digest, parsed.digest)
+				if parsed.Stats.BadLines > 0 {
+					out.addZCodeFault(path, FaultZCodePartial, nil)
+				}
+				out.RetryRequired = out.RetryRequired || parsed.Running
+				if rec != nil {
+					registrations = append(registrations, *rec)
+				}
+				events = append(events, parsed.Events...)
+				continue
+			}
 			before := stampFile(path, row, opts.AcceptanceRoot)
 			rev, textHash := contextRev, ""
 			var frozen frozenAGFile
@@ -488,6 +542,11 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	written, err := db.WriteCollectedWithRegistrations(ctx, batch.Writes, retractions, registrations)
 	if err != nil {
 		return nil, err
+	}
+	for _, path := range zround.files {
+		if written.ZCodeConflicts[strings.ToLower(filepath.Clean(path))] != 0 {
+			out.addZCodeFault(path, FaultZCodeConflict, nil)
+		}
 	}
 	if written.AmbiguousModels != 0 {
 		warn(model.Codex, fmt.Sprintf("Codex 模型归属纠正候选不唯一：跳过 %d 条", written.AmbiguousModels))
