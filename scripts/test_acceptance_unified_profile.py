@@ -23,11 +23,12 @@ class UnifiedProfileTests(unittest.TestCase):
         with workflow_directory("tokenscope-zcode-preflight-") as temporary:
             profile = temporary / "profile"
             profile.mkdir()
-            db = temporary / "custom.sqlite"
+            db = temporary / "custom database.sqlite"
+            legacy = temporary / "legacy database.sqlite"
             env = {**os.environ, "USERPROFILE": str(profile),
-                   "ZCODE_SESSION_DB_PATH": str(db), "ZCODE_SESSION_DB": str(temporary / "legacy.sqlite")}
+                   "ZCODE_SESSION_DB_PATH": f" \t{db}\u00a0", "ZCODE_SESSION_DB": f"\u00a0{legacy}\t "}
             for target in (db, Path(str(db) + "-wal"), Path(str(db) + "-shm"),
-                           Path(str(db) + "-journal"), temporary / "legacy.sqlite", profile / ".zcode"):
+                           Path(str(db) + "-journal"), legacy, profile / ".zcode"):
                 with self.subTest(target=target.name):
                     result = subprocess.run(
                         ["pwsh", "-NoProfile", "-File", str(script), "-Root", str(target)],

@@ -50,6 +50,24 @@ func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
 	}
 }
 
+func TestPaddedZCodeOverridesAreProtectedBeforeAcceptingRoots(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	for _, key := range []string{"ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"} {
+		t.Run(key, func(t *testing.T) {
+			db := filepath.Join(root, "custom database.sqlite")
+			t.Setenv(key, " \t"+db+"\u00a0")
+			for _, path := range []string{root, db, db + "-wal", db + "-shm", db + "-journal"} {
+				if _, err := ValidateAcceptanceEnv(path, "", BeforeSpawn); err == nil || !strings.Contains(err.Error(), "protected path") {
+					t.Errorf("%q: expected protected-path rejection, got %v", path, err)
+				}
+			}
+			if _, err := CheckOutputDirectory(root); err == nil || !strings.Contains(err.Error(), "protected directory") {
+				t.Errorf("%q: expected protected output rejection, got %v", root, err)
+			}
+		})
+	}
+}
+
 func TestValidateCodeBuddyConfigOverrideProtectsRootAndDescendants(t *testing.T) {
 	fixture := testutil.RecycledTempDir(t)
 	app := filepath.Join(fixture, "override")

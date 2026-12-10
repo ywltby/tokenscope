@@ -245,7 +245,8 @@ $codeBuddyConfig = ([string]$env:CODEBUDDY_CONFIG_DIR).Trim()
 if ($codeBuddyConfig -match '^(?:[A-Za-z]:[\\/]|[\\/]{2})') {
     $protected += [TokenScopeAcceptancePath]::Resolve($codeBuddyConfig)
 }
-$protected += @(foreach ($zcodeFile in @($env:ZCODE_SESSION_DB_PATH, $env:ZCODE_SESSION_DB)) {
+$protected += @(foreach ($zcodeOverride in @($env:ZCODE_SESSION_DB_PATH, $env:ZCODE_SESSION_DB)) {
+    $zcodeFile = ([string]$zcodeOverride).Trim()
     if ($zcodeFile -and [IO.Path]::IsPathFullyQualified($zcodeFile)) {
         foreach ($suffix in @('', '-wal', '-shm', '-journal')) {
             [TokenScopeAcceptancePath]::Resolve($zcodeFile + $suffix)

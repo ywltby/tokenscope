@@ -44,12 +44,11 @@ def configured_temp_parent():
     profile = real_user_profile()
     protected = [profile / part for part in (".tokenscope", ".claude", ".codex", ".cc-switch",
                                              ".workbuddy", ".workbuddy-ai", ".codebuddy", ".gemini", ".antigravity", ".zcode")]
-    for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR"):
+    for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR",
+                "ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"):
         source = Path(os.environ.get(key, "").strip())
         if source.is_absolute():
             protected.append(source)
-    protected.extend(Path(os.environ[key]) for key in ("ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB")
-                     if os.environ.get(key) and Path(os.environ[key]).is_absolute())
     if profile.is_relative_to(candidate) or any(candidate.is_relative_to(path.resolve()) for path in protected):
         raise OSError(f"Windows TEMP 指向用户数据或来源目录：{candidate}")
     if not str(candidate).isascii() or not candidate.is_dir():

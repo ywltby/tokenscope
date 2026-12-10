@@ -70,11 +70,11 @@ func TestProductionRootAnchorsAreFixedWithoutEnumeratingHome(t *testing.T) {
 
 func TestZCodeFileOverrideAndIsolation(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
-	file := filepath.Join(root, "custom.sqlite")
+	file := filepath.Join(root, "custom database.sqlite")
 	if err := os.WriteFile(file, []byte("probe only"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ZCODE_SESSION_DB_PATH", file)
+	t.Setenv("ZCODE_SESSION_DB_PATH", " \t"+file+"\u00a0")
 	t.Setenv("ZCODE_SESSION_DB", filepath.Join(root, "ignored"))
 	env := CaptureStartupEnv()
 	ctx := ContextForHome(root, env)

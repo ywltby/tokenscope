@@ -33,6 +33,16 @@ class GoTestRunnerCase(unittest.TestCase):
                 runner.new_sandbox()
             create.assert_not_called()
 
+    def test_padded_zcode_overrides_are_protected_before_using_temp(self):
+        profile = Path(__file__).resolve().parents[1]
+        db = profile / "custom database.sqlite"
+        for key in ("ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"):
+            with (self.subTest(key=key),
+                  patch.dict(os.environ, {"TMPDIR": str(db), key: f" \t{db}\u00a0"}),
+                  patch.object(runner, "real_user_profile", return_value=profile)):
+                with self.assertRaisesRegex(OSError, "用户数据或来源目录"):
+                    runner.configured_temp_parent()
+
     @unittest.skipUnless(os.name == "nt", "Windows TEMP 与回收站契约")
     def test_gcc_uses_a_private_ascii_temp_outside_the_checkout(self):
         parent, fixture = runner.new_sandbox()

@@ -265,7 +265,8 @@ func denied(root string, locations protectedLocations) bool {
 		return true
 	}
 	for _, key := range []string{"ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"} {
-		path, err := cleanPath(os.Getenv(key))
+		// Match discovery's trimming of the environment value, not the target path.
+		path, err := cleanPath(strings.TrimSpace(os.Getenv(key)))
 		if err != nil {
 			continue
 		}
