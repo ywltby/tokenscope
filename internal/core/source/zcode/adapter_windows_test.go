@@ -21,6 +21,7 @@ import (
 )
 
 type fixtureMember struct {
+	Size     int64
 	Modified time.Time
 	Hash     [32]byte
 }
@@ -95,7 +96,7 @@ func fixtureState(t *testing.T, dir string) map[string]fixtureMember {
 		if err != nil {
 			t.Fatal(err)
 		}
-		state[entry.Name()] = fixtureMember{info.ModTime(), sha256.Sum256(raw)}
+		state[entry.Name()] = fixtureMember{info.Size(), info.ModTime(), sha256.Sum256(raw)}
 	}
 	return state
 }
@@ -182,51 +183,6 @@ func copyLedgerFixture(t *testing.T, from, to string, suffixes ...string) {
 	}
 }
 
-// A separate synthetic copy lets SQLite rebuild its own WAL index without
-// changing the fixture we pass to the production read-only adapter.
-func checkNativeLedger(t *testing.T, path string, count, tokens int64) {
-	t.Helper()
-	conn, err := sqlite3.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	stmt, _, err := conn.Prepare(`SELECT (SELECT integrity_check FROM pragma_integrity_check),
-		count(*), sum(input_tokens + output_tokens)
-		FROM model_usage
-		WHERE status IN ('completed', 'cancelled', 'error') AND input_tokens + output_tokens > 0;`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stmt.Close()
-	if !stmt.Step() {
-		t.Fatalf("no native SQLite result: %v", stmt.Err())
-	}
-	if integrity, rows, sum := stmt.ColumnText(0), stmt.ColumnInt64(1), stmt.ColumnInt64(2); integrity != "ok" || rows != count || sum != tokens {
-		t.Fatalf("native SQLite integrity=%q requests=%d tokens=%d, want ok/%d/%d", integrity, rows, sum, count, tokens)
-	}
-}
-
-func checkReadOnlyLedger(t *testing.T, path string, count int, tokens uint64) {
-	t.Helper()
-	dir := filepath.Dir(path)
-	before := fixtureState(t, dir)
-	got, err := readFixture(t, path, MaxRoundEvents, MaxRoundBytes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sum uint64
-	for _, event := range got.Events {
-		sum += event.InputTokens + event.OutputTokens + event.CacheReadTokens + event.CacheWriteTokens
-	}
-	if len(got.Events) != count || sum != tokens {
-		t.Fatalf("adapter requests=%d tokens=%d, want %d/%d", len(got.Events), sum, count, tokens)
-	}
-	if len(before) != 2 || !reflect.DeepEqual(before, fixtureState(t, dir)) {
-		t.Fatal("reader changed the synthetic source or created a sidecar")
-	}
-}
-
 func TestLedgerReadsCommittedWALBeforeRolledBackTail(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	writer := filepath.Join(root, "writer.sqlite")
@@ -267,8 +223,11 @@ func TestLedgerReadsCommittedWALBeforeRolledBackTail(t *testing.T) {
 	path, oracle := filepath.Join(dir, "db.sqlite"), filepath.Join(root, "native.sqlite")
 	copyLedgerFixture(t, writer, path, "", "-wal")
 	copyLedgerFixture(t, writer, oracle, "", "-wal")
-	checkNativeLedger(t, oracle, 3, 2244)
-	checkReadOnlyLedger(t, path, 3, 2244)
+	checkFixtureLedgerAgainstSQLite(t, path, oracle, []fixtureLedgerFact{
+		{"A", 500, 100, 200, 300},
+		{"B", 500, 101, 200, 300},
+		{"C", 40, 3, 0, 0},
+	})
 }
 
 func TestLedgerReadsAfterPersistentJournalHeaderIsCleared(t *testing.T) {
@@ -296,8 +255,7 @@ func TestLedgerReadsAfterPersistentJournalHeaderIsCleared(t *testing.T) {
 			}
 			oracle := filepath.Join(root, "native.sqlite")
 			copyLedgerFixture(t, path, oracle, "", "-journal")
-			checkNativeLedger(t, oracle, 2, 1143)
-			checkReadOnlyLedger(t, path, 2, 1143)
+			checkFixtureLedgerAgainstSQLite(t, path, oracle, mainFixtureLedger)
 			writer, err := os.OpenFile(path+"-journal", os.O_RDWR, 0)
 			if err != nil {
 				t.Fatal(err)

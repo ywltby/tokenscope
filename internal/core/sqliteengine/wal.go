@@ -12,6 +12,8 @@ const (
 	walFormatVersion    = 3_007_000
 )
 
+var errWALFrameChecksum = fmt.Errorf("%w: checksum of complete current-generation WAL frame", ErrInvalidWAL)
+
 func snapshotHeaderPageSize(header []byte) int {
 	if len(header) < 100 || !bytes.HasPrefix(header, []byte("SQLite format 3\x00")) {
 		return 0
@@ -148,7 +150,7 @@ func validateWALFrame(sum *walChecksum, salt, frame []byte, offset int64) (page,
 	sum.add(frame[:8])
 	sum.add(frame[walFrameHeaderBytes:])
 	if !sum.matches(frame[16:24]) {
-		return 0, 0, true, fmt.Errorf("%w: checksum of complete current-generation WAL frame at %d", ErrInvalidWAL, offset)
+		return 0, 0, true, fmt.Errorf("%w at %d", errWALFrameChecksum, offset)
 	}
 	return page, binary.BigEndian.Uint32(frame[4:]), true, nil
 }

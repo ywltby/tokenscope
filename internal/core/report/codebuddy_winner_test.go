@@ -93,3 +93,32 @@ func TestCodeBuddyWinnerAndCostAreIndependentOfScanPartition(t *testing.T) {
 		})
 	}
 }
+
+func TestCodeBuddyNativeBatchKeepsDistinctObservations(t *testing.T) {
+	a := model.UsageEvent{
+		Agent: model.CodeBuddyCLI, TS: time.Unix(100, 0), SessionID: "s", RecordID: "[\"step\",\"m\",1]",
+		Model: "raw-model", SourcePath: "a", Project: "C:/work/old", InputTokens: 4, OutputTokens: 6,
+	}
+	b := a
+	b.SourcePath, b.InputTokens, b.OutputTokens = "z", 7, 3
+	cwd := "C:/work/alternate"
+	bContext := b
+	bContext.Project, bContext.SessionInitialCWD, bContext.EventCWD = cwd, &cwd, &cwd
+	cwdAgain := cwd
+	bReplay := bContext
+	bReplay.SessionInitialCWD, bReplay.EventCWD = &cwdAgain, &cwdAgain
+	batch := buildNativeBatch([]model.UsageEvent{a, b, a, bContext, bReplay})
+	if len(batch.Writes) != 1 || len(batch.Dropped) != 1 || batch.Dropped[0].Count != 4 {
+		t.Fatalf("one representative and four dropped rows expected: %+v", batch)
+	}
+	write := batch.Writes[0]
+	if write.EventKey != b.NativeSourceKey() || len(write.CodeBuddyObservations) != 2 {
+		t.Fatalf("representative lost distinct proof candidates or kept a duplicate: %+v", write)
+	}
+	other, proof := write.CodeBuddyObservations[0], write.CodeBuddyObservations[1]
+	if other.EventKey != a.NativeSourceKey() || other.Tokens != a.TokenCounts() ||
+		proof.EventKey != b.NativeSourceKey() || proof.Tokens != b.TokenCounts() ||
+		proof.ProjectKey == nil || *proof.ProjectKey != cwd || proof.EventCWD == nil || *proof.EventCWD != cwd {
+		t.Errorf("alternate proof lost usage or directories: %+v / %+v", other, proof)
+	}
+}

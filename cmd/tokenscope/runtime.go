@@ -81,30 +81,31 @@ func (p appPaths) checkSettings(path string) error {
 }
 
 type businessRuntime struct {
-	probe                  *runtimeProbe
-	ctx                    context.Context
-	cancel                 context.CancelFunc
-	paths                  appPaths
-	base                   report.SummaryOptions
-	service                *report.Service
-	logger                 *logging.Logging
-	business               views.Business
-	aux                    *views.Auxiliary
-	diagMu                 sync.Mutex
-	diagnostics            []string
-	stateMu                sync.Mutex
-	restored               *windowstate.State
-	stateSequence          uint64
-	clockOpts              atomic.Pointer[report.SummaryOptions]
-	firstQuery             atomic.Bool
-	started                sync.Once
-	stopStatus             func()
-	background             sync.WaitGroup
-	collectWake, clockWake chan struct{}
-	importMu               sync.Mutex
-	importDB               *history.DB
-	importer               *ccsimport.Importer
-	stopping               bool
+	probe                     *runtimeProbe
+	ctx                       context.Context
+	cancel                    context.CancelFunc
+	paths                     appPaths
+	base                      report.SummaryOptions
+	service                   *report.Service
+	logger                    *logging.Logging
+	business                  views.Business
+	aux                       *views.Auxiliary
+	diagMu                    sync.Mutex
+	diagnostics               []string
+	stateMu                   sync.Mutex
+	restored                  *windowstate.State
+	stateSequence             uint64
+	clockOpts                 atomic.Pointer[report.SummaryOptions]
+	firstQuery                atomic.Bool
+	started                   sync.Once
+	stopStatus                func()
+	sourceDiagnosticsRevision atomic.Uint64
+	background                sync.WaitGroup
+	collectWake, clockWake    chan struct{}
+	importMu                  sync.Mutex
+	importDB                  *history.DB
+	importer                  *ccsimport.Importer
+	stopping                  bool
 }
 
 // initializeRuntime is used exclusively as the consent gate's initializer.
@@ -185,19 +186,8 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 	})
 	<-r.business.Settings.Refresh()
 	r.business.Resources = controller.NewResources(controller.ResourcesDeps{
-		Context: work,
-		ReadSourceStatus: func(ctx context.Context) ([]report.SourceStatus, error) {
-			if probe.name == "source-status-error" {
-				if err := probe.reject("source-status-fail", "source_status_rejected", "Synthetic source status failure"); err != nil {
-					return nil, err
-				}
-			}
-			o, err := r.options(r.base)
-			if err != nil {
-				return nil, err
-			}
-			return r.service.SourceStatuses(ctx, o)
-		},
+		Context:          work,
+		ReadSourceStatus: r.readSourceStatus,
 		ReadPricingStatus: func(ctx context.Context) (pricing.PricingStatus, error) {
 			if probe.name == "pricing-status-error" {
 				if err := probe.reject("pricing-status-fail", "pricing_status_rejected", "Synthetic pricing status failure"); err != nil {
@@ -227,10 +217,7 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 		Invalidate: invalidate,
 	})
 	r.stopStatus = tracker.RegisterObserver(func(status collectionstatus.Status) {
-		invalidate()
-		if status.Changed && status.LatestGeneration != nil {
-			r.business.Dashboard.NotifyUsageUpdated(*status.LatestGeneration)
-		}
+		r.observeCollectionStatus(status, invalidate)
 	})
 	ccsPath, err := ccsimport.DefaultSourcePath()
 	if err != nil {
@@ -311,6 +298,46 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 		r.diagnose("window state", err.Error())
 	}
 	return r, nil
+}
+
+func (r *businessRuntime) readSourceStatus(ctx context.Context) ([]report.SourceStatus, error) {
+	if r.probe != nil && r.probe.name == "source-status-error" {
+		if err := r.probe.reject("source-status-fail", "source_status_rejected", "Synthetic source status failure"); err != nil {
+			return nil, err
+		}
+	}
+	o, err := r.options(r.base)
+	if err != nil {
+		return nil, err
+	}
+	return r.service.SourceStatuses(ctx, o)
+}
+
+func (r *businessRuntime) observeCollectionStatus(status collectionstatus.Status, invalidate func()) {
+	if r.ctx.Err() != nil {
+		return
+	}
+	if invalidate != nil {
+		invalidate()
+	}
+	if status.Phase != collectionstatus.Succeeded {
+		return
+	}
+	if status.Changed && status.LatestGeneration != nil {
+		r.business.Dashboard.NotifyUsageUpdated(*status.LatestGeneration)
+	}
+	change := status.ZCodeDiagnosticsChange
+	if change == nil || change.DataDir != r.paths.dir {
+		return
+	}
+	for seen := r.sourceDiagnosticsRevision.Load(); change.Revision > seen; seen = r.sourceDiagnosticsRevision.Load() {
+		if r.sourceDiagnosticsRevision.CompareAndSwap(seen, change.Revision) {
+			// The collector still owns its gate. The resource controller
+			// starts or queues a read without waiting for it here.
+			r.business.Resources.ReadSourceStatus()
+			return
+		}
+	}
 }
 
 func (r *businessRuntime) start() {

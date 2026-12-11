@@ -29,18 +29,26 @@ const (
 	Failed    Phase = "failed"
 )
 
+// ZCodeDiagnosticsChange identifies a new diagnostic revision in one data
+// directory, independent of whether the collection changed usage.
+type ZCodeDiagnosticsChange struct {
+	DataDir  string
+	Revision uint64
+}
+
 // Status is the same DTO for snapshots and observer notifications. Error is
 // a display message supplied by the caller, not the logged error chain.
 type Status struct {
-	Revision         uint64   `json:"revision"`
-	RunID            uint64   `json:"runId"`
-	Phase            Phase    `json:"phase"`
-	Trigger          *Trigger `json:"trigger"`
-	LatestGeneration *uint64  `json:"latestGeneration"`
-	Changed          bool     `json:"changed"`
-	HasWarnings      bool     `json:"hasWarnings"`
-	LastCompletedAt  *string  `json:"lastCompletedAt"`
-	Error            *string  `json:"error"`
+	Revision               uint64                  `json:"revision"`
+	RunID                  uint64                  `json:"runId"`
+	Phase                  Phase                   `json:"phase"`
+	Trigger                *Trigger                `json:"trigger"`
+	LatestGeneration       *uint64                 `json:"latestGeneration"`
+	Changed                bool                    `json:"changed"`
+	HasWarnings            bool                    `json:"hasWarnings"`
+	LastCompletedAt        *string                 `json:"lastCompletedAt"`
+	Error                  *string                 `json:"error"`
+	ZCodeDiagnosticsChange *ZCodeDiagnosticsChange `json:"-"`
 }
 
 func copyPointer[T any](p *T) *T {
@@ -56,6 +64,7 @@ func (s Status) clone() Status {
 	s.LatestGeneration = copyPointer(s.LatestGeneration)
 	s.LastCompletedAt = copyPointer(s.LastCompletedAt)
 	s.Error = copyPointer(s.Error)
+	s.ZCodeDiagnosticsChange = copyPointer(s.ZCodeDiagnosticsChange)
 	return s
 }
 
@@ -141,13 +150,14 @@ func (t *Tracker) BeginRun(trigger Trigger) *Run {
 	t.state.RunID++
 	t.state.Phase, t.state.Trigger = Running, &trigger
 	t.state.Changed, t.state.HasWarnings, t.state.Error = false, false, nil
+	t.state.ZCodeDiagnosticsChange = nil
 	s := t.state.clone()
 	t.mu.Unlock()
 	t.notify(s)
 	return &Run{tracker: t, id: s.RunID}
 }
 
-func (t *Tracker) finish(id uint64, phase Phase, generation *uint64, changed, warnings bool, message *string) {
+func (t *Tracker) finish(id uint64, phase Phase, generation *uint64, changed, warnings bool, message *string, diagnostics *ZCodeDiagnosticsChange) {
 	t.mu.Lock()
 	if t.state.RunID != id || t.state.Phase != Running {
 		t.mu.Unlock()
@@ -165,6 +175,7 @@ func (t *Tracker) finish(id uint64, phase Phase, generation *uint64, changed, wa
 	}
 	t.state.Changed, t.state.HasWarnings = changed, warnings
 	t.state.LastCompletedAt, t.state.Error = &completedAt, message
+	t.state.ZCodeDiagnosticsChange = copyPointer(diagnostics)
 	s := t.state.clone()
 	t.mu.Unlock()
 	t.notify(s)
@@ -179,14 +190,20 @@ type Run struct {
 }
 
 func (r *Run) FinishSuccess(generation uint64, changed, hasWarnings bool) {
+	r.FinishSuccessWithZCodeDiagnostics(generation, changed, hasWarnings, nil)
+}
+
+// FinishSuccessWithZCodeDiagnostics publishes a successful collection and
+// optionally a new ZCode diagnostic state, even when usage is unchanged.
+func (r *Run) FinishSuccessWithZCodeDiagnostics(generation uint64, changed, hasWarnings bool, diagnostics *ZCodeDiagnosticsChange) {
 	if r.finished.CompareAndSwap(false, true) {
-		r.tracker.finish(r.id, Succeeded, &generation, changed, hasWarnings, nil)
+		r.tracker.finish(r.id, Succeeded, &generation, changed, hasWarnings, nil, diagnostics)
 	}
 }
 
 func (r *Run) FinishError(message string) {
 	if r.finished.CompareAndSwap(false, true) {
-		r.tracker.finish(r.id, Failed, nil, false, false, &message)
+		r.tracker.finish(r.id, Failed, nil, false, false, &message, nil)
 	}
 }
 

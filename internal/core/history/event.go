@@ -49,6 +49,8 @@ type EventWrite struct {
 	Aliases                                                      []EventAlias
 	Origins                                                      []EventOrigin
 	SourceFile                                                   string
+	// CodeBuddyObservations are additional distinct, native reads of this request in the same round.
+	CodeBuddyObservations []EventWrite
 }
 
 type EventRetraction struct {
@@ -100,6 +102,9 @@ func validateWrite(w EventWrite) error {
 		if o.App != w.App || o.Kind == "" || o.Key == "" {
 			return fmt.Errorf("无效的事件来源（来源键 %s）", w.EventKey)
 		}
+	}
+	if len(w.CodeBuddyObservations) != 0 {
+		return validateCodeBuddyObservations(w)
 	}
 	if w.App == model.ZCode {
 		return validateZCodeWrite(w)
@@ -195,6 +200,13 @@ func readHits(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (rows []Row
 	if _, err := add(q.FindEventByKey(ctx, w.EventKey)); err != nil {
 		return nil, false, err
 	}
+	for _, o := range w.CodeBuddyObservations {
+		if o.EventKey != w.EventKey {
+			if _, err := add(q.FindEventByKey(ctx, o.EventKey)); err != nil {
+				return nil, false, err
+			}
+		}
+	}
 	mirror := codexMirror(w)
 	for _, o := range w.Origins {
 		if mirror != nil && o.Kind == mirror.Kind && o.Key == mirror.Key {
@@ -228,7 +240,7 @@ func (d *DB) ClassifyWrite(ctx context.Context, w EventWrite) (WriteClass, error
 		return "", err
 	}
 	defer s.Close()
-	rows, byCopy, err := readHits(ctx, s.q, w)
+	rows, byCopy, err := readHits(ctx, s.q, withCodeBuddyEvidence(w))
 	if err != nil {
 		return "", err
 	}
@@ -245,8 +257,8 @@ func (d *DB) ClassifyWrite(ctx context.Context, w EventWrite) (WriteClass, error
 		}
 		return Insert, nil
 	case 1:
-		class, _, err := classifyStoredRow(ctx, s.q, rows[0], w, byCopy)
-		return class, err
+		decision, err := classifyStoredRow(ctx, s.q, rows[0], w, byCopy)
+		return decision.class, err
 	default:
 		return "", errors.New("身份冲突：多个身份分别指向不同事件")
 	}

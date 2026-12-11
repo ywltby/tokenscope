@@ -53,6 +53,39 @@ func TestUISourceLayoutRejectsOldControlsAndWrongOrder(t *testing.T) {
 	}
 }
 
+func TestZCodeRecoveryAnchorMeasuresVisibleRowAgainstInnerViewport(t *testing.T) {
+	w := Window{ContentBounds: Rect{Width: 1280, Height: 820}}
+	const table, model = "Request details", "recovery-model-191"
+	sample := func(tableY, viewportY, rowY, headingY float64) (recoveryAnchorSample, bool) {
+		return uiRecoveryAnchorInTree([]Node{
+			{ID: "page", Role: "scroll", Label: "Usage summary", Bounds: w.ContentBounds},
+			{ID: "heading", Parent: "page", Role: "heading", Label: "Usage summary", Bounds: Rect{Y: headingY}},
+			{ID: "table", Parent: "page", Role: "table", Label: table, Bounds: Rect{X: 50, Y: tableY, Width: 1180, Height: 452}},
+			{ID: "viewport", Parent: "table", Role: "group", Bounds: Rect{X: 50, Y: viewportY, Width: 1180, Height: 420}},
+			{ID: "item", Parent: "viewport", Role: "listItem", Label: "fixture request"},
+			{ID: "row", Parent: "item", Role: "row", Bounds: Rect{X: 50, Y: rowY, Width: 1168, Height: 40}},
+			{ID: "model", Parent: "row", Role: "text", Label: model},
+		}, w, table, "row", model)
+	}
+	before, ok := sample(327, 359, 720, -905)
+	if !ok || before.innerY() != 361 || !before.OuterHeadingAvailable || before.OuterHeadingY != -905 {
+		t.Fatalf("missing same-tree anchor coordinates: %+v", before)
+	}
+	// A different enclosing page and table position does not change the
+	// row's offset inside its own virtual list.
+	reflow, ok := sample(310, 356, 717, -915)
+	if !ok || !before.preserves(reflow) {
+		t.Fatalf("outer reflow was mistaken for a scroll jump: before=%+v after=%+v", before, reflow)
+	}
+	jump, ok := sample(310, 356, 703.23, -915)
+	if !ok || before.preserves(jump) {
+		t.Fatalf("a real 13.77px drift inside the viewport passed: before=%+v after=%+v", before, jump)
+	}
+	if _, ok := sample(327, 359, 755, -905); ok {
+		t.Fatal("partly clipped row was accepted as a retained visible anchor")
+	}
+}
+
 func TestUIReadDurationRequiresMeaningfulVisibleInterval(t *testing.T) {
 	const poll = 75 * time.Millisecond
 	if uiFullReadDuration(500*time.Millisecond, poll) || !uiFullReadDuration(950*time.Millisecond, poll) || !uiFullReadDuration(time.Second, poll) {

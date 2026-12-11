@@ -137,9 +137,9 @@ type parser struct {
 	sessions       map[string]*projectContext
 }
 
-// ParseRevision invalidates fingerprints recorded before pending tails were
-// distinguished from complete files.
-const ParseRevision = "codebuddy-v2"
+// ParseRevision replays available files so history can verify older winners
+// using their currently readable counterparts.
+const ParseRevision = "codebuddy-v3"
 
 // Parse processes complete physical lines. The writer may still be appending
 // the final JSON value, even when it happens to parse before its newline.

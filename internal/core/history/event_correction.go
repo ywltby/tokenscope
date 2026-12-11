@@ -257,7 +257,8 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 		if err := validateWrite(w); err != nil {
 			return false, err
 		}
-		rows, byCopy, err := readHits(ctx, q, w)
+		evidence := withCodeBuddyEvidence(w)
+		rows, byCopy, err := readHits(ctx, q, evidence)
 		if err != nil {
 			return false, err
 		}
@@ -304,12 +305,13 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 					summary.OverlapCandidates++
 				}
 			}
-			id, err = insertEvent(ctx, q, w)
+			payload := bestCodeBuddyObservation(w)
+			id, err = insertEvent(ctx, q, payload)
 			if err != nil {
 				return false, err
 			}
 			summary.Inserted++
-			summary.InsertedTokens = summary.InsertedTokens.AddCounts(w.Tokens)
+			summary.InsertedTokens = summary.InsertedTokens.AddCounts(payload.Tokens)
 			changed = true
 		} else {
 			if len(rows) > 1 {
@@ -324,13 +326,13 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 			}
 			old := rows[0]
 			id = old.ID
-			class, promoteKey, err := classifyStoredRow(ctx, q, old, w, byCopy && len(rows) == 1)
+			decision, err := classifyStoredRow(ctx, q, old, w, byCopy && len(rows) == 1)
 			if err != nil {
 				return false, err
 			}
-			switch class {
+			switch decision.class {
 			case Update:
-				payload := w
+				payload := decision.payload
 				if w.App == model.ZCode && old.ProjectKey != nil {
 					// The session's current directory can move between scans.
 					payload.ProjectKey = old.ProjectKey
@@ -341,19 +343,13 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				if err := updateEvent(ctx, q, id, payload, ParserRevision); err != nil {
 					return false, err
 				}
-				if w.App == model.CodeBuddyCLI && w.Precedence == NativeLog {
-					if err := saveCodeBuddyWinnerKey(ctx, q, id, payload.EventKey, w.EventKey); err != nil {
-						return false, err
-					}
+				if nativeCodeBuddy(w) && decision.meta == nil {
+					// First native observation of a non-native historical row.
+					decision.meta = &codeBuddyMetaUpdate{after: decision.payload.EventKey}
 				}
 				summary.Updated++
 				changed = true
 			case Unchanged:
-				if promoteKey {
-					if err := saveCodeBuddyWinnerKey(ctx, q, id, old.EventKey, w.EventKey); err != nil {
-						return false, err
-					}
-				}
 				summary.Unchanged++
 			case Conflict:
 				summary.Conflicts++
@@ -367,6 +363,11 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 			case Stale:
 				summary.Stale++
 			}
+			if decision.meta != nil {
+				if err := saveCodeBuddyWinnerKey(ctx, q, id, old.EventKey, *decision.meta); err != nil {
+					return false, err
+				}
+			}
 		}
 		for _, f := range foreign {
 			if err := q.TransferOrigin(ctx, sqlcgen.TransferOriginParams{Keeper: id, Kind: mirror.Kind, OriginKey: mirror.Key, PreviousOwner: f}); err != nil {
@@ -374,7 +375,7 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 			}
 			changed = true
 		}
-		for _, a := range w.Aliases {
+		for _, a := range evidence.Aliases {
 			p := sqlcgen.FindEventByAliasParams{App: a.App.String(), Scheme: a.Scheme, Value: a.Value}
 			owner, err := q.FindEventByAlias(ctx, p)
 			switch {
@@ -398,7 +399,7 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				changed = true
 			}
 		}
-		for _, o := range w.Origins {
+		for _, o := range evidence.Origins {
 			if mirror != nil && o.Kind == mirror.Kind && o.Key == mirror.Key {
 				continue
 			}

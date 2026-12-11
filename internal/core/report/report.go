@@ -396,6 +396,7 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 			tracker.FinishError(err.Error())
 			return pinnedCollection{}, err
 		}
+		var diagnosticChange *collectionstatus.ZCodeDiagnosticsChange
 		if includeAgent(opts.Agent, model.ZCode) {
 			s.mu.Lock()
 			// This orders diagnostic states, not collections. Repeating
@@ -403,6 +404,7 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 			if opts.DataDir != s.zcodeStatusDir || !slices.Equal(s.zcodeFaults, current.zcodeFaults) {
 				s.zcodeRuntimeRevision++
 				s.zcodeStatusDir, s.zcodeFaults = opts.DataDir, slices.Clone(current.zcodeFaults)
+				diagnosticChange = &collectionstatus.ZCodeDiagnosticsChange{DataDir: opts.DataDir, Revision: s.zcodeRuntimeRevision}
 			}
 			current.zcodeRuntimeRevision = s.zcodeRuntimeRevision
 			s.mu.Unlock()
@@ -410,7 +412,7 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 		if legacy != "" {
 			current.Warnings = append(current.Warnings, CollectionWarning{Message: legacy})
 		}
-		tracker.FinishSuccess(current.Generation, current.Changed, len(current.Warnings) != 0)
+		tracker.FinishSuccessWithZCodeDiagnostics(current.Generation, current.Changed, len(current.Warnings) != 0, diagnosticChange)
 		if prices.Cacheable {
 			s.recent = recentCollection{key: key, agent: requestedAgent, value: current}
 		}

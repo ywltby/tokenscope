@@ -121,7 +121,7 @@ VALUES (sqlc.arg(event_id), sqlc.arg(kind), sqlc.arg(origin_key), sqlc.arg(app),
 ON CONFLICT(origin_kind, origin_key) DO NOTHING;
 
 -- name: ListCodeBuddyOriginKeysBefore :many
-SELECT origin_key FROM event_origins
+SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
 WHERE event_id = sqlc.arg(event_id) AND app = 'codebuddy-cli' AND origin_kind = 'native_file'
   AND origin_key >= 'native|codebuddy-cli|' AND origin_key < sqlc.arg(before_key)
 ORDER BY origin_key DESC

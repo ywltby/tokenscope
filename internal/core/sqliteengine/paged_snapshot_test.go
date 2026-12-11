@@ -116,3 +116,117 @@ func TestPagedSnapshotShrinksAtTheLastCommit(t *testing.T) {
 		t.Fatalf("discarded tail page is reachable: n=%d err=%v", n, err)
 	}
 }
+
+func TestPagedSnapshotDiscardsSameSaltChecksumTailWithoutCommit(t *testing.T) {
+	for _, order := range []binary.ByteOrder{binary.LittleEndian, binary.BigEndian} {
+		t.Run(order.String(), func(t *testing.T) {
+			main := snapshotFixtureMain()
+			page1 := bytes.Clone(main[:fixturePage])
+			binary.BigEndian.PutUint32(page1[60:], 93)
+			wal := snapshotFixtureWAL(order)
+			wal.frameBody(1, 0, page1)
+			wal.frame(2, 0, 0x22)
+			tail := len(wal.bytes)
+			wal.frame(3, 0, 0x33)
+			wal.frame(2, 4, 0x44)   // checksum-valid if scanning incorrectly resumes
+			wal.bytes[tail+16] ^= 1 // only corrupt the stored checksum, not its salt
+			want := bytes.Clone(main)
+			want[18], want[19] = 1, 1
+			open := func(wal []byte) (*pageView, error) {
+				return newPageView(t.Context(), bytes.NewReader(main), int64(len(main)), bytes.NewReader(wal), int64(len(wal)), nil)
+			}
+			oldSalt := bytes.Clone(wal.bytes)
+			oldSalt[tail+8] ^= 1
+			for name, raw := range map[string][]byte{
+				"missing": nil, "partial_header": wal.bytes[:31], "header_only": wal.bytes[:32],
+				"partial_frame": wal.bytes[:tail+walFrameHeaderBytes+1], "obsolete_salt": oldSalt,
+				"same_salt_checksum": wal.bytes,
+			} {
+				t.Run(name, func(t *testing.T) {
+					view, err := open(raw)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if view.size != int64(len(want)) || len(view.frames) != 0 {
+						t.Fatalf("uncommitted frames changed view size or page map: %+v", view)
+					}
+					got := make([]byte, view.size)
+					if n, err := view.ReadAt(got, 0); n != len(want) || err != nil || !bytes.Equal(got, want) {
+						t.Fatalf("uncommitted page data visible: read=%d err=%v", n, err)
+					}
+				})
+			}
+			if _, err := replaySnapshotWAL(bytes.Clone(main), wal.bytes, int64(len(main))); !errors.Is(err, ErrInvalidWAL) {
+				t.Fatalf("whole-snapshot replay must still reject a corrupt frame: %v", err)
+			}
+			zeroPage := snapshotFixtureWAL(order)
+			zeroPage.frameBody(1, 0, page1)
+			zeroPage.frame(2, 0, 0x22)
+			zeroPage.frame(0, 0, 0x33) // structurally invalid despite a valid checksum
+			if _, err := open(zeroPage.bytes); !errors.Is(err, ErrInvalidWAL) {
+				t.Fatalf("zero page after an uncommitted prefix must still be rejected: %v", err)
+			}
+			for _, i := range []int{0, 4, 8, 24} { // magic, version, page size, checksum
+				badHeader := bytes.Clone(wal.bytes)
+				badHeader[i] ^= 1
+				if _, err := open(badHeader); !errors.Is(err, ErrInvalidWAL) {
+					t.Fatalf("invalid WAL header at byte %d produced a view: %v", i, err)
+				}
+			}
+			for _, badMain := range [][]byte{make([]byte, len(main)), main[:len(main)-1]} {
+				if _, err := newPageView(t.Context(), bytes.NewReader(badMain), int64(len(badMain)), bytes.NewReader(wal.bytes), int64(len(wal.bytes)), nil); !errors.Is(err, ErrInvalidSnapshot) || errors.Is(err, ErrInvalidWAL) {
+					t.Fatalf("not a checked main image: %v", err)
+				}
+			}
+		})
+	}
+}
+
+type testWALReadAt func([]byte, int64) (int, error)
+
+func (f testWALReadAt) ReadAt(dst []byte, offset int64) (int, error) { return f(dst, offset) }
+
+func TestPagedSnapshotPreservesWALReadFailureAndCancellation(t *testing.T) {
+	main := snapshotFixtureMain()
+	wal := snapshotFixtureWAL(binary.LittleEndian)
+	wal.frame(1, 0, 0x11)
+	wal.frame(2, 0, 0x22)
+	prefetch := len(wal.bytes)
+	wal.bytes[prefetch-1] ^= 1 // a complete checksum failure at the end of bytes already returned
+	wal.frame(2, 2, 0x33)
+	readErr := errors.New("protected WAL read failed")
+	for _, tc := range []struct {
+		name   string
+		prefix int
+	}{
+		{"partway_through_frame", prefetch - 1},
+		{"buffered_past_checksum_failure", prefetch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shortFile := bytes.NewReader(wal.bytes[:tc.prefix])
+			for _, underlyingErr := range []error{io.EOF, readErr} {
+				read := testWALReadAt(func(p []byte, offset int64) (int, error) {
+					n, err := shortFile.ReadAt(p, offset)
+					if err != nil {
+						return n, underlyingErr
+					}
+					return n, nil
+				})
+				if view, err := newPageView(t.Context(), bytes.NewReader(main), int64(len(main)), read, int64(len(wal.bytes)), nil); view != nil ||
+					!(errors.Is(err, underlyingErr) || underlyingErr == io.EOF && errors.Is(err, io.ErrUnexpectedEOF)) {
+					t.Fatalf("known-length WAL physical read error was ignored: want %v, view=%+v err=%v", underlyingErr, view, err)
+				}
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	read := testWALReadAt(func(p []byte, offset int64) (int, error) {
+		n, err := bytes.NewReader(wal.bytes[:prefetch]).ReadAt(p, offset)
+		cancel()
+		return n, err
+	})
+	if view, err := newPageView(ctx, bytes.NewReader(main), int64(len(main)), read, int64(prefetch), nil); view != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("WAL index cancellation was ignored: view=%+v err=%v", view, err)
+	}
+}

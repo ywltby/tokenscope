@@ -113,10 +113,43 @@ func newPageView(ctx context.Context, main io.ReaderAt, mainSize int64, wal io.R
 
 const walPageReadBuffer = 256 << 10
 
+// A buffered read can yield a complete parse unit and still fail to read
+// bytes it attempted to prefetch. Keep that failure distinct from a broken
+// checksum so it cannot be accepted as the end of a valid prefix.
+type walReadAttempt struct {
+	io.ReaderAt
+	err error
+}
+
+func (r *walReadAttempt) ReadAt(p []byte, offset int64) (int, error) {
+	n, err := r.ReaderAt.ReadAt(p, offset)
+	if err == io.EOF && n == len(p) {
+		err = nil // ReaderAt is allowed to return EOF with a complete read.
+	}
+	if err == nil && n != len(p) {
+		err = io.ErrUnexpectedEOF
+	}
+	if r.err == nil {
+		r.err = err
+	}
+	return n, err
+}
+
 func (r *pageView) indexWAL(length int64, stats *CaptureStats) error {
-	input := bufio.NewReaderSize(io.NewSectionReader(r.wal, 0, length), walPageReadBuffer)
+	attempt := walReadAttempt{ReaderAt: r.wal}
+	input := bufio.NewReaderSize(io.NewSectionReader(&attempt, 0, length), walPageReadBuffer)
+	read := func(p []byte) error {
+		_, err := io.ReadFull(input, p)
+		if attempt.err != nil {
+			return attempt.err
+		}
+		if err != nil {
+			return err
+		}
+		return r.ctx.Err()
+	}
 	var header [walHeaderBytes]byte
-	if _, err := io.ReadFull(input, header[:]); err != nil {
+	if err := read(header[:]); err != nil {
 		return fmt.Errorf("read protected SQLite WAL header: %w", err)
 	}
 	sum, err := validateWALHeader(header[:], int(r.pageSize))
@@ -128,27 +161,30 @@ func (r *pageView) indexWAL(length int64, stats *CaptureStats) error {
 		stats.PeakBytes = max(stats.PeakBytes, int64(walPageReadBuffer+len(frame)))
 	}
 	var pending map[uint32]int64
+	var sawCurrentFrame bool
 	frameSize := int64(len(frame))
 	for offset := int64(walHeaderBytes); offset <= length-frameSize; offset += frameSize {
 		if err := r.ctx.Err(); err != nil {
 			return err
 		}
-		if _, err := io.ReadFull(input, frame); err != nil {
+		if err := read(frame); err != nil {
 			return fmt.Errorf("read protected SQLite WAL frame at %d: %w", offset, err)
 		}
 		page, pages, current, err := validateWALFrame(&sum, header[16:24], frame, offset)
 		if err != nil {
-			if r.frames == nil || !errors.Is(err, ErrInvalidWAL) {
+			// A spill overwritten by a later transaction can leave a
+			// same-salt checksum failure even before any commit. Only a
+			// verified current-generation prefix permits that fallback.
+			if !(r.frames != nil && errors.Is(err, ErrInvalidWAL) ||
+				sawCurrentFrame && errors.Is(err, errWALFrameChecksum)) {
 				return err
 			}
-			// SQLite can retain same-salt tail frames after rolling back a
-			// spill and overwriting its prefix. As in WAL recovery, stop at
-			// the first invalid frame and keep only the last trusted commit.
 			break
 		}
 		if !current {
 			break
 		}
+		sawCurrentFrame = true
 		if pending == nil {
 			pending = make(map[uint32]int64)
 		}

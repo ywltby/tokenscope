@@ -777,7 +777,7 @@ func (q *Queries) InvalidateSourceContext(ctx context.Context, arg InvalidateSou
 }
 
 const listCodeBuddyOriginKeysBefore = `-- name: ListCodeBuddyOriginKeysBefore :many
-SELECT origin_key FROM event_origins
+SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
 WHERE event_id = ?1 AND app = 'codebuddy-cli' AND origin_kind = 'native_file'
   AND origin_key >= 'native|codebuddy-cli|' AND origin_key < ?2
 ORDER BY origin_key DESC

@@ -22,10 +22,11 @@
       升级编排用它判断这一跳是否发生了结构升级，从而决定是否必须有
       `history.db.backup-v<旧结构版本>`。
   python scripts/inspect_history.py <history.db> --verify-manifest <期望.json>
-      N12/M06 严格校验：按业务身份 (app, session_id, record_id) 与期望
-      文件逐条比较 model_raw、project_key、session_initial_cwd、
-      event_cwd 与四个 token 桶；NULL / 空字符串 / 字面 "NULL" 严格
-      区分；缺失、额外、重复、空身份、任一字段错误都失败。
+      N12/M06 严格校验：ZCode 按 (app, record_id) 匹配并比较 session_id，
+      其他应用按 (app, session_id, record_id) 匹配。逐条比较 model_raw、
+      project_key、session_initial_cwd、event_cwd 和四个 token 桶。
+      NULL / 空字符串 / 字面 "NULL" 严格区分。缺失、额外、重复、空身份、
+      任一字段错误都失败。
       退出码：0 = 完整通过；1 = 事实差异（JSON 结果打到 stdout）；
       2 = 打开/查询/参数/期望文件错误（消息打到 stderr）。
   stdout / stderr 固定使用 UTF-8，包括管道重定向；调用者应按 UTF-8 解码。
@@ -51,77 +52,123 @@ def open_readonly(db: str):
 
 
 VERIFY_SCHEMA_VERSION = 1
-VERIFY_KEY = ("app", "session_id", "record_id")
-VERIFY_FIELDS = ("model_raw", "project_key", "session_initial_cwd", "event_cwd",
-                 "input_tokens", "output_tokens",
-                 "cache_write_tokens", "cache_read_tokens")
+VERIFY_APPS = frozenset({
+    "claude-code", "codex", "workbuddy", "workbuddy-ai",
+    "antigravity-cli", "codebuddy-cli", "zcode",
+})
+TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens")
+METADATA_FIELDS = ("model_raw", "project_key", "session_initial_cwd", "event_cwd")
+VERIFY_FIELDS = METADATA_FIELDS + TOKEN_FIELDS
+VERIFY_COLUMNS = ("app", "session_id", "record_id") + VERIFY_FIELDS
+U64_MAX = 18446744073709551615
+U64_MAX_TEXT = str(U64_MAX)
+
+
+def diagnostic_value(raw):
+    # TEXT-affinity columns can still contain a BLOB. Do not decode or dump
+    # the invalid payload as though it were the expected string.
+    return {"type": "blob"} if isinstance(raw, bytes) else raw
 
 
 def parse_persisted_token(raw, identity, field, problems):
     """持久化的 token 列是受检十进制 TEXT；坏值按事实差异记录并返回 None。"""
     if not isinstance(raw, str):
         problems.append({"kind": "field", "identity": identity, "field": field,
-                         "expected": "十进制 TEXT", "actual": raw})
+                         "expected": "十进制 TEXT", "actual": diagnostic_value(raw)})
         return None
-    text = raw.strip()
-    if not text or text.startswith(("-", "+")) or not text.isascii() or not text.isdigit():
+    if not raw or not raw.isascii() or not raw.isdigit():
         problems.append({"kind": "field", "identity": identity, "field": field,
                          "expected": "非负十进制", "actual": raw})
         return None
-    value = int(text)
-    if value > 18446744073709551615:  # u64 上界：持久层拒绝更大的值
+    # 先比较长度和值域，避免大于 Python 整数转换上限的腐坏列抛异常。
+    digits = raw.lstrip("0") or "0"
+    if (len(digits) > len(U64_MAX_TEXT)
+            or len(digits) == len(U64_MAX_TEXT) and digits > U64_MAX_TEXT):
         problems.append({"kind": "field", "identity": identity, "field": field,
                          "expected": "u64 范围内", "actual": raw})
         return None
-    return value
+    return int(digits)
+
+
+def event_identity(row):
+    """校验身份及 ZCode 会话列的类型，返回应用自己的身份键。"""
+    app = row.get("app")
+    if type(app) is not str or app not in VERIFY_APPS:
+        raise ValueError(f"app 非法: {app!r}")
+    record = row.get("record_id")
+    if type(record) is not str or not record:
+        raise ValueError(f"{app} 的 record_id 非法: {record!r}")
+    session = row.get("session_id")
+    if app == "zcode":
+        if not record.strip() or "\x00" in record:
+            raise ValueError(f"{app} 的 record_id 非法: {record!r}")
+        try:
+            record.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValueError(f"{app} 的 record_id 不是 UTF-8 文本: {record!r}") from exc
+        key = (app, record)
+        if "session_id" not in row:
+            raise ValueError(f"{key!r} 缺少 session_id")
+        if session is not None and type(session) is not str:
+            raise ValueError(f"{key!r} 的 session_id 类型非法: {type(session).__name__}")
+        return key
+    if type(session) is not str or not session:
+        raise ValueError(f"{app} 请求 {record!r} 的 session_id 非法: {session!r}")
+    return app, session, record
+
+
+class IdentityError(ValueError):
+    def __init__(self, kind, detail):
+        super().__init__(detail)
+        self.kind = kind
 
 
 def index_events(rows, label):
-    """按业务身份索引；空身份 / 重复身份 / 非字符串身份都抛错（不悄悄丢弃）。"""
+    """按业务身份索引，区分非法身份和重复事实。"""
     result = {}
     for row in rows:
-        key = tuple(row[name] for name in VERIFY_KEY)
-        if any(type(value) is not str or not value for value in key):
-            raise ValueError(f"{label}: invalid identity {key!r}")
+        try:
+            key = event_identity(row)
+        except ValueError as exc:
+            raise IdentityError("invalid_identity", f"{label}: {exc}") from exc
         if key in result:
-            raise ValueError(f"{label}: duplicate identity {key!r}")
+            raise IdentityError("duplicate_identity", f"{label}: duplicate identity {key!r}")
         result[key] = row
     return result
 
 
 def compare_events(actual_rows, expected_rows):
-    """逐字段比较；返回问题列表（kind/identity/field/expected/actual）。"""
-    problems = []
+    """逐字段比较，返回问题列表。"""
+    return reconcile_events(actual_rows, expected_rows)[1]
+
+
+def reconcile_events(actual_rows, expected_rows):
+    """返回实际事实索引与逐字段问题，成功时索引可直接用于汇总。"""
     try:
         actual = index_events(actual_rows, "actual")
-    except ValueError as exc:
-        kind = "duplicate_identity" if "duplicate" in str(exc) else "invalid_identity"
-        problems.append({"kind": kind, "detail": str(exc)})
-        return problems
-    try:
         expected = index_events(expected_rows, "expected")
-    except ValueError as exc:
-        kind = "duplicate_identity" if "duplicate" in str(exc) else "invalid_identity"
-        problems.append({"kind": kind, "detail": str(exc)})
-        return problems
+    except IdentityError as exc:
+        return {}, [{"kind": exc.kind, "detail": str(exc)}]
+    problems = []
     for key in sorted(expected.keys() - actual.keys()):
         problems.append({"kind": "missing", "identity": key})
     for key in sorted(actual.keys() - expected.keys()):
         problems.append({"kind": "unexpected", "identity": key})
     for key in sorted(expected.keys() & actual.keys()):
-        for field in VERIFY_FIELDS:
+        fields = ("session_id",) + VERIFY_FIELDS if key[0] == "zcode" else VERIFY_FIELDS
+        for field in fields:
             if actual[key][field] != expected[key][field]:
                 problems.append({"kind": "field", "identity": key, "field": field,
                                  "expected": expected[key][field],
-                                 "actual": actual[key][field]})
-    return problems
+                                 "actual": diagnostic_value(actual[key][field])})
+    return actual, problems
 
 
 def load_expected(path):
     """读取并校验期望文件（版本 / 类型 / 身份 / token 范围）。"""
     with open(path, encoding="utf-8") as fh:
         payload = json.load(fh)
-    if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+    if not isinstance(payload, dict) or payload.get("schema_version") != VERIFY_SCHEMA_VERSION:
         raise ValueError("期望文件 schema_version 必须为 1")
     events = payload.get("events")
     if not isinstance(events, list) or not events:
@@ -130,22 +177,16 @@ def load_expected(path):
     for ev in events:
         if not isinstance(ev, dict):
             raise ValueError("期望事件必须是对象")
-        identity = tuple(ev.get(name) for name in VERIFY_KEY)
-        if any(type(v) is not str or not v for v in identity):
-            raise ValueError(f"期望事件身份非法: {identity!r}")
-        if ev.get("app") not in (
-            "claude-code", "codex", "workbuddy", "workbuddy-ai",
-            "antigravity-cli", "codebuddy-cli", "zcode",
-        ):
-            raise ValueError(f"期望事件 app 非法: {ev.get('app')!r}")
-        row = {name: ev.get(name) for name in VERIFY_KEY + VERIFY_FIELDS}
-        for field in ("input_tokens", "output_tokens",
-                      "cache_write_tokens", "cache_read_tokens"):
+        try:
+            identity = event_identity(ev)
+        except ValueError as exc:
+            raise ValueError(f"期望事件 {exc}") from exc
+        row = {name: ev.get(name) for name in VERIFY_COLUMNS}
+        for field in TOKEN_FIELDS:
             value = row[field]
-            if type(value) is not int or value < 0 or value > 18446744073709551615:
+            if type(value) is not int or not 0 <= value <= U64_MAX:
                 raise ValueError(f"期望事件 {identity} 的 {field} 非法: {value!r}")
-        for field in ("model_raw", "project_key", "session_initial_cwd",
-                      "event_cwd"):
+        for field in METADATA_FIELDS:
             if row[field] is not None and type(row[field]) is not str:
                 raise ValueError(f"期望事件 {identity} 的 {field} 类型非法")
         result.append(row)
@@ -154,7 +195,7 @@ def load_expected(path):
 
 def run_verify_manifest(db_path, expected_path) -> int:
     """严格校验；stdout 输出带版本的 JSON 结果，退出码 0/1/2。"""
-    result = {"schema_version": 1, "ok": False, "expected_file": str(expected_path),
+    result = {"schema_version": VERIFY_SCHEMA_VERSION, "ok": False, "expected_file": str(expected_path),
               "problems": [], "summary": None}
     try:
         expected_rows = load_expected(expected_path)
@@ -177,9 +218,7 @@ def run_verify_manifest(db_path, expected_path) -> int:
                 return 2
             con.execute("BEGIN")
             actual_rows = con.execute(
-                "SELECT app, session_id, record_id, model_raw, project_key, "
-                "session_initial_cwd, event_cwd, input_tokens, output_tokens, "
-                "cache_write_tokens, cache_read_tokens FROM usage_events"
+                f"SELECT {', '.join(VERIFY_COLUMNS)} FROM usage_events"
             ).fetchall()
         finally:
             if con.in_transaction:
@@ -191,13 +230,16 @@ def run_verify_manifest(db_path, expected_path) -> int:
         return 2
     normalized = []
     parse_problems = []
-    for row in actual_rows:
-        record = dict(zip(VERIFY_KEY + VERIFY_FIELDS, row))
-        identity = tuple(record[name] for name in VERIFY_KEY)
+    for i, row in enumerate(actual_rows):
+        record = dict(zip(VERIFY_COLUMNS, row))
+        try:
+            identity = event_identity(record)
+        except ValueError:
+            # 读库错误优先于事实差异。坏身份稍后定位，本阶段仍检查 token。
+            identity = {"row": i}
         tokens = {}
         bad = False
-        for field in ("input_tokens", "output_tokens",
-                      "cache_write_tokens", "cache_read_tokens"):
+        for field in TOKEN_FIELDS:
             value = parse_persisted_token(record[field], identity, field,
                                           parse_problems)
             tokens[field] = value
@@ -210,12 +252,11 @@ def run_verify_manifest(db_path, expected_path) -> int:
         result["problems"].extend(parse_problems)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 2
-    result["problems"].extend(compare_events(normalized, expected_rows))
+    verified, result["problems"] = reconcile_events(normalized, expected_rows)
     if result["problems"]:
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 1
     result["ok"] = True
-    verified = {tuple(r[name] for name in VERIFY_KEY): r for r in normalized}
     result["summary"] = {
         "requests": len(verified),
         "input": sum(r["input_tokens"] for r in verified.values()),

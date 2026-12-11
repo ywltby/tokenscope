@@ -25,11 +25,31 @@ type Result struct {
 	Dropped                 []DropCount
 	Copies                  []Copy
 	AntigravityObservations []model.UsageEvent
+	CodeBuddyObservations   []model.UsageEvent // distinct observations other than the representative
 }
 
 type strongKey struct {
 	agent           model.AgentKind
 	session, record string
+}
+
+type codeBuddyReplayKey struct {
+	event              model.UsageEvent
+	initial, cwd       string
+	hasInitial, hasCWD bool
+}
+
+func codeBuddyReplay(e model.UsageEvent) codeBuddyReplayKey {
+	k := codeBuddyReplayKey{event: e}
+	if e.SessionInitialCWD != nil {
+		k.initial, k.hasInitial = *e.SessionInitialCWD, true
+	}
+	if e.EventCWD != nil {
+		k.cwd, k.hasCWD = *e.EventCWD, true
+	}
+	k.event.SessionInitialCWD, k.event.EventCWD = nil, nil
+	k.event.TS = e.TS.Round(0).UTC()
+	return k
 }
 
 type weakCodexKey struct {
@@ -47,7 +67,7 @@ func fileKey(e model.UsageEvent) agFileKey {
 
 // Events applies the agent-specific identity, then merges independently
 // evidenced Claude copies across sessions. Input is not modified. Retained
-// events and current losing Antigravity observations keep their source order.
+// events and losing observations kept for history remain in source order.
 func Events(input []model.UsageEvent) Result {
 	if len(input) == 0 {
 		return Result{}
@@ -168,6 +188,7 @@ func Events(input []model.UsageEvent) Result {
 	}
 
 	out := Result{Events: make([]model.UsageEvent, 0, len(input)-deadCount)}
+	var codeBuddySeen map[codeBuddyReplayKey]bool
 	for i, e := range input {
 		if !dead[i] {
 			if _, isRepresentative := newIndex[i]; isRepresentative {
@@ -178,6 +199,17 @@ func Events(input []model.UsageEvent) Result {
 			out.Copies = append(out.Copies, Copy{KeptIndex: rep, Event: e})
 		} else if e.Agent == model.AntigravityCLI && agLatest[fileKey(e)] == i {
 			out.AntigravityObservations = append(out.AntigravityObservations, e)
+		} else if e.Agent == model.CodeBuddyCLI {
+			rep := input[strong[strongKey{e.Agent, e.SessionID, e.RecordID}]]
+			key := codeBuddyReplay(e)
+			if key == codeBuddyReplay(rep) || codeBuddySeen[key] {
+				continue
+			}
+			if codeBuddySeen == nil {
+				codeBuddySeen = make(map[codeBuddyReplayKey]bool)
+			}
+			codeBuddySeen[key] = true
+			out.CodeBuddyObservations = append(out.CodeBuddyObservations, e)
 		}
 	}
 	for i := range out.Copies {

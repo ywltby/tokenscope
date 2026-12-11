@@ -43,6 +43,14 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 	for _, e := range result.AntigravityObservations {
 		pending = append(pending, eventAndCopies{event: e})
 	}
+	var codeBuddyObservations map[[2]string][]model.UsageEvent
+	if len(result.CodeBuddyObservations) > 0 {
+		codeBuddyObservations = make(map[[2]string][]model.UsageEvent)
+		for _, e := range result.CodeBuddyObservations {
+			k := [2]string{e.SessionID, e.RecordID}
+			codeBuddyObservations[k] = append(codeBuddyObservations[k], e)
+		}
+	}
 	slices.SortStableFunc(pending, func(a, b eventAndCopies) int {
 		if order := cmp.Compare(a.zcodeOrder, b.zcodeOrder); order != 0 {
 			return order
@@ -79,6 +87,16 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 			key := copy.NativeSourceKey()
 			if !slices.ContainsFunc(w.Origins, func(o history.EventOrigin) bool { return o.Kind == "native_file" && o.Key == key }) {
 				w.Origins = append(w.Origins, nativeOrigin(copy.Agent, key))
+			}
+		}
+		if w.App == model.CodeBuddyCLI {
+			for _, e := range codeBuddyObservations[[2]string{item.event.SessionID, item.event.RecordID}] {
+				observation := nativeWrite(e)
+				if err := history.ValidateEventWrite(observation); err != nil {
+					out.Rejected[w.App]++
+					continue
+				}
+				w.CodeBuddyObservations = append(w.CodeBuddyObservations, observation)
 			}
 		}
 		if err := history.ValidateEventWrite(w); err != nil {

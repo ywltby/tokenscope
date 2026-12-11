@@ -2,7 +2,10 @@ package e2e
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"math"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -11,6 +14,7 @@ import (
 
 	"github.com/ywltby/tokenscope/internal/core/fsutil"
 	"github.com/ywltby/tokenscope/internal/core/settings"
+	"github.com/ywltby/tokenscope/internal/core/sqliteengine"
 )
 
 func uiSourcePaths(c *Case) error {
@@ -189,22 +193,15 @@ func uiSourcePaths(c *Case) error {
 	if err = s.Press("Technical details"); err != nil {
 		return err
 	}
-	wantDB := filepath.ToSlash(privacyZCodePath(c))
-	if _, err = uiWaitNode(s, "effective ZCode database file", func(n Node) bool {
-		return strings.EqualFold(filepath.ToSlash(n.Label), wantDB)
-	}); err != nil {
+	if err = uiRevealEffectiveSourcePath(s, "effective ZCode database file", privacyZCodePath(c)); err != nil {
 		return err
 	}
 	expected := filepath.ToSlash(uiDefaultClaude(c))
-	if _, err = uiWaitNode(s, "effective default Claude projects directory", func(n Node) bool {
-		return strings.EqualFold(filepath.ToSlash(n.Label), expected)
-	}); err != nil {
+	if err = uiRevealEffectiveSourcePath(s, "effective default Claude projects directory", expected); err != nil {
 		return err
 	}
 	codeBuddyRoot := filepath.Join(c.Root, "sources", "codebuddy-cli", "projects")
-	if _, err = uiWaitNode(s, "isolated CodeBuddy projects directory", func(n Node) bool {
-		return strings.EqualFold(filepath.ToSlash(n.Label), filepath.ToSlash(codeBuddyRoot))
-	}); err != nil {
+	if err = uiRevealEffectiveSourcePath(s, "isolated CodeBuddy projects directory", codeBuddyRoot); err != nil {
 		return err
 	}
 	if err = s.Press("Summary"); err != nil {
@@ -224,7 +221,230 @@ func uiSourcePaths(c *Case) error {
 	c.Record("source_cancel_file_identity_before_and_after", []uint64{originalFile.FileIndex, canceledFile.FileIndex})
 	c.Record("restored_effective_projects_path", expected)
 	c.Prove("source_paths_management_contract", "原生读取间隔置顶，七个应用各一个总开关。取消不写入设置，确认只恢复 Claude 发现规则。重启后保留旧请求和开关状态，重新启用 CodeBuddy CLI 后采集新增步骤。技术详情显示两个新来源的生效路径。")
+	if err := uiClose(s); err != nil {
+		return err
+	}
+	return c.Subcase("zcode-diagnostic-recovery", uiZCodeDiagnosticRecovery)
+}
+
+// Technical details can be taller than the native viewport. Let the shared
+// scroll driver find an offscreen label and require it to become visible.
+func uiRevealEffectiveSourcePath(s *Session, description, expected string) error {
+	expected = filepath.ToSlash(expected)
+	_, err := businessSeek(s, description, "", func(nodes []Node, window Window) (Node, bool) {
+		var offscreen Node
+		for _, n := range nodes {
+			if n.Role != "text" || !strings.EqualFold(filepath.ToSlash(n.Label), expected) {
+				continue
+			}
+			if businessInWindow(n, window) {
+				return n, true
+			}
+			offscreen = n
+		}
+		return offscreen, offscreen.ID != ""
+	})
+	return err
+}
+
+func uiZCodeDiagnosticRecovery(c *Case) error {
+	if err := uiSeed(c, func(p *settings.Settings) { p.CollectIntervalSecs = uiPtr(uint32(5)) }); err != nil {
+		return err
+	}
+	if err := seedPrivacyZCode(c); err != nil {
+		return err
+	}
+	path := privacyZCodePath(c)
+	db, err := sqliteengine.OpenReadWrite(path, time.Second)
+	if err != nil {
+		return err
+	}
+	const requests = 405
+	_, err = db.ExecContext(c.Ctx, `
+WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n < ?)
+INSERT INTO model_usage SELECT 'recovery-' || n, 'zcode-recovery', 'recovery-model-' || n,
+	1796169601000 + n, 'completed', 40, 3, 0, 0 FROM nums;`, requests-2)
+	if err := errors.Join(err, db.Close()); err != nil {
+		return err
+	}
+	s, err := c.Start()
+	if err != nil {
+		return err
+	}
+	if err := uiWaitRequests(s, requests, 14*time.Second); err != nil {
+		return err
+	}
+	writer, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if writer != nil {
+			_ = writer.Close()
+		}
+	}()
+	if err := s.Press("Refresh"); err != nil {
+		return err
+	}
+	const busy = "The ZCode database is busy"
+	if _, err := uiWaitNode(s, "ZCode busy in the summary", func(n Node) bool { return strings.Contains(n.Label, busy) }); err != nil {
+		return err
+	}
+	const tableLabel, anchorModel = "Request details", "recovery-model-191"
+	anchor, err := businessFindRow(s, tableLabel, "ZCode request on the second page", func(row businessTableRow) bool {
+		return slices.Contains(row.Text, anchorModel)
+	})
+	if err != nil {
+		return err
+	}
+	before, err := uiSettledRecoveryAnchor(s, tableLabel, anchor.Node.ID, anchorModel)
+	c.Record("zcode_anchor_before_recovery", before)
+	if err != nil {
+		return err
+	}
+	if err := businessGoSettings(s, "Data sources"); err != nil {
+		return err
+	}
+	if _, err := uiWaitNode(s, "ZCode busy in Settings", func(n Node) bool { return strings.Contains(n.Label, busy) }); err != nil {
+		return err
+	}
+	if err := s.Capture("zcode-settings-busy.png"); err != nil {
+		return err
+	}
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	writer = nil
+	waitClear := func(page string) error {
+		return uiEventually(c.Ctx, 14*time.Second, "scheduled ZCode recovery in "+page, func() (bool, error) {
+			nodes, err := s.Tree()
+			return !slices.ContainsFunc(nodes, func(n Node) bool { return strings.Contains(n.Label, busy) }), err
+		})
+	}
+	// Do not press Refresh or switch pages while waiting for the settings
+	// notice to clear. That must be done by the actual 5-second scheduler.
+	if err := waitClear("Settings"); err != nil {
+		return err
+	}
+	if err := s.Capture("zcode-settings-recovered.png"); err != nil {
+		return err
+	}
+	if err := businessGoSummary(s); err != nil {
+		return err
+	}
+	after, err := uiSettledRecoveryAnchor(s, tableLabel, anchor.Node.ID, anchorModel)
+	c.Record("zcode_anchor_after_recovery", after)
+	if err != nil {
+		return err
+	}
+	if !before.preserves(after) {
+		return fmt.Errorf("ZCode request lost its retained viewport anchor: before=%+v, after=%+v", before, after)
+	}
+	if _, err := businessFindRow(s, tableLabel, "ZCode request after the old page cursor", func(row businessTableRow) bool {
+		return slices.Contains(row.Text, "zcode-fixture-model")
+	}); err != nil {
+		return err
+	}
+	if _, err := businessReveal(s, "Refresh", func(n Node) bool { return n.Role == "button" }); err != nil {
+		return err
+	}
+	if err := waitClear("Summary"); err != nil {
+		return err
+	}
+	if err := uiWaitRequests(s, requests, 8*time.Second); err != nil {
+		return err
+	}
+	if err := s.Capture("zcode-summary-recovered.png"); err != nil {
+		return err
+	}
+	c.Record("zcode_diagnostic_recovery", map[string]any{
+		"requests_before_and_after": requests, "anchor_model": anchorModel, "row_id": anchor.Node.ID,
+		"anchor_relative_y_before": before.innerY(), "anchor_relative_y_after": after.innerY(), "later_page_readable": true,
+	})
+	c.check("zcode_diagnostic_recovery_without_usage_change", true,
+		"Held and released the synthetic ZCode DB. The scheduler cleared both native notices without new usage, and the old page/scroll position and later rows remained usable.")
 	return uiClose(s)
+}
+
+type recoveryAnchorSample struct {
+	RowID                 string  `json:"row_id"`
+	TableID               string  `json:"table_id"`
+	ViewportID            string  `json:"viewport_id"`
+	Row                   Rect    `json:"row_bounds"`
+	Table                 Rect    `json:"table_bounds"`
+	Viewport              Rect    `json:"viewport_bounds"`
+	OuterHeadingY         float64 `json:"outer_heading_y_relative_to_root"`
+	OuterHeadingAvailable bool    `json:"outer_heading_available"`
+}
+
+func (a recoveryAnchorSample) innerY() float64 { return a.Row.Y - a.Viewport.Y }
+
+func (a recoveryAnchorSample) preserves(b recoveryAnchorSample) bool {
+	return a.RowID != "" && a.RowID == b.RowID && a.TableID == b.TableID && a.ViewportID == b.ViewportID &&
+		math.Abs(a.innerY()-b.innerY()) <= 3
+}
+
+func uiSettledRecoveryAnchor(s *Session, table, rowID, model string) (recoveryAnchorSample, error) {
+	w, err := uiWindow(s)
+	if err != nil {
+		return recoveryAnchorSample{}, err
+	}
+	var row recoveryAnchorSample
+	var sameSince time.Time
+	// MyGo glides a wheel notch for 150 ms. The row can first be visible
+	// before it settles. Sample the row and its own viewport from the same
+	// tree, and require a full glide interval with no geometry changes.
+	err = uiEventually(s.Case.Ctx, 6*time.Second, "settled visible ZCode request "+model, func() (bool, error) {
+		nodes, err := s.Tree()
+		if err != nil {
+			return false, err
+		}
+		now := time.Now()
+		sample, ok := uiRecoveryAnchorInTree(nodes, w, table, rowID, model)
+		if !ok {
+			sameSince = time.Time{}
+			return false, nil
+		}
+		if sample != row || sameSince.IsZero() {
+			row, sameSince = sample, now
+			return false, nil
+		}
+		return now.Sub(sameSince) >= 150*time.Millisecond, nil
+	})
+	return row, err
+}
+
+func uiRecoveryAnchorInTree(nodes []Node, w Window, tableLabel, rowID, model string) (recoveryAnchorSample, bool) {
+	table, rows := businessTable(nodes, tableLabel)
+	byID := businessNodesByID(nodes)
+	for _, r := range rows {
+		if r.Node.ID != rowID || !slices.Contains(r.Text, model) || !businessInWindow(r.Node, w) {
+			continue
+		}
+		viewport := byID[r.Node.Parent]
+		if viewport.Role == "listItem" {
+			viewport = byID[viewport.Parent]
+		}
+		row := r.Node.Bounds
+		if viewport.Role != "group" || viewport.Parent != table.ID || !businessInWindow(viewport, w) ||
+			row.Y < max(53, viewport.Bounds.Y) ||
+			row.Y+row.Height > min(w.ContentBounds.Height, viewport.Bounds.Y+viewport.Bounds.Height) {
+			continue
+		}
+		sample := recoveryAnchorSample{RowID: rowID, TableID: table.ID, ViewportID: viewport.ID,
+			Row: row, Table: table.Bounds, Viewport: viewport.Bounds}
+		// Removing a notice can move the enclosing page and table. Keep
+		// those coordinates as evidence, not as the inner list's scroll.
+		root := byID[table.Parent]
+		for _, n := range nodes {
+			if root.Role == "scroll" && n.Parent == root.ID && n.Role == "heading" && n.Label == root.Label {
+				sample.OuterHeadingY, sample.OuterHeadingAvailable = n.Bounds.Y-root.Bounds.Y, true
+				break
+			}
+		}
+		return sample, true
+	}
+	return recoveryAnchorSample{}, false
 }
 
 func uiAntigravityDefaultSource(s *Session, phase string) error {

@@ -182,15 +182,28 @@ func optionalSnapshotMember(path string, classifySharing bool) (*lockedSnapshotF
 	return file, err
 }
 
-func inactiveSnapshotJournal(path string, classifySharing bool, stats *CaptureStats) (*lockedSnapshotFile, error) {
+type snapshotJournalCheck uint8
+
+const (
+	clearedJournalHeader snapshotJournalCheck = iota
+	sqliteJournalFirstByte
+)
+
+func inactiveSnapshotJournal(path string, classifySharing bool, check snapshotJournalCheck, stats *CaptureStats) (*lockedSnapshotFile, error) {
 	file, err := optionalSnapshotMember(path, classifySharing)
 	if err != nil || file == nil || file.length == 0 {
 		return file, err
 	}
-	// SQLite PERSIST clears the 28-byte header and may then truncate it
-	// to journal_size_limit. Read the full available prefix while pinned.
+	// The general capture requires a cleared PERSIST header, possibly
+	// shortened by journal_size_limit. The pinned paged view instead uses
+	// SQLite's pager probe: before a journal becomes valid its first byte
+	// is zero, even if the remaining header already contains metadata.
 	var header, cleared [28]byte
-	prefix := header[:min(file.length, uint64(len(header)))]
+	limit := uint64(len(header))
+	if check == sqliteJournalFirstByte {
+		limit = 1
+	}
+	prefix := header[:min(file.length, limit)]
 	n, readErr := file.file.ReadAt(prefix, 0)
 	if stats != nil {
 		stats.BytesRead += int64(n)
@@ -246,7 +259,7 @@ func canonicalSnapshotPath(handle windows.Handle) (string, error) {
 	}
 }
 
-func withFrozenSnapshotFiles(path string, opts FreezeOptions, read func(main, wal *lockedSnapshotFile) error) (err error) {
+func withFrozenSnapshotFiles(path string, opts FreezeOptions, journalCheck snapshotJournalCheck, read func(main, wal *lockedSnapshotFile) error) (err error) {
 	if !filepath.IsLocal(filepath.Base(path)) {
 		return fmt.Errorf("%w: invalid database basename", ErrUnsafeSnapshot)
 	}
@@ -282,7 +295,7 @@ func withFrozenSnapshotFiles(path string, opts FreezeOptions, read func(main, wa
 			return fmt.Errorf("%w: SQLite main file has a different canonical name", ErrUnsafeSnapshot)
 		}
 	}
-	journal, err := inactiveSnapshotJournal(path+"-journal", classifySharing, opts.Stats)
+	journal, err := inactiveSnapshotJournal(path+"-journal", classifySharing, journalCheck, opts.Stats)
 	if err != nil {
 		return err
 	}
@@ -295,7 +308,7 @@ func withFrozenSnapshotFiles(path string, opts FreezeOptions, read func(main, wa
 	// No rollback journal at the first check, and no WAL: recheck the
 	// journal before reading a potentially dirty main image.
 	if walFile == nil && journal == nil {
-		journal, err = inactiveSnapshotJournal(path+"-journal", classifySharing, opts.Stats)
+		journal, err = inactiveSnapshotJournal(path+"-journal", classifySharing, journalCheck, opts.Stats)
 		if err != nil {
 			return err
 		}
@@ -304,7 +317,7 @@ func withFrozenSnapshotFiles(path string, opts FreezeOptions, read func(main, wa
 }
 
 func captureFrozen(path string, limit uint64, opts FreezeOptions) (key string, db, wal []byte, err error) {
-	err = withFrozenSnapshotFiles(path, opts, func(main, walFile *lockedSnapshotFile) error {
+	err = withFrozenSnapshotFiles(path, opts, clearedJournalHeader, func(main, walFile *lockedSnapshotFile) error {
 		var walBytes uint64
 		if walFile != nil {
 			walBytes = walFile.length
@@ -331,7 +344,7 @@ func captureFrozen(path string, limit uint64, opts FreezeOptions) (key string, d
 }
 
 func frozenUserVersion(path string) (version int64, err error) {
-	err = withFrozenSnapshotFiles(path, FreezeOptions{}, func(main, wal *lockedSnapshotFile) error {
+	err = withFrozenSnapshotFiles(path, FreezeOptions{}, clearedJournalHeader, func(main, wal *lockedSnapshotFile) error {
 		var reader io.ReaderAt
 		var length int64
 		if wal != nil {
@@ -345,7 +358,7 @@ func frozenUserVersion(path string) (version int64, err error) {
 }
 
 func withProtectedPages(path string, opts FreezeOptions, visit func(ProtectedSnapshotInfo, io.ReaderAt, io.ReaderAt, int64, int64) error) error {
-	return withFrozenSnapshotFiles(path, opts, func(main, wal *lockedSnapshotFile) error {
+	return withFrozenSnapshotFiles(path, opts, sqliteJournalFirstByte, func(main, wal *lockedSnapshotFile) error {
 		canonical, err := canonicalSnapshotPath(windows.Handle(main.file.Fd()))
 		if err != nil {
 			return err

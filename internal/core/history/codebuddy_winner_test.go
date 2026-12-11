@@ -1,7 +1,10 @@
 package history
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,5 +143,198 @@ func TestCodeBuddyLegacyTieRequiresMatchingOriginEvidence(t *testing.T) {
 				t.Fatalf("wrong final row or lost anchor: %+v / %v", row, err)
 			}
 		})
+	}
+}
+
+func TestCodeBuddyLegacyMatchesHigherProofForEachPayload(t *testing.T) {
+	for _, recovered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stored_is_winner_%t", recovered), func(t *testing.T) {
+			db, ctx := openFixtureHistory(t)
+			q := sqlcgen.New(db.db)
+			a := codeBuddyWinnerFixtureWrite("a", 2, 10)
+			z := codeBuddyWinnerFixtureWrite("z", 7, 10)
+			m := codeBuddyWinnerFixtureWrite("m", 4, 10)
+			n := codeBuddyWinnerFixtureWrite("n", 7, 10)
+			y := codeBuddyWinnerFixtureWrite("y", 5, 10)
+			known, copyProject := "C:/work/known", "C:/work/copy"
+			m.ProjectKey, m.SessionInitialCWD, m.EventCWD = &known, &known, &known
+			n.ProjectKey, n.SessionInitialCWD, n.EventCWD = &copyProject, &copyProject, &copyProject
+			if _, err := db.WriteCollected(ctx, []EventWrite{a}, nil); err != nil {
+				t.Fatal(err)
+			}
+			id, err := q.FindEventByKey(ctx, a.EventKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Both fixtures start from the same legacy origin set. The
+			// already-recovered row has the lower n key cached by v2.
+			old, floor := m, m.EventKey
+			if recovered {
+				old.Tokens, floor = n.Tokens, n.EventKey
+			}
+			old.EventKey = a.EventKey
+			if err := updateEvent(ctx, q, id, old, ParserRevision); err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range []EventWrite{m, n, z} {
+				if _, err := addOrigin(ctx, q, id, w.Origins[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range 66 {
+				noise := codeBuddyWinnerFixtureWrite(fmt.Sprintf("zz-%02d", i), 6, 10)
+				if _, err := addOrigin(ctx, q, id, noise.Origins[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := q.UpsertMeta(ctx, sqlcgen.UpsertMetaParams{Key: codeBuddyWinnerMetaKey(id), Value: floor}); err != nil {
+				t.Fatal(err)
+			}
+			incoming, wantClass := n, Update
+			if recovered {
+				incoming, wantClass = y, Stale
+			}
+			generation, err := db.Generation(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if class, err := db.ClassifyWrite(ctx, incoming); err != nil || class != wantClass {
+				t.Errorf("incoming class = %s / %v; want %s", class, err, wantClass)
+			}
+			if found, err := q.GetMeta(ctx, codeBuddyWinnerMetaKey(id)); err != nil || found != floor {
+				t.Fatalf("classification mutated stored rank: %q / %v", found, err)
+			}
+			if summary, err := db.WriteCollected(ctx, []EventWrite{incoming}, nil); err != nil ||
+				(!recovered && summary.Updated != 1) || (recovered && summary.Stale != 1) {
+				t.Errorf("write did not match read-only classification: %+v / %v", summary, err)
+			}
+			if found, err := q.GetMeta(ctx, codeBuddyWinnerMetaKey(id)); err != nil || found != z.EventKey {
+				t.Errorf("proof was not found on second page: got %q / %v; want %q", found, err, z.EventKey)
+			}
+			row, err := q.GetEvent(ctx, id)
+			if err != nil || row.EventKey != a.EventKey || row.InputTokens != "7" || row.OutputTokens != "3" ||
+				queryText(row.ProjectKey, "") != known || queryText(row.SessionInitialCwd, "") != known || queryText(row.EventCwd, "") != known {
+				t.Errorf("wrong durable request or low-rank copy moved its directories: %+v / %v", row, err)
+			}
+			if recovered {
+				// y's origin is new in this round, so it may advance the
+				// generation once. A persistent rank-only correction may not.
+				if after, err := db.Generation(ctx); err != nil || after != generation+1 {
+					t.Errorf("one new origin should advance generation once: %d -> %d / %v", generation, after, err)
+				}
+			}
+			revised := "D:/work/revised"
+			z.ProjectKey, z.SessionInitialCWD, z.EventCWD = &revised, &revised, &revised
+			if class, err := db.ClassifyWrite(ctx, z); err != nil || class != Update {
+				t.Errorf("matching winner reload changed directory class: %s / %v", class, err)
+			}
+			if _, err := db.WriteCollected(ctx, []EventWrite{z}, nil); err != nil {
+				t.Fatal(err)
+			}
+			row, err = q.GetEvent(ctx, id)
+			if err != nil || queryText(row.ProjectKey, "") != revised || queryText(row.SessionInitialCwd, "") != revised ||
+				queryText(row.EventCwd, "") != revised || row.EventKey != a.EventKey {
+				t.Errorf("actual winner could not update its directories: %+v / %v", row, err)
+			}
+		})
+	}
+}
+
+func TestCodeBuddyLegacyProofAndRegistrationsRollBackTogether(t *testing.T) {
+	db, ctx := openFixtureHistory(t)
+	q := sqlcgen.New(db.db)
+	a := codeBuddyWinnerFixtureWrite("a", 2, 10)
+	m := codeBuddyWinnerFixtureWrite("m", 4, 10)
+	n := codeBuddyWinnerFixtureWrite("n", 7, 10)
+	y := codeBuddyWinnerFixtureWrite("y", 5, 10)
+	z := codeBuddyWinnerFixtureWrite("z", 7, 10)
+	id, err := insertEvent(ctx, q, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := m
+	old.EventKey = a.EventKey
+	if err := updateEvent(ctx, q, id, old, ParserRevision); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []EventWrite{a, m, z} {
+		if _, err := addOrigin(ctx, q, id, w.Origins[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := q.UpsertMeta(ctx, sqlcgen.UpsertMetaParams{Key: codeBuddyWinnerMetaKey(id), Value: m.EventKey}); err != nil {
+		t.Fatal(err)
+	}
+	// Replaying m links this pre-alias row while unpersisted n proves z.
+	y.CodeBuddyObservations = []EventWrite{n, m}
+	regN := SourceFileRecord{
+		Key:         SourceFileKey{App: y.App, Root: "/fixture/projects", Path: "/fixture/projects/n.jsonl"},
+		Fingerprint: "n-fingerprint", ContextRevision: "7|codebuddy-v2",
+	}
+	if err := db.TouchSourceFile(ctx, regN); err != nil {
+		t.Fatal(err)
+	}
+	regN.ContextRevision = "7|codebuddy-v3"
+	regY := regN
+	regY.Key.Path, regY.Fingerprint = "/fixture/projects/y.jsonl", "y-fingerprint"
+	generation, err := db.Generation(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.ExecContext(ctx, `CREATE TRIGGER reject_codebuddy_registration BEFORE INSERT ON source_files
+		WHEN NEW.path = '/fixture/projects/y.jsonl' BEGIN SELECT RAISE(ABORT, 'synthetic file registration fault'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	files := []SourceFileRecord{regN, regY}
+	if _, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{y}, nil, files); err == nil ||
+		!strings.Contains(err.Error(), "synthetic file registration fault") {
+		t.Fatalf("expected the registration fault after staging writes, got %v", err)
+	}
+	row, err := q.GetEvent(ctx, id)
+	if err != nil || row.EventKey != a.EventKey || row.InputTokens != "4" || row.OutputTokens != "6" {
+		t.Errorf("fact changed across rollback: %+v / %v", row, err)
+	}
+	if winner, err := q.GetMeta(ctx, codeBuddyWinnerMetaKey(id)); err != nil || winner != m.EventKey {
+		t.Errorf("winner changed across rollback: %s / %v", winner, err)
+	}
+	for _, candidate := range []EventWrite{n, y} {
+		if _, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "native_file", OriginKey: candidate.EventKey}); !errors.Is(err, sql.ErrNoRows) {
+			t.Errorf("origin survived rollback: %v", err)
+		}
+	}
+	alias := a.Aliases[0]
+	if _, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: a.App.String(), Scheme: alias.Scheme, Value: alias.Value}); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("alias survived rollback: %v", err)
+	}
+	if rec, err := db.SourceFile(ctx, regN.Key); err != nil || rec.ContextRevision != "7|codebuddy-v2" || rec.Observations != 1 {
+		t.Errorf("file revision advanced across rollback: %+v / %v", rec, err)
+	}
+	if _, err := db.SourceFile(ctx, regY.Key); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("failed file was registered: %v", err)
+	}
+	if got, err := db.Generation(ctx); err != nil || got != generation {
+		t.Errorf("generation changed across rollback: %d -> %d / %v", generation, got, err)
+	}
+	if _, err := db.db.ExecContext(ctx, "DROP TRIGGER reject_codebuddy_registration"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{y}, nil, files)
+	if err != nil || got.Updated != 1 || got.Inserted != 0 || got.OriginsAdded != 2 || got.AliasesAdded != 1 {
+		t.Fatalf("retry should change one fact and register its evidence: %+v / %v", got, err)
+	}
+	row, err = q.GetEvent(ctx, id)
+	if err != nil || row.EventKey != a.EventKey || row.InputTokens != "7" || row.OutputTokens != "3" {
+		t.Errorf("retry failed to preserve identity or restore usage: %+v / %v", row, err)
+	}
+	if winner, err := q.GetMeta(ctx, codeBuddyWinnerMetaKey(id)); err != nil || winner != z.EventKey {
+		t.Errorf("retry missed historical proof: %s / %v", winner, err)
+	}
+	for _, file := range files {
+		if rec, err := db.SourceFile(ctx, file.Key); err != nil || rec.ContextRevision != "7|codebuddy-v3" {
+			t.Errorf("retry did not advance file revision: %+v / %v", rec, err)
+		}
+	}
+	if got, err := db.Generation(ctx); err != nil || got != generation+1 {
+		t.Errorf("retry should advance generation just once: %d -> %d / %v", generation, got, err)
 	}
 }

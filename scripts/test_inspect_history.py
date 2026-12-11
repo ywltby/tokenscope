@@ -62,7 +62,7 @@ COLS = ("app", "session_id", "record_id", "model_raw", "project_key",
         "input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens")
 
 
-def base_event(record_id: str, session_id: str, project: str, sic: str,
+def base_event(record_id: str, session_id: str | None, project: str | None, sic: str | None,
                event_cwd, inp: int, outp: int) -> dict:
     return {
         "app": "claude-code",
@@ -84,6 +84,12 @@ def expected_events() -> list:
         return json.load(fh)["events"]
 
 
+def zcode_event(record_id="请求-null", session_id=None):
+    event = base_event(record_id, session_id, None, None, None, 12, 3)
+    event.update(app="zcode", model_raw="合成模型")
+    return event
+
+
 def insert_events(db: str, events: list) -> None:
     con = sqlite3.connect(db)
     con.executescript(SCHEMA)
@@ -102,7 +108,7 @@ def insert_events(db: str, events: list) -> None:
                 str(ev["model_raw"]),
                 ev["session_id"],
                 ev["record_id"],
-                str(ev["project_key"]),
+                None if ev["project_key"] is None else str(ev["project_key"]),
                 None if ev["session_initial_cwd"] is None else str(ev["session_initial_cwd"]),
                 None if ev["event_cwd"] is None else str(ev["event_cwd"]),
                 str(ev["input_tokens"]),
@@ -137,6 +143,22 @@ class VerifyManifestCase(unittest.TestCase):
         db = str(self.dir / f"history-{counter}.db")
         insert_events(db, events)
         return db
+
+    def verify_events(self, db: str, expected: list) -> subprocess.CompletedProcess:
+        self.expected_path.write_text(
+            json.dumps({"schema_version": 1, "events": expected}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        return self.run_verify(db, str(self.expected_path))
+
+    @staticmethod
+    def update_actual(db, query, params):
+        con = sqlite3.connect(db)
+        try:
+            con.execute(query, params)
+            con.commit()
+        finally:
+            con.close()
 
     # ---------- 正例 ----------
 
@@ -370,6 +392,131 @@ class VerifyManifestCase(unittest.TestCase):
         self.assertEqual(payload["summary"]["requests"], 1)
         self.assertEqual(payload["summary"]["input"], 400)
         self.assertEqual(payload["summary"]["output"], 100)
+
+    def test_zcode_session_values_and_legacy_keys_in_one_unordered_manifest(self):
+        events = [
+            zcode_event(),
+            base_event("same", "apple", "C:/work/a", None, None, 2, 1),
+            zcode_event("r-empty", ""),
+            base_event("same", "berry", "C:/work/b", None, None, 4, 3),
+            zcode_event("r-literal-null", "NULL"),
+        ]
+        r = self.verify_events(self.make_db(list(reversed(events))), events)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        payload = json.loads(r.stdout)
+        self.assertEqual(payload["schema_version"], 1)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["problems"], [])
+        self.assertEqual(payload["summary"], {"requests": 5, "input": 42, "output": 13, "projects": 3})
+
+    def test_zcode_session_is_compared_as_a_field_of_the_same_request(self):
+        db = self.make_db([zcode_event()])
+        for value in ("", "NULL", "另一会话"):
+            with self.subTest(value=value):
+                r = self.verify_events(db, [zcode_event(session_id=value)])
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertEqual(json.loads(r.stdout)["problems"], [
+                    {"kind": "field", "identity": ["zcode", "请求-null"], "field": "session_id",
+                     "expected": value, "actual": None},
+                ])
+
+    def test_zcode_duplicate_request_across_sessions(self):
+        one = [zcode_event(session_id="alpha")]
+        duplicate = one + [zcode_event(session_id="beta")]
+        for label, actual, expected in (("actual", duplicate, one), ("expected", one, duplicate)):
+            with self.subTest(label=label):
+                r = self.verify_events(self.make_db(actual), expected)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                problem, = json.loads(r.stdout)["problems"]
+                self.assertEqual(problem["kind"], "duplicate_identity")
+                self.assertIn(label, problem["detail"])
+                self.assertIn("请求-null", problem["detail"])
+
+    def test_zcode_missing_and_extra_rows_are_located_by_request_id(self):
+        r = self.verify_events(self.make_db([zcode_event("额外")]), [zcode_event("缺失")])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["problems"], [
+            {"kind": "missing", "identity": ["zcode", "缺失"]},
+            {"kind": "unexpected", "identity": ["zcode", "额外"]},
+        ])
+
+    def test_zcode_invalid_actual_session_type_stays_a_fact_error(self):
+        event = zcode_event()
+        event["session_id"] = sqlite3.Binary(b"not-text")
+        r = self.verify_events(self.make_db([event]), [zcode_event()])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        problem, = json.loads(r.stdout)["problems"]
+        self.assertEqual(problem["kind"], "invalid_identity")
+        self.assertIn("session_id", problem["detail"])
+        self.assertIn("请求-null", problem["detail"])
+
+    def test_zcode_invalid_manifest_session_or_request_id_is_exit_2(self):
+        db = self.make_db([zcode_event()])
+        for missing, field, value in (
+            (True, "session_id", None),
+            (False, "session_id", 42),
+            (True, "record_id", None),
+            (False, "record_id", None),
+            (False, "record_id", ""),
+            (False, "record_id", " \t "),
+            (False, "record_id", "nul\0request"),
+            (False, "record_id", 42),
+        ):
+            with self.subTest(missing=missing, field=field, value=value):
+                event = zcode_event()
+                if missing:
+                    event.pop(field)
+                else:
+                    event[field] = value
+                r = self.verify_events(db, [event])
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(field, r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+
+    def test_zcode_actual_record_id_must_be_admissible_without_trimming(self):
+        for record in (" \t ", "nul\0request"):
+            with self.subTest(record=record):
+                r = self.verify_events(self.make_db([zcode_event(record)]), [zcode_event()])
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                problem, = json.loads(r.stdout)["problems"]
+                self.assertEqual(problem["kind"], "invalid_identity")
+                self.assertIn("record_id", problem["detail"])
+        record = zcode_event(" exact id ")
+        r = self.verify_events(self.make_db([record]), [record])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_non_zcode_still_requires_nonempty_session(self):
+        events = expected_events()
+        db = self.make_db(events)
+        for session in (None, ""):
+            with self.subTest(session=session):
+                r = self.verify_events(db, [dict(events[0], session_id=session)])
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_zcode_bad_actual_token_keeps_read_error_and_request_id(self):
+        db = self.make_db([zcode_event()])
+        for value in (sqlite3.Binary(b"1"), " 12 ", "18446744073709551616", "9" * 5000):
+            with self.subTest(value_type=type(value).__name__, length=len(value)):
+                self.update_actual(db, "UPDATE usage_events SET input_tokens = ?", (value,))
+                r = self.verify_events(db, [zcode_event()])
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                problem, = json.loads(r.stdout)["problems"]
+                self.assertEqual((problem["kind"], problem["identity"], problem["field"]),
+                                 ("field", ["zcode", "请求-null"], "input_tokens"))
+
+    def test_zcode_blob_metadata_remains_a_located_fact_difference(self):
+        for field in ("model_raw", "project_key", "session_initial_cwd", "event_cwd"):
+            with self.subTest(field=field):
+                db = self.make_db([zcode_event()])
+                self.update_actual(db, f"UPDATE usage_events SET {field} = ?", (sqlite3.Binary(b"x"),))
+                r = self.verify_events(db, [zcode_event()])
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                problem, = json.loads(r.stdout)["problems"]
+                self.assertEqual((problem["kind"], problem["identity"], problem["field"]),
+                                 ("field", ["zcode", "请求-null"], field))
+                self.assertEqual(problem["actual"], {"type": "blob"})
 
     def test_unknown_app_still_rejected(self):
         # 未知 app 的拒绝校验保留（不能因扩展白名单而放开）。
