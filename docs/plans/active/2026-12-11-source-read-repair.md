@@ -1,6 +1,6 @@
 # ZCode 与 CodeBuddy CLI 数据读取复核修复方案
 
-**状态　五项已实现，定向回归通过，整体验证见文末。** 分支 `dev/zcode-codebuddy`，代码基线 `e54390c`，同一 `0.13.0` 开发批次。证据使用隔离合成数据。上一轮九个定向反例及其通过记录已归档，作为本轮回归清单。[上一轮验证记录](../archive/partial/2026-12-11-source-review-fixes.md)
+**状态　五项已修复并通过本地验收。** 分支 `dev/zcode-codebuddy`，代码基线 `e54390c`，修复提交 `62000ad`，同一 `0.13.0` 开发批次。证据使用隔离合成数据。上一轮九个定向反例及其通过记录已归档，作为本轮回归清单。[上一轮验证记录](../archive/partial/2026-12-11-source-review-fixes.md)
 
 | 优先级 | 工作项 | 基线上的错误 | 修复验收 |
 | --- | --- | --- | --- |
@@ -181,4 +181,9 @@ python -B -X utf8 -m unittest discover -s scripts -p 'test_*.py'
 - **原生界面。** `ui-source-paths` 和 `zcode-diagnostic-recovery` 子场景通过。设置页在未按刷新时随定时采集清除占用，返回汇总后也无占用。前后均为 405 次请求，同一行在同一虚拟列表内的偏移均为 360 px，旧页能继续读后续页。受控本地构建及证据在 `qa-artifacts/source-read-repair-mxisd17d`，构建应用 SHA-256 前缀为 `10f20e4fa934`，记录为带修复变更的 `a480281` 工作树。前两次证据保留，分别定位为技术详情节点在视口外、滚轮动画期间跨帧取坐标。改为真实滚动揭示和稳定同帧测量，仍拒绝真实的列表锚点偏移。[原生场景](../../../internal/e2e/scenarios_ui_sources.go)
 - **历史清单。** 在基线上正式采入 1 次、15 token 后，合法空会话清单仍退出 2。同一已生成历史库的 SHA-256 前缀 `2f25455693e8`，修正版清单版本 1 的退出码为 0，输入 12、输出 3。把会话改为空串或输入桶改为 13 分别退出 1，准确定位 `(zcode, r-null)` 的 `session_id` 和 `input_tokens`。结构化结果见 `qa-artifacts/source-repair-old-a7e8768983/manifest.json`。[正式采集后运行 CLI 的用例](../../../internal/core/integration_test/zcode_manifest_windows_test.go)
 
-九项回归与完整门禁的结果随验证提交回填。统计口径同步到 §2.5–2.6，历史表结构、全局解析修订及候选版本不变。真实会话复读、正式安装升级与远端检查不作为本轮本地通过项。[统计语义](../../stats-semantics.md) · [计划总账](../README.md)
+## 整体验证
+
+- 修复提交 `62000ad` 的 Windows 完整提交门禁退出 0。普通、验收标签、竞态和验收标签竞态四组 Go 测试各有 51 个测试包通过，九项此前的定向回归均复跑。两组构建、两组 vet、SQLC、语言目录、构建输入和 460 项脚本契约通过。
+- 从干净的 `62000ad` 再构建并运行 `ui-source-paths`，退出 0，两个交互契约及 ZCode 恢复子场景均通过。实窗回到汇总时仍为第 2 页同一请求行，列表内偏移前后均为 360 px，且能继续读后续页。前后同为 405 次请求。受控构建 SHA-256 前缀 `fc79c437b525`，原生证据在 `qa-artifacts/source-read-repair-62000ad-mxitle83`。驱动核对的真实数据目录指纹未变。
+
+统计口径同步到 §2.5–2.6，历史表结构、全局解析修订及候选版本不变。真实会话复读、正式安装升级与远端检查不作为本轮本地通过项。[统计语义](../../stats-semantics.md) · [计划总账](../README.md)
