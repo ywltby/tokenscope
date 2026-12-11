@@ -1,6 +1,6 @@
 # 双来源读取与项目归属再复核
 
-**状态　修复已实现，定向与实窗复验通过。** `dev/zcode-codebuddy`，产品基线 `62000ad`，文档基线 `55f669f`。上一轮的五个反例保留，作为本轮回归。[前轮修复与验收](2026-12-11-source-read-repair.md)
+**状态　已修复并通过本地验收。** `dev/zcode-codebuddy`，产品基线 `62000ad`，文档基线 `55f669f`，修复提交 `df6725f`。上一轮的五个反例保留，作为本轮回归。[前轮修复与验收](2026-12-11-source-read-repair.md)
 
 ## 不变量
 
@@ -29,3 +29,9 @@
 - **缺失提示与待发刷新。** 第二库补回后，真实运行时后台采集从 6 次变为 7 次，设置及汇总都清掉缺失提示，保留独立 CodeBuddy 发现告警。只有独立状态读取见到缺失时，在恢复后的同量采集上也清除提示，保留原代际和查询 ID。迟到的旧发现不覆盖新通知。验证时另复现了两个手动来源共用设置重置控件键的崩溃，修复后各有独立重置控件。受控首查在途时确认 `Busy=true`、`RefreshPending=true`，排队返回 nil 后仍真正启动并完成手动刷新。[运行时回归](../../../cmd/tokenscope/runtime_source_diagnostics_windows_test.go) · [旧状态读取回归](../../../internal/core/report/source_status_test.go)
 - **原生界面。** 在含本轮改动的 `55f669f` 工作树受控构建，`ui-source-paths` 退出 0，两个子场景均通过。新场景设置页保持打开，补回第二库后无需手动刷新，双页缺失提示清除，CodeBuddy 告警保留，计数为 6 → 7。此前的占用场景仍为 405 次、同一可见行的列表内偏移均为 360 px，后续页可继续。构建与证据位于 `qa-artifacts/source-read-followup-mxj507ox/native-before-commit`，产物 SHA-256 前缀 `83970735447d`，驱动核对的真实数据目录指纹未变。
 - **清单文本。** 用正式采集生成只含 U+001C 请求 ID 的历史库，SHA-256 前缀 `eb1a0e163bc0`。旧脚本读到合法清单仍退出 2，期望会话含孤立代理码时会抛出编码异常。修复后用同一个库验证正常空会话、空串差异和孤立代理码，依次退出 0、1、2，均输出可解析 UTF-8 JSON。合成证据位于 `qa-artifacts/source-read-followup-mxj507ox/manifest/evidence.json`，51 项对账单测与 28 项旧升级夹具测试通过。[Go 到对账 CLI](../../../internal/core/integration_test/zcode_manifest_windows_test.go)
+
+## 整批验证
+
+- `df6725f` 的 Windows 完整提交门禁退出 0，普通、验收标签、竞态及验收标签竞态各 51 个 Go 测试包通过，复跑上一轮五项回归及更早的定向用例。两组构建、两组 vet、SQLC、语言目录、构建输入和 463 项脚本契约通过。门禁摘要在 `qa-artifacts/source-read-followup-mxj507ox/gate.json`。
+- 从干净的 `df6725f` 受控重建后，`ui-source-paths` 及两个恢复子场景均通过。第二库回归保持 6 → 7，两个页面清除缺失并保留 CodeBuddy 告警。原占用回归保持 405 条，同一行的列表内偏移前后都为 360 px，后续页可用。构建 SHA-256 前缀 `bfccb9f5e441`，证据目录为 `qa-artifacts/source-read-followup-mxj507ox/native-df6725f`。
+- 历史表结构、全局版本与 CodeBuddy 私有解析修订均不变。真实会话、正式安装升级和远端检查不参与本轮本地验收。[统计语义](../../stats-semantics.md) · [计划总账](../README.md)
