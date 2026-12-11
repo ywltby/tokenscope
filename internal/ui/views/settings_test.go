@@ -70,6 +70,38 @@ func TestSettingsSourceResetCancellationAndPersistence(t *testing.T) {
 	}
 }
 
+func TestSettingsBothConfiguredSourcesHaveSeparateResetControls(t *testing.T) {
+	saved := settings.Default()
+	zcode, codebuddy := settings.DefaultSourceConfig(), settings.DefaultSourceConfig()
+	zcode.AdditionalPaths = []settings.AdditionalSourcePath{{Path: filepath.Join("fixture", "zcode"), Enabled: true}}
+	codebuddy.AdditionalPaths = []settings.AdditionalSourcePath{{Path: filepath.Join("fixture", "codebuddy"), Enabled: true}}
+	saved.Sources.ZCode, saved.Sources.CodeBuddyCLI = &zcode, &codebuddy
+	c := controller.NewSettingsController(controller.SettingsDeps{
+		Load: func() (settings.Settings, error) { return saved, nil },
+		Save: func(func(*settings.Settings) error) error { return nil },
+	})
+	<-c.Refresh()
+	tt := newViewTester(readyRoot(t, &Business{Settings: c}).Render, 1280, 820)
+	tt.SetLocale("en")
+	click(t, tt, "Settings")
+	click(t, tt, "Data sources")
+	resets := map[string]ui.Rect{}
+	for _, n := range tt.AccessAll() {
+		if n.Role == ui.RoleButton && n.Name == "Reset to default" && !n.Offscreen && !n.Disabled {
+			resets[n.Description] = n.Bounds
+		}
+	}
+	for _, label := range []string{"Restore default discovery for CodeBuddy CLI?", "Restore default discovery for ZCode?"} {
+		r, ok := resets[label]
+		if !ok || r.W <= 0 || r.H <= 0 || len(resets) != 2 {
+			t.Fatalf("expected both available app-scoped Reset controls, got %v", resets)
+		}
+		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+		present(t, tt, label)
+		click(t, tt, "Cancel")
+	}
+}
+
 func TestZCodeSourceNoticesRenderInBothLocales(t *testing.T) {
 	const path = "C:/fixture/zcode.sqlite"
 	for _, tc := range []struct {

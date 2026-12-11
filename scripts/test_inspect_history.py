@@ -474,7 +474,7 @@ class VerifyManifestCase(unittest.TestCase):
                 self.assertNotIn("Traceback", r.stderr)
 
     def test_zcode_actual_record_id_must_be_admissible_without_trimming(self):
-        for record in (" \t ", "nul\0request"):
+        for record in (" \t ", "\u0085\u2007\u202f\u3000", "nul\0request"):
             with self.subTest(record=record):
                 r = self.verify_events(self.make_db([zcode_event(record)]), [zcode_event()])
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -484,6 +484,45 @@ class VerifyManifestCase(unittest.TestCase):
         record = zcode_event(" exact id ")
         r = self.verify_events(self.make_db([record]), [record])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_zcode_information_separators_are_not_go_whitespace(self):
+        events = [zcode_event(chr(cp)) for cp in range(0x1c, 0x20)]
+        r = self.verify_events(self.make_db(events), events)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["summary"]["requests"], len(events))
+
+    def test_unpaired_surrogate_in_manifest_text_is_structured_input_error(self):
+        db = self.make_db([zcode_event()])
+        for field, value in (("session_id", "\ud800"), ("session_id", "\udfff"),
+                             ("record_id", "\udc00"), ("model_raw", "\ud800")):
+            with self.subTest(field=field, value=repr(value)):
+                # The file itself is valid UTF-8. JSON escapes can still yield
+                # an invalid scalar value after the load.
+                event = dict(zcode_event(), **{field: value})
+                self.expected_path.write_text(
+                    json.dumps({"schema_version": 1, "events": [event]}, ensure_ascii=True),
+                    encoding="utf-8",
+                )
+                r = self.run_verify(db, str(self.expected_path))
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertIn(field, r.stderr)
+                result = json.loads(r.stdout)
+                self.assertEqual(result["schema_version"], 1)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["problems"], [])
+                self.assertIsNone(result["summary"])
+
+    def test_manifest_accepts_supplementary_unicode_session(self):
+        event = zcode_event(session_id="会话-\U0001f680")
+        db = self.make_db([event])
+        self.expected_path.write_text(
+            json.dumps({"schema_version": 1, "events": [event]}, ensure_ascii=True),
+            encoding="utf-8",
+        )
+        r = self.run_verify(db, str(self.expected_path))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(json.loads(r.stdout)["ok"])
 
     def test_non_zcode_still_requires_nonempty_session(self):
         events = expected_events()

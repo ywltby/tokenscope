@@ -230,3 +230,113 @@ func TestPagedSnapshotPreservesWALReadFailureAndCancellation(t *testing.T) {
 		t.Fatalf("WAL index cancellation was ignored: view=%+v err=%v", view, err)
 	}
 }
+
+func brokenFirstWAL(main []byte, order binary.ByteOrder) *snapshotWALFixture {
+	page1 := bytes.Clone(main[:fixturePage])
+	binary.BigEndian.PutUint32(page1[60:], 93)
+	wal := snapshotFixtureWAL(order)
+	wal.frameBody(1, 0, page1)
+	wal.bytes[walHeaderBytes+16] ^= 1
+	return wal
+}
+
+func TestPagedSnapshotAuditsBrokenFirstFrameBeforeUsingMain(t *testing.T) {
+	for _, order := range []binary.ByteOrder{binary.LittleEndian, binary.BigEndian} {
+		t.Run(order.String(), func(t *testing.T) {
+			main := snapshotFixtureMain()
+			want := bytes.Clone(main)
+			want[18], want[19] = 1, 1
+			wal := brokenFirstWAL(main, order)
+			firstOnly := bytes.Clone(wal.bytes)
+			second := len(wal.bytes)
+			wal.frame(2, 0, 0x22)
+			prefix := bytes.Clone(wal.bytes)
+			commitOffset := len(wal.bytes)
+			wal.frame(3, 3, 0x33)
+			withMarker := bytes.Clone(wal.bytes)
+			badMarker := bytes.Clone(withMarker)
+			badMarker[commitOffset+16] ^= 1
+			staleBoundary := bytes.Clone(withMarker)
+			staleBoundary[commitOffset+8] ^= 1
+			// The audit must not restart at a same-salt marker after the
+			// first complete frame from an obsolete generation.
+			wal.frame(2, 3, 0x44)
+			staleBoundary = append(staleBoundary, wal.bytes[len(withMarker):]...)
+			badFirstCommit := bytes.Clone(prefix)
+			binary.BigEndian.PutUint32(badFirstCommit[walHeaderBytes+4:], 2)
+			zeroPage := bytes.Clone(prefix)
+			binary.BigEndian.PutUint32(zeroPage[second:], 0)
+			for _, tc := range []struct {
+				name     string
+				raw      []byte
+				wantMain bool
+			}{
+				{"only_bad_first", firstOnly, true},
+				{"current_no_commit", prefix, true},
+				{"truncated_commit_marker", withMarker[:len(withMarker)-1], true},
+				{"stale_salt_ends_audit", staleBoundary, true},
+				{"bad_first_claims_commit", badFirstCommit, false},
+				{"later_claims_commit", withMarker, false},
+				{"later_bad_checksum_claims_commit", badMarker, false},
+				{"later_zero_page", zeroPage, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					stats := &CaptureStats{}
+					view, err := newPageView(t.Context(), bytes.NewReader(main), int64(len(main)), bytes.NewReader(tc.raw), int64(len(tc.raw)), stats)
+					if !tc.wantMain {
+						if view != nil || !errors.Is(err, ErrInvalidWAL) {
+							t.Fatalf("ambiguous WAL produced a snapshot: view=%+v err=%v", view, err)
+						}
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(view.frames) != 0 || view.size != int64(len(want)) || stats.PeakBytes > walPageReadBuffer+fixturePage+walFrameHeaderBytes {
+						t.Fatalf("broken chain affected view or buffer budget: view=%+v stats=%+v", view, stats)
+					}
+					got := make([]byte, view.size)
+					if n, err := view.ReadAt(got, 0); n != len(want) || err != nil || !bytes.Equal(got, want) {
+						t.Fatalf("broken WAL altered the checked main: read=%d err=%v", n, err)
+					}
+				})
+			}
+			if _, err := replaySnapshotWAL(bytes.Clone(main), prefix, int64(len(main))); !errors.Is(err, ErrInvalidWAL) {
+				t.Fatalf("whole-snapshot replay stopped rejecting the same corrupt WAL: %v", err)
+			}
+		})
+	}
+}
+
+func TestPagedSnapshotBrokenFirstFrameAuditPreservesLateReadErrors(t *testing.T) {
+	main := snapshotFixtureMain()
+	wal := brokenFirstWAL(main, binary.LittleEndian)
+	frame := bytes.Clone(wal.bytes[walHeaderBytes:])
+	for len(wal.bytes) < walPageReadBuffer+2*len(frame) {
+		wal.bytes = append(wal.bytes, frame...)
+	}
+	input := bytes.NewReader(wal.bytes)
+	failure := errors.New("later pinned WAL read failed")
+	for _, want := range []error{io.ErrUnexpectedEOF, failure, context.Canceled} {
+		t.Run(want.Error(), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			read := testWALReadAt(func(p []byte, offset int64) (int, error) {
+				if offset > 0 {
+					switch want {
+					case context.Canceled:
+						cancel()
+					case io.ErrUnexpectedEOF:
+						return 0, nil // short read despite the pinned length
+					default:
+						return 0, failure
+					}
+				}
+				return input.ReadAt(p, offset)
+			})
+			if view, err := newPageView(ctx, bytes.NewReader(main), int64(len(main)), read, int64(len(wal.bytes)), nil); view != nil || !errors.Is(err, want) {
+				t.Fatalf("audit failure was replaced by a result or a format error: view=%+v err=%v", view, err)
+			}
+		})
+	}
+}

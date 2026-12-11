@@ -22,6 +22,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/modelsdev"
 	"github.com/ywltby/tokenscope/internal/core/openrouter"
 	"github.com/ywltby/tokenscope/internal/core/pricing"
+	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
 	"github.com/ywltby/tokenscope/internal/core/settings"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
@@ -29,6 +30,195 @@ import (
 	"github.com/ywltby/tokenscope/internal/testutil"
 	"github.com/ywltby/tokenscope/internal/ui/views"
 )
+
+func TestZCodeConfiguredMissingLedgerRecoveryRefreshesBothRuntimePages(t *testing.T) {
+	control := newRuntimeSourceReadControl()
+	r, tt, _, _ := newRuntimeSourceWitness(t, control.attach)
+	secondRoot := filepath.Join(r.paths.cfg.Root, "sources", "zcode-second")
+	secondPath := filepath.Join(secondRoot, "cli", "db", "db.sqlite")
+	if err := os.MkdirAll(filepath.Dir(secondPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	wrongType := filepath.Join(r.paths.cfg.Root, "codebuddy-diagnostic-file")
+	if err := os.WriteFile(wrongType, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.saveSettings(func(s *settings.Settings) error {
+		zcode, codebuddy := settings.DefaultSourceConfig(), settings.DefaultSourceConfig()
+		zcode.AdditionalPaths = []settings.AdditionalSourcePath{{Path: secondRoot, Enabled: true}}
+		codebuddy.AdditionalPaths = []settings.AdditionalSourcePath{{Path: wrongType, Enabled: true}}
+		s.Sources.ZCode, s.Sources.CodeBuddyCLI = &zcode, &codebuddy
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.collectScheduled()
+	awaitRuntimeRead(t, r.business.Resources.ReadSourceStatus())
+	old := runtimeZCodeStatus(r)
+	missing := func(row report.SourceStatus) bool {
+		return slices.ContainsFunc(row.Diagnostics, func(f report.SourceFault) bool {
+			return f.Kind == report.FaultMissing && f.Path == secondPath
+		})
+	}
+	if old.Files != 1 || !missing(old) || hasRuntimeBusyFault(old) {
+		t.Fatalf("fixture did not show one ledger and one missing configured ledger: %+v", old)
+	}
+	assertRuntimeMissingLedgerNotice(t, tt, secondPath, true)
+	clickRuntimeSourceWitness(t, tt, "Settings")
+	clickRuntimeSourceWitness(t, tt, "Data sources")
+	assertRuntimeMissingLedgerNotice(t, tt, secondPath, true)
+	clickRuntimeSourceWitness(t, tt, "Summary")
+	seedRuntimeZCode(t, secondPath, "second-request", 1)
+	r.collectScheduled()
+	awaitRuntimeSourceCondition(t, "seven requests from background collection", func() bool {
+		d := r.business.Dashboard.Snapshot()
+		return !d.Busy && d.Summary.Totals.Requests == 7
+	})
+	awaitRuntimeSourceCondition(t, "same-scope discovery refresh of the returned ZCode ledger", func() bool {
+		row := runtimeZCodeStatus(r)
+		return !r.business.Resources.SourceSnapshot().Loading && row.Files == 2 && !missing(row)
+	})
+	if row := runtimeZCodeStatus(r); row.ZCodeRuntimeRevision != old.ZCodeRuntimeRevision || hasRuntimeBusyFault(row) {
+		t.Fatalf("a discovery-only transition polluted the runtime diagnostic channel: old=%+v now=%+v", old, row)
+	}
+	assertRuntimeMissingLedgerNotice(t, tt, secondPath, false)
+	clickRuntimeSourceWitness(t, tt, "Settings")
+	clickRuntimeSourceWitness(t, tt, "Data sources")
+	assertRuntimeMissingLedgerNotice(t, tt, secondPath, false)
+	awaitRuntimeSourceIdle(t, r)
+	control.active.Store(true)
+	r.collectScheduled()
+	if got := r.business.Collection(); got.Changed || got.ZCodeDiagnosticsChange != nil {
+		t.Fatalf("an unchanged discovery observation emitted another status read: %+v", got)
+	}
+	control.assertIdle(t, r)
+}
+
+func TestZCodeTransientMissingStatusIsReconciledWithoutUsageChange(t *testing.T) {
+	control := newRuntimeSourceReadControl()
+	r, _, _, _ := newRuntimeSourceWitness(t, control.attach)
+	secondRoot := filepath.Join(r.paths.cfg.Root, "sources", "zcode-second")
+	secondPath := filepath.Join(secondRoot, "cli", "db", "db.sqlite")
+	seedRuntimeZCode(t, secondPath, "second-request", 1)
+	if err := r.saveSettings(func(s *settings.Settings) error {
+		cfg := settings.DefaultSourceConfig()
+		cfg.AdditionalPaths = []settings.AdditionalSourcePath{{Path: secondRoot, Enabled: true}}
+		s.Sources.ZCode = &cfg
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.collectScheduled()
+	awaitRuntimeRead(t, r.business.Resources.ReadSourceStatus())
+	awaitRuntimeSourceCondition(t, "initial seven requests", func() bool {
+		state := r.business.Dashboard.Snapshot()
+		return !state.Busy && state.Summary.Totals.Requests == 7
+	})
+	initial := r.business.Dashboard.Snapshot()
+	old := runtimeZCodeStatus(r)
+	if old.Files != 2 || len(old.Diagnostics) != 0 {
+		t.Fatalf("fixture did not start with two ready ledgers: %+v", old)
+	}
+	lastRun := r.business.Collection().RunID
+	staged := secondPath + ".outside-discovery"
+	if err := os.Rename(secondPath, staged); err != nil {
+		t.Fatal(err)
+	}
+	// Only the independent status read sees the temporary disappearance.
+	awaitRuntimeRead(t, r.business.Resources.ReadSourceStatus())
+	if got := runtimeZCodeStatus(r); got.Files != 1 || !slices.ContainsFunc(got.Diagnostics, func(f report.SourceFault) bool {
+		return f.Kind == report.FaultMissing && f.Path == secondPath
+	}) {
+		t.Fatalf("status-only read did not observe the missing ledger: %+v", got)
+	}
+	if err := os.Rename(staged, secondPath); err != nil {
+		t.Fatal(err)
+	}
+	if r.business.Collection().RunID != lastRun {
+		t.Fatal("the temporarily missing ledger must be observed only by status discovery, never by collection")
+	}
+	r.collectScheduled()
+	round := r.business.Collection()
+	if round.Phase != collectionstatus.Succeeded || round.Changed || round.LatestGeneration == nil || *round.LatestGeneration != initial.Query.Generation {
+		t.Fatalf("the restored ledger should be unchanged from the preceding collection: %+v", round)
+	}
+	awaitRuntimeSourceCondition(t, "resource-only missing notice to clear after an unchanged collection", func() bool {
+		row := runtimeZCodeStatus(r)
+		return row.Files == 2 && len(row.Diagnostics) == 0 && !r.business.Resources.SourceSnapshot().Loading
+	})
+	if row, d := runtimeZCodeStatus(r), r.business.Dashboard.Snapshot(); row.ZCodeRuntimeRevision != old.ZCodeRuntimeRevision ||
+		d.Query.QueryID != initial.Query.QueryID || d.Summary.Totals.Requests != 7 {
+		t.Fatalf("reconciling a status-only discovery changed the frozen runtime result: row=%+v query=%+v", row, d.Query)
+	}
+	control.active.Store(true)
+	r.collectScheduled()
+	control.assertIdle(t, r)
+}
+
+func TestRuntimeSourceWitnessAwaitsQueuedManualRefresh(t *testing.T) {
+	r, _, _, _ := newRuntimeSourceFixture(t)
+	type queryAttempt struct {
+		timezone string
+		collect  bool
+	}
+	attempts := make(chan queryAttempt, 2)
+	release := make(chan struct{})
+	var entered atomic.Bool
+	backend := &runtimeSourceTestBackend{
+		businessRuntime: r,
+		begin: func(ctx context.Context, opts report.SummaryOptions, collect bool) (query.QueryHandle, error) {
+			attempts <- queryAttempt{timezone: *opts.Timezone, collect: collect}
+			if !entered.Swap(true) {
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return query.QueryHandle{}, ctx.Err()
+				}
+			}
+			return r.QueryBegin(ctx, opts, collect)
+		},
+	}
+	spec := r.business.Initial
+	timezone := "Asia/Tokyo"
+	spec.Options.Timezone = &timezone
+	r.business.Dashboard.Close()
+	r.business.Dashboard = controller.New(controller.Deps{Context: r.ctx, Query: backend, Initial: spec})
+	first := r.business.Dashboard.SetQuery(spec)
+	awaitAttempt := func(want queryAttempt) {
+		t.Helper()
+		select {
+		case got := <-attempts:
+			if got != want {
+				t.Fatalf("query launch = %+v, want %+v", got, want)
+			}
+		case <-time.After(4 * time.Second):
+			t.Fatalf("query was never launched: %+v", want)
+		}
+	}
+	awaitAttempt(queryAttempt{timezone: timezone})
+	previousRun := r.business.Collection().RunID
+	queued := r.business.Dashboard.Refresh(controller.RefreshManual)
+	if state := r.business.Dashboard.Snapshot(); queued != nil || !state.Busy || !state.RefreshPending {
+		t.Fatalf("held first query did not queue the manual refresh: done=%v busy=%t pending=%t", queued, state.Busy, state.RefreshPending)
+	}
+	close(release)
+	awaitRuntimeManualRefresh(t, r, queued, previousRun)
+	awaitAttempt(queryAttempt{timezone: timezone, collect: true})
+	awaitRuntimeRead(t, first)
+	if d := r.business.Dashboard.Snapshot(); d.Busy || d.RefreshPending || d.SummaryError != nil || d.EventsError != nil ||
+		d.Summary.Totals.Requests != 6 || d.Summary.Timezone != timezone {
+		t.Fatalf("queued manual refresh did not publish a result for the selected timezone: %+v", d)
+	}
+}
+
+type runtimeSourceTestBackend struct {
+	*businessRuntime
+	begin func(context.Context, report.SummaryOptions, bool) (query.QueryHandle, error)
+}
+
+func (b *runtimeSourceTestBackend) QueryBegin(ctx context.Context, opts report.SummaryOptions, collect bool) (query.QueryHandle, error) {
+	return b.begin(ctx, opts, collect)
+}
 
 func TestZCodeDiagnosticRecoveryNotifiesRuntimePages(t *testing.T) {
 	r, tt, path, _ := newRuntimeSourceWitness(t)
@@ -80,7 +270,7 @@ func TestZCodeManualDiagnosticRecoveryNotifiesSettingsAfterOldRead(t *testing.T)
 	// finishes before its request to the collection service.
 	awaitRuntimeRead(t, r.business.Resources.ReadSourceStatus())
 	releaseRuntimeSource(t, before)
-	awaitRuntimeRead(t, r.business.Dashboard.Refresh(controller.RefreshManual))
+	refreshRuntimeSourceWitness(t, r)
 	fresh := r.business.Dashboard.Snapshot()
 	if fresh.Summary.ZCodeRuntimeRevision <= before.revision || fresh.Query.Generation != old.Query.Generation ||
 		fresh.Summary.Totals.Requests != old.Summary.Totals.Requests {
@@ -117,7 +307,7 @@ func TestZCodeManualRecoveryDiscardsInflightSourceRead(t *testing.T) {
 	}
 	releaseRuntimeSource(t, before)
 	// The query must complete even though the old status read is held.
-	awaitRuntimeRead(t, r.business.Dashboard.Refresh(controller.RefreshManual))
+	refreshRuntimeSourceWitness(t, r)
 	oldRead.reply <- errors.New("stale status read must not publish")
 	freshRead := control.next(t)
 	if state := r.business.Resources.SourceSnapshot(); !state.Loading || state.ReadError != nil {
@@ -139,6 +329,7 @@ func TestZCodeRuntimeStatusReadsOnlyNewScopedRevisionsAndRetries(t *testing.T) {
 	control := newRuntimeSourceReadControl()
 	r, _, path, stop := newRuntimeSourceWitness(t, control.attach)
 	awaitRuntimeRead(t, r.business.Resources.ReadSourceStatus())
+	oldRuntimeRevision := runtimeZCodeStatus(r).ZCodeRuntimeRevision
 	control.active.Store(true)
 	busy := holdRuntimeSource(t, path)
 	r.collectScheduled()
@@ -146,12 +337,13 @@ func TestZCodeRuntimeStatusReadsOnlyNewScopedRevisionsAndRetries(t *testing.T) {
 	if occupied.ZCodeDiagnosticsChange == nil || occupied.Changed {
 		t.Fatalf("same-usage busy transition did not carry a diagnostic change: %+v", occupied)
 	}
-	busy.revision = occupied.ZCodeDiagnosticsChange.Revision
 	control.next(t).reply <- nil
 	awaitRuntimeSourceIdle(t, r)
-	if row := runtimeZCodeStatus(r); !hasRuntimeBusyFault(row) || row.ZCodeRuntimeRevision != busy.revision {
+	row := runtimeZCodeStatus(r)
+	if !hasRuntimeBusyFault(row) || row.ZCodeRuntimeRevision <= oldRuntimeRevision {
 		t.Fatalf("busy transition did not reach the runtime source state: %+v", row)
 	}
+	busy.revision = row.ZCodeRuntimeRevision
 	r.observeCollectionStatus(occupied, nil)
 	control.assertIdle(t, r)
 	r.collectScheduled()
@@ -235,6 +427,22 @@ func TestZCodeRuntimeStatusReadsOnlyNewScopedRevisionsAndRetries(t *testing.T) {
 
 func newRuntimeSourceWitness(t *testing.T, setup ...func(*businessRuntime)) (*businessRuntime, *ui.Tester, string, func()) {
 	t.Helper()
+	r, gate, path, stop := newRuntimeSourceFixture(t, setup...)
+	limit := 2
+	r.business.Initial.Events.Limit = &limit
+	awaitRuntimeRead(t, r.business.Dashboard.SetQuery(r.business.Initial))
+	if got := r.business.Dashboard.Snapshot(); got.SummaryError != nil || got.EventsError != nil ||
+		got.Summary.Totals.Requests != 6 || len(got.Events.Rows) != 2 {
+		t.Fatalf("could not read initial runtime fixture: %+v", got)
+	}
+	view := views.NewRoot(views.RootOptions{Context: t.Context(), Gate: gate})
+	tt := ui.NewTesterWith(view.Render, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	tt.SetLocale("en")
+	return r, tt, path, stop
+}
+
+func newRuntimeSourceFixture(t *testing.T, setup ...func(*businessRuntime)) (*businessRuntime, *privacy.Gate[views.Business], string, func()) {
+	t.Helper()
 	root := testutil.RecycledTempDir(t)
 	cfg, err := acceptance.ValidateAcceptanceEnv(root, "", acceptance.BeforeSpawn)
 	if err != nil {
@@ -256,23 +464,7 @@ func newRuntimeSourceWitness(t *testing.T, setup ...func(*businessRuntime)) (*bu
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, "sources", "zcode", "cli", "db", "db.sqlite")
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	db, err := sqliteengine.OpenReadWrite(path, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = db.ExecContext(t.Context(), `
-CREATE TABLE model_usage (id TEXT PRIMARY KEY, session_id TEXT, model_id TEXT, started_at INTEGER,
-	status TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER,
-	cache_creation_input_tokens INTEGER);
-WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n < 6)
-INSERT INTO model_usage SELECT 'request-' || n, 'synthetic', 'runtime-zcode-' || n,
-	1796169600000 + n, 'completed', 40, 3, 0, 0 FROM nums;`)
-	if err := errors.Join(err, db.Close()); err != nil {
-		t.Fatal(err)
-	}
+	seedRuntimeZCode(t, path, "request", 6)
 	var r *businessRuntime
 	previousLogger := slog.Default()
 	gate := privacy.NewGate(privacy.Options[views.Business]{
@@ -294,17 +486,31 @@ INSERT INTO model_usage SELECT 'request-' || n, 'synthetic', 'runtime-zcode-' ||
 	for _, configure := range setup {
 		configure(r)
 	}
-	limit := 2
-	r.business.Initial.Events.Limit = &limit
-	awaitRuntimeRead(t, r.business.Dashboard.SetQuery(r.business.Initial))
-	if got := r.business.Dashboard.Snapshot(); got.SummaryError != nil || got.EventsError != nil ||
-		got.Summary.Totals.Requests != 6 || len(got.Events.Rows) != 2 {
-		t.Fatalf("could not read initial runtime fixture: %+v", got)
+	return r, gate, path, stop
+}
+
+func seedRuntimeZCode(t *testing.T, path, prefix string, rows int) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
 	}
-	view := views.NewRoot(views.RootOptions{Context: t.Context(), Gate: gate})
-	tt := ui.NewTesterWith(view.Render, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
-	tt.SetLocale("en")
-	return r, tt, path, stop
+	db, err := sqliteengine.OpenReadWrite(path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(t.Context(), `
+CREATE TABLE model_usage (id TEXT PRIMARY KEY, session_id TEXT, model_id TEXT, started_at INTEGER,
+	status TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER,
+	cache_creation_input_tokens INTEGER);`)
+	if err == nil {
+		_, err = db.ExecContext(t.Context(), `
+WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n < ?)
+INSERT INTO model_usage SELECT ? || '-' || n, 'synthetic', 'runtime-zcode-' || n,
+	1796169600000 + n, 'completed', 40, 3, 0, 0 FROM nums;`, rows, prefix)
+	}
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 type runtimeBusySource struct {
@@ -315,7 +521,7 @@ type runtimeBusySource struct {
 func busyRuntimeSource(t *testing.T, r *businessRuntime, tt *ui.Tester, path string) *runtimeBusySource {
 	t.Helper()
 	state := holdRuntimeSource(t, path)
-	awaitRuntimeRead(t, r.business.Dashboard.Refresh(controller.RefreshManual))
+	refreshRuntimeSourceWitness(t, r)
 	awaitRuntimeRead(t, r.business.Resources.ReadSourceStatus())
 	row := runtimeZCodeStatus(r)
 	state.revision = row.ZCodeRuntimeRevision
@@ -405,6 +611,31 @@ func awaitRuntimeRead(t *testing.T, done <-chan struct{}) {
 	}
 }
 
+func refreshRuntimeSourceWitness(t *testing.T, r *businessRuntime) {
+	t.Helper()
+	previousRun := r.business.Collection().RunID
+	awaitRuntimeManualRefresh(t, r, r.business.Dashboard.Refresh(controller.RefreshManual), previousRun)
+}
+
+func awaitRuntimeManualRefresh(t *testing.T, r *businessRuntime, done <-chan struct{}, previousRun uint64) {
+	t.Helper()
+	if done != nil {
+		awaitRuntimeRead(t, done)
+	} else {
+		// A nil channel can mean the in-flight query owns the worker. Wait
+		// for the requested run, not merely the first query to finish.
+		awaitRuntimeSourceCondition(t, "queued manual refresh to run and settle", func() bool {
+			state := r.business.Dashboard.Snapshot()
+			return !state.Busy && !state.RefreshPending && r.business.Collection().RunID > previousRun
+		})
+	}
+	round, state := r.business.Collection(), r.business.Dashboard.Snapshot()
+	if round.RunID <= previousRun || round.Phase != collectionstatus.Succeeded || round.Trigger == nil || *round.Trigger != report.Manual ||
+		state.Query.QueryID == "" || state.SummaryError != nil || state.EventsError != nil {
+		t.Fatalf("manual refresh did not finish successfully: collection=%+v summaryError=%v eventsError=%v", round, state.SummaryError, state.EventsError)
+	}
+}
+
 func clickRuntimeSourceWitness(t *testing.T, tt *ui.Tester, label string) {
 	t.Helper()
 	if err := tt.Click(label); err != nil {
@@ -429,6 +660,20 @@ func assertRuntimeCodeBuddyNotice(t *testing.T, tt *ui.Tester) {
 	if !slices.ContainsFunc(tt.Texts(), func(text string) bool { return strings.Contains(text, "codebuddy-diagnostic-file") }) {
 		t.Fatalf("independent CodeBuddy discovery diagnostic was not rendered: %v", tt.Texts())
 	}
+}
+
+func assertRuntimeMissingLedgerNotice(t *testing.T, tt *ui.Tester, path string, want bool) {
+	t.Helper()
+	tt.Frame()
+	if _, ok := tt.Find("Expand notices"); ok {
+		clickRuntimeSourceWitness(t, tt, "Expand notices")
+	}
+	if got := slices.ContainsFunc(tt.Texts(), func(text string) bool {
+		return strings.Contains(text, "ZCode database not found: "+path)
+	}); got != want {
+		t.Fatalf("rendered missing configured ledger = %t, want %t: %v", got, want, tt.Texts())
+	}
+	assertRuntimeCodeBuddyNotice(t, tt)
 }
 
 type runtimeSourceRead struct {

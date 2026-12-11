@@ -94,31 +94,25 @@ var statusAgentOrder = [...]model.AgentKind{
 // file claims. Both collection and the settings/overview status query can
 // use this classification without reopening any source file.
 func BuildSourceStatuses(configured settings.Settings, resolved discovery.ResolvedSources, observations []SourceRootObservation) []SourceStatus {
-	byRoot := make(map[int]SourceRootObservation, len(observations))
-	for _, o := range observations {
-		byRoot[o.RootIndex] = o
-	}
+	byRoot := indexSourceObservations(observations)
 	out := make([]SourceStatus, 0, len(statusAgentOrder))
 	for _, app := range statusAgentOrder {
-		status := buildSourceStatus(app, configured.SourceConfig(app), resolved.Roots, byRoot)
-		if app == model.CodeBuddyCLI && status.Enabled && resolved.CodeBuddyIgnoredEnv != "" {
-			status.Diagnostics = append(status.Diagnostics, SourceFault{Kind: FaultCodeBuddyEnvIgnored, Path: resolved.CodeBuddyIgnoredEnv})
-		}
-		if app == model.ZCode && status.Enabled {
-			if name := resolved.ZCodeIgnoredEnv; name != "" {
-				status.Diagnostics = append(status.Diagnostics, SourceFault{Kind: FaultZCodeEnvIgnored, Path: name})
-			}
-			if resolved.ZCodeEnvPreference {
-				status.Diagnostics = append(status.Diagnostics, SourceFault{Kind: FaultZCodeEnvPreference, Path: "ZCODE_SESSION_DB_PATH"})
-			}
-		}
-		out = append(out, status)
+		out = append(out, buildSourceStatus(app, configured.SourceConfig(app), resolved, byRoot))
 	}
 	return out
 }
 
-func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, rows []discovery.ResolvedRoot, observations map[int]SourceRootObservation) SourceStatus {
+func indexSourceObservations(observations []SourceRootObservation) map[int]SourceRootObservation {
+	byRoot := make(map[int]SourceRootObservation, len(observations))
+	for _, o := range observations {
+		byRoot[o.RootIndex] = o
+	}
+	return byRoot
+}
+
+func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, resolved discovery.ResolvedSources, observations map[int]SourceRootObservation) SourceStatus {
 	out := SourceStatus{Agent: app, Enabled: config.Enabled}
+	rows := resolved.Roots
 	var first, firstActive, ready, withFiles *discovery.ResolvedRoot
 	var fileConflict, rootConflict, inaccessible, explicitMissing *discovery.ResolvedRoot
 	var active []*discovery.ResolvedRoot
@@ -227,7 +221,28 @@ func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, rows [
 	if representative != nil {
 		out.Dir = representative.DisplayPath
 	}
+	if out.Enabled {
+		switch app {
+		case model.CodeBuddyCLI:
+			if name := resolved.CodeBuddyIgnoredEnv; name != "" {
+				out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultCodeBuddyEnvIgnored, Path: name})
+			}
+		case model.ZCode:
+			if name := resolved.ZCodeIgnoredEnv; name != "" {
+				out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultZCodeEnvIgnored, Path: name})
+			}
+			if resolved.ZCodeEnvPreference {
+				out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultZCodeEnvPreference, Path: "ZCODE_SESSION_DB_PATH"})
+			}
+		}
+	}
 	return out
+}
+
+// sameDiscovery compares two rows built before runtime diagnostics are added.
+func (s SourceStatus) sameDiscovery(other SourceStatus) bool {
+	return s.Agent == other.Agent && s.Dir == other.Dir && s.Enabled == other.Enabled && s.Exists == other.Exists &&
+		s.Files == other.Files && s.State == other.State && slices.Equal(s.Diagnostics, other.Diagnostics)
 }
 
 func isEnabledCodexEnv(o discovery.RootOrigin) bool {

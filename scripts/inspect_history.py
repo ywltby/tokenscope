@@ -62,6 +62,13 @@ VERIFY_FIELDS = METADATA_FIELDS + TOKEN_FIELDS
 VERIFY_COLUMNS = ("app", "session_id", "record_id") + VERIFY_FIELDS
 U64_MAX = 18446744073709551615
 U64_MAX_TEXT = str(U64_MAX)
+# Go strings.TrimSpace uses Unicode White_Space. Python's default strip
+# also removes U+001C–U+001F, which can be part of an exact ZCode request ID.
+UNICODE_WHITE_SPACE = (
+    "\t\n\v\f\r \u0085\u00a0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
 
 
 def diagnostic_value(raw):
@@ -100,7 +107,7 @@ def event_identity(row):
         raise ValueError(f"{app} 的 record_id 非法: {record!r}")
     session = row.get("session_id")
     if app == "zcode":
-        if not record.strip() or "\x00" in record:
+        if not record.strip(UNICODE_WHITE_SPACE) or "\x00" in record:
             raise ValueError(f"{app} 的 record_id 非法: {record!r}")
         try:
             record.encode("utf-8")
@@ -186,9 +193,18 @@ def load_expected(path):
             value = row[field]
             if type(value) is not int or not 0 <= value <= U64_MAX:
                 raise ValueError(f"期望事件 {identity} 的 {field} 非法: {value!r}")
-        for field in METADATA_FIELDS:
-            if row[field] is not None and type(row[field]) is not str:
-                raise ValueError(f"期望事件 {identity} 的 {field} 类型非法")
+        # JSON escapes may decode to a lone surrogate even when the input
+        # file itself is valid UTF-8. Reject it before emitting diagnostics.
+        for field in ("session_id", "record_id") + METADATA_FIELDS:
+            value = row[field]
+            if value is None:
+                continue
+            if type(value) is not str:
+                raise ValueError(f"期望事件 {identity!r} 的 {field} 类型非法")
+            try:
+                value.encode("utf-8")
+            except UnicodeEncodeError as exc:
+                raise ValueError(f"期望事件 {identity!r} 的 {field} 不是有效 UTF-8 文本") from exc
         result.append(row)
     return result
 

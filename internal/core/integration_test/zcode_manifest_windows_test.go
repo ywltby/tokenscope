@@ -19,6 +19,15 @@ import (
 // Exercise the reader, the persisted value, and the real manifest CLI together.
 // In particular, the historian stores the unspecified session as SQL NULL.
 func TestZCodeNullableSessionManifestAfterCollection(t *testing.T) {
+	for _, tc := range []struct{ name, recordID string }{
+		{"ordinary ID", "r-null"}, {"information separator ID", "\x1c"},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testZCodeManifestAfterCollection(t, tc.recordID) })
+	}
+}
+
+func testZCodeManifestAfterCollection(t *testing.T, recordID string) {
+	t.Helper()
 	ctx := t.Context()
 	root := testutil.RecycledTempDir(t)
 	source := filepath.Join(root, "ledger.sqlite")
@@ -28,8 +37,11 @@ func TestZCodeNullableSessionManifestAfterCollection(t *testing.T) {
 	}
 	_, seedErr := writer.ExecContext(ctx, `CREATE TABLE model_usage (
 		id TEXT PRIMARY KEY, session_id TEXT, model_id TEXT, started_at INTEGER, status TEXT,
-		input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);
-		INSERT INTO model_usage VALUES ('r-null',NULL,'sample-model',1700000000123,'completed',12,3,0,0);`)
+		input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER)`)
+	if seedErr == nil {
+		_, seedErr = writer.ExecContext(ctx, `INSERT INTO model_usage
+			VALUES (?,NULL,'sample-model',1700000000123,'completed',12,3,0,0)`, recordID)
+	}
 	if closeErr := writer.Close(); seedErr != nil || closeErr != nil {
 		t.Fatalf("seed synthetic ZCode ledger: %v / %v", seedErr, closeErr)
 	}
@@ -69,7 +81,7 @@ func TestZCodeNullableSessionManifestAfterCollection(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			event := map[string]any{
-				"app": "zcode", "record_id": "r-null", "session_id": test.session, "model_raw": "sample-model",
+				"app": "zcode", "record_id": recordID, "session_id": test.session, "model_raw": "sample-model",
 				"project_key": nil, "session_initial_cwd": nil, "event_cwd": nil,
 				"input_tokens": test.input, "output_tokens": 3, "cache_write_tokens": 0, "cache_read_tokens": 0,
 			}
@@ -120,7 +132,7 @@ func TestZCodeNullableSessionManifestAfterCollection(t *testing.T) {
 				t.Fatalf("expected one difference [%d] %s", code, raw)
 			}
 			p := result.Problems[0]
-			if p.Kind != "field" || !slices.Equal(p.Identity, []string{"zcode", "r-null"}) || p.Field != test.field ||
+			if p.Kind != "field" || !slices.Equal(p.Identity, []string{"zcode", recordID}) || p.Field != test.field ||
 				string(p.Expected) != test.want || string(p.Actual) != test.saved {
 				t.Fatalf("unexpected field difference: %s", raw)
 			}

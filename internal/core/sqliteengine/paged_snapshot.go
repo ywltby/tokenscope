@@ -2,7 +2,9 @@ package sqliteengine
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -161,7 +163,7 @@ func (r *pageView) indexWAL(length int64, stats *CaptureStats) error {
 		stats.PeakBytes = max(stats.PeakBytes, int64(walPageReadBuffer+len(frame)))
 	}
 	var pending map[uint32]int64
-	var sawCurrentFrame bool
+	var sawCurrentFrame, auditOnly bool
 	frameSize := int64(len(frame))
 	for offset := int64(walHeaderBytes); offset <= length-frameSize; offset += frameSize {
 		if err := r.ctx.Err(); err != nil {
@@ -170,16 +172,40 @@ func (r *pageView) indexWAL(length int64, stats *CaptureStats) error {
 		if err := read(frame); err != nil {
 			return fmt.Errorf("read protected SQLite WAL frame at %d: %w", offset, err)
 		}
+		if auditOnly {
+			// These fields are only vetoes. Never restart the checksum
+			// chain or use any page from this suffix.
+			if !bytes.Equal(header[16:24], frame[8:16]) {
+				break
+			}
+			if binary.BigEndian.Uint32(frame) == 0 {
+				return fmt.Errorf("%w: WAL frame with page zero at %d after first-frame checksum failure", ErrInvalidWAL, offset)
+			}
+			if binary.BigEndian.Uint32(frame[4:8]) != 0 {
+				return fmt.Errorf("%w: possible commit at WAL frame %d after first-frame checksum failure", ErrInvalidWAL, offset)
+			}
+			continue
+		}
 		page, pages, current, err := validateWALFrame(&sum, header[16:24], frame, offset)
 		if err != nil {
-			// A spill overwritten by a later transaction can leave a
-			// same-salt checksum failure even before any commit. Only a
-			// verified current-generation prefix permits that fallback.
-			if !(r.frames != nil && errors.Is(err, ErrInvalidWAL) ||
-				sawCurrentFrame && errors.Is(err, errWALFrameChecksum)) {
+			// Preserve recovery from a verified prefix. With no prefix,
+			// SQLite can still have overwritten a spilled first frame in
+			// an uncommitted transaction. Require that every complete
+			// frame in its generation has no commit marker.
+			if r.frames != nil && errors.Is(err, ErrInvalidWAL) {
+				break
+			}
+			if !errors.Is(err, errWALFrameChecksum) {
 				return err
 			}
-			break
+			if sawCurrentFrame {
+				break
+			}
+			if binary.BigEndian.Uint32(frame[4:8]) != 0 {
+				return err
+			}
+			auditOnly = true
+			continue
 		}
 		if !current {
 			break

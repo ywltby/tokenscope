@@ -25,7 +25,7 @@ type codeBuddyRepairInput struct {
 	root, file, text, key string
 }
 
-func codeBuddyRepairFiles(t *testing.T, root string) map[string]codeBuddyRepairInput {
+func codeBuddyRepairFiles(t *testing.T, root string, directories map[string]string) map[string]codeBuddyRepairInput {
 	t.Helper()
 	files := make(map[string]codeBuddyRepairInput)
 	var keys []string
@@ -34,6 +34,9 @@ func codeBuddyRepairFiles(t *testing.T, root string) map[string]codeBuddyRepairI
 		projects := filepath.Join(root, name, "projects")
 		file := filepath.Join(projects, "p", "main.jsonl")
 		line := fmt.Sprintf(codeBuddyRepairLine, input, 10-input)
+		if project := directories[name]; project != "" {
+			line = strings.Replace(line, "C:/work/known", project, 1)
+		}
 		observed, err := codebuddy.Parse(strings.NewReader(line), file, projects)
 		if err != nil || len(observed.Events) != 1 {
 			t.Fatalf("proof fixture did not parse: %+v / %v", observed, err)
@@ -55,20 +58,30 @@ func TestCodeBuddyCLILegacyWinnerSurvivesRootChanges(t *testing.T) {
 		legacyPayload     string
 		legacyWinnerFloor string
 		v2Fingerprints    bool
+		wantProject       string
 	}{
-		{"n_then_y", [][]string{{"n"}, {"y"}}, "m", "", false},
-		{"y_then_n", [][]string{{"y"}, {"n"}}, "m", "", false},
-		{"n_and_y", [][]string{{"n", "y"}}, "m", "", false},
-		{"y_and_n", [][]string{{"y", "n"}}, "m", "", false},
-		{"lower_saved_winner", [][]string{{"y"}}, "n", "n", false},
-		{"v2_fingerprints", [][]string{{"n", "y"}}, "y", "y", true},
-		{"cold", [][]string{{"a", "z", "m", "n", "y"}}, "", "", false},
+		{"n_then_y", [][]string{{"n"}, {"y"}}, "m", "", false, ""},
+		{"y_then_n", [][]string{{"y"}, {"n"}}, "m", "", false, ""},
+		{"n_and_y", [][]string{{"n", "y"}}, "m", "", false, ""},
+		{"y_and_n", [][]string{{"y", "n"}}, "m", "", false, ""},
+		{"lower_saved_winner", [][]string{{"y"}}, "n", "n", false, ""},
+		{"v2_fingerprints", [][]string{{"n", "y"}}, "y", "y", true, ""},
+		{"cold", [][]string{{"a", "z", "m", "n", "y"}}, "", "", false, ""},
+		{"project_n_then_y", [][]string{{"n"}, {"y"}}, "m", "", false, "C:/original"},
+		{"project_y_then_n", [][]string{{"y"}, {"n"}}, "m", "", false, "C:/original"},
+		{"project_same_batch", [][]string{{"y", "n"}}, "m", "", false, "C:/original"},
+		{"project_cold", [][]string{{"a", "z", "m", "n", "y"}}, "", "", false, "C:/original"},
+		{"project_actual_winner", [][]string{{"y"}, {"n"}, {"z"}}, "m", "", false, "E:/actual"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			root := testutil.RecycledTempDir(t)
 			data := filepath.Join(root, "owned")
-			files := codeBuddyRepairFiles(t, root)
+			var directories map[string]string
+			if tc.wantProject != "" {
+				directories = map[string]string{"a": "C:/original", "z": tc.wantProject, "m": "C:/original", "n": "C:/copy", "y": "D:/wrong"}
+			}
+			files := codeBuddyRepairFiles(t, root, directories)
 			portWrite(t, filepath.Join(data, "pricing-modelsdev.json"),
 				"{\"v\":2,\"synced_at\":\"t\",\"entries\":[{\"id\":\"sample-model\",\"input\":1,\"output\":2}]}")
 			writeFiles := func(names ...string) {
@@ -145,6 +158,9 @@ func TestCodeBuddyCLILegacyWinnerSurvivesRootChanges(t *testing.T) {
 					summary := codeBuddySummary(t, service, opts, false)
 					if i == len(tc.rounds)-1 {
 						assertCodeBuddyRepairedBuckets(t, service, summary)
+						if tc.wantProject != "" {
+							assertCodeBuddyProject(t, service, summary.QueryID, tc.wantProject)
+						}
 					}
 					service.Release(summary.QueryID)
 				}
@@ -226,11 +242,39 @@ func assertCodeBuddyRepairedBuckets(t *testing.T, service *report.Service, summa
 	}
 }
 
+func assertCodeBuddyProject(t *testing.T, s *report.Service, id, want string) {
+	t.Helper()
+	page, err := s.QueryEvents(t.Context(), id, query.EventFilter{})
+	if err != nil || len(page.Rows) != 1 {
+		t.Fatalf("missing CodeBuddy request: %+v / %v", page, err)
+	}
+	row := page.Rows[0]
+	load := func(value *string) string {
+		if value != nil {
+			return *value
+		}
+		return "<nil>"
+	}
+	if initial, cwd := load(row.SessionInitialCWD), load(row.EventCWD); row.Project != want || initial != want || cwd != want {
+		t.Errorf("project / initial / event cwd = %q / %q / %q; want all %q", row.Project, initial, cwd, want)
+	}
+	for _, project := range []string{want, "D:/wrong", "C:/copy"} {
+		page, err := s.QueryEvents(t.Context(), id, query.EventFilter{Project: &project})
+		var count uint64
+		if project == want {
+			count = 1
+		}
+		if err != nil || page.Total != count {
+			t.Errorf("project filter %q returned %d / %v; want %d", project, page.Total, err, count)
+		}
+	}
+}
+
 func TestCodeBuddyCLICorrectionKeepsFrozenRequestCursor(t *testing.T) {
 	ctx := t.Context()
 	root := testutil.RecycledTempDir(t)
 	data := filepath.Join(root, "owned")
-	files := codeBuddyRepairFiles(t, root)
+	files := codeBuddyRepairFiles(t, root, nil)
 	a, n := files["a"], files["n"]
 	later := strings.NewReplacer("1791900000123", "1791900001123", "same-step", "later-step").
 		Replace(fmt.Sprintf(codeBuddyRepairLine, 1, 1))

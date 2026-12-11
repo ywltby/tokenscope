@@ -50,6 +50,7 @@ type CollectionWarning struct {
 }
 
 type CollectionSnapshot struct {
+	zcodeDiscovery       SourceStatus // transferred to the service before the snapshot is pinned
 	zcodeFaults          []SourceFault
 	zcodeRuntimeRevision uint64
 	Generation           uint64
@@ -347,6 +348,10 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	stage, err := listSourceClaims(ctx, resolvedSources(opts), opts.AcceptanceRoot)
 	if err != nil {
 		return nil, err
+	}
+	if includeAgent(opts.Agent, model.ZCode) {
+		out.zcodeDiscovery = buildSourceStatus(model.ZCode, opts.Settings.SourceConfig(model.ZCode), stage.Resolved,
+			indexSourceObservations(stage.Attribution.Observations))
 	}
 	for _, w := range rootConflictWarnings(stage.Resolved.Roots) {
 		warn("", w)

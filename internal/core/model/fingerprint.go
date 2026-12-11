@@ -13,22 +13,49 @@ import (
 
 const observationSeparator = "\x1f"
 
+// ContentFingerprintSeed holds the path-independent parts of a native content
+// fingerprint. The source key still includes the original path and line.
+type ContentFingerprintSeed struct {
+	prefix  uint64
+	buckets [32]byte
+}
+
+// PrepareContentFingerprint lets one usage observation be checked against
+// multiple historical source paths without formatting its timestamp again.
+func (e UsageEvent) PrepareContentFingerprint() ContentFingerprintSeed {
+	s := ContentFingerprintSeed{prefix: 14695981039346656037} // 64-bit FNV offset basis
+	for _, text := range [...]string{timeutil.FormatTimestampUTC(e.TS), e.Model, e.SessionID, e.RecordID} {
+		s.prefix = nativeContentHashText(s.prefix, text)
+		s.prefix = nativeContentHashText(s.prefix, observationSeparator)
+	}
+	for i, value := range [...]uint64{e.InputTokens, e.OutputTokens, e.CacheWriteTokens, e.CacheReadTokens} {
+		binary.LittleEndian.PutUint64(s.buckets[8*i:8*i+8], value)
+	}
+	return s
+}
+
+const nativeContentHashPrime = 1099511628211 // 64-bit FNV-1a prime
+
+func nativeContentHashText(h uint64, s string) uint64 {
+	for i := 0; i < len(s); i++ {
+		h = (h ^ uint64(s[i])) * nativeContentHashPrime
+	}
+	return h
+}
+
+// ForPath returns the raw 64-bit FNV-1a digest as encoded in the native key.
+func (s ContentFingerprintSeed) ForPath(path string) uint64 {
+	h := nativeContentHashText(s.prefix, path)
+	for _, b := range s.buckets {
+		h = (h ^ uint64(b)) * nativeContentHashPrime
+	}
+	return h
+}
+
 // ContentFingerprint preserves the bytes of the v0.11.0 history source key.
 // Split buckets and project context were not part of that historical digest.
 func (e UsageEvent) ContentFingerprint() string {
-	h := fnv.New64a()
-	for i, field := range [...]string{timeutil.FormatTimestampUTC(e.TS), e.Model, e.SessionID, e.RecordID, e.SourcePath} {
-		if i != 0 {
-			_, _ = io.WriteString(h, observationSeparator)
-		}
-		_, _ = io.WriteString(h, field)
-	}
-	var number [8]byte
-	for _, tokens := range [...]uint64{e.InputTokens, e.OutputTokens, e.CacheWriteTokens, e.CacheReadTokens} {
-		binary.LittleEndian.PutUint64(number[:], tokens)
-		_, _ = h.Write(number[:])
-	}
-	return fmt.Sprintf("%016x", h.Sum64())
+	return fmt.Sprintf("%016x", e.PrepareContentFingerprint().ForPath(e.SourcePath))
 }
 
 // NativeSourceKey identifies an observation inside its source. ZCode updates

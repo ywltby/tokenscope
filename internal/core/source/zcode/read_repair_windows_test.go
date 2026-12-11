@@ -78,6 +78,9 @@ func checkFixtureLedgerAgainstSQLite(t *testing.T, source, oracle string, want [
 	}
 	actual := make([]fixtureLedgerFact, 0, len(got.Events))
 	for _, e := range got.Events {
+		if e.SourcePath != strings.ToLower(source) {
+			t.Fatalf("wrong protected source identity: %q", e.SourcePath)
+		}
 		actual = append(actual, fixtureLedgerFact{e.RecordID, e.InputTokens, e.OutputTokens, e.CacheWriteTokens, e.CacheReadTokens})
 	}
 	slices.SortFunc(actual, func(a, b fixtureLedgerFact) int { return strings.Compare(a.id, b.id) })
@@ -86,7 +89,7 @@ func checkFixtureLedgerAgainstSQLite(t *testing.T, source, oracle string, want [
 	}
 }
 
-func checkDoubleRollbackWAL(t *testing.T, path string) {
+func checkRolledBackWAL(t *testing.T, path string, wantBadFirst bool) {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil || len(raw) < 32 {
@@ -128,10 +131,21 @@ func checkDoubleRollbackWAL(t *testing.T, path string) {
 		fold(f[:8])
 		fold(f[24:])
 		if !matches(f[16:24]) {
-			if prefix == 0 {
-				t.Fatalf("first frame invalid at %d; fixture must have a valid uncommitted prefix", offset)
+			if (prefix == 0) != wantBadFirst {
+				t.Fatalf("unexpected checksum failure after %d valid uncommitted frames at %d (want first frame invalid=%t)", prefix, offset, wantBadFirst)
 			}
-			t.Logf("%d valid uncommitted frames before same-salt checksum failure at %d", prefix, offset)
+			if wantBadFirst {
+				for pos := offset; pos+frameSize <= len(raw); pos += frameSize {
+					fields := raw[pos : pos+24]
+					if !bytes.Equal(fields[8:16], raw[16:24]) {
+						break
+					}
+					if binary.BigEndian.Uint32(fields) == 0 || binary.BigEndian.Uint32(fields[4:8]) != 0 {
+						t.Fatalf("WAL fixture has invalid page number or a commit marker at %d", pos)
+					}
+				}
+			}
+			t.Logf("WAL has %d bytes and %d valid uncommitted frames before same-salt checksum failure at %d", len(raw), prefix, offset)
 			return
 		}
 		if binary.BigEndian.Uint32(f[4:8]) != 0 {
@@ -181,7 +195,7 @@ func TestLedgerReadsCheckedMainAfterTwoWALRollbacks(t *testing.T) {
 	if after, err := os.ReadFile(writer); err != nil || !bytes.Equal(after, mainImage) {
 		t.Fatalf("double rollback changed the checkpointed main bytes: %v", err)
 	}
-	checkDoubleRollbackWAL(t, writer+"-wal")
+	checkRolledBackWAL(t, writer+"-wal", false)
 	dir := filepath.Join(root, "source")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -201,16 +215,7 @@ func TestWriteAbandonedZCodeJournal(t *testing.T) {
 		return // only enabled by abandonFixtureJournal
 	}
 	path, scenario := args[4], args[5]
-	parent := testutil.GoFixtureParent(testutil.CheckoutRoot(t))
-	rel, err := filepath.Rel(parent, path)
-	parts := strings.Split(rel, string(filepath.Separator))
-	if err != nil || !filepath.IsLocal(rel) || len(parts) != 3 ||
-		!strings.HasPrefix(parts[0], "ts-go-") || parts[1] != "source" || parts[2] != "db.sqlite" {
-		t.Fatalf("not a synthetic test database: %s", path)
-	}
-	if resolved, err := filepath.EvalSymlinks(path); err != nil || !strings.EqualFold(resolved, path) {
-		t.Fatalf("synthetic test database is missing or redirected: %s, %v", resolved, err)
-	}
+	requireZCodeFixtureDB(t, path, "source")
 	mode := "DELETE"
 	switch scenario {
 	case "cold_persist":
@@ -333,5 +338,96 @@ func TestLedgerDefersAbandonedHotJournalWithoutRecovery(t *testing.T) {
 	}
 	if len(before) != 2 || !reflect.DeepEqual(before, fixtureState(t, dir)) {
 		t.Fatal("adapter modified a hot source member or created a sidecar")
+	}
+}
+
+func requireZCodeFixtureDB(t *testing.T, path, subdir string) {
+	t.Helper()
+	parent := testutil.GoFixtureParent(testutil.CheckoutRoot(t))
+	rel, err := filepath.Rel(parent, path)
+	parts := strings.Split(rel, string(filepath.Separator))
+	if err != nil || !filepath.IsLocal(rel) || len(parts) != 3 ||
+		!strings.HasPrefix(parts[0], "ts-go-") || parts[1] != subdir || parts[2] != "db.sqlite" {
+		t.Fatalf("not a synthetic test database: %s", path)
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err != nil || !strings.EqualFold(resolved, path) {
+		t.Fatalf("synthetic test database is missing or redirected: %s, %v", resolved, err)
+	}
+}
+
+const abandonedWALExitCode = 24
+
+// Two writes to spilled pages in one transaction can invalidate the first
+// cumulative frame checksum even though the header's salts still match.
+func TestWriteOverwrittenZCodeWAL(t *testing.T) {
+	args := os.Args
+	if len(args) != 6 || args[2] != "--" || args[3] != "zcode-overwrite-wal" {
+		return
+	}
+	path, exit := args[4], args[5]
+	requireZCodeFixtureDB(t, path, "writer")
+	conn, err := sqlite3.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	switch exit {
+	case "normal_no_ckpt":
+		if _, err := conn.Config(sqlite3.DBCONFIG_NO_CKPT_ON_CLOSE, true); err != nil {
+			t.Fatal(err)
+		}
+	case "abrupt_default":
+	default:
+		t.Fatalf("unknown WAL writer exit mode: %q", exit)
+	}
+	if err := conn.Exec(`
+		WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4)
+		INSERT INTO message SELECT printf('seed-%d',i),zeroblob(3500) FROM n;
+		PRAGMA journal_mode=WAL;
+		PRAGMA wal_autocheckpoint=0;
+		PRAGMA wal_checkpoint(TRUNCATE);
+		PRAGMA cache_size=5;
+		BEGIN;
+		UPDATE message SET data=replace(printf('%03500d',0),'0','a');
+		UPDATE message SET data=replace(printf('%03500d',0),'0','b');
+		ROLLBACK;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if exit == "abrupt_default" {
+		os.Exit(abandonedWALExitCode)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLedgerReadsCheckedMainWithOverwrittenFirstWALFrame(t *testing.T) {
+	for _, mode := range []string{"abrupt_default", "normal_no_ckpt"} {
+		t.Run(mode, func(t *testing.T) {
+			root := testutil.RecycledTempDir(t)
+			writerDir, sourceDir := filepath.Join(root, "writer"), filepath.Join(root, "source")
+			for _, dir := range []string{writerDir, sourceDir} {
+				if err := os.Mkdir(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writer := filepath.Join(writerDir, "db.sqlite")
+			createFixture(t, writer, fixtureDDL(t))
+			child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWriteOverwrittenZCodeWAL$", "--", "zcode-overwrite-wal", writer, mode)
+			out, err := child.CombinedOutput()
+			if mode == "abrupt_default" {
+				if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != abandonedWALExitCode {
+					t.Fatalf("writer did not reach abrupt exit: %v, %s", err, out)
+				}
+			} else if err != nil {
+				t.Fatalf("writer did not close normally: %v, %s", err, out)
+			}
+			checkRolledBackWAL(t, writer+"-wal", true)
+			source, oracle := filepath.Join(sourceDir, "db.sqlite"), filepath.Join(root, "oracle.sqlite")
+			copyLedgerFixture(t, writer, source, "", "-wal")
+			copyLedgerFixture(t, writer, oracle, "", "-wal")
+			checkFixtureLedgerAgainstSQLite(t, source, oracle, mainFixtureLedger)
+		})
 	}
 }

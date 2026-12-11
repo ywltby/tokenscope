@@ -224,7 +224,10 @@ func uiSourcePaths(c *Case) error {
 	if err := uiClose(s); err != nil {
 		return err
 	}
-	return c.Subcase("zcode-diagnostic-recovery", uiZCodeDiagnosticRecovery)
+	if err := c.Subcase("zcode-diagnostic-recovery", uiZCodeDiagnosticRecovery); err != nil {
+		return err
+	}
+	return c.Subcase("zcode-missing-return", uiZCodeMissingReturn)
 }
 
 // Technical details can be taller than the native viewport. Let the shared
@@ -245,6 +248,153 @@ func uiRevealEffectiveSourcePath(s *Session, description, expected string) error
 		return offscreen, offscreen.ID != ""
 	})
 	return err
+}
+
+func uiZCodeMissingReturn(c *Case) error {
+	const secondName, staticName = "zcode-returned", "codebuddy-diagnostic-file"
+	secondRoot := filepath.Join(c.Root, "sources", secondName)
+	secondPath := filepath.Join(secondRoot, "cli", "db", "db.sqlite")
+	wrongType := filepath.Join(c.Root, "sources", staticName)
+	if err := uiSeed(c, func(p *settings.Settings) {
+		p.CollectIntervalSecs = uiPtr(uint32(5))
+		zcode, codebuddy := settings.DefaultSourceConfig(), settings.DefaultSourceConfig()
+		zcode.AdditionalPaths = []settings.AdditionalSourcePath{{Path: secondRoot, Enabled: true}}
+		codebuddy.AdditionalPaths = []settings.AdditionalSourcePath{{Path: wrongType, Enabled: true}}
+		p.Sources.ZCode, p.Sources.CodeBuddyCLI = &zcode, &codebuddy
+	}); err != nil {
+		return err
+	}
+	if err := os.WriteFile(wrongType, nil, 0600); err != nil {
+		return err
+	}
+	if err := uiSeedZCodeNoticeLedger(c, privacyZCodePath(c), "before", 6); err != nil {
+		return err
+	}
+	// Prepare a complete ledger outside the configured filename. The single
+	// rename below ensures the scheduler cannot observe a half-created DB.
+	staged := secondPath + ".returning"
+	if err := uiSeedZCodeNoticeLedger(c, staged, "returned", 1); err != nil {
+		return err
+	}
+	s, err := c.Start()
+	if err != nil {
+		return err
+	}
+	if err := uiWaitRequests(s, 6, 12*time.Second); err != nil {
+		return err
+	}
+	missing := func(n Node) bool {
+		return strings.Contains(n.Label, "ZCode database not found: ") && strings.Contains(n.Label, secondName)
+	}
+	static := func(n Node) bool {
+		return strings.Contains(n.Label, "CodeBuddy CLI data path is not a directory: ") && strings.Contains(n.Label, staticName)
+	}
+	const expandLabel = "Expand notices"
+	showMissing := func(page string) error {
+		if _, err := s.Wait(expandLabel); err != nil {
+			return err
+		}
+		if err := businessPress(s, expandLabel); err != nil {
+			return err
+		}
+		if _, err := businessSeek(s, "missing configured ZCode ledger in "+page, "", func(nodes []Node, w Window) (Node, bool) {
+			var fallback Node
+			for _, n := range nodes {
+				if missing(n) {
+					if businessInWindow(n, w) {
+						return n, true
+					}
+					fallback = n
+				}
+			}
+			return fallback, fallback.ID != ""
+		}); err != nil {
+			return err
+		}
+		_, err := uiWaitNode(s, "unrelated CodeBuddy path notice in "+page, static)
+		return err
+	}
+	waitClear := func(page string) error {
+		return uiEventually(c.Ctx, 14*time.Second, "missing ZCode notice cleared in "+page, func() (bool, error) {
+			nodes, err := s.Tree()
+			_, found := uiFind(nodes, static)
+			return found && !slices.ContainsFunc(nodes, missing) && !slices.ContainsFunc(nodes, func(n Node) bool {
+				return n.Label == expandLabel
+			}), err
+		})
+	}
+	if err := showMissing("Summary"); err != nil {
+		return err
+	}
+	if err := businessGoSettings(s, "Data sources"); err != nil {
+		return err
+	}
+	if err := showMissing("Settings"); err != nil {
+		return err
+	}
+	if err := s.Capture("zcode-settings-missing.png"); err != nil {
+		return err
+	}
+	if err := os.Rename(staged, secondPath); err != nil {
+		return err
+	}
+	// Keep Settings open without manually refreshing or navigating while the
+	// actual background scheduler notices the configured ledger's return.
+	if err := waitClear("Settings"); err != nil {
+		return err
+	}
+	if err := s.Capture("zcode-settings-returned.png"); err != nil {
+		return err
+	}
+	if err := businessGoSummary(s); err != nil {
+		return err
+	}
+	if err := uiWaitRequests(s, 7, 12*time.Second); err != nil {
+		return err
+	}
+	if collapsed, err := s.Has(expandLabel); err != nil {
+		return err
+	} else if collapsed {
+		if err := businessPress(s, expandLabel); err != nil {
+			return err
+		}
+	}
+	if err := waitClear("Summary"); err != nil {
+		return err
+	}
+	if err := s.Capture("zcode-summary-returned.png"); err != nil {
+		return err
+	}
+	c.Record("zcode_configured_ledger_return", map[string]any{
+		"requests_before": 6, "requests_after": 7, "missing_notices_cleared_in_both_pages": true, "codebuddy_notice_retained": true,
+	})
+	c.check("zcode_configured_ledger_returned_in_background", true,
+		"While Settings stayed open, the scheduler collected the returning configured ZCode ledger, removed its missing notice on both pages, and kept the unrelated CodeBuddy path notice.")
+	return uiClose(s)
+}
+
+func uiSeedZCodeNoticeLedger(c *Case, path, prefix string, rows int) error {
+	if err := privacyRequireFreshSQLite(path); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	db, err := sqliteengine.OpenReadWrite(path, time.Second)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(c.Ctx, `CREATE TABLE model_usage (
+	id TEXT PRIMARY KEY, session_id TEXT, model_id TEXT, started_at INTEGER,
+	status TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER,
+	cache_creation_input_tokens INTEGER);`)
+	if err == nil {
+		_, err = db.ExecContext(c.Ctx, `
+WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n < ?)
+INSERT INTO model_usage SELECT ? || '-' || n, 'zcode-return', 'zcode-return-model',
+	? + n, 'completed', 40, 3, 0, 0 FROM nums;`, rows, prefix, time.Now().Add(-time.Minute).UnixMilli())
+	}
+	return errors.Join(err, db.Close())
 }
 
 func uiZCodeDiagnosticRecovery(c *Case) error {

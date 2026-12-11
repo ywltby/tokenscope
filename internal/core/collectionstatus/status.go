@@ -29,8 +29,8 @@ const (
 	Failed    Phase = "failed"
 )
 
-// ZCodeDiagnosticsChange identifies a new diagnostic revision in one data
-// directory, independent of whether the collection changed usage.
+// ZCodeDiagnosticsChange identifies updated discovery or runtime diagnostics
+// in one data directory, independent of whether the collection changed usage.
 type ZCodeDiagnosticsChange struct {
 	DataDir  string
 	Revision uint64

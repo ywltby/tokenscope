@@ -263,6 +263,7 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 			writeFeedback(c.Key("interval-write"), p, m, s.CollectInterval.Saving, s.CollectInterval.Err)
 			for i, id := range agentIDs[1:] {
 				ctx := c.Key(id)
+				key := string(id) + "-"
 				item := s.Sources[id]
 				name := appName(id)
 				settingRow(ctx, p, name, i < len(agentIDs)-2, func() {
@@ -275,10 +276,10 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 				if id == model.ZCode {
 					ui.Text(ctx, m.ZcodeCoverage()).FillWidth().TextColor(p.TextSecondary).FontSize(12)
 				}
-				writeFeedback(ctx.Key("write"), p, m, item.Enabled.Saving || item.Resetting, item.Enabled.Err)
-				inlineError(ctx.Key("reset-error"), p, m, item.ResetError, nil)
+				writeFeedback(ctx.Key(key+"write"), p, m, item.Enabled.Saving || item.Resetting, item.Enabled.Err)
+				inlineError(ctx.Key(key+"reset-error"), p, m, item.ResetError, nil)
 				if item.HasLegacyCustom {
-					components.Button(ctx.Key("reset"), p, components.ButtonOptions{Label: m.ResetSource(), Description: m.ResetSourceTitle(name), Kind: components.Text,
+					components.Button(ctx.Key(key+"reset"), p, components.ButtonOptions{Label: m.ResetSource(), Description: m.ResetSourceTitle(name), Kind: components.Text,
 						Disabled: item.Resetting || item.Enabled.Saving, OnClick: func() { v.resetApp = id; v.resetOpen = true },
 					}).AlignSelf(ui.End)
 				}

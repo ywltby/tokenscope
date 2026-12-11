@@ -44,6 +44,49 @@ func statusContext(t *testing.T, env discovery.StartupEnv, states map[string]dis
 	return ctx
 }
 
+func TestZCodeStatusWalkCannotRestoreDiscoveryObservationFromBeforeNewNotice(t *testing.T) {
+	config := statusContext(t, discovery.StartupEnv{}, nil)
+	cfg := settings.Default()
+	source := settings.DefaultSourceConfig()
+	source.AdditionalPaths = []settings.AdditionalSourcePath{{Path: filepath.Join(config.Home, "missing-zcode"), Enabled: true}}
+	cfg.Sources.ZCode = &source
+	opts := SummaryOptions{DataDir: filepath.Join(config.Home, "state"), Settings: cfg, Discovery: &config}
+	svc := NewService(ServiceConfig{})
+	defer svc.Close()
+	ready := SourceStatus{Agent: model.ZCode, Dir: config.DefaultRoots[model.ZCode][0], Enabled: true, Exists: true, Files: 1, State: "ready"}
+	before := CollectionSnapshot{zcodeDiscovery: ready}
+	first := svc.updateZCodeDiagnostics(opts.DataDir, &before)
+	if first == nil {
+		t.Fatal("the initial scoped discovery did not publish")
+	}
+	ready.Files++
+	var newer CollectionSnapshot
+	config.Probe = func(string) discovery.RootProbe {
+		if newer.zcodeRuntimeRevision == 0 {
+			// Publish a new discovery-only notice once the old read has taken
+			// its fence but before it completes the filesystem walk.
+			newer.zcodeDiscovery = ready
+			change := svc.updateZCodeDiagnostics(opts.DataDir, &newer)
+			if change == nil || change.Revision <= first.Revision || newer.zcodeRuntimeRevision != before.zcodeRuntimeRevision {
+				t.Fatalf("failed to publish a newer discovery-only change: %+v", change)
+			}
+		}
+		return discovery.RootProbe{State: discovery.Missing}
+	}
+	rows, err := svc.SourceStatuses(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := statusFind(t, rows, model.ZCode)
+	if observed.State != "missing" || !slices.ContainsFunc(observed.Diagnostics, func(fault SourceFault) bool { return fault.Kind == FaultMissing }) ||
+		newer.zcodeRuntimeRevision == 0 {
+		t.Fatalf("fixture did not return a superseded missing observation: %+v", observed)
+	}
+	if change := svc.updateZCodeDiagnostics(opts.DataDir, &CollectionSnapshot{zcodeDiscovery: ready}); change != nil {
+		t.Fatalf("a superseded status walk polluted the new discovery baseline: %+v", change)
+	}
+}
+
 func statusSyntheticRow(app model.AgentKind, path string, probe discovery.ProbeState, origin discovery.OriginKind, enabled bool) discovery.ResolvedRoot {
 	return discovery.ResolvedRoot{App: app, DisplayPath: path, IdentityKey: path, State: probe,
 		IdentityConfirmed: probe == discovery.Ready, EffectiveEnabled: enabled,

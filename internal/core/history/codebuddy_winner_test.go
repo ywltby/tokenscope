@@ -338,3 +338,154 @@ func TestCodeBuddyLegacyProofAndRegistrationsRollBackTogether(t *testing.T) {
 		t.Errorf("retry should advance generation just once: %d -> %d / %v", generation, got, err)
 	}
 }
+
+func TestCodeBuddyDirectoryBaselineSurvivesTiedWinnerEditsAndRollback(t *testing.T) {
+	project, eventDir, wrong, actual := "C:/original", "C:/original/sub", "D:/wrong", "E:/actual"
+	for _, tc := range []struct {
+		name            string
+		directory       codeBuddyDirectories
+		invalidBaseline string
+	}{
+		{"selective_unknown", codeBuddyDirectories{Project: &project, CWD: &eventDir}, ""},
+		{"all_unknown", codeBuddyDirectories{}, ""},
+		{"corrupt", codeBuddyDirectories{Project: &project}, "{"},
+		{"null", codeBuddyDirectories{Project: &project}, "null"},
+		{"incomplete", codeBuddyDirectories{Project: &project}, "{\"Project\":\"D:/wrong\"}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, ctx := openFixtureHistory(t)
+			q := sqlcgen.New(db.db)
+			a := codeBuddyWinnerFixtureWrite("a", 2, 10)
+			m := codeBuddyWinnerFixtureWrite("m", 4, 10)
+			y := codeBuddyWinnerFixtureWrite("y", 5, 10)
+			z := codeBuddyWinnerFixtureWrite("z", 7, 10)
+			n := codeBuddyWinnerFixtureWrite("n", 7, 10)
+			tc.directory.apply(&m)
+			tc.directory.apply(&y) // the prospective winner first has the same directory
+			if _, err := db.WriteCollected(ctx, []EventWrite{a}, nil); err != nil {
+				t.Fatal(err)
+			}
+			id, err := q.FindEventByKey(ctx, a.EventKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			old := m
+			old.EventKey = a.EventKey
+			if err := updateEvent(ctx, q, id, old, ParserRevision); err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range []EventWrite{m, z} {
+				if _, err := addOrigin(ctx, q, id, w.Origins[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			generation, err := db.Generation(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.db.ExecContext(ctx, "CREATE TRIGGER reject_codebuddy_directory BEFORE INSERT ON source_files BEGIN SELECT RAISE(ABORT, 'fixture directory fault'); END;"); err != nil {
+				t.Fatal(err)
+			}
+			file := SourceFileRecord{Key: SourceFileKey{App: y.App, Root: "/fixture/projects", Path: "/fixture/projects/y.jsonl"}}
+			if _, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{y}, nil, []SourceFileRecord{file}); err == nil || !strings.Contains(err.Error(), "fixture directory fault") {
+				t.Fatalf("the late file-registration fault was not raised: %v", err)
+			}
+			if saved, err := readCodeBuddyDirectory(ctx, q, id); err != nil || saved != nil {
+				t.Fatalf("the directory baseline was committed outside its transaction: %+v / %v", saved, err)
+			}
+			if after, err := db.Generation(ctx); err != nil || after != generation {
+				t.Fatalf("generation moved on rollback: %d -> %d / %v", generation, after, err)
+			}
+			if _, err := db.db.ExecContext(ctx, "DROP TRIGGER reject_codebuddy_directory"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{y}, nil, []SourceFileRecord{file}); err != nil {
+				t.Fatal(err)
+			}
+			y.ProjectKey, y.SessionInitialCWD, y.EventCWD = &wrong, &wrong, &wrong
+			n.ProjectKey, n.SessionInitialCWD, n.EventCWD = &wrong, &wrong, &wrong
+			if class, err := db.ClassifyWrite(ctx, y); err != nil || class != Update {
+				t.Fatalf("an actual same-key winner cannot refresh its directory: %s / %v", class, err)
+			}
+			if _, err := db.WriteCollected(ctx, []EventWrite{y}, nil); err != nil {
+				t.Fatal(err)
+			}
+			assertRow := func(input string, want codeBuddyDirectories) {
+				t.Helper()
+				r, err := q.GetEvent(ctx, id)
+				if err != nil || r.InputTokens != input || r.EventKey != a.EventKey ||
+					!sameText(r.ProjectKey, want.Project) || !sameText(r.SessionInitialCwd, want.Initial) || !sameText(r.EventCwd, want.CWD) {
+					t.Fatalf("request did not keep expected identity, usage, or nullable directory evidence: %+v / %v", r, err)
+				}
+			}
+			assertRow("5", codeBuddyDirectories{&wrong, &wrong, &wrong})
+			want := tc.directory
+			if tc.invalidBaseline != "" {
+				if err := q.UpsertMeta(ctx, sqlcgen.UpsertMetaParams{Key: codeBuddyDirectoryMetaKey(id), Value: tc.invalidBaseline}); err != nil {
+					t.Fatal(err)
+				}
+				want = codeBuddyDirectories{}
+			}
+			if _, err := db.WriteCollected(ctx, []EventWrite{n}, nil); err != nil {
+				t.Fatal(err)
+			}
+			assertRow("7", want)
+			z.ProjectKey, z.SessionInitialCWD, z.EventCWD = &actual, &actual, &actual
+			if _, err := db.WriteCollected(ctx, []EventWrite{z}, nil); err != nil {
+				t.Fatal(err)
+			}
+			assertRow("7", codeBuddyDirectories{&actual, &actual, &actual})
+
+			// Strictly larger usage gets a fresh directory baseline.
+			larger := codeBuddyWinnerFixtureWrite("l", 8, 11)
+			larger.ProjectKey, larger.SessionInitialCWD, larger.EventCWD = &actual, &actual, &actual
+			if _, err := db.WriteCollected(ctx, []EventWrite{larger}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if saved, err := readCodeBuddyDirectory(ctx, q, id); err != nil || saved != nil {
+				t.Fatalf("an older tie's directory persisted into a new rank: %+v / %v", saved, err)
+			}
+			assertRow("8", codeBuddyDirectories{&actual, &actual, &actual})
+		})
+	}
+}
+
+func TestCodeBuddyProofIndexChecksCanonicalPathLineAndDigest(t *testing.T) {
+	e := codeBuddyWriteUsage(codeBuddyWinnerFixtureWrite("unused", 7, 10))
+	e.SourcePath, e.Line = "C:/opaque|pipe/目录.txt", ^uint64(0)
+	key := e.NativeSourceKey()
+	end := strings.LastIndexByte(key, '|')
+	digest := key[end+1:]
+	withoutPosition := key[:strings.LastIndexByte(key[:end], '|')+1]
+	for _, tc := range []struct {
+		name, key string
+		match     bool
+	}{
+		{"canonical", key, true},
+		{"leading_zero", withoutPosition + "01|" + digest, false},
+		{"overflow", withoutPosition + "18446744073709551616|" + digest, false},
+		{"blank", withoutPosition + "|" + digest, false},
+		{"plus", withoutPosition + "+1|" + digest, false},
+		{"uppercase", key[:end+1] + strings.ToUpper(digest), false},
+		{"short_digest", key[:end+1] + digest[:15], false},
+		{"other_raw_path", strings.Replace(key, "C:/", "c:/", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := codeBuddyOriginMatches(e, tc.key); got != tc.match {
+				t.Fatalf("origin proof match %t, want %t", got, tc.match)
+			}
+		})
+	}
+	path, numeric, ok := parseCodeBuddyOriginKey(key)
+	if !ok || path != e.SourcePath {
+		t.Fatalf("canonical source key was not parsed: %q / %t", path, ok)
+	}
+	shared := e.PrepareContentFingerprint()
+	e.InputTokens, e.OutputTokens = 1, 9
+	groups := []codeBuddyProof{{fingerprint: shared}, {fingerprint: e.PrepareContentFingerprint()}, {fingerprint: shared}}
+	var index codeBuddyProofIndex
+	index.match(groups, key, path, numeric)
+	if groups[0].key != key || groups[1].key != "" || groups[2].key != key {
+		t.Fatal("digest index ignored a collision or admitted a different payload")
+	}
+}

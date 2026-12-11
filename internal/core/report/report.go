@@ -108,15 +108,21 @@ type Service struct {
 	now     func() time.Time
 	resolve func(*string) (*time.Location, string, error)
 
-	mu                   sync.Mutex
-	history              map[string]*history.DB
-	closed               bool
-	flightMu             sync.Mutex
-	flights              map[string]*collectionFlight
-	recent               recentCollection // guarded by collectionGate
-	zcodeStatusDir       string
-	zcodeFaults          []SourceFault // guarded by mu
-	zcodeRuntimeRevision uint64        // guarded by mu
+	mu       sync.Mutex
+	history  map[string]*history.DB
+	closed   bool
+	flightMu sync.Mutex
+	flights  map[string]*collectionFlight
+	recent   recentCollection // guarded by collectionGate
+
+	// The latest ZCode states and their revisions are guarded by mu. Frozen
+	// queries only need to order runtime faults, not source discovery.
+	zcodeStatusDir         string
+	zcodeDiscovery         SourceStatus
+	zcodeObservedDiscovery *SourceStatus // a status read that differed from the last collection
+	zcodeFaults            []SourceFault
+	zcodeRuntimeRevision   uint64
+	zcodeNoticeRevision    uint64
 }
 
 // Serializes source state and the Antigravity projection-to-pin interval.
@@ -398,16 +404,7 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 		}
 		var diagnosticChange *collectionstatus.ZCodeDiagnosticsChange
 		if includeAgent(opts.Agent, model.ZCode) {
-			s.mu.Lock()
-			// This orders diagnostic states, not collections. Repeating
-			// the same state must not change an otherwise identical report.
-			if opts.DataDir != s.zcodeStatusDir || !slices.Equal(s.zcodeFaults, current.zcodeFaults) {
-				s.zcodeRuntimeRevision++
-				s.zcodeStatusDir, s.zcodeFaults = opts.DataDir, slices.Clone(current.zcodeFaults)
-				diagnosticChange = &collectionstatus.ZCodeDiagnosticsChange{DataDir: opts.DataDir, Revision: s.zcodeRuntimeRevision}
-			}
-			current.zcodeRuntimeRevision = s.zcodeRuntimeRevision
-			s.mu.Unlock()
+			diagnosticChange = s.updateZCodeDiagnostics(opts.DataDir, current)
 		}
 		if legacy != "" {
 			current.Warnings = append(current.Warnings, CollectionWarning{Message: legacy})
@@ -423,6 +420,47 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 		return pinnedCollection{}, err
 	}
 	return pinnedCollection{read: read, collection: current}, nil
+}
+
+func (s *Service) updateZCodeDiagnostics(dataDir string, current *CollectionSnapshot) *collectionstatus.ZCodeDiagnosticsChange {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	scopeChanged := dataDir != s.zcodeStatusDir
+	runtimeChanged := scopeChanged || !slices.Equal(s.zcodeFaults, current.zcodeFaults)
+	discoveryChanged := scopeChanged || !s.zcodeDiscovery.sameDiscovery(current.zcodeDiscovery) ||
+		(s.zcodeObservedDiscovery != nil && !s.zcodeObservedDiscovery.sameDiscovery(current.zcodeDiscovery))
+	if runtimeChanged {
+		s.zcodeRuntimeRevision++
+		s.zcodeFaults = slices.Clone(current.zcodeFaults)
+	}
+	if discoveryChanged {
+		s.zcodeDiscovery = current.zcodeDiscovery
+	}
+	current.zcodeDiscovery = SourceStatus{} // Discovery never belongs to a frozen query.
+	current.zcodeRuntimeRevision = s.zcodeRuntimeRevision
+	if !runtimeChanged && !discoveryChanged {
+		return nil
+	}
+	s.zcodeStatusDir = dataDir
+	s.zcodeObservedDiscovery = nil // The new notice supersedes older status observations.
+	s.zcodeNoticeRevision++
+	return &collectionstatus.ZCodeDiagnosticsChange{DataDir: dataDir, Revision: s.zcodeNoticeRevision}
+}
+
+func (s *Service) observeZCodeDiscovery(ctx context.Context, dataDir string, noticeRevision uint64, status SourceStatus) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil || dataDir != s.zcodeStatusDir || noticeRevision != s.zcodeNoticeRevision {
+		return
+	}
+	// A notice can originate from a status read between two collections that
+	// saw identical roots. Keep that discrepancy until it is reconciled.
+	if s.zcodeDiscovery.sameDiscovery(status) {
+		s.zcodeObservedDiscovery = nil
+	} else {
+		status.Diagnostics = slices.Clone(status.Diagnostics)
+		s.zcodeObservedDiscovery = &status
+	}
 }
 
 func collectionKey(opts SummaryOptions, priceSignature string) (string, bool) {

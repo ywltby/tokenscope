@@ -164,11 +164,12 @@ func (s *Service) SourceStatuses(ctx context.Context, opts SummaryOptions) ([]So
 	}
 	// Pair this discovery walk with the runtime state at its start. A
 	// newer collection may know about a source this walk did not see.
-	var revision uint64
+	var revision, noticeRevision uint64
 	var faults []SourceFault
 	s.mu.Lock()
 	if opts.DataDir == s.zcodeStatusDir {
 		revision, faults = s.zcodeRuntimeRevision, slices.Clone(s.zcodeFaults)
+		noticeRevision = s.zcodeNoticeRevision
 	}
 	s.mu.Unlock()
 	stage, err := listSourceClaims(ctx, resolvedSources(opts), opts.AcceptanceRoot)
@@ -183,6 +184,7 @@ func (s *Service) SourceStatuses(ctx context.Context, opts SummaryOptions) ([]So
 		if rows[i].Agent != model.ZCode {
 			continue
 		}
+		s.observeZCodeDiscovery(ctx, opts.DataDir, noticeRevision, rows[i])
 		rows[i].ZCodeRuntimeRevision = revision
 		if !rows[i].Enabled {
 			continue

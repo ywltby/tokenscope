@@ -364,7 +364,7 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				summary.Stale++
 			}
 			if decision.meta != nil {
-				if err := saveCodeBuddyWinnerKey(ctx, q, id, old.EventKey, *decision.meta); err != nil {
+				if err := saveCodeBuddyWinner(ctx, q, id, old.EventKey, *decision.meta); err != nil {
 					return false, err
 				}
 			}
