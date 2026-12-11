@@ -131,16 +131,17 @@ func Discover(projectsRoot string, ledger *discovery.DirVisitLedger, acceptanceR
 			out.Diagnostics = append(out.Diagnostics, fmt.Sprintf("CodeBuddy 项目目录不可用：%v", err))
 			continue
 		}
-		if fresh, _ := ledger.EnterClaimDir(project.Name(), model.CodeBuddyCLI); fresh {
-			discoverProject(project, ledger, &out)
-		}
+		// A directory can be both a project here and a configured projects
+		// root elsewhere. Reserve the shared directory ledger for the root
+		// role, and let the file claims deduplicate overlapping layouts.
+		discoverProject(project, &out)
 		project.Close()
 	}
 	slices.Sort(out.Files)
 	return out
 }
 
-func discoverProject(project *os.Root, ledger *discovery.DirVisitLedger, out *discovery.WalkResult) {
+func discoverProject(project *os.Root, out *discovery.WalkResult) {
 	entries, err := directoryEntries(project)
 	if err != nil {
 		out.Diagnostics = append(out.Diagnostics, fmt.Sprintf("CodeBuddy 项目目录无法枚举：%v", err))
@@ -166,15 +167,13 @@ func discoverProject(project *os.Root, ledger *discovery.DirVisitLedger, out *di
 			}
 			continue
 		}
-		if fresh, _ := ledger.EnterClaimDir(sub.Name(), model.CodeBuddyCLI); fresh {
-			children, err := directoryEntries(sub)
-			if err != nil {
-				out.Diagnostics = append(out.Diagnostics, fmt.Sprintf("CodeBuddy 子代理目录无法枚举：%v", err))
-			}
-			for _, child := range children {
-				if child.Type().IsRegular() && transcriptName(child.Name()) {
-					out.Files = append(out.Files, filepath.Join(sub.Name(), child.Name()))
-				}
+		children, err := directoryEntries(sub)
+		if err != nil {
+			out.Diagnostics = append(out.Diagnostics, fmt.Sprintf("CodeBuddy 子代理目录无法枚举：%v", err))
+		}
+		for _, child := range children {
+			if child.Type().IsRegular() && transcriptName(child.Name()) {
+				out.Files = append(out.Files, filepath.Join(sub.Name(), child.Name()))
 			}
 		}
 		sub.Close()

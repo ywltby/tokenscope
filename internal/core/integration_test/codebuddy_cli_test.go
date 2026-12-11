@@ -17,6 +17,8 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
+	"github.com/ywltby/tokenscope/internal/core/settings"
+	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/core/sqliteengine"
 	"github.com/ywltby/tokenscope/internal/testutil"
 	"golang.org/x/sys/windows"
@@ -204,15 +206,19 @@ func TestCodeBuddyCLIRetriesLockedFileOnNextQuery(t *testing.T) {
 
 func TestCodeBuddyCLIPartialFinalLineRecovers(t *testing.T) {
 	file, body, opts := codeBuddyFixture(t)
-	cut := strings.LastIndex(body, `"inputTokensDetails"`)
-	if cut < 0 {
-		t.Fatal("fixture must end with the normalized usage record")
+	if !strings.HasSuffix(body, "\n") {
+		t.Fatal("fixture must end with a newline")
 	}
+	cut := len(body) - 1
 	portWrite(t, file, body[:cut])
 	s := portService(t)
-	prefix := codeBuddySummary(t, s, opts, true)
+	prefix := codeBuddySummary(t, s, opts, false)
 	if prefix.Totals.Requests != 1 || prefix.Totals.Tokens.Total().String() != "1240" {
 		t.Fatalf("valid prefix before partial line: %+v", prefix)
+	}
+	cache, err := s.CacheStats(t.Context(), opts)
+	if err != nil || cache.Files != 0 {
+		t.Errorf("unterminated file registered as completely parsed: %+v, %v", cache, err)
 	}
 	s.Release(prefix.QueryID)
 	log, err := os.OpenFile(file, os.O_WRONLY|os.O_APPEND, 0)
@@ -223,8 +229,12 @@ func TestCodeBuddyCLIPartialFinalLineRecovers(t *testing.T) {
 	if err := errors.Join(writeErr, log.Close()); err != nil {
 		t.Fatal(err)
 	}
-	completed := codeBuddySummary(t, s, opts, true)
+	completed := codeBuddySummary(t, s, opts, false)
 	codeBuddyCheckTotals(t, completed)
+	cache, err = s.CacheStats(t.Context(), opts)
+	if err != nil || cache.Files != 1 {
+		t.Fatalf("completed file was not registered: %+v, %v", cache, err)
+	}
 	s.Release(completed.QueryID)
 
 	const project = "D:/work/other"
@@ -240,6 +250,37 @@ func TestCodeBuddyCLIPartialFinalLineRecovers(t *testing.T) {
 		page.Rows[0].CostUSD == nil || page.Rows[0].CostUSD.String() != "0.000114" {
 		t.Fatalf("project switch and wrapped model pricing: %+v, %v", page, err)
 	}
+}
+
+func TestCodeBuddyCLINestedRootsKeepEachLayoutAndDeduplicateClaims(t *testing.T) {
+	file, body, opts := codeBuddyFixture(t)
+	projects := opts.SourcePlans[0].Root
+	nested := filepath.Dir(file)
+	session := filepath.Join(nested, "s1")
+	// The direct child is a project for the outer root and also a configured
+	// projects root. Only the second role can find this transcript.
+	portWrite(t, filepath.Join(nested, "child", "main.jsonl"),
+		strings.ReplaceAll(body, `"sessionId":"s1"`, `"sessionId":"nested"`))
+	// This file is a subagent from the outer root and a main transcript from
+	// the session root. Both layouts are valid, but it must be parsed once.
+	portWrite(t, filepath.Join(session, "subagents", "member.jsonl"),
+		strings.ReplaceAll(body, `"sessionId":"s1"`, `"sessionId":"worker"`))
+	opts.AcceptanceRoot = filepath.Dir(opts.DataDir)
+	opts.SourcePlans = nil
+	opts.Discovery = &discovery.Context{
+		AcceptanceRoot: opts.AcceptanceRoot,
+		DefaultRoots:   map[model.AgentKind][]string{model.CodeBuddyCLI: {projects}},
+	}
+	opts.Settings.Sources.CodeBuddyCLI = &settings.SourceConfig{
+		Enabled: true, AutoDiscover: true,
+		AdditionalPaths: []settings.AdditionalSourcePath{{Path: session, Enabled: true}, {Path: nested, Enabled: true}},
+	}
+	summary := codeBuddySummary(t, portService(t), opts, false)
+	if summary.Totals.Requests != 6 || len(summary.Sources) != 1 || summary.Sources[0].Stats.FilesScanned != 3 {
+		t.Fatalf("first collect missed a valid root or scanned a duplicate: requests=%d sources=%+v",
+			summary.Totals.Requests, summary.Sources)
+	}
+	portAssertBuckets(t, summary.Totals.Tokens, model.TokenCounts{Input: 900, Output: 141, CacheRead: 4200})
 }
 
 func TestCodeBuddyCLICCSPreviewSkipsRequestsAndRollups(t *testing.T) {

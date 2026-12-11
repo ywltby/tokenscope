@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,10 +20,11 @@ import (
 )
 
 type zcodeRound struct {
-	order           []int
-	files           []string
-	remainingEvents int
-	remainingBytes  int64
+	order             []int
+	files             []string
+	historyGeneration uint64
+	remainingEvents   int
+	remainingBytes    int64
 }
 
 func newZCodeRound(stage sourceClaims) zcodeRound {
@@ -79,10 +82,12 @@ func (r *zcodeRound) read(ctx context.Context, path string, key history.SourceFi
 		return read, nil, err
 	}
 	read.digest = *read.ContentSHA256
-	// Compare the observed ledger, never just file metadata. Even an
-	// unchanged replica must be considered again on a multi-file round.
+	// A matching ledger only skips adjudication if it was checked against
+	// the same history. Record the generation before writes: an owner may
+	// correct a fact later in this round, after an equal replica was seen.
+	revision := zcode.ParseRevision + "|history:" + strconv.FormatUint(r.historyGeneration, 10)
 	if len(r.files) == 1 && !opts.Refresh && !read.Running && old.State == "present" &&
-		old.ContextRevision == zcode.ParseRevision && old.Fingerprint == read.digest {
+		old.ContextRevision == revision && old.Fingerprint == read.digest {
 		read.Events = nil
 		return read, nil, nil
 	}
@@ -93,7 +98,7 @@ func (r *zcodeRound) read(ctx context.Context, path string, key history.SourceFi
 		fp = ""
 	}
 	success := timeutil.FormatTimestampUTC(now)
-	rec := &history.SourceFileRecord{Key: key, Fingerprint: fp, SizeBytes: read.SizeBytes, ContextRevision: zcode.ParseRevision, LastSuccessUTC: &success, Stats: calcSourceStats(read.Stats)}
+	rec := &history.SourceFileRecord{Key: key, Fingerprint: fp, SizeBytes: read.SizeBytes, ContextRevision: revision, LastSuccessUTC: &success, Stats: calcSourceStats(read.Stats)}
 	return read, rec, nil
 }
 
@@ -107,6 +112,16 @@ func zcodeReadFault(err error) SourceFaultKind {
 		return FaultZCodeLimit
 	default:
 		return FaultZCodeInvalid
+	}
+}
+
+// IsZCodeRuntime describes faults produced by a collection, not discovery.
+func (k SourceFaultKind) IsZCodeRuntime() bool {
+	switch k {
+	case FaultZCodeBusy, FaultZCodeNoLedger, FaultZCodeLimit, FaultZCodeInvalid, FaultZCodeConflict, FaultZCodePartial:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -147,21 +162,32 @@ func (s *Service) SourceStatuses(ctx context.Context, opts SummaryOptions) ([]So
 	if err != nil {
 		return nil, err
 	}
+	// Pair this discovery walk with the runtime state at its start. A
+	// newer collection may know about a source this walk did not see.
+	var revision uint64
+	var faults []SourceFault
+	s.mu.Lock()
+	if opts.DataDir == s.zcodeStatusDir {
+		revision, faults = s.zcodeRuntimeRevision, slices.Clone(s.zcodeFaults)
+	}
+	s.mu.Unlock()
 	stage, err := listSourceClaims(ctx, resolvedSources(opts), opts.AcceptanceRoot)
 	if err != nil {
 		return nil, err
 	}
 	rows := BuildSourceStatuses(opts.Settings, stage.Resolved, stage.Attribution.Observations)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if opts.DataDir != s.zcodeStatusDir {
+	if revision == 0 {
 		return rows, nil
 	}
 	for i := range rows {
-		if rows[i].Agent != model.ZCode || !rows[i].Enabled {
+		if rows[i].Agent != model.ZCode {
 			continue
 		}
-		for _, fault := range s.zcodeFaults {
+		rows[i].ZCodeRuntimeRevision = revision
+		if !rows[i].Enabled {
+			continue
+		}
+		for _, fault := range faults {
 			for _, root := range stage.Resolved.Roots {
 				if root.App == model.ZCode && root.SelectedForCollection() && strings.EqualFold(filepath.Clean(fault.Path), filepath.Clean(root.DiscoveryPath())) {
 					rows[i].Diagnostics = append(rows[i].Diagnostics, fault)

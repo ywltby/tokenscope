@@ -359,6 +359,18 @@ class VerifyManifestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(json.loads(result.stdout)["summary"]["requests"], 2)
 
+    def test_zcode_request_manifest_is_verified(self):
+        event = base_event("request-1", "zcode-session", "C:/work/z", "C:/work/z", None, 400, 100)
+        event.update(app="zcode", cache_write_tokens=200, cache_read_tokens=300)
+        self.expected_path.write_text(json.dumps({"schema_version": 1, "events": [event]}), encoding="utf-8")
+        result = self.run_verify(self.make_db([event]), str(self.expected_path))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["summary"]["requests"], 1)
+        self.assertEqual(payload["summary"]["input"], 400)
+        self.assertEqual(payload["summary"]["output"], 100)
+
     def test_unknown_app_still_rejected(self):
         # 未知 app 的拒绝校验保留（不能因扩展白名单而放开）。
         events = expected_events()

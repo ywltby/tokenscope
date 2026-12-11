@@ -171,6 +171,15 @@ func (q *Queries) CountSourceFiles(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const deleteMeta = `-- name: DeleteMeta :exec
+DELETE FROM history_meta WHERE key = ?
+`
+
+func (q *Queries) DeleteMeta(ctx context.Context, key string) error {
+	_, err := q.db.ExecContext(ctx, deleteMeta, key)
+	return err
+}
+
 const deleteRollupPrecisionMarker = `-- name: DeleteRollupPrecisionMarker :exec
 DELETE FROM history_meta WHERE key = ?
 `
@@ -765,6 +774,43 @@ func (q *Queries) InvalidateSourceContext(ctx context.Context, arg InvalidateSou
 		arg.ContextRevision,
 	)
 	return err
+}
+
+const listCodeBuddyOriginKeysBefore = `-- name: ListCodeBuddyOriginKeysBefore :many
+SELECT origin_key FROM event_origins
+WHERE event_id = ?1 AND app = 'codebuddy-cli' AND origin_kind = 'native_file'
+  AND origin_key >= 'native|codebuddy-cli|' AND origin_key < ?2
+ORDER BY origin_key DESC
+LIMIT ?3
+`
+
+type ListCodeBuddyOriginKeysBeforeParams struct {
+	EventID   int64
+	BeforeKey string
+	PageSize  int64
+}
+
+func (q *Queries) ListCodeBuddyOriginKeysBefore(ctx context.Context, arg ListCodeBuddyOriginKeysBeforeParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listCodeBuddyOriginKeysBefore, arg.EventID, arg.BeforeKey, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var origin_key string
+		if err := rows.Scan(&origin_key); err != nil {
+			return nil, err
+		}
+		items = append(items, origin_key)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listMetaAfter = `-- name: ListMetaAfter :many

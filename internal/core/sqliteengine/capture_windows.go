@@ -182,15 +182,30 @@ func optionalSnapshotMember(path string, classifySharing bool) (*lockedSnapshotF
 	return file, err
 }
 
-func emptySnapshotJournal(path string, classifySharing bool) (*lockedSnapshotFile, error) {
+func inactiveSnapshotJournal(path string, classifySharing bool, stats *CaptureStats) (*lockedSnapshotFile, error) {
 	file, err := optionalSnapshotMember(path, classifySharing)
-	if err != nil || file == nil {
+	if err != nil || file == nil || file.length == 0 {
 		return file, err
 	}
-	if file.length != 0 {
-		return nil, errors.Join(fmt.Errorf("%w: %s", ErrHotJournal, path), file.file.Close())
+	// SQLite PERSIST clears the 28-byte header and may then truncate it
+	// to journal_size_limit. Read the full available prefix while pinned.
+	var header, cleared [28]byte
+	prefix := header[:min(file.length, uint64(len(header)))]
+	n, readErr := file.file.ReadAt(prefix, 0)
+	if stats != nil {
+		stats.BytesRead += int64(n)
+		stats.PeakBytes = max(stats.PeakBytes, int64(len(header)))
 	}
-	return file, nil
+	if readErr == nil && n != len(prefix) {
+		readErr = io.ErrUnexpectedEOF
+	}
+	if readErr != nil {
+		return nil, errors.Join(fmt.Errorf("read protected SQLite rollback journal header %s: %w", path, readErr), file.file.Close())
+	}
+	if header == cleared {
+		return file, nil
+	}
+	return nil, errors.Join(fmt.Errorf("%w: %s", ErrHotJournal, path), file.file.Close())
 }
 
 func readSnapshotMember(file *lockedSnapshotFile, stats *CaptureStats, retained int) ([]byte, error) {
@@ -267,7 +282,7 @@ func withFrozenSnapshotFiles(path string, opts FreezeOptions, read func(main, wa
 			return fmt.Errorf("%w: SQLite main file has a different canonical name", ErrUnsafeSnapshot)
 		}
 	}
-	journal, err := emptySnapshotJournal(path+"-journal", classifySharing)
+	journal, err := inactiveSnapshotJournal(path+"-journal", classifySharing, opts.Stats)
 	if err != nil {
 		return err
 	}
@@ -280,7 +295,7 @@ func withFrozenSnapshotFiles(path string, opts FreezeOptions, read func(main, wa
 	// No rollback journal at the first check, and no WAL: recheck the
 	// journal before reading a potentially dirty main image.
 	if walFile == nil && journal == nil {
-		journal, err = emptySnapshotJournal(path+"-journal", classifySharing)
+		journal, err = inactiveSnapshotJournal(path+"-journal", classifySharing, opts.Stats)
 		if err != nil {
 			return err
 		}

@@ -97,7 +97,7 @@ func TestZCodeSourceNoticesRenderInBothLocales(t *testing.T) {
 		}
 		rows := []report.SourceStatus{{Agent: model.ZCode, Diagnostics: []report.SourceFault{fault}}}
 		for locale, want := range map[string]string{"en": tc.en, "zh-Hans": tc.zh} {
-			items := dashboardSourceNotices(locales.In(locale), rows, []report.SourceFault{fault})
+			items := sourceNotices(locales.In(locale), rows)
 			if len(items) != 1 || !strings.Contains(items[0].Text, want) || !strings.Contains(items[0].Text, path) {
 				t.Fatalf("%s %s %s: %+v", locale, tc.kind, tc.unit, items)
 			}

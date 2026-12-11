@@ -213,18 +213,20 @@ func TestMalformedLinesTailAndIO(t *testing.T) {
 	nBad := len(rows)
 	rows = append(rows, testRow("{\"rawUsage\":{}}"), testRow("{}"), good, good)
 	input := strings.Join(rows, "\n")
-	parse := func(r io.Reader) (int, uint64, uint64) {
+	parse := func(r io.Reader) (int, uint64, uint64, bool) {
 		got, err := codebuddy.Parse(r, filepath.Join("root", "p", "session.jsonl"), "root")
 		if err != nil {
 			t.Fatal(err)
 		}
-		return len(got.Events), got.Stats.BadLines, got.Stats.SkippedZeroUsage
+		return len(got.Events), got.Stats.BadLines, got.Stats.SkippedZeroUsage, got.PendingTail
 	}
-	if n, bad, zero := parse(strings.NewReader(input)); n != 1 || bad != uint64(nBad) || zero != 1 {
-		t.Fatalf("tail: %d bad=%d zero=%d", n, bad, zero)
+	if n, bad, zero, pending := parse(strings.NewReader(input)); n != 1 || bad != uint64(nBad) || zero != 1 || !pending {
+		t.Fatalf("tail: %d bad=%d zero=%d pending=%t", n, bad, zero, pending)
 	}
-	if n, bad, zero := parse(strings.NewReader(input + "\n")); n != 2 || bad != uint64(nBad) || zero != 1 {
-		t.Fatalf("completed: %d bad=%d zero=%d", n, bad, zero)
+	for _, suffix := range []string{"\n", "\n \t"} {
+		if n, bad, zero, pending := parse(strings.NewReader(input + suffix)); n != 2 || bad != uint64(nBad) || zero != 1 || pending {
+			t.Fatalf("completed with %q: %d bad=%d zero=%d pending=%t", suffix, n, bad, zero, pending)
+		}
 	}
 	got, err := codebuddy.Parse(io.MultiReader(strings.NewReader(good+"\n"), iotest.ErrReader(io.ErrUnexpectedEOF)), "p", "")
 	if !errors.Is(err, io.ErrUnexpectedEOF) || len(got.Events) != 0 || got.Stats.IOErrors != 1 {

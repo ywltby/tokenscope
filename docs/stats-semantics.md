@@ -225,14 +225,14 @@ Anthropic Messages API 的 usage 四字段本身就是互斥桶，逐一映射�
 
 ### 2.5 CodeBuddy CLI
 
-固定根为 `~/.codebuddy/projects`、启动时绝对路径 `CODEBUDDY_CONFIG_DIR` 下的 `projects` 及启用的手动根。读取每个项目的主会话 `<会话>.jsonl`，并仅对已发现的主会话读取 `<会话>/subagents/*.jsonl`。完整换行记录中，助手 `message` 与 `function_call` 可结束一次计量步骤。合法非零用量以行内 Unix 毫秒时间入库。
+固定根为 `~/.codebuddy/projects`、启动时绝对路径 `CODEBUDDY_CONFIG_DIR` 下的 `projects` 及启用的手动根。相对覆盖路径被忽略，原因在设置和汇总提示，默认发现仍按原配置运行。读取每个项目的主会话 `<会话>.jsonl`，并仅对已发现的主会话读取 `<会话>/subagents/*.jsonl`。直接嵌套的根分别按 projects 根及项目目录的角色扫描，通过文件归属去重，不以先到的目录角色跳过子根。完整换行记录中，助手 `message` 与 `function_call` 可结束一次计量步骤。合法非零用量以行内 Unix 毫秒时间入库。非空白尾段尚无换行时，已完成前缀照常入账，尾段不出数且不登记本轮成功指纹，同一服务后续查询会重试。
 
 | 容器 | 普通输入 | 输出 | 缓存读 | 缓存写 |
 | --- | --- | --- | --- | --- |
 | `providerData.rawUsage` | `prompt_tokens − 读 − 写` | `completion_tokens`（已含推理） | `prompt_cache_hit_tokens`、`cache_read_input_tokens`、`cached_tokens`、`prompt_tokens_details.cached_tokens` 取最大 | `prompt_cache_write_tokens`、`cache_creation_input_tokens` 取最大 |
 | 原始容器缺失或 null，改取 `providerData.usage` | `inputTokens − 读` | `outputTokens` | `inputTokensDetails[].cached_tokens` 求和 | 0 |
 
-一次只采一个容器，所有算术受检。全零跳过，畸形或扣减下溢计坏行。普通请求按 `(sessionId, messageId, stepSeq)` 去重；缺少步骤身份时用另一种别名 `(sessionId, 行.id)`。两种身份独立，源若先写回退行再补齐步骤可能计两条。子代理保留自己的会话 ID。相同身份有不同观察时按事件时间、四桶总数、稳定来源键依次选大，查询只计一个请求。
+一次只采一个容器，所有算术受检。全零跳过，畸形或扣减下溢计坏行。普通请求按 `(sessionId, messageId, stepSeq)` 去重；缺少步骤身份时用另一种别名 `(sessionId, 行.id)`。两种身份独立，源若先写回退行再补齐步骤可能计两条。子代理保留自己的会话 ID。相同身份有不同观察时按事件时间、四桶总数、稳定来源键依次选大，查询只计一个请求。跨轮裁决使用实际赢家的来源键，不用固定的历史事件键代替，冷扫与跨轮及重启后的四桶一致。旧行缺少赢家记录时，只使用能核实已保存用量的来源证据，不凭空改写同时间、同总量的旧事实。
 
 项目沿行内会话的可信 cwd 推进，缺 cwd 时以 `codebuddy-cli:<项目目录名>` 兜底。模型优先取非空 `requestModelId`，再取 `model`。明细保留原始 ID，仅在该应用查价时解一层 `custom-local:` 包装。缺模型的有效请求保留用量，费用为未知。CLI 的合成两步样例涵盖普通输入 300、输出 47、缓存读 1,400、缓存写 0。[源码研究与证据](research/2026-12-09-codebuddy-token-usage.md)
 
@@ -250,7 +250,9 @@ Anthropic Messages API 的 usage 四字段本身就是互斥桶，逐一映射�
 
 同一库中同 ID、同会话的有效更正更新原事实，四桶可以下调。后续可补齐未知项目，已有项目归属保留。另一库的相同请求只增加来源证据；会话、时间、模型或四桶矛盾时保留先前采信的事实并披露冲突。首次同时出现时，显式环境库优先，其次为默认库，再取手动根，同级按规范路径排序。来源丢失、停用或仅剩零值时，历史仍可查。
 
-读账本时持有同一组受保护的只读句柄。主库按需读页，WAL 按顺序验算校验和，只把已提交帧的位置索引在内存中。文件大小本身不会阻止采集，也不需要复制整个数据库。每轮复核账本投影，指纹相同可跳过重复入账。Windows 持写句柄或存在热回滚日志时延至后续刷新。待写请求每库限 100,000 条及 64 MiB，整轮限 200,000 条及 128 MiB。超出暂存预算时整库暂缓，有效历史继续用于查询。
+读账本时持有同一组受保护的只读句柄。主库按需读页，WAL 按顺序验算校验和，只索引最后可信提交及之前已提交的帧。可信提交之后遇到无效尾帧即停止，不跨过去找提交，也不纳入未提交数据。Windows 持写句柄或存在热回滚日志时延至后续刷新，PERSIST 正常关闭留下的冷日志头部已清零，即使被 `journal_size_limit` 截短也不视为占用。[SQLite WAL 格式](https://www.sqlite.org/fileformat2.html#walformat) · [SQLite 回滚日志规则](https://www.sqlite.org/lockingv3.html#hot_journal)
+
+文件大小本身不会阻止采集，也不需要复制整个数据库。每轮复核账本投影，仅单库扫描且账本指纹与对账使用的历史代际均相同时可跳过重复入账。已采信事实更正后，未变的旧副本重新参与裁决并披露冲突。待写请求每库限 100,000 条及 64 MiB，整轮限 200,000 条及 128 MiB。超出暂存预算时整库暂缓，有效历史继续用于查询。汇总保留最新可比较采集轮次的运行诊断，独立保留目录和配置诊断。
 
 ### 2.1 异常 token 算术（SF08）
 

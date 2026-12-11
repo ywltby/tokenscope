@@ -173,6 +173,13 @@ func TestCaptureReadOnlyRejectsHotJournalAndSharesNoRetryPolicy(t *testing.T) {
 			t.Fatalf("capture with nonempty journal and WAL=%t: %v %v", includeWAL, snapshot, err)
 		}
 	}
+	// A zero prefix is not proof that SQLite cleared the entire header.
+	for _, size := range []int{13, 28} {
+		captureFixtureFile(t, journal, append(make([]byte, size-1), 1))
+		if got, err := sqliteengine.CaptureReadOnly(path, limit); got != nil || !errors.Is(err, sqliteengine.ErrHotJournal) {
+			t.Fatalf("capture with a %d-byte partially cleared rollback header: %v %v", size, got, err)
+		}
+	}
 	captureFixtureFile(t, journal, nil)
 	waiting, err := os.OpenFile(path+"-wal", os.O_RDWR, 0)
 	if err != nil {

@@ -14,20 +14,21 @@ import (
 type SourceFaultKind string
 
 const (
-	FaultMissing            SourceFaultKind = "missing"
-	FaultUnreadable         SourceFaultKind = "unreadable"
-	FaultNotDirectory       SourceFaultKind = "not_directory"
-	FaultNotFile            SourceFaultKind = "not_file"
-	FaultZCodeBusy          SourceFaultKind = "zcode_busy"
-	FaultZCodeNoLedger      SourceFaultKind = "zcode_no_ledger"
-	FaultZCodeLimit         SourceFaultKind = "zcode_limit"
-	FaultZCodeInvalid       SourceFaultKind = "zcode_invalid"
-	FaultZCodeConflict      SourceFaultKind = "zcode_conflict"
-	FaultZCodePartial       SourceFaultKind = "zcode_partial"
-	FaultZCodeEnvIgnored    SourceFaultKind = "zcode_env_ignored"
-	FaultZCodeEnvPreference SourceFaultKind = "zcode_env_preference"
-	FaultRootConflict       SourceFaultKind = "root_conflict"
-	FaultFileConflict       SourceFaultKind = "file_conflict"
+	FaultMissing             SourceFaultKind = "missing"
+	FaultUnreadable          SourceFaultKind = "unreadable"
+	FaultNotDirectory        SourceFaultKind = "not_directory"
+	FaultNotFile             SourceFaultKind = "not_file"
+	FaultCodeBuddyEnvIgnored SourceFaultKind = "codebuddy_env_ignored"
+	FaultZCodeBusy           SourceFaultKind = "zcode_busy"
+	FaultZCodeNoLedger       SourceFaultKind = "zcode_no_ledger"
+	FaultZCodeLimit          SourceFaultKind = "zcode_limit"
+	FaultZCodeInvalid        SourceFaultKind = "zcode_invalid"
+	FaultZCodeConflict       SourceFaultKind = "zcode_conflict"
+	FaultZCodePartial        SourceFaultKind = "zcode_partial"
+	FaultZCodeEnvIgnored     SourceFaultKind = "zcode_env_ignored"
+	FaultZCodeEnvPreference  SourceFaultKind = "zcode_env_preference"
+	FaultRootConflict        SourceFaultKind = "root_conflict"
+	FaultFileConflict        SourceFaultKind = "file_conflict"
 )
 
 // SourceFault contains structured display parameters, not OS error prose.
@@ -45,13 +46,14 @@ type SourceFault struct {
 }
 
 type SourceStatus struct {
-	Agent       model.AgentKind `json:"agent"`
-	Dir         string          `json:"dir"`
-	Enabled     bool            `json:"enabled"`
-	Exists      bool            `json:"exists"`
-	Files       uint64          `json:"files"`
-	State       string          `json:"state"`
-	Diagnostics []SourceFault   `json:"diagnostics,omitempty"`
+	ZCodeRuntimeRevision uint64          `json:"-"`
+	Agent                model.AgentKind `json:"agent"`
+	Dir                  string          `json:"dir"`
+	Enabled              bool            `json:"enabled"`
+	Exists               bool            `json:"exists"`
+	Files                uint64          `json:"files"`
+	State                string          `json:"state"`
+	Diagnostics          []SourceFault   `json:"diagnostics,omitempty"`
 }
 
 // RepresentativeFirstDiagnostics returns the display order for a notice.
@@ -99,6 +101,9 @@ func BuildSourceStatuses(configured settings.Settings, resolved discovery.Resolv
 	out := make([]SourceStatus, 0, len(statusAgentOrder))
 	for _, app := range statusAgentOrder {
 		status := buildSourceStatus(app, configured.SourceConfig(app), resolved.Roots, byRoot)
+		if app == model.CodeBuddyCLI && status.Enabled && resolved.CodeBuddyIgnoredEnv != "" {
+			status.Diagnostics = append(status.Diagnostics, SourceFault{Kind: FaultCodeBuddyEnvIgnored, Path: resolved.CodeBuddyIgnoredEnv})
+		}
 		if app == model.ZCode && status.Enabled {
 			if name := resolved.ZCodeIgnoredEnv; name != "" {
 				status.Diagnostics = append(status.Diagnostics, SourceFault{Kind: FaultZCodeEnvIgnored, Path: name})

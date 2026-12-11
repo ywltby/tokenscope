@@ -138,7 +138,13 @@ func (r *pageView) indexWAL(length int64, stats *CaptureStats) error {
 		}
 		page, pages, current, err := validateWALFrame(&sum, header[16:24], frame, offset)
 		if err != nil {
-			return err
+			if r.frames == nil || !errors.Is(err, ErrInvalidWAL) {
+				return err
+			}
+			// SQLite can retain same-salt tail frames after rolling back a
+			// spill and overwriting its prefix. As in WAL recovery, stop at
+			// the first invalid frame and keep only the last trusted commit.
+			break
 		}
 		if !current {
 			break

@@ -50,15 +50,16 @@ type CollectionWarning struct {
 }
 
 type CollectionSnapshot struct {
-	zcodeFaults       []SourceFault
-	Generation        uint64
-	RetryRequired     bool
-	Changed           bool
-	Sources           []SourceReport
-	Warnings          []CollectionWarning
-	Pricing           *pricing.Pricing
-	PricingRevision   string
-	SourceFingerprint string
+	zcodeFaults          []SourceFault
+	zcodeRuntimeRevision uint64
+	Generation           uint64
+	RetryRequired        bool
+	Changed              bool
+	Sources              []SourceReport
+	Warnings             []CollectionWarning
+	Pricing              *pricing.Pricing
+	PricingRevision      string
+	SourceFingerprint    string
 }
 
 func (c *CollectionSnapshot) warningMessages(agent *model.AgentKind) []string {
@@ -376,6 +377,12 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	agModels := make(map[string]antigravity.NativeProjection)
 	digest := sha256.New()
 	zround := newZCodeRound(stage)
+	if len(zround.files) != 0 && includeAgent(opts.Agent, model.ZCode) {
+		zround.historyGeneration, err = db.Generation(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
 	// Process replicas in a stable authority order before history adjudication.
 	for _, i := range zround.order {
 		row := stage.Resolved.Roots[i]
@@ -402,6 +409,8 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			if diagnostic := ag.WorkspaceDiagnostic(); diagnostic != "" {
 				warn(row.App, diagnostic)
 			}
+		} else if row.App == model.CodeBuddyCLI {
+			contextRev += codebuddy.ParseRevision
 		}
 		hashCollectionPart(digest, contextRev)
 		for _, w := range stage.Diagnostics[i] {
@@ -502,6 +511,9 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				warn(row.App, fmt.Sprintf("采集期间文件变化，本轮不登记指纹: %s", path))
 			case parsed.Stats.IOErrors > 0:
 				warn(row.App, fmt.Sprintf("文件读取失败，本轮不登记指纹（已解析部分不影响统计）: %s", path))
+			case parsed.PendingTail:
+				// Keep complete observations, but do not cache an unfinished file.
+				out.RetryRequired = true
 			default:
 				success := timeutil.FormatTimestampUTC(now)
 				registrations = append(registrations, history.SourceFileRecord{Key: key, Fingerprint: after.fingerprint(textHash), SizeBytes: after.size,

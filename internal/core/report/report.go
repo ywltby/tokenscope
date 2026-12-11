@@ -61,18 +61,19 @@ type SummaryOptions struct {
 }
 
 type SummaryReport struct {
-	QueryID          string                   `json:"query_id"`
-	PricingRevision  string                   `json:"pricing_revision"`
-	Timezone         string                   `json:"timezone"`
-	By               aggregate.GroupBy        `json:"by"`
-	Groups           []aggregate.Group        `json:"groups"`
-	Totals           aggregate.Group          `json:"totals"`
-	Sources          []SourceReport           `json:"sources"`
-	Warnings         []string                 `json:"warnings"`
-	ZCodeDiagnostics []SourceFault            `json:"-"`
-	RollupCoverage   aggregate.RollupCoverage `json:"rollup_coverage"`
-	GeneratedAt      string                   `json:"generated_at"`
-	Range            *query.RangeView         `json:"range"`
+	QueryID              string                   `json:"query_id"`
+	PricingRevision      string                   `json:"pricing_revision"`
+	Timezone             string                   `json:"timezone"`
+	By                   aggregate.GroupBy        `json:"by"`
+	Groups               []aggregate.Group        `json:"groups"`
+	Totals               aggregate.Group          `json:"totals"`
+	Sources              []SourceReport           `json:"sources"`
+	Warnings             []string                 `json:"warnings"`
+	ZCodeDiagnostics     []SourceFault            `json:"-"`
+	ZCodeRuntimeRevision uint64                   `json:"-"`
+	RollupCoverage       aggregate.RollupCoverage `json:"rollup_coverage"`
+	GeneratedAt          string                   `json:"generated_at"`
+	Range                *query.RangeView         `json:"range"`
 }
 
 type ServiceConfig struct {
@@ -107,14 +108,15 @@ type Service struct {
 	now     func() time.Time
 	resolve func(*string) (*time.Location, string, error)
 
-	mu             sync.Mutex
-	history        map[string]*history.DB
-	closed         bool
-	flightMu       sync.Mutex
-	flights        map[string]*collectionFlight
-	recent         recentCollection // guarded by collectionGate
-	zcodeStatusDir string
-	zcodeFaults    []SourceFault // guarded by mu
+	mu                   sync.Mutex
+	history              map[string]*history.DB
+	closed               bool
+	flightMu             sync.Mutex
+	flights              map[string]*collectionFlight
+	recent               recentCollection // guarded by collectionGate
+	zcodeStatusDir       string
+	zcodeFaults          []SourceFault // guarded by mu
+	zcodeRuntimeRevision uint64        // guarded by mu
 }
 
 // Serializes source state and the Antigravity projection-to-pin interval.
@@ -396,7 +398,13 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 		}
 		if includeAgent(opts.Agent, model.ZCode) {
 			s.mu.Lock()
-			s.zcodeStatusDir, s.zcodeFaults = opts.DataDir, slices.Clone(current.zcodeFaults)
+			// This orders diagnostic states, not collections. Repeating
+			// the same state must not change an otherwise identical report.
+			if opts.DataDir != s.zcodeStatusDir || !slices.Equal(s.zcodeFaults, current.zcodeFaults) {
+				s.zcodeRuntimeRevision++
+				s.zcodeStatusDir, s.zcodeFaults = opts.DataDir, slices.Clone(current.zcodeFaults)
+			}
+			current.zcodeRuntimeRevision = s.zcodeRuntimeRevision
 			s.mu.Unlock()
 		}
 		if legacy != "" {
@@ -510,10 +518,12 @@ func (s *Service) QuerySummary(ctx context.Context, id string) (result SummaryRe
 			}
 		}
 		var zcodeDiagnostics []SourceFault
+		var zcodeRuntimeRevision uint64
 		if state.agent == "" || state.agent == model.ZCode {
 			zcodeDiagnostics = slices.Clone(state.collection.zcodeFaults)
+			zcodeRuntimeRevision = state.collection.zcodeRuntimeRevision
 		}
-		result = SummaryReport{ZCodeDiagnostics: zcodeDiagnostics, QueryID: id, PricingRevision: state.collection.PricingRevision, Timezone: snapshot.TZLabel(), By: finished.By,
+		result = SummaryReport{ZCodeDiagnostics: zcodeDiagnostics, ZCodeRuntimeRevision: zcodeRuntimeRevision, QueryID: id, PricingRevision: state.collection.PricingRevision, Timezone: snapshot.TZLabel(), By: finished.By,
 			Groups: finished.Groups, Totals: finished.Totals, Sources: sources, Warnings: snapshot.Warnings(),
 			RollupCoverage: copyRollupCoverage(rollups.Coverage), GeneratedAt: snapshot.AsOfText(), Range: snapshot.RangeView()}
 		return nil

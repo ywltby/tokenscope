@@ -82,7 +82,7 @@ func TestZCodeWALOnlyUpdatesBusyRecoveryAndDisabledRetention(t *testing.T) {
 	defer svc.Close()
 	app := model.ZCode
 	opts := SummaryOptions{DataDir: filepath.Join(root, "data"), Discovery: &config, Agent: &app}
-	summary := func(want string, busy bool) {
+	summary := func(want string, busy bool) uint64 {
 		t.Helper()
 		h, err := svc.QueryBegin(ctx, opts, false)
 		if err != nil {
@@ -105,20 +105,35 @@ func TestZCodeWALOnlyUpdatesBusyRecoveryAndDisabledRetention(t *testing.T) {
 		if foundBusy != busy {
 			t.Fatalf("busy = %t, want %t; status=%+v", foundBusy, busy, statuses[i])
 		}
+		if s.ZCodeRuntimeRevision == 0 || statuses[i].ZCodeRuntimeRevision != s.ZCodeRuntimeRevision {
+			t.Fatalf("inconsistent collection revisions: status %d, summary %d", statuses[i].ZCodeRuntimeRevision, s.ZCodeRuntimeRevision)
+		}
+		return s.ZCodeRuntimeRevision
 	}
-	summary("110", false)
+	healthyRevision := summary("110", false)
 	change("UPDATE model_usage SET input_tokens=120 WHERE id='r'")
-	summary("130", false)
+	if updated := summary("130", false); updated != healthyRevision {
+		t.Fatalf("usage-only update changed the diagnostics revision from %d to %d", healthyRevision, updated)
+	}
 	change("UPDATE model_usage SET input_tokens=150 WHERE id='r'")
 	handle, err := os.OpenFile(path+"-wal", os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	func() {
+	busyRevision := func() uint64 {
 		defer handle.Close()
-		summary("130", true)
+		revision := summary("130", true)
+		if revision <= healthyRevision {
+			t.Fatalf("busy revision %d did not supersede healthy revision %d", revision, healthyRevision)
+		}
+		if refreshed := summary("130", true); refreshed != revision {
+			t.Fatalf("unchanged busy diagnostics changed revision from %d to %d", revision, refreshed)
+		}
+		return revision
 	}()
-	summary("160", false)
+	if recovered := summary("160", false); recovered <= busyRevision {
+		t.Fatalf("recovery revision %d did not supersede busy before reopening: %d", recovered, busyRevision)
+	}
 	source := settings.DefaultSourceConfig()
 	source.Enabled = false
 	opts.Settings.Sources.ZCode = &source
@@ -132,5 +147,30 @@ func TestZCodeWALOnlyUpdatesBusyRecoveryAndDisabledRetention(t *testing.T) {
 	}
 	if _, err := os.Lstat(path + "-shm"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unexpected SHM at detached source: %v", err)
+	}
+}
+
+func TestZCodeStatusPinsRuntimeRevisionBeforeDiscovery(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	svc := NewService(ServiceConfig{})
+	defer svc.Close()
+	config := discovery.ContextForHome(filepath.Join(root, "home"), discovery.StartupEnv{})
+	opts := SummaryOptions{DataDir: filepath.Join(root, "state"), Discovery: &config}
+	svc.zcodeStatusDir, svc.zcodeRuntimeRevision = opts.DataDir, 1
+	config.Probe = func(string) discovery.RootProbe {
+		// A collection finishes while this independent status walk is using
+		// its earlier filesystem observation. The old walk cannot publish N+1.
+		svc.mu.Lock()
+		svc.zcodeRuntimeRevision = 2
+		svc.mu.Unlock()
+		return discovery.RootProbe{State: discovery.Missing}
+	}
+	rows, err := svc.SourceStatuses(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(rows, func(status SourceStatus) bool { return status.Agent == model.ZCode })
+	if i < 0 || rows[i].ZCodeRuntimeRevision != 1 {
+		t.Fatalf("status returned the revision of a collection that finished during discovery: %+v", rows)
 	}
 }

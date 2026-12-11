@@ -56,6 +56,8 @@ type FileParse struct {
 	Events        []model.UsageEvent
 	ContentSHA256 *string
 	Retractions   []string
+	// PendingTail permits committing complete events but not caching this parse.
+	PendingTail bool
 }
 
 // ForEachLine reads Rust str::lines-compatible physical lines in order. It

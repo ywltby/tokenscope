@@ -1224,6 +1224,16 @@ func (msgs Messages) ZcodeCoverage() string {
 	return Catalog.Format(msgs.locale, "zcodeCoverage", nil)
 }
 
+// CodebuddyEnvIgnored says "{path} 指定的是相对路径，已忽略。请改为 CodeBuddy 配置目录的绝对路径并重启 TokenScope。"
+// in the language the app shows.
+func CodebuddyEnvIgnored(path string) string { return In(i18n.Locale()).CodebuddyEnvIgnored(path) }
+
+// CodebuddyEnvIgnored says "{path} 指定的是相对路径，已忽略。请改为 CodeBuddy 配置目录的绝对路径并重启 TokenScope。"
+// in the language of msgs.
+func (msgs Messages) CodebuddyEnvIgnored(path string) string {
+	return Catalog.Format(msgs.locale, "codebuddyEnvIgnored", map[string]any{"path": path})
+}
+
 // ZcodeEnvIgnored says "{path} 为空或未指定绝对路径，已忽略。请改为绝对数据库文件路径并重启 TokenScope。"
 // in the language the app shows.
 func ZcodeEnvIgnored(path string) string { return In(i18n.Locale()).ZcodeEnvIgnored(path) }

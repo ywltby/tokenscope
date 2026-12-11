@@ -117,6 +117,7 @@
   "sourceMissing": "{app} data directory not found: {path}",
   "sourceUnreadable": "Cannot access the {app} data directory: {path}",
   "zcodeCoverage": "ZCode usage comes from its request ledger. Early sessions may have no entries.",
+  "codebuddyEnvIgnored": "Ignored {path} because its path is relative. Specify an absolute CodeBuddy configuration folder and restart TokenScope.",
   "zcodeEnvIgnored": "Ignored {path} because its value is empty or relative. Set an absolute database file path and restart TokenScope.",
   "zcodeEnvPreference": "Both ZCode database environment variables are set. {path} takes precedence.",
   "zcodeBusy": "The ZCode database is busy. Collection will retry after it is released. {path}",

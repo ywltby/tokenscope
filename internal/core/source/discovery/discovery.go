@@ -210,10 +210,11 @@ func (r ResolvedRoot) SelectedForCollection() bool {
 }
 
 type ResolvedSources struct {
-	Roots              []ResolvedRoot
-	Signature          string
-	ZCodeIgnoredEnv    string
-	ZCodeEnvPreference bool
+	Roots               []ResolvedRoot
+	Signature           string
+	CodeBuddyIgnoredEnv string
+	ZCodeIgnoredEnv     string
+	ZCodeEnvPreference  bool
 }
 
 type sourceCandidate struct {
@@ -247,6 +248,7 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 		}
 	}
 
+	var codeBuddyIgnoredEnv string
 	for _, app := range orderedApps {
 		cfg := configured.SourceConfig(app)
 		defaults := r.ctx.DefaultRoots[app]
@@ -260,6 +262,9 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 		}
 		if env, path, set := r.appEnvironment(app); set {
 			base, diag := environmentCandidate(path)
+			if app == model.CodeBuddyCLI && !r.isolated && cfg.Enabled && cfg.AutoDiscover && len(diag) != 0 {
+				codeBuddyIgnoredEnv = env
+			}
 			defaultDiagnostics = append(defaultDiagnostics, diag...)
 			switch {
 			case r.isolated:
@@ -295,7 +300,7 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 		rows[i].EffectiveEnabled = rows[i].EffectiveEnabled && configured.SourceConfig(rows[i].App).Enabled
 	}
 	markOwnership(rows)
-	result := ResolvedSources{Roots: rows, Signature: signature}
+	result := ResolvedSources{Roots: rows, Signature: signature, CodeBuddyIgnoredEnv: codeBuddyIgnoredEnv}
 	if !r.isolated && configured.SourceConfig(model.ZCode).AutoDiscover {
 		name, value, set := r.appEnvironment(model.ZCode)
 		if set && !validDBPath(strings.TrimSpace(value)) {

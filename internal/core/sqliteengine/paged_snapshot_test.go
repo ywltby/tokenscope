@@ -76,6 +76,32 @@ func TestPagedSnapshotRefusesCorruptionAndCancellation(t *testing.T) {
 	}
 }
 
+func TestPagedSnapshotStopsAtFirstInvalidFrameAfterCommit(t *testing.T) {
+	for _, order := range []binary.ByteOrder{binary.LittleEndian, binary.BigEndian} {
+		t.Run(order.String(), func(t *testing.T) {
+			main := snapshotFixtureMain()
+			wal := snapshotFixtureWAL(order)
+			wal.frame(2, 2, 0x22)
+			wal.frame(2, 0, 0x33) // valid, but not yet part of a commit
+			tail := len(wal.bytes)
+			wal.frame(2, 3, 0x44)
+			wal.frame(2, 3, 0x55)   // never resume decoding after the invalid frame
+			wal.bytes[tail+16] ^= 1 // invalid checksum with matching salts
+			view, err := newPageView(t.Context(), bytes.NewReader(main), int64(len(main)), bytes.NewReader(wal.bytes), int64(len(wal.bytes)), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if view.size != int64(len(main)) {
+				t.Fatalf("untrusted WAL changed the committed size: %d", view.size)
+			}
+			got := make([]byte, fixturePage)
+			if n, err := view.ReadAt(got, fixturePage); n != len(got) || err != nil || !bytes.Equal(got, bytes.Repeat([]byte{0x22}, fixturePage)) {
+				t.Fatalf("did not keep the last trusted commit: n=%d err=%v", n, err)
+			}
+		})
+	}
+}
+
 func TestPagedSnapshotShrinksAtTheLastCommit(t *testing.T) {
 	main := snapshotFixtureMain()
 	wal := snapshotFixtureWAL(binary.LittleEndian)

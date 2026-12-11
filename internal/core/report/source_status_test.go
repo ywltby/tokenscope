@@ -116,6 +116,40 @@ func TestSourceStatusTreatsOnlyCodexEnvironmentRootsAsOnePair(t *testing.T) {
 	}
 }
 
+func TestSourceStatusReportsIgnoredCodeBuddyEnvironmentWithoutDisablingDefault(t *testing.T) {
+	env := discovery.StartupEnv{CodeBuddyConfigDir: " relative/profile ", CodeBuddyConfigDirSet: true}
+	home := statusContext(t, env, nil).Home
+	ready := map[string]discovery.ProbeState{filepath.Join(home, ".codebuddy", "projects"): discovery.Ready}
+	for _, tc := range []struct {
+		name, wantState              string
+		enabled, automatic, isolated bool
+		states                       map[string]discovery.ProbeState
+		wantFault                    bool
+	}{
+		{name: "default missing", wantState: "not_installed", enabled: true, automatic: true, wantFault: true},
+		{name: "default readable", wantState: "empty", enabled: true, automatic: true, states: ready, wantFault: true},
+		{name: "source disabled", wantState: "disabled", automatic: true, states: ready},
+		{name: "automatic disabled", wantState: "disabled", enabled: true, states: ready},
+		{name: "isolated", enabled: true, automatic: true, isolated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := settings.Default()
+			cfg.Sources.CodeBuddyCLI = &settings.SourceConfig{Enabled: tc.enabled, AutoDiscover: tc.automatic}
+			ctx := statusContext(t, env, tc.states)
+			ctx.Env.AcceptanceIsolated = tc.isolated
+			got := statusFind(t, BuildSourceStatuses(cfg, discovery.Resolve(ctx, cfg), nil), model.CodeBuddyCLI)
+			var want []SourceFault
+			if tc.wantFault {
+				want = []SourceFault{{Kind: FaultCodeBuddyEnvIgnored, Path: "CODEBUDDY_CONFIG_DIR"}}
+			}
+			if (tc.wantState != "" && (got.State != tc.wantState || got.Dir != filepath.Join(home, ".codebuddy", "projects"))) ||
+				!slices.Equal(got.Diagnostics, want) {
+				t.Fatalf("state=%s dir=%s faults=%+v, want state=%s faults=%+v", got.State, got.Dir, got.Diagnostics, tc.wantState, want)
+			}
+		})
+	}
+}
+
 func TestSourceStatusPriorityAndRepresentativeTitleKeepAllDiagnostics(t *testing.T) {
 	const app = model.ClaudeCode
 	rows := []discovery.ResolvedRoot{

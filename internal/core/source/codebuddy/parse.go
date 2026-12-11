@@ -137,6 +137,10 @@ type parser struct {
 	sessions       map[string]*projectContext
 }
 
+// ParseRevision invalidates fingerprints recorded before pending tails were
+// distinguished from complete files.
+const ParseRevision = "codebuddy-v2"
+
 // Parse processes complete physical lines. The writer may still be appending
 // the final JSON value, even when it happens to parse before its newline.
 func Parse(r io.Reader, path, projectsRoot string) (source.FileParse, error) {
@@ -151,6 +155,7 @@ func Parse(r io.Reader, path, projectsRoot string) (source.FileParse, error) {
 	for lineNo := uint64(0); ; lineNo++ {
 		line, err := reader.ReadBytes('\n')
 		if errors.Is(err, io.EOF) {
+			p.result.PendingTail = len(bytes.TrimSpace(line)) != 0
 			break
 		}
 		if err != nil {

@@ -245,7 +245,8 @@ func (d *DB) ClassifyWrite(ctx context.Context, w EventWrite) (WriteClass, error
 		}
 		return Insert, nil
 	case 1:
-		return classifyRow(rows[0], w, byCopy)
+		class, _, err := classifyStoredRow(ctx, s.q, rows[0], w, byCopy)
+		return class, err
 	default:
 		return "", errors.New("身份冲突：多个身份分别指向不同事件")
 	}

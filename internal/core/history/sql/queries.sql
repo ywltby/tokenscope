@@ -5,6 +5,9 @@ SELECT value FROM history_meta WHERE key = ?;
 INSERT INTO history_meta (key, value) VALUES (?, ?)
 ON CONFLICT(key) DO UPDATE SET value = excluded.value;
 
+-- name: DeleteMeta :exec
+DELETE FROM history_meta WHERE key = ?;
+
 -- name: ListMetaAfter :many
 SELECT key, value FROM history_meta
 WHERE key > sqlc.arg(after_key)
@@ -116,6 +119,13 @@ VALUES (sqlc.arg(event_id), sqlc.arg(kind), sqlc.arg(origin_key), sqlc.arg(app),
   sqlc.arg(parser_revision), sqlc.narg(source_model_raw), sqlc.narg(pricing_model), sqlc.narg(source_cost_usd),
   sqlc.arg(ts_precision_seconds))
 ON CONFLICT(origin_kind, origin_key) DO NOTHING;
+
+-- name: ListCodeBuddyOriginKeysBefore :many
+SELECT origin_key FROM event_origins
+WHERE event_id = sqlc.arg(event_id) AND app = 'codebuddy-cli' AND origin_kind = 'native_file'
+  AND origin_key >= 'native|codebuddy-cli|' AND origin_key < sqlc.arg(before_key)
+ORDER BY origin_key DESC
+LIMIT sqlc.arg(page_size);
 
 -- name: RemoveEventOrigins :exec
 DELETE FROM event_origins WHERE event_id = ?;

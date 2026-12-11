@@ -324,7 +324,7 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 			}
 			old := rows[0]
 			id = old.ID
-			class, err := classifyRow(old, w, byCopy && len(rows) == 1)
+			class, promoteKey, err := classifyStoredRow(ctx, q, old, w, byCopy && len(rows) == 1)
 			if err != nil {
 				return false, err
 			}
@@ -341,9 +341,19 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				if err := updateEvent(ctx, q, id, payload, ParserRevision); err != nil {
 					return false, err
 				}
+				if w.App == model.CodeBuddyCLI && w.Precedence == NativeLog {
+					if err := saveCodeBuddyWinnerKey(ctx, q, id, payload.EventKey, w.EventKey); err != nil {
+						return false, err
+					}
+				}
 				summary.Updated++
 				changed = true
 			case Unchanged:
+				if promoteKey {
+					if err := saveCodeBuddyWinnerKey(ctx, q, id, old.EventKey, w.EventKey); err != nil {
+						return false, err
+					}
+				}
 				summary.Unchanged++
 			case Conflict:
 				summary.Conflicts++

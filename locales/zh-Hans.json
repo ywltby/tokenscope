@@ -117,6 +117,7 @@
   "sourceMissing": "{app} 的数据目录不存在：{path}",
   "sourceUnreadable": "无法访问 {app} 的数据目录：{path}",
   "zcodeCoverage": "ZCode 仅统计请求账本，早期会话可能缺少记录。",
+  "codebuddyEnvIgnored": "{path} 指定的是相对路径，已忽略。请改为 CodeBuddy 配置目录的绝对路径并重启 TokenScope。",
   "zcodeEnvIgnored": "{path} 为空或未指定绝对路径，已忽略。请改为绝对数据库文件路径并重启 TokenScope。",
   "zcodeEnvPreference": "同时设置两个 ZCode 数据库环境变量时，优先采用 {path}。",
   "zcodeBusy": "ZCode 数据库正在占用，释放后将重试采集。{path}",

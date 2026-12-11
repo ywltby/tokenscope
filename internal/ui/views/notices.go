@@ -38,6 +38,8 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 				}
 			case report.FaultNotFile:
 				msg = m.SourceNotFile(app, f.Path)
+			case report.FaultCodeBuddyEnvIgnored:
+				msg = m.CodebuddyEnvIgnored(f.Path)
 			case report.FaultZCodeEnvIgnored:
 				msg = m.ZcodeEnvIgnored(f.Path)
 			case report.FaultZCodeEnvPreference:
@@ -78,19 +80,31 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 	return out
 }
 
-// The query carries the diagnoses from the collection it displays. Status reads
-// can finish before a collection, so the dashboard also considers both results.
-func dashboardSourceNotices(m locales.Messages, rows []report.SourceStatus, frozen []report.SourceFault) []components.Notice {
-	items := sourceNotices(m, rows)
-	var missing []report.SourceFault
-	for _, f := range frozen {
-		if !slices.ContainsFunc(rows, func(r report.SourceStatus) bool {
-			return r.Agent == model.ZCode && slices.Contains(r.Diagnostics, f)
-		}) {
-			missing = append(missing, f)
-		}
+// A later collection replaces earlier run-time diagnoses even when the
+// later result is empty. Discovery diagnoses still come from source status.
+func dashboardSourceNotices(m locales.Messages, rows []report.SourceStatus, frozen []report.SourceFault, revision uint64) []components.Notice {
+	if revision == 0 {
+		return sourceNotices(m, rows) // query did not cover ZCode
 	}
-	return append(items, sourceNotices(m, []report.SourceStatus{{Agent: model.ZCode, Diagnostics: missing}})...)
+	for i, row := range rows {
+		if row.Agent != model.ZCode {
+			continue
+		}
+		// The frozen result has the complete runtime diagnoses for its round.
+		if row.ZCodeRuntimeRevision > revision {
+			return sourceNotices(m, rows)
+		}
+		diagnostics := make([]report.SourceFault, 0, len(row.Diagnostics)+len(frozen))
+		for _, f := range row.Diagnostics {
+			if !f.Kind.IsZCodeRuntime() {
+				diagnostics = append(diagnostics, f)
+			}
+		}
+		display := slices.Clone(rows)
+		display[i].Diagnostics = append(diagnostics, frozen...)
+		return sourceNotices(m, display)
+	}
+	return append(sourceNotices(m, rows), sourceNotices(m, []report.SourceStatus{{Agent: model.ZCode, Diagnostics: frozen}})...)
 }
 
 func priceNotice(m locales.Messages, s controller.PricingSnapshot, res *controller.Resources) []components.Notice {
@@ -121,7 +135,7 @@ func priceNotice(m locales.Messages, s controller.PricingSnapshot, res *controll
 	}
 }
 func (v *DashboardView) notices(c *ui.Context, p theme.Tokens, m locales.Messages, d controller.Dashboard, b *Business, source controller.SourceSnapshot, price controller.PricingSnapshot, goSources func()) {
-	items := dashboardSourceNotices(m, source.Rows, d.Summary.ZCodeDiagnostics)
+	items := dashboardSourceNotices(m, source.Rows, d.Summary.ZCodeDiagnostics, d.Summary.ZCodeRuntimeRevision)
 	for i := range items {
 		items[i].Actions = []components.NoticeAction{{Label: m.GoSettings(), Run: goSources}}
 	}

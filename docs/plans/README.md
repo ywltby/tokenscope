@@ -5,6 +5,7 @@
 
 ## 当前开发 · 0.13.0
 
+- **2026-12-11 双来源审查反例修复**。覆盖 ZCode WAL 与冷日志、CodeBuddy CLI 嵌套根与未完成尾行、跨轮四桶裁决、来源诊断及 ZCode 对账清单。[修复计划与定向证据](active/2026-12-11-source-review-fixes.md)
 - **2026-12-09 CodeBuddy CLI 原生用量接入（0.13.0 整合分支）**。合成整链验证 2 次请求、1,747 token。经授权的本机对账确认真实 CLI 日志、TokenScope 和 CC Switch 逐条吻合，均为 60 次请求、2,057,118 token。[实施计划、脱敏对账与同版合并交接](active/2026-12-09-codebuddy-cli-adapter.md)
 - **2026-12-09 ZCode 原生用量接入（0.13.0 整合分支）**。[实施计划](active/2026-12-09-zcode-native-usage.md)列出请求账本的四桶映射、Windows 活库读取、同一请求更正与副本去重、设置升级和隔离验收。
 - **2026-12-07 官方渠道优先计价**：已实现“官方优先；官方缺失或无法确认时最高费用回退”，请求与日汇总共用择价，费用明细显示依据，价格索引 v13。[实施与验证记录](active/2026-12-07-official-pricing-priority.md)登记全量本地门禁和修复验收驱动后的独立原生价格场景结果。原运行因 Windows 目录大小误报仍记失败，详见[指纹审计](audits/2026-12-08-native-fingerprint-directory-size.md)。本地结果不替代待核对的远端门禁与安装升级验收。

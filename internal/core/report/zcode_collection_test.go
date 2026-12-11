@@ -83,3 +83,61 @@ INSERT INTO model_usage VALUES('a','s','sample',1700000000123,'completed',1000,1
 		t.Fatalf("old query changed: %+v %v", previous.Totals, err)
 	}
 }
+
+func TestZCodeUnchangedReplicaRechecksAfterOwnerCorrection(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	owner, replica := filepath.Join(root, "a-owner.db"), filepath.Join(root, "b-replica.db")
+	ctx := t.Context()
+	exec := func(path, sql string) {
+		t.Helper()
+		db, err := sqliteengine.OpenReadWrite(path, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.ExecContext(ctx, sql)
+		if closeErr := db.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{owner, replica} {
+		exec(path, `CREATE TABLE model_usage (id TEXT PRIMARY KEY, session_id TEXT, model_id TEXT, started_at INTEGER, status TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);
+INSERT INTO model_usage VALUES('a','s','sample',1700000000123,'completed',100,0,0,0);`)
+	}
+	svc := NewService(ServiceConfig{})
+	defer svc.Close()
+	app := model.ZCode
+	opts := SummaryOptions{DataDir: filepath.Join(root, "state"), Agent: &app}
+	collect := func(want string, conflict bool, paths ...string) {
+		t.Helper()
+		opts.SourcePlans = nil
+		for _, path := range paths {
+			opts.SourcePlans = append(opts.SourcePlans, SourcePlan{Agent: app, Root: path})
+		}
+		h, err := svc.QueryBegin(ctx, opts, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer svc.Release(h.QueryID)
+		result, err := svc.QuerySummary(ctx, h.QueryID)
+		if err != nil || result.Totals.Requests != 1 || result.Totals.Tokens.Total().String() != want {
+			t.Fatalf("want one request / %s tokens: %+v %v", want, result.Totals, err)
+		}
+		gotConflict := false
+		for _, fault := range result.ZCodeDiagnostics {
+			if fault.Kind == FaultZCodeConflict && fault.Path == replica {
+				gotConflict = true
+			}
+		}
+		if gotConflict != conflict {
+			t.Fatalf("replica conflict = %t, want %t: %+v", gotConflict, conflict, result.ZCodeDiagnostics)
+		}
+	}
+	collect("100", false, owner, replica)
+	collect("100", false, replica) // retain a matching fingerprint for the old copy
+	exec(owner, "UPDATE model_usage SET input_tokens=90 WHERE id='a'")
+	collect("90", false, owner)
+	collect("90", true, replica) // ordinary query, not a forced rescan
+}
