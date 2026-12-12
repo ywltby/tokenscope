@@ -2,8 +2,12 @@
 package aggregate
 
 import (
+	"encoding/json"
+
 	"errors"
 	"fmt"
+	"reflect"
+
 	"slices"
 	"sort"
 	"strings"
@@ -44,6 +48,9 @@ func (b GroupBy) valid() bool {
 }
 
 type Group struct {
+	// The compatibility footer can have the same key as a real model or
+	// project. This in-process marker never appears in exported JSON.
+	isTotal                  bool
 	Key                      string               `json:"key"`
 	Label                    *string              `json:"label,omitempty"`
 	Requests                 uint64               `json:"requests"`
@@ -67,6 +74,37 @@ type Aggregated struct {
 	By     GroupBy `json:"by"`
 	Groups []Group `json:"groups"`
 	Totals Group   `json:"totals"`
+}
+
+// DataGroups returns the real groups of an in-process report. Limiting
+// capacity prevents an append by a consumer from overwriting the footer.
+func DataGroups(groups []Group) []Group {
+	if n := len(groups); n > 0 && groups[n-1].isTotal {
+		return groups[: n-1 : n-1]
+	}
+	return groups
+}
+
+func (a Aggregated) DataGroups() []Group { return DataGroups(a.Groups) }
+
+// RestoreFooter restores the private row role on decoded reports without
+// changing the JSON shape. Require the entire final row to match the
+// independent totals. A model or project with the same name is still data.
+func RestoreFooter(rows []Group, totals Group) {
+	if n := len(rows); n != 0 && totals.Key != "" && reflect.DeepEqual(rows[n-1], totals) {
+		rows[n-1].isTotal = true
+	}
+}
+
+func (a *Aggregated) UnmarshalJSON(raw []byte) error {
+	type wire Aggregated
+	var decoded wire
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return err
+	}
+	RestoreFooter(decoded.Groups, decoded.Totals)
+	*a = Aggregated(decoded)
+	return nil
 }
 
 // Event is the narrow view needed in the streamed history query path.
@@ -428,7 +466,9 @@ func (s *State) Finish() (Aggregated, error) {
 	if err := finalizeCost(&totals); err != nil {
 		return Aggregated{}, err
 	}
-	return Aggregated{By: s.by, Groups: append(rows, totals), Totals: totals}, nil
+	footer := totals
+	footer.isTotal = true
+	return Aggregated{By: s.by, Groups: append(rows, footer), Totals: totals}, nil
 }
 
 func addGroup(total *Group, g Group) error {

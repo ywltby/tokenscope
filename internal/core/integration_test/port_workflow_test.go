@@ -327,6 +327,10 @@ func TestPortReportTimeRangeKeepsSummaryAndPagesInOneFrozenSelection(t *testing.
 	if err := json.Unmarshal(encoded, &roundTrip); err != nil {
 		t.Fatal(err)
 	}
+	if !reflect.DeepEqual(roundTrip.Groups, got.Groups) || !reflect.DeepEqual(roundTrip.DataGroups(), got.DataGroups()) {
+		t.Errorf("summary round trip changed the rows or their role: data=%d/%d", len(roundTrip.DataGroups()), len(got.DataGroups()))
+	}
+
 	if !reflect.DeepEqual(roundTrip.Totals, got.Totals) {
 		t.Fatalf("summary round trip changed exact totals %+v to %+v", got.Totals, roundTrip.Totals)
 	}

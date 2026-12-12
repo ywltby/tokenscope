@@ -73,7 +73,7 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 	case aggregate.ByAgent:
 		title = m.App()
 	}
-	groups := d.Summary.Groups
+	groups := d.Summary.DataGroups()
 	selectGroup := func(i int) {
 		g := groups[i]
 		v.clearDrill()
@@ -114,9 +114,13 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			return format.Money(groupCost(g, m, lang).Amount, format.Summary, displayLocale(lang))
 		}
 	}
-	draw := func(g aggregate.Group, col int) {
+	draw := func(g aggregate.Group, col int, footer bool) {
 		if col == 6 {
-			components.CostPopover(c.Key(g.Key), p, groupCost(g, m, lang))
+			costKey := "footer-cost"
+			if !footer {
+				costKey = "data-cost/" + g.Key
+			}
+			components.CostPopover(c.Key(costKey), p, groupCost(g, m, lang))
 			return
 		}
 		text := ui.Text(c, cell(g, col)).FontFeatures("tnum").TextAlign(ui.Center)
@@ -137,15 +141,15 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 		components.ScrollTable(c.Key("groups"), &v.groupTable, components.ScrollTableOptions{
 			Key: fmt.Sprintf("groups/%d", v.selection), Label: m.Aggregation(), Revision: d.Query.QueryID, Columns: columns, Rows: len(groups),
 			Dark: dark, MaxHeight: min(420, height*.58), ShowChevron: by != aggregate.ByModel, OnSelect: selectGroup,
-			RowKey: func(i int) string { return groups[i].Key }, RowLabel: func(i int) string { return groupLabel(groups[i], by) },
+			RowKey: func(i int) string { return "data/" + groups[i].Key }, RowLabel: func(i int) string { return groupLabel(groups[i], by) },
 			CellText: func(row, col int) string { return cell(groups[row], col) },
-			Cell:     func(row, col int) { draw(groups[row], col) },
+			Cell:     func(row, col int) { draw(groups[row], col, false) },
 			Total: func(col int) {
 				if col == 0 {
-					ui.Text(c, m.TotalTokens())
+					ui.Text(c, m.AggregateTotal()).TextAlign(ui.Center)
 					return
 				}
-				draw(d.Summary.Totals, col)
+				draw(d.Summary.Totals, col, true)
 			},
 		})
 	})

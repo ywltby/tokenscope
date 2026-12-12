@@ -97,7 +97,7 @@ func TrendChart(c *ui.Context, state *State, o Options) ui.Element {
 	root.Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Justify(ui.End).Gap(6).Children(func() {
 			if ui.RangeSlider(c, &state.start, &state.end, 0, 100, 0).Label(o.ZoomLabel).
-				Width(220).Disabled(len(o.Groups) < 2).Changed() {
+				Width(220).Disabled(len(state.data) < 2).Changed() {
 				state.clearSelection()
 			}
 			components.Button(c, p, components.ButtonOptions{
@@ -166,6 +166,7 @@ func chartText(o *Options) {
 }
 
 func (s *State) read(o Options, now time.Time) {
+	o.Groups = aggregate.DataGroups(o.Groups)
 	newDimension := s.by != o.By
 	if !newDimension && s.revision == o.Revision && s.language == o.Locale && s.groupCount == len(o.Groups) &&
 		o.Revision != "" {

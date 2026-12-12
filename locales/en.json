@@ -142,6 +142,7 @@
   "cacheWrite": "Cache write",
   "cacheRead": "Cache hit",
   "totalTokens": "Total tokens",
+  "aggregateTotal": "Total",
   "requests": "Requests",
   "hitRate": "Cache hit rate",
   "hitRateHelp": "Cache hits ÷ (uncached input + cache writes + cache hits).",

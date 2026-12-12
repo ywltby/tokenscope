@@ -1,0 +1,85 @@
+package views
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/ywltby/tokenscope/internal/app/controller"
+	"github.com/ywltby/tokenscope/internal/core/aggregate"
+	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/report"
+	"github.com/ywltby/tokenscope/internal/ui/theme"
+	"github.com/ywltby/tokenscope/locales"
+)
+
+func TestDashboardRetainsLiteralTotalBeyondFirstBatch(t *testing.T) {
+	const literal = "合计"
+	events := make([]model.UsageEvent, 205)
+	for i := range events {
+		events[i] = model.UsageEvent{Agent: model.Codex, Model: fmt.Sprintf("model-%03d", i), InputTokens: 1, TS: time.Unix(1234567, 0)}
+	}
+	events[len(events)-1].Model = literal
+	a, err := aggregate.Aggregate(events, aggregate.ByModel, time.UTC, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := a.DataGroups()[len(events)-1]; last.Key != literal {
+		t.Fatalf("fixture needs a real final group named %q: %q", literal, last.Key)
+	}
+	var d controller.Dashboard
+	d.Summary = report.SummaryReport{By: a.By, Groups: a.Groups, Totals: a.Totals}
+	d.Query.QueryID = "first"
+	var v DashboardView
+	v.spec.Options.By = a.By
+	calls := 0
+	b := &Business{OnQueryChange: func(report.SummaryOptions) { calls++ }}
+	tt := newViewTester(func(c *ui.Context) {
+		dark, lang := c.Theme().Dark, c.Locale()
+		v.aggregation(c, theme.Palette(dark), locales.In(lang), lang, dark, d, b, 820)
+	}, 1280, 820)
+	tt.SetLocale("en")
+	tt.Frame()
+	if n, ok := tt.AccessByRole(ui.RoleRow, literal); ok && n.Focusable && !n.Offscreen {
+		t.Fatal("final row visible in the first batch")
+	}
+	// Wake the next batch and then scroll to its end.
+	for range 3 {
+		tt.Scroll(310, 205, 0, 12000)
+		tt.Frame()
+	}
+	final, ok := tt.AccessByRole(ui.RoleRow, literal)
+	if !ok || !final.Focusable || final.Offscreen {
+		t.Fatalf("last data row missing after paging: %v", tt.Texts())
+	}
+	// Localized card headings have different font metrics. Check the
+	// visible row relative to its own table, including the header.
+	first, ok := tt.AccessByRole(ui.RoleTable, "Aggregation")
+	if !ok {
+		t.Fatal("missing model table")
+	}
+	for _, tc := range []struct {
+		locale, table, footer string
+		dark                  bool
+	}{
+		{"zh-Hans", "聚合", "合计", true}, {"en", "Aggregation", "Total", false},
+	} {
+		tt.SetLocale(tc.locale)
+		tt.SetDark(tc.dark)
+		tt.Frame()
+		row, ok := tt.AccessByRole(ui.RoleRow, literal)
+		grid, tableOK := tt.AccessByRole(ui.RoleTable, tc.table)
+		if !ok || !row.Focusable || row.Offscreen || row.RowIndex != final.RowIndex || row.Bounds.Y-grid.Bounds.Y != final.Bounds.Y-first.Bounds.Y {
+			t.Fatalf("%s changed the visible model or its table position: %v in %v -> %v in %v", tc.locale, final.Bounds, first.Bounds, row.Bounds, grid.Bounds)
+		}
+		labels := dashboardColumn(t, tt, tc.table, 1)
+		if !tableOK || grid.RowCount != len(events)+2 || len(labels) < 2 || labels[len(labels)-2] != literal || labels[len(labels)-1] != tc.footer {
+			t.Fatalf("rows=%d, last visible labels=%v", grid.RowCount, labels)
+		}
+	}
+	tt.ClickAt(final.Bounds.X+26, final.Bounds.Y+final.Bounds.H/2)
+	if filter := v.spec.Events.Model; calls != 1 || filter == nil || *filter != literal {
+		t.Fatalf("drill after paging: calls=%d filter=%v", calls, filter)
+	}
+}

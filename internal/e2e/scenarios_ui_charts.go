@@ -164,16 +164,7 @@ func uiUseCharts(s *Session, currentTheme string) error {
 	if err := s.Key("Home"); err != nil {
 		return err
 	}
-	// The report's totals group sorts ahead of the six projects. Home
-	// anchors the first band; Down reaches the largest specific project.
-	if _, err := uiWaitNode(s, "keyboard-selected totals band", func(n Node) bool {
-		return n.Label == "Usage by project plot" && strings.Contains(n.Value, "Input: 3060")
-	}); err != nil {
-		return err
-	}
-	if err := s.Key("Down"); err != nil {
-		return err
-	}
+	// Home selects the largest specific project, never the report footer.
 	project, err := uiWaitNode(s, "keyboard-selected project value and exact real buckets", func(n Node) bool {
 		return n.Label == "Usage by project plot" && strings.Contains(n.Value, "C:/acceptance/ui-fixture/project-band-05") &&
 			strings.Contains(n.Value, "Input: 710") && strings.Contains(n.Value, "Output: 17") &&
@@ -185,11 +176,19 @@ func uiUseCharts(s *Session, currentTheme string) error {
 	if err = s.Capture("keyboard-project-detail.png"); err != nil {
 		return err
 	}
+	if err = s.Key("Down"); err != nil {
+		return err
+	}
+	if _, err = uiWaitNode(s, "next specific project", func(n Node) bool {
+		return n.Label == "Usage by project plot" && strings.Contains(n.Value, "C:/acceptance/ui-fixture/project-band-04")
+	}); err != nil {
+		return err
+	}
 	if err = s.Key("Escape"); err != nil {
 		return err
 	}
 	c.Record("project_chart_accessibility_value", project.Value)
-	c.Prove("keyboard_triggers_expose_value_and_description", "用焦点打开费用按钮并验证 DescribedBy 同时指向完整十进制金额与范围说明，项目绘图区通过 Home 和方向键从合计选到具体项目，提供完整路径及准确四桶数值。")
+	c.Prove("keyboard_triggers_expose_value_and_description", "用焦点打开费用按钮并验证 DescribedBy 同时指向完整十进制金额与范围说明，项目绘图区 Home 直接选中最大项目，方向键移至下一项目，提供完整路径及准确四桶数值。")
 
 	plot, err := uiChartAnimation(s, currentTheme)
 	if err != nil {
@@ -260,9 +259,15 @@ func uiUseCharts(s *Session, currentTheme string) error {
 	if err = s.Capture("native-chart-after-hidden-resize.png"); err != nil {
 		return err
 	}
+	if err = s.Press("Show all"); err != nil {
+		return err
+	}
+	if _, err = uiWaitChartRange(s, func(v [2]float64) bool { return v == [2]float64{0, 100} }); err != nil {
+		return err
+	}
 	c.Record("chart_slider_before_and_after_zoom", [][2]float64{before, zoom})
 	c.Record("chart_plot_before_and_after_hidden_resize", []Rect{plot.Bounds, retained.Bounds})
-	c.Prove("chart_scroll_and_zoom_survive_supported_updates", "Ctrl+轮实际收窄图表双滑块，普通滚轮不改双滑块值；切页期间改变尺寸和原生主题后缩放保持。")
+	c.Prove("chart_scroll_and_zoom_survive_supported_updates", "Ctrl+轮实际收窄图表双滑块，普通滚轮不改双滑块值；切页期间改变尺寸和原生主题后缩放保持，标题行的显示全部复位至 0–100。")
 	c.Prove("summary_chart_survives_hidden_rebuild", "设置页停留时把原生窗口从宽改窄并切换主题，返回汇总后模型绘图区按新宽度重排，仍保留缩放值。")
 	return nil
 }

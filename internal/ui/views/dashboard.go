@@ -92,7 +92,7 @@ func (v *DashboardView) render(c *ui.Context, p theme.Tokens, m locales.Messages
 		if migration.To != nil {
 			v.drillLabel = *migration.To
 			if dash.Summary.By == aggregate.ByModel {
-				for _, g := range dash.Summary.Groups {
+				for _, g := range dash.Summary.DataGroups() {
 					if g.Key == *migration.To {
 						v.drillLabel = groupLabel(g, aggregate.ByModel)
 						break
@@ -118,7 +118,7 @@ func (v *DashboardView) render(c *ui.Context, p theme.Tokens, m locales.Messages
 			v.notices(c.Key("notices"), p, m, dash, b, sources, prices, sourceSettings)
 			colors := chartColors(p, prefs.TokenColors.Value)
 			v.hero(c.Key("hero"), p, m, lang, dash, colors)
-			if len(dash.Summary.Groups) != 0 {
+			if len(dash.Summary.DataGroups()) != 0 {
 				by := dash.Summary.By
 				title := m.Trend()
 				switch by {
@@ -131,7 +131,7 @@ func (v *DashboardView) render(c *ui.Context, p theme.Tokens, m locales.Messages
 				}
 				components.Card(c.Key("chart"), p, components.CardOptions{Title: title}, func() {
 					ui.Column(c).FillWidth().Background(p.SurfaceSolid).Padding(8).Children(func() {
-						charts.TrendChart(c, &v.trend, charts.Options{By: by, Groups: dash.Summary.Groups, Revision: dash.Query.QueryID, Label: title,
+						charts.TrendChart(c, &v.trend, charts.Options{By: by, Groups: dash.Summary.DataGroups(), Revision: dash.Query.QueryID, Label: title,
 							Locale: displayLocale(lang), ZoomLabel: m.ChartZoom(), ResetLabel: m.ShowAll(), SeriesLabels: bucketLabels(m), Colors: colors, Dark: dark,
 							GroupLabel: func(g aggregate.Group) string { return groupLabel(g, by) },
 						})

@@ -124,6 +124,63 @@ func TestAggregateCoverageUsesSourceDayAndBillingIdentityNotGroupingAlias(t *tes
 	}
 }
 
+func TestAggregateDataGroupsDistinguishALiteralTotalAndKeepWireShape(t *testing.T) {
+	for _, by := range []GroupBy{ByDay, ByModel, ByProject, ByAgent} {
+		events := []model.UsageEvent{
+			{Agent: model.ClaudeCode, TS: time.Unix(1700000000, 0), Model: "合计", Project: "合计", InputTokens: 7},
+			{Agent: model.Codex, TS: time.Unix(1700086400, 0), Model: "other", Project: "other", OutputTokens: 3},
+		}
+		for n := range 3 {
+			a, err := Aggregate(events[:n], by, time.UTC, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data := a.DataGroups()
+			if len(data) != n || len(a.Groups) != n+1 || a.Groups[n].Key != "合计" || a.Totals.isTotal || !a.Groups[n].isTotal {
+				t.Fatalf("by=%s n=%d: body/compatibility footer mismatch %+v", by, n, a)
+			}
+			if n == 1 && (by == ByModel || by == ByProject) && (data[0].Key != "合计" || data[0].isTotal) {
+				t.Fatalf("literal total filtered as a footer: %+v", data)
+			}
+			if len(DataGroups(data)) != n || cap(data) != n {
+				t.Fatal("a real row was lost or the compatibility footer can be overwritten")
+			}
+			with, err := json.Marshal(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded Aggregated
+			if err := json.Unmarshal(with, &decoded); err != nil || len(decoded.DataGroups()) != n || len(decoded.Groups) != n+1 {
+				t.Fatalf("by=%s n=%d: JSON round trip lost footer role: rows=%d err=%v", by, n, len(decoded.DataGroups()), err)
+			}
+			if n == 1 && (by == ByProject || by == ByModel) && decoded.DataGroups()[0].Key != "合计" {
+				t.Fatalf("JSON round trip lost the real group: %+v", decoded.DataGroups())
+			}
+
+			a.Groups[n].isTotal = false
+			without, err := json.Marshal(a)
+			if err != nil || string(with) != string(without) || len(DataGroups(a.Groups)) != n+1 {
+				t.Fatalf("internal row role altered the wire format or a key was treated as a marker: %s / %s / %v", with, without, err)
+			}
+		}
+	}
+}
+
+func TestDecodedGroupRequiresAnExactFooter(t *testing.T) {
+	label := "合计"
+	total := Group{Key: label, Requests: 1}
+	for _, row := range []Group{{Key: label, Label: &label, Requests: 1}, {Key: label, Requests: 2}} {
+		wire, err := json.Marshal(Aggregated{By: ByModel, Groups: []Group{row}, Totals: total})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded Aggregated
+		if err := json.Unmarshal(wire, &decoded); err != nil || len(decoded.DataGroups()) != 1 {
+			t.Fatalf("unmatched last row must remain data: %s, %v", wire, err)
+		}
+	}
+}
+
 func TestAggregateDistinguishesIncludedFreeAndUnknownFromSourceCosts(t *testing.T) {
 	p := pricing.New()
 	withPrice(t, p, "test/explicit-free", "0")

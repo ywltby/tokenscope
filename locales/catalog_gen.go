@@ -1488,6 +1488,16 @@ func (msgs Messages) TotalTokens() string {
 	return Catalog.Format(msgs.locale, "totalTokens", nil)
 }
 
+// AggregateTotal says "合计"
+// in the language the app shows.
+func AggregateTotal() string { return In(i18n.Locale()).AggregateTotal() }
+
+// AggregateTotal says "合计"
+// in the language of msgs.
+func (msgs Messages) AggregateTotal() string {
+	return Catalog.Format(msgs.locale, "aggregateTotal", nil)
+}
+
 // Requests says "请求数"
 // in the language the app shows.
 func Requests() string { return In(i18n.Locale()).Requests() }

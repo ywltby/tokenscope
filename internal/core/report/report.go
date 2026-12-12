@@ -4,6 +4,8 @@ package report
 
 import (
 	"context"
+	"encoding/json"
+
 	"errors"
 	"fmt"
 	"os"
@@ -78,6 +80,20 @@ type SummaryReport struct {
 	RollupCoverage       aggregate.RollupCoverage `json:"rollup_coverage"`
 	GeneratedAt          string                   `json:"generated_at"`
 	Range                *query.RangeView         `json:"range"`
+}
+
+// DataGroups excludes the compatibility footer shared with Totals.
+func (r SummaryReport) DataGroups() []aggregate.Group { return aggregate.DataGroups(r.Groups) }
+
+func (r *SummaryReport) UnmarshalJSON(raw []byte) error {
+	type wire SummaryReport
+	var decoded wire
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return err
+	}
+	aggregate.RestoreFooter(decoded.Groups, decoded.Totals)
+	*r = SummaryReport(decoded)
+	return nil
 }
 
 type ServiceConfig struct {

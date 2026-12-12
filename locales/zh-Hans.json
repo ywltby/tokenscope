@@ -142,6 +142,7 @@
   "cacheWrite": "缓存写",
   "cacheRead": "缓存命中",
   "totalTokens": "总 token",
+  "aggregateTotal": "合计",
   "requests": "请求数",
   "hitRate": "缓存命中率",
   "hitRateHelp": "缓存命中 ÷（未缓存输入 + 缓存写入 + 缓存命中）。",
