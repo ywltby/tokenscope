@@ -77,8 +77,8 @@
     "id": "official-pricing-v13-core",
     "mode": "exact_pairs",
     "fixture": "core",
-    "exact_pairs": 20,
-    "notes": "官方优先计价精确核销 17 处 pricing_revision，CodeBuddy CLI 新增一条来源状态。2026-12-13 为 Codex 额度通知、强弱记录配对与模型占位修复精确核销一处文件解析修订 7| → 7|codex-quota-v2。保留用量、费用和其他来源证据的原金标比较。 Claude Code 终值与副本归属修复追加 1 处文件上下文修订，项目映射修订保持原值。"
+    "exact_pairs": 21,
+    "notes": "官方优先计价精确核销 17 处 pricing_revision，CodeBuddy CLI 新增一条来源状态。2026-12-13 为 Codex 额度通知、强弱记录配对与模型占位修复精确核销一处文件解析修订 7| → 7|codex-quota-v2。Codex 文件指纹增加一处原始内容 SHA-256，仅用于核实旧库纠错证据。保留用量、费用和其他来源证据的原金标比较。Claude Code 终值与副本归属修复追加 1 处文件上下文修订，项目映射修订保持原值。"
   },
   {
     "id": "official-pricing-v13-import-migrate",

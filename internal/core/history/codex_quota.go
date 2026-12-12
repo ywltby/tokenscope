@@ -2,7 +2,9 @@ package history
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"maps"
 	"slices"
@@ -27,6 +29,23 @@ type quotaPlan struct {
 }
 
 const CodexQuotaDiagnostic = "codex_quota_ambiguous"
+
+// CodexContentStamp returns the size/time prefix only when the checkpoint
+// also carries a complete SHA-256. Ordinary cache hits can compare the
+// prefix. A destructive correction must compare the entire fingerprint.
+func (file SourceFileRecord) CodexContentStamp() string {
+	fp := file.Fingerprint
+	i := strings.LastIndexByte(fp, ':')
+	if file.Key.App != model.Codex || i <= 0 || len(fp)-i-1 != 2*sha256.Size {
+		return ""
+	}
+	stamp, digest := fp[:i], fp[i+1:]
+	var sum [sha256.Size]byte
+	if _, err := hex.Decode(sum[:], []byte(digest)); err != nil || !strings.Contains(stamp, ":") {
+		return ""
+	}
+	return stamp
+}
 
 // Advance the parser revision even when evidence is missing. A replay may
 // itself add the missing origin, which would not prove historical ownership.
@@ -57,7 +76,7 @@ func planQuotaCorrections(ctx context.Context, q *sqlcgen.Queries, writes []Even
 	}
 	stable := make(map[SourceFileKey]string)
 	for _, file := range files {
-		if file.Key.App == model.Codex {
+		if file.CodexContentStamp() != "" && file.Diagnostic == nil {
 			stable[file.Key] = file.Fingerprint
 		}
 	}
@@ -132,7 +151,8 @@ func proveQuotaOrigins(ctx context.Context, q *sqlcgen.Queries, weak Row, group 
 		if err != nil {
 			return nil, err
 		}
-		if previous.ContextRevision != "7|" || previous.Fingerprint != stable[pair.File] {
+		if previous.ContextRevision != "7|" || previous.State != "present" || previous.Diagnostic != nil ||
+			previous.Fingerprint != stable[pair.File] {
 			return nil, nil
 		}
 		for _, w := range []EventWrite{count, record} {

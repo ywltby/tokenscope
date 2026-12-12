@@ -1,6 +1,7 @@
 package codex_test
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,18 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
+
+func TestCodexContentProofUsesOriginalBytes(t *testing.T) {
+	// Distinct bytes can have identical parsed lines after newline and
+	// replacement-character normalization. Hash the complete original stream.
+	for _, body := range []string{"", "{}\n\r\n", "{}\r\n\n", "\xff\n{}", "\ufffd\n{}"} {
+		out, err := codex.Parse(strings.NewReader(body), "rollout-synthetic.jsonl")
+		want := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+		if err != nil || out.ContentSHA256 == nil || *out.ContentSHA256 != want {
+			t.Errorf("proof missing or changed for %q: %v / %v", body, out.ContentSHA256, err)
+		}
+	}
+}
 
 func fixture(t *testing.T, name string) io.Reader {
 	t.Helper()

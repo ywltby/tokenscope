@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,7 +151,7 @@ func seedQuotaCorrection(t *testing.T, db *DB) (CodexQuotaPair, SourceFileRecord
 		w.Origins[0].Key = w.EventKey
 	}
 	file := SourceFileRecord{Key: SourceFileKey{App: model.Codex, Root: "c:/synthetic", Path: "c:/synthetic/rollout.jsonl"},
-		Fingerprint: "123:45", SizeBytes: 123, MTimeMS: 45, ContextRevision: "7|"}
+		Fingerprint: "123:45:" + strings.Repeat("a", 64), SizeBytes: 123, MTimeMS: 45, ContextRevision: "7|"}
 	if _, err := db.WriteCollectedWithRegistrations(t.Context(), []EventWrite{strong, weak}, nil, []SourceFileRecord{file}); err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +160,7 @@ func seedQuotaCorrection(t *testing.T, db *DB) (CodexQuotaPair, SourceFileRecord
 }
 
 func TestCodexQuotaCorrectionRequiresExactEvidence(t *testing.T) {
-	for _, mode := range []string{"no-strong-origin", "other-response", "other-alias", "changed-file", "missing-checkpoint", "ccs-cost", "rekeyed-count"} {
+	for _, mode := range []string{"no-strong-origin", "other-response", "other-alias", "changed-file", "changed-content", "no-digest", "invalid-digest", "short-digest", "missing-file", "unresolved", "missing-checkpoint", "ccs-cost", "rekeyed-count"} {
 		t.Run(mode, func(t *testing.T) {
 			db, ctx := openFixtureHistory(t)
 			pair, reg := seedQuotaCorrection(t, db)
@@ -176,7 +177,24 @@ func TestCodexQuotaCorrectionRequiresExactEvidence(t *testing.T) {
 			case "other-alias":
 				exec("INSERT INTO event_aliases(event_id,app,identity_scheme,identity_value) VALUES(2,'codex','external','another')")
 			case "changed-file":
-				reg.Fingerprint = "456:78"
+				reg.Fingerprint = "456:78:" + strings.Repeat("a", 64)
+				reg.SizeBytes, reg.MTimeMS = 456, 78
+			case "changed-content":
+				reg.Fingerprint = "123:45:" + strings.Repeat("b", 64)
+			case "no-digest", "invalid-digest", "short-digest":
+				reg.Fingerprint = "123:45"
+				if mode == "invalid-digest" {
+					reg.Fingerprint += ":" + strings.Repeat("z", 64)
+				}
+				if mode == "short-digest" {
+					reg.Fingerprint += ":" + strings.Repeat("a", 63)
+				}
+				// The old and new values agree, but neither proves the original bytes.
+				exec("UPDATE source_files SET fingerprint='" + reg.Fingerprint + "'")
+			case "missing-file":
+				exec("UPDATE source_files SET state='missing'")
+			case "unresolved":
+				exec("UPDATE source_files SET diagnostic='codex_quota_ambiguous'")
 			case "missing-checkpoint":
 				exec("DELETE FROM source_files")
 			case "ccs-cost":

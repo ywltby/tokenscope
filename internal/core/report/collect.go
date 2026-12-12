@@ -244,7 +244,7 @@ func stampFile(path string, row discovery.ResolvedRoot, acceptanceRoot string) f
 		return fileStamp{}
 	}
 	stamp := fileStamp{size: uint64(info.Size()), mtime: info.ModTime().UnixMilli(), valid: true}
-	if row.App == model.CodeBuddyCLI {
+	if row.App == model.CodeBuddyCLI || row.App == model.Codex {
 		stamp.subMillisecond = info.ModTime().Nanosecond() % 1_000_000
 	}
 	return stamp
@@ -343,6 +343,12 @@ func hashCollectionPart(h hash.Hash, s string) {
 	binary.LittleEndian.PutUint64(length[:], uint64(len(s)))
 	_, _ = h.Write(length[:])
 	_, _ = h.Write([]byte(s))
+}
+
+func hashCollectionFile(h hash.Hash, path, fingerprint, revision string) {
+	hashCollectionPart(h, path)
+	hashCollectionPart(h, fingerprint)
+	hashCollectionPart(h, revision)
 }
 
 func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, prices pricing.LoadOutcome, now time.Time) (*CollectionSnapshot, error) {
@@ -509,10 +515,13 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				}
 			}
 			fp := before.fingerprint(textHash)
-			hashCollectionPart(digest, keyPath)
-			hashCollectionPart(digest, fp)
-			hashCollectionPart(digest, rev)
-			if old, ok := known[key]; ok && !opts.Refresh && fp != "" && (ag == nil || textHash != "") && old.State == "present" && old.Fingerprint == fp && old.ContextRevision == rev {
+			old := known[key]
+			cached := old.Fingerprint
+			if row.App == model.Codex {
+				cached = old.CodexContentStamp()
+			}
+			if !opts.Refresh && fp != "" && (ag == nil || textHash != "") && old.State == "present" && cached == fp && old.ContextRevision == rev {
+				hashCollectionFile(digest, keyPath, old.Fingerprint, rev)
 				if row.App == model.Codex && old.Diagnostic != nil && *old.Diagnostic == history.CodexQuotaDiagnostic {
 					unresolvedQuota = true
 				}
@@ -528,6 +537,13 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 			after := stampFile(path, row, opts.AcceptanceRoot)
 			stable := before.valid && after == before
+			if row.App == model.Codex && parsed.ContentSHA256 != nil {
+				// Use the bytes just parsed. Reusing the stored hash here could
+				// turn a same-timestamp rewrite into authority to erase a request.
+				textHash = *parsed.ContentSHA256
+				fp = before.fingerprint(textHash)
+			}
+			hashCollectionFile(digest, keyPath, fp, rev)
 			if ag != nil && stable && parsed.Stats.IOErrors == 0 {
 				verified, err := ag.ContentFingerprint(path)
 				stable = err == nil && textHash != "" && parsed.ContentSHA256 != nil && verified == *parsed.ContentSHA256 && verified == textHash

@@ -2,6 +2,8 @@
 package codex
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
@@ -70,7 +72,8 @@ func IsRolloutCandidate(path string) bool {
 // across files. A failed read discards all partial results for this file.
 func Parse(r io.Reader, sourcePath string) (source.FileParse, error) {
 	p := parser{sourcePath: sourcePath}
-	if err := source.ForEachLine(r, func(line string, lineNo uint64) error {
+	digest := sha256.New()
+	if err := source.ForEachLine(io.TeeReader(r, digest), func(line string, lineNo uint64) error {
 		p.ingest(line, lineNo)
 		return nil
 	}); err != nil {
@@ -78,6 +81,8 @@ func Parse(r io.Reader, sourcePath string) (source.FileParse, error) {
 	}
 	p.discardWeak()
 	p.out.Stats.Events = uint64(len(p.out.Events))
+	encoded := hex.EncodeToString(digest.Sum(nil))
+	p.out.ContentSHA256 = &encoded
 	return p.out, nil
 }
 

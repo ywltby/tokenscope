@@ -92,7 +92,7 @@ func portCodexProjectPointer() *string {
 }
 
 func TestCodexQuotaNotificationColdAndV7Checkpoint(t *testing.T) {
-	for _, mode := range []string{"cold-strong", "cold-compact", "upgrade-strong", "upgrade-compact", "extra-origin", "independent-count", "changed-project", "ccs"} {
+	for _, mode := range []string{"cold-strong", "cold-compact", "upgrade-strong", "upgrade-compact", "legacy-stamp-only", "extra-origin", "independent-count", "changed-project", "ccs"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			root := testutil.RecycledTempDir(t)
@@ -112,7 +112,8 @@ func TestCodexQuotaNotificationColdAndV7Checkpoint(t *testing.T) {
 			if mode == "independent-count" {
 				lines = append(lines, codexPortCount(countAt.Add(time.Second), u, u))
 			}
-			portWrite(t, path, string(codexPortJSONL(t, lines)))
+			body := codexPortJSONL(t, lines)
+			portWrite(t, path, string(body))
 			if err := os.MkdirAll(data, 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -123,6 +124,11 @@ func TestCodexQuotaNotificationColdAndV7Checkpoint(t *testing.T) {
 			}
 			rec := history.SourceFileRecord{Key: key, Fingerprint: fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixMilli()),
 				SizeBytes: uint64(info.Size()), MTimeMS: info.ModTime().UnixMilli(), ContextRevision: "7|"}
+			// Real v7 checkpoints only carried the stamp. Supply a content
+			// proof separately in the controls to exercise the other guards.
+			if mode != "legacy-stamp-only" {
+				rec.Fingerprint = codexFileProof(info, body)
+			}
 			cold := strings.HasPrefix(mode, "cold")
 			want := uint64(1)
 			if !cold {
@@ -199,7 +205,7 @@ func TestCodexQuotaNotificationColdAndV7Checkpoint(t *testing.T) {
 				if opts.Refresh {
 					n++
 				}
-				if err != nil || reg.Observations != n || reg.ContextRevision != "7|codex-quota-v2" || (reg.Diagnostic != nil) != (want == 2) {
+				if err != nil || reg.Observations != n || reg.Fingerprint != codexFileProof(info, body) || reg.ContextRevision != "7|codex-quota-v2" || (reg.Diagnostic != nil) != (want == 2) {
 					t.Fatalf("round %d registration %+v / %v", round, reg, err)
 				}
 				if err := db.Close(); err != nil {
@@ -536,7 +542,7 @@ func TestPortCodexUnchangedV2FingerprintReparsesOnceAndStrengthensExistingFact(t
 			t.Fatalf("round %d strong identity/mirror and compaction %+v", round, rows)
 		}
 		got, err := db.SourceFile(ctx, key)
-		if err != nil || got.Observations != 2 || got.Fingerprint != stamp || got.ContextRevision != fmt.Sprintf("%d|%s", report.ParseRulesRevision, codex.ParseRevision) ||
+		if err != nil || got.Observations != 2 || got.Fingerprint != codexFileProof(initial, original) || got.ContextRevision != fmt.Sprintf("%d|%s", report.ParseRulesRevision, codex.ParseRevision) ||
 			got.Stats.Events != 2 {
 			t.Fatalf("round %d source should be reparsed exactly once: %+v / %v", round, got, err)
 		}
