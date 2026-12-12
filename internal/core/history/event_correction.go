@@ -28,7 +28,7 @@ func (d *DB) WriteCollected(ctx context.Context, writes []EventWrite, retraction
 }
 
 // WriteCollectedWithRegistrations also commits the associated source file fingerprints.
-func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []EventWrite, retractions []EventRetraction, files []SourceFileRecord) (WriteSummary, error) {
+func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []EventWrite, retractions []EventRetraction, files []SourceFileRecord, pairs ...CodexQuotaPair) (WriteSummary, error) {
 	if len(writes) == 0 && len(retractions) == 0 && len(files) == 0 {
 		return WriteSummary{}, nil
 	}
@@ -58,7 +58,18 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err != nil {
 		return WriteSummary{}, err
 	}
-	if len(allowed) != 0 {
+	var quota quotaPlan
+	if len(pairs) > 0 {
+		snap, err := d.ReadSnapshot(ctx)
+		if err != nil {
+			return WriteSummary{}, err
+		}
+		quota, err = planQuotaCorrections(ctx, snap.q, regular, files, pairs)
+		if err = errors.Join(err, snap.Close()); err != nil {
+			return WriteSummary{}, err
+		}
+	}
+	if len(allowed) != 0 || len(quota.moves) != 0 {
 		if err := d.backupBeforeCorrection(ctx); err != nil {
 			return WriteSummary{}, err
 		}
@@ -85,6 +96,16 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 		}
 	}
 	var summary WriteSummary
+	if len(pairs) > 0 {
+		current, err := planQuotaCorrections(ctx, q, regular, files, pairs)
+		if err != nil {
+			return WriteSummary{}, err
+		}
+		if err := applyQuotaCorrections(ctx, q, quota, current, &summary); err != nil {
+			return WriteSummary{}, err
+		}
+		files = current.completedFiles(files)
+	}
 	wrote, err := writeCollectedEventsInTx(ctx, q, regular, gen, allowed, persistedMax, &summary)
 	if err != nil {
 		return WriteSummary{}, err
@@ -100,7 +121,7 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err := touchCollectedFilesInTx(ctx, q, files, summary.ZCodeConflicts, d.utcNow); err != nil {
 		return WriteSummary{}, err
 	}
-	if wrote || observed || zcodeChanged {
+	if wrote || observed || zcodeChanged || summary.Deleted != 0 {
 		if err := bumpGeneration(ctx, q); err != nil {
 			return WriteSummary{}, err
 		}

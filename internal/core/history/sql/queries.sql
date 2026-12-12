@@ -64,6 +64,14 @@ SELECT event_id FROM event_aliases WHERE app = sqlc.arg(app)
 -- name: FindEventByOrigin :one
 SELECT event_id FROM event_origins WHERE origin_kind = sqlc.arg(kind) AND origin_key = sqlc.arg(origin_key);
 
+-- name: CountCodexProofs :one
+SELECT
+  (SELECT COUNT(*) FROM event_aliases a WHERE a.event_id = sqlc.arg(event_id)) AS aliases,
+  (SELECT COUNT(*) FROM event_origins o WHERE o.event_id = sqlc.arg(event_id)) AS origins,
+  (SELECT COUNT(*) FROM event_origins f WHERE f.event_id = sqlc.arg(event_id)
+     AND (app <> 'codex' OR origin_kind <> 'native_file' OR import_run_id IS NOT NULL
+          OR source_cost_usd IS NOT NULL OR pricing_model IS NOT NULL OR source_model_raw IS NOT NULL)) AS foreign_origins;
+
 -- name: FindOldCodexModelCandidates :many
 SELECT id FROM usage_events
 WHERE app = 'codex' AND origin_rank = 1 AND parser_revision < 2
@@ -268,17 +276,17 @@ SELECT COUNT(*) FROM source_files;
 
 -- name: UpsertSourceFile :exec
 INSERT INTO source_files(app, root, path, fingerprint, size_bytes, mtime_ms, context_revision,
-  state, last_seen_utc, last_success_utc, observations, lines_seen, bad_lines, skipped_sidechain,
+  state, last_seen_utc, last_success_utc, diagnostic, observations, lines_seen, bad_lines, skipped_sidechain,
   skipped_synthetic, skipped_zero_usage, skipped_no_model, ignored_token_usage_record, parsed_events)
 VALUES(sqlc.arg(app), sqlc.arg(root), sqlc.arg(path), sqlc.arg(fingerprint), sqlc.arg(size_bytes),
   sqlc.arg(mtime_ms), sqlc.arg(context_revision), 'present', sqlc.narg(last_seen_utc), sqlc.narg(last_success_utc),
-  1, sqlc.arg(lines_seen), sqlc.arg(bad_lines), sqlc.arg(skipped_sidechain), sqlc.arg(skipped_synthetic),
+  sqlc.narg(diagnostic), 1, sqlc.arg(lines_seen), sqlc.arg(bad_lines), sqlc.arg(skipped_sidechain), sqlc.arg(skipped_synthetic),
   sqlc.arg(skipped_zero_usage), sqlc.arg(skipped_no_model), sqlc.arg(ignored_token_usage_record), sqlc.arg(parsed_events))
 ON CONFLICT(app, root, path) DO UPDATE SET
   fingerprint=excluded.fingerprint, size_bytes=excluded.size_bytes, mtime_ms=excluded.mtime_ms,
   context_revision=excluded.context_revision, state='present', last_seen_utc=excluded.last_seen_utc,
   last_success_utc=COALESCE(excluded.last_success_utc,source_files.last_success_utc),
-  observations=source_files.observations+1, lines_seen=excluded.lines_seen,
+  diagnostic=excluded.diagnostic, observations=source_files.observations+1, lines_seen=excluded.lines_seen,
   bad_lines=excluded.bad_lines, skipped_sidechain=excluded.skipped_sidechain,
   skipped_synthetic=excluded.skipped_synthetic, skipped_zero_usage=excluded.skipped_zero_usage,
   skipped_no_model=excluded.skipped_no_model, ignored_token_usage_record=excluded.ignored_token_usage_record,

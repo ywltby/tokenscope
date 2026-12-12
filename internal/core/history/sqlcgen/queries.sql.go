@@ -149,6 +149,28 @@ func (q *Queries) AddOrigin(ctx context.Context, arg AddOriginParams) (int64, er
 	return result.RowsAffected()
 }
 
+const countCodexProofs = `-- name: CountCodexProofs :one
+SELECT
+  (SELECT COUNT(*) FROM event_aliases a WHERE a.event_id = ?1) AS aliases,
+  (SELECT COUNT(*) FROM event_origins o WHERE o.event_id = ?1) AS origins,
+  (SELECT COUNT(*) FROM event_origins f WHERE f.event_id = ?1
+     AND (app <> 'codex' OR origin_kind <> 'native_file' OR import_run_id IS NOT NULL
+          OR source_cost_usd IS NOT NULL OR pricing_model IS NOT NULL OR source_model_raw IS NOT NULL)) AS foreign_origins
+`
+
+type CountCodexProofsRow struct {
+	Aliases        int64
+	Origins        int64
+	ForeignOrigins int64
+}
+
+func (q *Queries) CountCodexProofs(ctx context.Context, eventID int64) (CountCodexProofsRow, error) {
+	row := q.db.QueryRowContext(ctx, countCodexProofs, eventID)
+	var i CountCodexProofsRow
+	err := row.Scan(&i.Aliases, &i.Origins, &i.ForeignOrigins)
+	return i, err
+}
+
 const countEventsForApp = `-- name: CountEventsForApp :one
 SELECT COUNT(*) FROM usage_events WHERE app = ?
 `
@@ -1751,17 +1773,17 @@ func (q *Queries) UpsertObservation(ctx context.Context, arg UpsertObservationPa
 
 const upsertSourceFile = `-- name: UpsertSourceFile :exec
 INSERT INTO source_files(app, root, path, fingerprint, size_bytes, mtime_ms, context_revision,
-  state, last_seen_utc, last_success_utc, observations, lines_seen, bad_lines, skipped_sidechain,
+  state, last_seen_utc, last_success_utc, diagnostic, observations, lines_seen, bad_lines, skipped_sidechain,
   skipped_synthetic, skipped_zero_usage, skipped_no_model, ignored_token_usage_record, parsed_events)
 VALUES(?1, ?2, ?3, ?4, ?5,
   ?6, ?7, 'present', ?8, ?9,
-  1, ?10, ?11, ?12, ?13,
-  ?14, ?15, ?16, ?17)
+  ?10, 1, ?11, ?12, ?13, ?14,
+  ?15, ?16, ?17, ?18)
 ON CONFLICT(app, root, path) DO UPDATE SET
   fingerprint=excluded.fingerprint, size_bytes=excluded.size_bytes, mtime_ms=excluded.mtime_ms,
   context_revision=excluded.context_revision, state='present', last_seen_utc=excluded.last_seen_utc,
   last_success_utc=COALESCE(excluded.last_success_utc,source_files.last_success_utc),
-  observations=source_files.observations+1, lines_seen=excluded.lines_seen,
+  diagnostic=excluded.diagnostic, observations=source_files.observations+1, lines_seen=excluded.lines_seen,
   bad_lines=excluded.bad_lines, skipped_sidechain=excluded.skipped_sidechain,
   skipped_synthetic=excluded.skipped_synthetic, skipped_zero_usage=excluded.skipped_zero_usage,
   skipped_no_model=excluded.skipped_no_model, ignored_token_usage_record=excluded.ignored_token_usage_record,
@@ -1778,6 +1800,7 @@ type UpsertSourceFileParams struct {
 	ContextRevision         string
 	LastSeenUtc             *string
 	LastSuccessUtc          *string
+	Diagnostic              *string
 	LinesSeen               int64
 	BadLines                int64
 	SkippedSidechain        int64
@@ -1799,6 +1822,7 @@ func (q *Queries) UpsertSourceFile(ctx context.Context, arg UpsertSourceFilePara
 		arg.ContextRevision,
 		arg.LastSeenUtc,
 		arg.LastSuccessUtc,
+		arg.Diagnostic,
 		arg.LinesSeen,
 		arg.BadLines,
 		arg.SkippedSidechain,

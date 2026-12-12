@@ -86,3 +86,53 @@ func TestCollectedFactAndSourceRegistrationCommitTogether(t *testing.T) {
 		t.Fatalf("fingerprint-only registration affected stats generation: %d %v", gen, err)
 	}
 }
+
+func TestQuotaCorrectionTransactionRollbackRetryAndSnapshot(t *testing.T) {
+	db, ctx := openFixtureHistory(t)
+	pair, reg := seedQuotaCorrection(t, db)
+	before := codexEvidenceCounts(t, ctx, db)
+	bad := reg
+	bad.Key.App = "invalid"
+	if _, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{pair.Record}, nil, []SourceFileRecord{reg, bad}, pair); err == nil {
+		t.Fatal("expected registration failure")
+	}
+	if after := codexEvidenceCounts(t, ctx, db); after != before {
+		t.Fatalf("partial correction %v -> %v", before, after)
+	}
+	if old, err := db.SourceFile(ctx, reg.Key); err != nil || old.ContextRevision != "7|" || old.Observations != 1 {
+		t.Fatalf("checkpoint advanced after rollback: %+v / %v", old, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(ctx, db.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	snap, err := again.ReadSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	assertProof := func(q *sqlcgen.Queries, corrected bool) {
+		t.Helper()
+		_, weakErr := q.FindEventByKey(ctx, pair.Count.EventKey)
+		alias := pair.Count.Aliases[0]
+		_, aliasErr := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: alias.App.String(), Scheme: alias.Scheme, Value: alias.Value})
+		owner, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "native_file", OriginKey: pair.Count.EventKey})
+		if err != nil || corrected && (weakErr != sql.ErrNoRows || aliasErr != sql.ErrNoRows || owner != 1) || !corrected && (weakErr != nil || aliasErr != nil || owner != 2) {
+			t.Fatalf("corrected=%v key=%v alias=%v owner=%d / %v", corrected, weakErr, aliasErr, owner, err)
+		}
+	}
+	assertProof(snap.q, false)
+	got, err := again.WriteCollectedWithRegistrations(ctx, []EventWrite{pair.Record}, nil, []SourceFileRecord{reg}, pair)
+	if err != nil || got.Deleted != 1 || got.Inserted != 0 || len(codexBackups(t, again)) != 2 {
+		t.Fatalf("retry: %+v / %v", got, err)
+	}
+	assertProof(snap.q, false)
+	assertProof(sqlcgen.New(again.reader), true)
+	if final := codexEvidenceCounts(t, ctx, again); final != ([4]uint64{1, 1, 2, before[3] + 1}) {
+		t.Fatalf("post-correction %v", final)
+	}
+}

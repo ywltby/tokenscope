@@ -374,6 +374,8 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		}
 	}
 	var events []model.UsageEvent
+	var quotaPairs []history.CodexQuotaPair
+	var unresolvedQuota bool
 	var retractions []history.EventRetraction
 	var registrations []history.SourceFileRecord
 	var missing []history.SourceFileKey
@@ -416,6 +418,8 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 		} else if row.App == model.CodeBuddyCLI {
 			contextRev += codebuddy.ParseRevision
+		} else if row.App == model.Codex {
+			contextRev += codex.ParseRevision
 		}
 		hashCollectionPart(digest, contextRev)
 		for _, w := range stage.Diagnostics[i] {
@@ -492,6 +496,9 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			hashCollectionPart(digest, fp)
 			hashCollectionPart(digest, rev)
 			if old, ok := known[key]; ok && !opts.Refresh && fp != "" && (ag == nil || textHash != "") && old.State == "present" && old.Fingerprint == fp && old.ContextRevision == rev {
+				if row.App == model.Codex && old.Diagnostic != nil && *old.Diagnostic == history.CodexQuotaDiagnostic {
+					unresolvedQuota = true
+				}
 				stats.AddFile(source.FileParse{Stats: cachedSourceStats(old.Stats)})
 				continue
 			}
@@ -521,6 +528,11 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				out.RetryRequired = true
 			default:
 				success := timeutil.FormatTimestampUTC(now)
+				for _, pair := range parsed.CodexQuotaPairs {
+					quotaPairs = append(quotaPairs, history.CodexQuotaPair{
+						Record: nativeWrite(pair.Record), Count: nativeWrite(pair.Count), File: key,
+					})
+				}
 				registrations = append(registrations, history.SourceFileRecord{Key: key, Fingerprint: after.fingerprint(textHash), SizeBytes: after.size,
 					MTimeMS: after.mtime, ContextRevision: rev, LastSuccessUTC: &success, Stats: calcSourceStats(parsed.Stats)})
 			}
@@ -556,7 +568,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			warn(app, fmt.Sprintf("%d 条事件字段不合法，未写入历史库（其余照常入账）", n))
 		}
 	}
-	written, err := db.WriteCollectedWithRegistrations(ctx, batch.Writes, retractions, registrations)
+	written, err := db.WriteCollectedWithRegistrations(ctx, batch.Writes, retractions, registrations, quotaPairs...)
 	if err != nil {
 		return nil, err
 	}
@@ -567,6 +579,9 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	}
 	if written.AmbiguousModels != 0 {
 		warn(model.Codex, fmt.Sprintf("Codex 模型归属纠正候选不唯一：跳过 %d 条", written.AmbiguousModels))
+	}
+	if unresolvedQuota || written.AmbiguousQuotaPairs != 0 {
+		warn(model.Codex, "Codex 额度通知后的部分计数缺少完整配对证据，保留原历史")
 	}
 	if len(missing) != 0 {
 		if _, err := db.MarkSourcesMissing(ctx, missing); err != nil {

@@ -50,12 +50,19 @@ func (s *CollectStats) AddFile(parsed FileParse) {
 	s.IOErrors += other.IOErrors
 }
 
+// CodexQuotaPair is the suppressed count and the response it actually
+// followed, independent of the pre-v7 parser's mirror position.
+type CodexQuotaPair struct {
+	Record, Count model.UsageEvent
+}
+
 // FileParse is the undeduplicated parsing result and cache unit for a file.
 type FileParse struct {
-	Stats         CollectStats
-	Events        []model.UsageEvent
-	ContentSHA256 *string
-	Retractions   []string
+	CodexQuotaPairs []CodexQuotaPair
+	Stats           CollectStats
+	Events          []model.UsageEvent
+	ContentSHA256   *string
+	Retractions     []string
 	// PendingTail permits committing complete events but not caching this parse.
 	PendingTail bool
 }

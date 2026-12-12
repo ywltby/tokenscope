@@ -77,8 +77,8 @@
     "id": "official-pricing-v13-core",
     "mode": "exact_pairs",
     "fixture": "core",
-    "exact_pairs": 18,
-    "notes": "2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 17 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。 CodeBuddy CLI 新增一条精确核销的来源状态，冻结的 Rust 输出缺少此行。"
+    "exact_pairs": 19,
+    "notes": "官方优先计价精确核销 17 处 pricing_revision，CodeBuddy CLI 新增一条来源状态。2026-12-12 为 Codex 额度通知修复精确核销一处文件解析修订 7| → 7|codex-quota-v1。保留用量、费用和其他来源证据的原金标比较。"
   },
   {
     "id": "official-pricing-v13-import-migrate",

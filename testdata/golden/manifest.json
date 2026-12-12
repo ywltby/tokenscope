@@ -21,7 +21,7 @@
       "rust_output_sha256": "4f5f7517c53720512d6527e104033e4f356d7284135b5c9d0956e5eec68b544b"
     },
     "core": {
-      "approvals_sha256": "b86a6f5f64e3af4348737d76db67218257c46a91fe07261ff1fc7d3ad5e9aaa2",
+      "approvals_sha256": "7eea64fdb81dfd584e8c7afba3ca3fd37ceb7f0741a5aa9e61b4e7595eb7eb4a",
       "input_sha256": {
         "agents/antigravity/brain/fixture-session/.system_generated/logs/transcript.jsonl": "5ca0ded3084d4564899f35591d1b57f0e05b7c951ac562b05606baf6fc92a76a",
         "agents/claude/project/one.jsonl": "613b8656313927e29aac40b77f04e90ce72b1e02e8f346547380edd63357d351",
@@ -78,7 +78,7 @@
   "frozen_clock": "2026-11-01T08:30:00Z",
   "input_mtime": "2026-01-01T00:00:00Z",
   "oracle_sha256": {
-    "known_fixes.json": "bcc77d1e8c26811b90432bca314d6d7121d891323000681ec85e5a5bd05951d1",
+    "known_fixes.json": "dedb3e4bc4f2e9cacb412a8110af51e5f28191cc2cbfbfb788a9448ae394c8df",
     "oracle/clock.patch": "81bedf033b0eb407aa0fccc561752085e61fca74d424c9fba938871eb60a33b6",
     "oracle/export_golden_oracle.rs": "4d713e7df349080769a1f3c5c637468e9c09a0ae1d075eaf3e4930e37a16f668"
   },

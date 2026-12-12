@@ -144,19 +144,7 @@ func TestPortCodexBackupFailurePreservesEntireBatchFactsEvidenceAndGeneration(t 
 		t.Fatal(err)
 	}
 	initial := codexEvidenceCounts(t, ctx, db)
-	now := time.Now().UTC().Truncate(time.Second)
-	for offset := -1; offset < 10; offset++ {
-		stamp := now.Add(time.Duration(offset) * time.Second).Format("20060102T150405Z")
-		for suffix := range 100 {
-			path := db.path + ".correction-backup-" + stamp
-			if suffix != 0 {
-				path += "-" + strconv.Itoa(suffix)
-			}
-			if err := os.Mkdir(path, 0700); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
+	blockCorrectionBackup(t, db)
 	reg := SourceFileRecord{Key: SourceFileKey{App: model.Codex, Root: "synthetic/source", Path: "synthetic/source/next.jsonl"}, Fingerprint: "must-not-commit"}
 	out, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{unrelated, strong}, nil, []SourceFileRecord{reg})
 	if err == nil || !strings.Contains(err.Error(), "同秒备份文件名已用尽") {
@@ -171,6 +159,40 @@ func TestPortCodexBackupFailurePreservesEntireBatchFactsEvidenceAndGeneration(t 
 	}
 	if _, err := db.SourceFile(ctx, reg.Key); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("source fingerprint committed despite refused backup: %v", err)
+	}
+}
+
+func blockCorrectionBackup(t *testing.T, db *DB) {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Second)
+	for offset := -1; offset < 10; offset++ {
+		stamp := now.Add(time.Duration(offset) * time.Second).Format("20060102T150405Z")
+		for suffix := range 100 {
+			path := db.path + ".correction-backup-" + stamp
+			if suffix != 0 {
+				path += "-" + strconv.Itoa(suffix)
+			}
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestQuotaCorrectionBackupFailurePreservesBothFacts(t *testing.T) {
+	db, ctx := openFixtureHistory(t)
+	pair, reg := seedQuotaCorrection(t, db)
+	before := codexEvidenceCounts(t, ctx, db)
+	blockCorrectionBackup(t, db)
+	_, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{pair.Record}, nil, []SourceFileRecord{reg}, pair)
+	if err == nil || !strings.Contains(err.Error(), "同秒备份文件名已用尽") {
+		t.Fatalf("expected backup refusal, got %v", err)
+	}
+	if got := codexEvidenceCounts(t, ctx, db); got != before {
+		t.Fatalf("changed durable evidence: %v -> %v", before, got)
+	}
+	if old, err := db.SourceFile(ctx, reg.Key); err != nil || old.ContextRevision != "7|" || old.Observations != 1 {
+		t.Fatalf("advanced checkpoint %+v / %v", old, err)
 	}
 }
 

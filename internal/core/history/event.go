@@ -59,7 +59,7 @@ type EventRetraction struct {
 
 type WriteSummary struct {
 	Inserted, Updated, Deleted, Unchanged, Conflicts, Stale, AliasesAdded, OriginsAdded, Merged, OverlapCandidates uint64
-	ModelsCorrected, AmbiguousModels                                                                               uint64
+	ModelsCorrected, AmbiguousModels, AmbiguousQuotaPairs                                                          uint64
 	InsertedTokens                                                                                                 model.BigTokenCounts
 	ZCodeConflicts                                                                                                 map[string]uint64
 }

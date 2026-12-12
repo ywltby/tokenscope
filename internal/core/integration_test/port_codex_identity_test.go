@@ -91,6 +91,144 @@ func portCodexProjectPointer() *string {
 	return &v
 }
 
+func TestCodexQuotaNotificationColdAndV7Checkpoint(t *testing.T) {
+	for _, mode := range []string{"cold-strong", "cold-compact", "upgrade-strong", "upgrade-compact", "extra-origin", "independent-count", "changed-project", "ccs"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			root := testutil.RecycledTempDir(t)
+			source, data := filepath.Join(root, "sessions"), filepath.Join(root, "data")
+			path := filepath.Join(source, "rollout-quota.jsonl")
+			at := time.Date(2026, 7, 17, 15, 2, 0, 0, time.UTC)
+			countAt := at.Add(time.Millisecond)
+			const session, rawModel = "s", "gpt-5.1"
+			u := codexPortUsage{input: 100, output: 5, write: 10, read: 20, total: 105}
+			response, last := "r1", u
+			if strings.HasSuffix(mode, "compact") {
+				response, last = "", codexPortUsage{}
+			}
+			lines := append(codexPortStart(at, session, rawModel), codexPortRecord(at, session, "t", response, u),
+				codexPortMakeLine(at, "event_msg", map[string]any{"type": "token_count", "info": nil, "rate_limits": map[string]any{"primary": map[string]int{"used_percent": 12}}}),
+				codexPortCount(countAt, last, u))
+			if mode == "independent-count" {
+				lines = append(lines, codexPortCount(countAt.Add(time.Second), u, u))
+			}
+			portWrite(t, path, string(codexPortJSONL(t, lines)))
+			if err := os.MkdirAll(data, 0700); err != nil {
+				t.Fatal(err)
+			}
+			key := history.SourceFileKey{App: model.Codex, Root: strings.ToLower(source), Path: strings.ToLower(path)}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := history.SourceFileRecord{Key: key, Fingerprint: fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixMilli()),
+				SizeBytes: uint64(info.Size()), MTimeMS: info.ModTime().UnixMilli(), ContextRevision: "7|"}
+			cold := strings.HasPrefix(mode, "cold")
+			want := uint64(1)
+			if !cold {
+				db, err := history.Open(ctx, filepath.Join(data, "history.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var seed []history.EventWrite
+				if response != "" {
+					strong := codexPortWeakSeed(path, session, rawModel, 2, at, u)
+					strong.RecordID = &response
+					ev := model.UsageEvent{TS: at, Agent: model.Codex, Model: rawModel, SessionID: session, RecordID: response,
+						SourcePath: path, Line: 2, InputTokens: 70, OutputTokens: 5, CacheWriteTokens: 10, CacheReadTokens: 20}
+					strong.EventKey = ev.NativeSourceKey()
+					strong.Origins[0].Key = strong.EventKey
+					strong.Aliases[0] = history.EventAlias{App: model.Codex, Scheme: "codex-response", Value: "codex|1|s|r1"}
+					weak := codexPortWeakSeed(path, session, rawModel, 4, countAt, u)
+					for _, w := range []*history.EventWrite{&strong, &weak} {
+						w.Origins[0].ParserRevision = history.ParserRevision
+					}
+					switch mode {
+					case "extra-origin":
+						weak.Origins = append(weak.Origins, codexPortWeakSeed(path, session, rawModel, 6, countAt, u).Origins[0])
+					case "changed-project":
+						different := "C:/other"
+						weak.ProjectKey = &different
+					case "ccs":
+						weak.Origins = append(weak.Origins, history.EventOrigin{Kind: "ccs_session", Key: "imported", App: model.Codex})
+					}
+					if mode != "upgrade-strong" {
+						want = 2
+					}
+					seed = []history.EventWrite{strong, weak}
+					rec.Stats.Events = 2
+				}
+				if _, err := db.WriteCollectedWithRegistrations(ctx, seed, nil, []history.SourceFileRecord{rec}); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			opts := portReportOptions(data, []report.SourcePlan{{Agent: model.Codex, Root: source}})
+			for round := range 4 {
+				opts.Refresh = round == 3
+				s := portService(t)
+				got, err := s.Summary(ctx, opts)
+				if err != nil || got.Totals.Requests != want || got.Totals.Tokens.Total().String() != fmt.Sprint(105*want) {
+					t.Fatalf("round %d got %d requests / %s tokens, want %d / %d: %v", round, got.Totals.Requests, got.Totals.Tokens.Total().String(), want, 105*want, err)
+				}
+				if want == 1 {
+					portAssertBuckets(t, got.Totals.Tokens, model.TokenCounts{Input: 70, Output: 5, CacheRead: 20, CacheWrite: 10})
+				}
+				if want == 2 && !strings.Contains(strings.Join(got.Warnings, " "), "额度通知") {
+					t.Fatalf("ambiguous evidence not disclosed: %v", got.Warnings)
+				}
+				s.Release(got.QueryID)
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+				db, err := history.Open(ctx, filepath.Join(data, "history.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				rows := codexPortReadRows(t, ctx, db)
+				if len(rows) != int(want) || rows[0].ID != 1 || response != "" && (rows[0].RecordID == nil || *rows[0].RecordID != response) {
+					t.Fatalf("round %d rows %+v", round, rows)
+				}
+				reg, err := db.SourceFile(ctx, key)
+				n := uint64(1)
+				if !cold {
+					n++
+				}
+				if opts.Refresh {
+					n++
+				}
+				if err != nil || reg.Observations != n || reg.ContextRevision != "7|codex-quota-v1" || (reg.Diagnostic != nil) != (want == 2) {
+					t.Fatalf("round %d registration %+v / %v", round, reg, err)
+				}
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			backups, err := filepath.Glob(filepath.Join(data, "history.db.correction-backup-*"))
+			wantBackup := 0
+			if mode == "upgrade-strong" {
+				wantBackup = 1
+			}
+			if err != nil || len(backups) != wantBackup {
+				t.Fatalf("backup count %d want %d: %v", len(backups), wantBackup, err)
+			}
+			if mode == "upgrade-strong" {
+				// A future count-only call uses the old weak alias independently.
+				lines = append(lines, codexPortCount(countAt.Add(time.Hour), u, u))
+				portWrite(t, path, string(codexPortJSONL(t, lines)))
+				s := portService(t)
+				got, err := s.Summary(ctx, opts)
+				if err != nil || got.Totals.Requests != 2 || got.Totals.Tokens.Total().String() != "210" {
+					t.Fatalf("subsequent count lost: %+v / %v", got.Totals, err)
+				}
+				s.Release(got.QueryID)
+			}
+		})
+	}
+}
+
 func codexPortReadRows(t *testing.T, ctx context.Context, db *history.DB) []history.Row {
 	t.Helper()
 	s, err := db.ReadSnapshot(ctx)
@@ -398,7 +536,7 @@ func TestPortCodexUnchangedV2FingerprintReparsesOnceAndStrengthensExistingFact(t
 			t.Fatalf("round %d strong identity/mirror and compaction %+v", round, rows)
 		}
 		got, err := db.SourceFile(ctx, key)
-		if err != nil || got.Observations != 2 || got.Fingerprint != stamp || got.ContextRevision != fmt.Sprintf("%d|", report.ParseRulesRevision) ||
+		if err != nil || got.Observations != 2 || got.Fingerprint != stamp || got.ContextRevision != fmt.Sprintf("%d|%s", report.ParseRulesRevision, codex.ParseRevision) ||
 			got.Stats.Events != 2 {
 			t.Fatalf("round %d source should be reparsed exactly once: %+v / %v", round, got, err)
 		}

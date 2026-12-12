@@ -131,3 +131,110 @@ func codexModelWrite(id, raw string) EventWrite {
 		Origins: []EventOrigin{{Kind: "native_file", Key: id, App: model.Codex, ParserRevision: 1}},
 	}
 }
+
+func seedQuotaCorrection(t *testing.T, db *DB) (CodexQuotaPair, SourceFileRecord) {
+	t.Helper()
+	weak, strong := codexBackupPair("session", "resp", 4, 2)
+	strong.Origins = strong.Origins[:1] // the v6 mirror ended at the quota row
+	strong.Aliases[0].Value = "codex|1|session|resp"
+	weak.TS = weak.TS.Add(time.Millisecond)
+	weak.ObservedAt = weak.TS
+	for _, w := range []*EventWrite{&weak, &strong} {
+		e := model.UsageEvent{TS: w.TS, Agent: w.App, Model: w.ModelRaw, SessionID: *w.SessionID, Line: 4,
+			SourcePath: "C:/synthetic/rollout.jsonl", InputTokens: w.Tokens.Input, OutputTokens: w.Tokens.Output}
+		if w.RecordID != nil {
+			e.RecordID = *w.RecordID
+			e.Line = 2
+		}
+		w.EventKey = e.NativeSourceKey()
+		w.Origins[0].Key = w.EventKey
+	}
+	file := SourceFileRecord{Key: SourceFileKey{App: model.Codex, Root: "c:/synthetic", Path: "c:/synthetic/rollout.jsonl"},
+		Fingerprint: "123:45", SizeBytes: 123, MTimeMS: 45, ContextRevision: "7|"}
+	if _, err := db.WriteCollectedWithRegistrations(t.Context(), []EventWrite{strong, weak}, nil, []SourceFileRecord{file}); err != nil {
+		t.Fatal(err)
+	}
+	file.ContextRevision = "7|codex-quota-v1"
+	return CodexQuotaPair{Record: strong, Count: weak, File: file.Key}, file
+}
+
+func TestCodexQuotaCorrectionRequiresExactEvidence(t *testing.T) {
+	for _, mode := range []string{"no-strong-origin", "other-response", "other-alias", "changed-file", "missing-checkpoint", "ccs-cost", "rekeyed-count"} {
+		t.Run(mode, func(t *testing.T) {
+			db, ctx := openFixtureHistory(t)
+			pair, reg := seedQuotaCorrection(t, db)
+			exec := func(sql string) {
+				if _, err := db.db.ExecContext(ctx, sql); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch mode {
+			case "no-strong-origin":
+				exec("DELETE FROM event_origins WHERE event_id=1")
+			case "other-response":
+				exec("UPDATE usage_events SET record_id='other' WHERE id=1")
+			case "other-alias":
+				exec("INSERT INTO event_aliases(event_id,app,identity_scheme,identity_value) VALUES(2,'codex','external','another')")
+			case "changed-file":
+				reg.Fingerprint = "456:78"
+			case "missing-checkpoint":
+				exec("DELETE FROM source_files")
+			case "ccs-cost":
+				exec("UPDATE event_origins SET source_cost_usd='0.01' WHERE event_id=2")
+			case "rekeyed-count":
+				exec("UPDATE usage_events SET event_key='another' WHERE id=2")
+			}
+			before := codexEvidenceCounts(t, ctx, db)
+			got, err := db.WriteCollectedWithRegistrations(ctx, nil, nil, []SourceFileRecord{reg}, pair)
+			if err != nil || got.AmbiguousQuotaPairs != 1 || got.Deleted != 0 || len(codexBackups(t, db)) != 0 || codexEvidenceCounts(t, ctx, db) != before {
+				t.Fatalf("insufficient proof accepted or hidden: %+v / %v", got, err)
+			}
+		})
+	}
+}
+
+func TestCodexQuotaReplayedRecordCannotSupplyItsOwnMissingEvidence(t *testing.T) {
+	db, ctx := openFixtureHistory(t)
+	pair, reg := seedQuotaCorrection(t, db)
+	if _, err := db.db.ExecContext(ctx, "DELETE FROM event_origins WHERE event_id=1"); err != nil {
+		t.Fatal(err)
+	}
+	for round := range 2 {
+		got, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{pair.Record}, nil, []SourceFileRecord{reg}, pair)
+		if err != nil || got.AmbiguousQuotaPairs != 1 || got.Deleted != 0 || len(codexBackups(t, db)) != 0 {
+			t.Fatalf("round %d used fresh evidence for a historical deletion: %+v / %v", round, got, err)
+		}
+	}
+}
+
+func TestCodexQuotaMovesOnlyExplainedOriginsToTheirOwnResponses(t *testing.T) {
+	db, ctx := openFixtureHistory(t)
+	pair, reg := seedQuotaCorrection(t, db)
+	sibling := pair
+	response := "second"
+	sibling.Record.RecordID = &response
+	sibling.Record.Aliases = []EventAlias{{App: model.Codex, Scheme: "codex-response", Value: "codex|1|session|second"}}
+	for _, w := range []*EventWrite{&sibling.Record, &sibling.Count} {
+		e := model.UsageEvent{TS: w.TS, Agent: w.App, Model: w.ModelRaw, SessionID: *w.SessionID, Line: 7,
+			SourcePath: "C:/synthetic/rollout.jsonl", InputTokens: w.Tokens.Input, OutputTokens: w.Tokens.Output}
+		if w.RecordID != nil {
+			e.Line = 5
+			e.RecordID = *w.RecordID
+		}
+		w.EventKey = e.NativeSourceKey()
+		w.Origins = []EventOrigin{{Kind: "native_file", Key: w.EventKey, App: model.Codex, ParserRevision: ParserRevision}}
+	}
+	if _, err := db.WriteCollected(ctx, []EventWrite{sibling.Record, sibling.Count}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{pair.Record, sibling.Record}, nil, []SourceFileRecord{reg}, pair, sibling)
+	if err != nil || got.Deleted != 1 || got.AmbiguousQuotaPairs != 0 || len(codexBackups(t, db)) != 1 {
+		t.Fatalf("repair %+v / %v", got, err)
+	}
+	q := sqlcgen.New(db.reader)
+	for key, id := range map[string]int64{pair.Count.EventKey: 1, sibling.Count.EventKey: 3} {
+		if owner, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "native_file", OriginKey: key}); err != nil || owner != id {
+			t.Fatalf("count %q belongs to %d want %d / %v", key, owner, id, err)
+		}
+	}
+}

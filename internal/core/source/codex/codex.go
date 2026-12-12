@@ -16,6 +16,8 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source/projectpath"
 )
 
+const ParseRevision = "codex-quota-v1"
+
 // Discover walks explicitly supplied roots, including sessions and archived
 // sessions when configured. Missing ordinary roots are reported by the
 // discovery planner. Acceptance paths go directly through the guarded walker.
@@ -84,7 +86,13 @@ type scanState struct {
 	tracker projectpath.ProjectRootTracker
 	initial *string
 	weak    *model.UsageEvent
-	strong  *usage
+	strong  *pendingResponse
+}
+
+type pendingResponse struct {
+	usage
+	index int
+	quota bool
 }
 
 type mirrorState struct {
@@ -151,7 +159,10 @@ func (p *parser) ingest(line string, lineNo uint64) {
 			p.discardWeak()
 			p.out.Stats.IgnoredTokenUsageRecord++
 		case kind == "event_msg" && hasKind(object(loose["payload"]), "token_count"):
-			p.discardWeak()
+			pl := object(loose["payload"])
+			if !absent(pl["info"]) || !isObject(pl["rate_limits"]) {
+				p.discardWeak()
+			}
 		}
 		return
 	}
@@ -224,13 +235,22 @@ func (p *parser) ingestRecord(record rollout, lineNo uint64) {
 		p.state.weak = event
 		return
 	}
-	p.state.strong = &u
+	p.state.strong = &pendingResponse{usage: u, index: len(p.out.Events)}
 	p.mirror = &mirrorState{index: len(p.out.Events), usage: u, oldSession: p.state.session}
 	p.out.Events = append(p.out.Events, *event)
 }
 
 func (p *parser) ingestCount(record rollout, lineNo uint64) {
 	pl := record.payload
+	if !pl.hasInfo && isObject(pl.rateLimits) {
+		if _, valid := timestamp(record.timestamp); !valid {
+			p.out.Stats.BadLines++
+		}
+		if strong := p.state.strong; strong != nil {
+			strong.quota = true
+		}
+		return
+	}
 	if p.state.weak != nil {
 		if pl.last != nil && pl.last.zero() {
 			p.out.Events = append(p.out.Events, *p.state.weak)
@@ -245,6 +265,9 @@ func (p *parser) ingestCount(record rollout, lineNo uint64) {
 		// count's total or timestamp differs. A nonmatch consumes the marker
 		// but is parsed as a normal count.
 		if pl.last != nil && strong.matches(*pl.last) {
+			if strong.quota {
+				p.captureQuotaPair(strong, record, lineNo)
+			}
 			return
 		}
 	}
@@ -253,15 +276,25 @@ func (p *parser) ingestCount(record rollout, lineNo uint64) {
 		p.out.Stats.BadLines++
 		return
 	}
-	if !pl.hasInfo && isObject(pl.rateLimits) {
-		return
-	}
 	if pl.last == nil {
 		p.out.Stats.BadLines++
 		return
 	}
 	if event := p.event(ts, lineNo, *pl.last, nil); event != nil {
 		p.out.Events = append(p.out.Events, *event)
+	}
+}
+
+// Only a count that v7 would really have emitted can be used for repair.
+// A malformed suppressed count must not affect live parse statistics.
+func (p *parser) captureQuotaPair(strong *pendingResponse, record rollout, lineNo uint64) {
+	ts, valid := timestamp(record.timestamp)
+	if !valid {
+		return
+	}
+	old := parser{state: p.state, sourcePath: p.sourcePath}
+	if count := old.event(ts, lineNo, *record.payload.last, nil); count != nil {
+		p.out.CodexQuotaPairs = append(p.out.CodexQuotaPairs, source.CodexQuotaPair{Record: p.out.Events[strong.index], Count: *count})
 	}
 }
 
