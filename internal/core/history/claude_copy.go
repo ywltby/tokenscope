@@ -152,7 +152,7 @@ func mayMergeClaude(ctx context.Context, q *sqlcgen.Queries, rows []Row, w Event
 // Compute obsolete aliases against the pre-write snapshot. A later terminal
 // may displace a partial record after a copy in another session has already
 // been discovered. Their write order must not affect the identity decision.
-func obsoleteClaudeCopies(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite, hold map[int]bool) ([]obsoleteClaudeCopy, error) {
+func obsoleteClaudeCopies(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite, hold map[int]bool, owners []claudeMessageOwner) ([]obsoleteClaudeCopy, error) {
 	var drops []obsoleteClaudeCopy
 	seen := make(map[obsoleteClaudeCopy]bool)
 	drop := func(id int64, value string) {
@@ -188,18 +188,19 @@ func obsoleteClaudeCopies(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				return nil, err
 			}
 		}
-		id, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: w.App.String(), Scheme: "claude-message", Value: *w.SessionID + "|" + *w.RecordID})
-		if errors.Is(err, sql.ErrNoRows) {
+	}
+	for _, owner := range owners {
+		// Multiple destinations are handled atomically by the fork plan.
+		if len(owner.indexes) != 1 || hold[owner.indexes[0]] {
 			continue
 		}
-		if err != nil {
-			return nil, err
-		}
+		id, w := owner.id, writes[owner.indexes[0]]
+		copyValue := claudeCopyValue(w)
 		stored, err := q.GetEvent(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		if stored.OriginRank != int64(NativeLog) || !sameText(stored.SessionID, w.SessionID) {
+		if stored.OriginRank != int64(NativeLog) {
 			continue
 		}
 		aliases, err := q.ListClaudeCopyAliases(ctx, id)

@@ -17,8 +17,9 @@ import (
 )
 
 func TestClaudeCopyRepresentativeAndProjectConverge(t *testing.T) {
+	parent := testutil.RecycledTempDir(t)
 	for _, order := range []string{"za", "az"} {
-		t.Run(order, func(t *testing.T) { checkClaudeCycles(t, testutil.RecycledTempDir(t), order, true) })
+		t.Run(order, func(t *testing.T) { checkClaudeCycles(t, filepath.Join(parent, order), order, true) })
 	}
 }
 
@@ -48,6 +49,115 @@ func TestClaudeCopiesAdvanceTogether(t *testing.T) {
 		if got.Totals.Requests != 1 || got.Totals.Tokens.Input.String() != want || len(got.Warnings) > 0 {
 			t.Errorf("%s wanted 1 request and %s input: %+v / %v", phase, want, got.Totals, got.Warnings)
 		}
+	}
+}
+
+// A copied stream can already contain several observations, or several
+// sessions can keep sharing a terminal after another session advances.
+func TestClaudeStreamForkConverges(t *testing.T) {
+	parent := testutil.RecycledTempDir(t)
+	for _, tc := range []struct {
+		name, sessions, advanced, remaining string
+		multiline, moveAnchor               bool
+	}{
+		{"shared prefix", "az", "a", "z", true, false},
+		{"one of three", "amz", "a", "m", false, false},
+		{"two of three", "amz", "mz", "a", true, true},
+		{"moving representative", "az", "a", "z", true, true},
+		// The lowest session ID may first arrive as every existing
+		// session advances to the next shared terminal.
+		{"new representative", "z", "az", "", false, false},
+		{"new representative of copies", "mz", "amz", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(parent, tc.name)
+			opts := claudeWinnerOptions(t, root, "owned")
+			s := portService(t)
+			save := func(sessions string, advance bool) {
+				for _, r := range sessions {
+					id := string(r)
+					line := func(seq, input int) string {
+						return strings.NewReplacer("15:00:00", fmt.Sprintf("15:00:0%d", seq), `"uuid":"uuid"`, fmt.Sprintf(`"uuid":"step%d"`, seq)).Replace(claudeWinnerLine(id, "C:/"+id, input, true))
+					}
+					prefix := line(1, 7)
+					if tc.multiline {
+						prefix = line(0, 2) + prefix
+					}
+					if advance {
+						prefix += line(2, 5)
+					}
+					portWrite(t, filepath.Join(root, "logs", id+".jsonl"), prefix)
+				}
+			}
+			check := func(stage, initial, final string) {
+				t.Helper()
+				h, err := s.Summary(t.Context(), opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Release(h.QueryID)
+				page, err := s.QueryEvents(t.Context(), h.QueryID, query.EventFilter{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				expected := make(map[string]string)
+				if initial != "" {
+					expected[initial] = "7"
+				}
+				total, cost := "10", "0.000013"
+				if final != "" {
+					expected[final] = "5"
+					if initial == "" {
+						cost = "0.000015"
+					} else {
+						total, cost = "20", "0.000028"
+					}
+				}
+				if int(h.Totals.Requests) != len(expected) || len(page.Rows) != len(expected) ||
+					h.Totals.Tokens.Total().String() != total || h.Totals.CostUSD.String() != cost || len(h.Warnings) != 0 {
+					t.Errorf("%s want %v at %s, got %d requests and %s tokens at %s, warnings %v", stage, expected, cost, h.Totals.Requests, h.Totals.Tokens.Total(), h.Totals.CostUSD.String(), h.Warnings)
+					return
+				}
+				for _, row := range page.Rows {
+					if row.Project != "C:/"+row.SessionID || expected[row.SessionID] != row.Input.String() {
+						t.Errorf("%s got %s@%s input %s, wanted %v", stage, row.SessionID, row.Project, row.Input, expected)
+					}
+					delete(expected, row.SessionID)
+				}
+			}
+			if tc.moveAnchor {
+				save("z", false)
+				check("anchor", "z", "")
+			}
+			save(tc.sessions, false)
+			check("shared", tc.sessions[:1], "")
+			save(tc.advanced, true)
+			remaining := tc.remaining
+			check("advance", remaining, tc.advanced[:1])
+			check("replay", remaining, tc.advanced[:1])
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			db, err := sqliteengine.OpenReadOnly(filepath.Join(opts.DataDir, "history.db"), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var copies int
+			err = db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM event_aliases WHERE identity_scheme='claude-copy'").Scan(&copies)
+			wantCopies := 2
+			if remaining == "" {
+				wantCopies = 1
+			}
+			if closeErr := db.Close(); err != nil || closeErr != nil || copies != wantCopies {
+				t.Fatalf("copy keys=%d, want %d: %v / %v", copies, wantCopies, err, closeErr)
+			}
+			s = portService(t)
+			check("restart", remaining, tc.advanced[:1])
+			opts.Refresh = true
+			check("forced", remaining, tc.advanced[:1])
+			opts = claudeWinnerOptions(t, root, "cold")
+			check("cold", remaining, tc.advanced[:1])
+		})
 	}
 }
 
@@ -136,9 +246,10 @@ func TestClaudeCopyLegacyOwnerRequiresOneReparse(t *testing.T) {
 }
 
 func TestClaudeCopyRequiresEqualTerminalObservations(t *testing.T) {
+	parent := testutil.RecycledTempDir(t)
 	for _, mode := range []string{"independent", "missing UUID", "split", "partial-first", "terminal-first", "same-scan", "stale primary", "stale secondary", "later divergence", "other diverges"} {
 		t.Run(mode, func(t *testing.T) {
-			root := testutil.RecycledTempDir(t)
+			root := filepath.Join(parent, mode)
 			opts := claudeWinnerOptions(t, root, "owned")
 			file := func(name string) string { return filepath.Join(root, "logs", name+".jsonl") }
 			left, right := claudeWinnerLine("a", "C:/a", 7, true), claudeWinnerLine("z", "C:/z", 7, true)

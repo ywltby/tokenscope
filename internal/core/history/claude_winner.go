@@ -150,6 +150,26 @@ func selectClaudeWinner(ctx context.Context, q *sqlcgen.Queries, row Row, w Even
 	}
 	old := claudeUsage(time.Unix(row.TsSeconds, row.TsNanos), row.ModelRaw, row.SessionID, row.RecordID, t)
 	if !sameText(row.SessionID, w.SessionID) {
+		// The original session can advance in the very scan that discovers
+		// an earlier representative. First let that session prove its own
+		// terminal. A copied intermediate observation cannot authorize it.
+		if !byCopy || !sameClaudeObservation(row, w, t) {
+			for _, member := range w.ClaudeObservations {
+				if !sameText(row.SessionID, member.SessionID) || !sameClaudeTerminal(w, member) {
+					continue
+				}
+				member.ClaudeObservations = w.ClaudeObservations
+				decision, err := selectClaudeWinner(ctx, q, row, member, false)
+				if err != nil {
+					return d, err
+				}
+				if !decision.unprovenClaude && (decision.class == Update || decision.class == Unchanged) {
+					d.class, d.claudeWinner = Update, w.EventKey
+					return d, nil
+				}
+				break
+			}
+		}
 		// A retained message alias may replay without UUID after a move.
 		// Such a replay cannot change the selected session or its project.
 		if !byCopy || !sameClaudeObservation(row, w, t) || !validClaudeCopy(w) {

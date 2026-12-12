@@ -107,17 +107,20 @@ func checkClaudeCycles(t *testing.T, root, order string, copied bool) {
 }
 
 func TestClaudeWinnerConvergesAcrossScanOrders(t *testing.T) {
+	// Separate databases per case, one verified recycle operation per matrix.
+	parent := testutil.RecycledTempDir(t)
 	for _, order := range []string{"azm", "amz", "mza", "maz", "zam", "zma"} {
 		t.Run(order, func(t *testing.T) {
-			checkClaudeCycles(t, testutil.RecycledTempDir(t), order, false)
+			checkClaudeCycles(t, filepath.Join(parent, order), order, false)
 		})
 	}
 }
 
 func TestClaudeWinnerLegacyReplaysOnlyWhenProven(t *testing.T) {
+	parent := testutil.RecycledTempDir(t)
 	for _, mode := range []string{"complete", "missing", "disabled", "contradictory"} {
 		t.Run(mode, func(t *testing.T) {
-			root := testutil.RecycledTempDir(t)
+			root := filepath.Join(parent, mode)
 			opts := claudeWinnerOptions(t, root, "owned")
 			ctx := t.Context()
 			path := func(letter string) string { return filepath.Join(root, "logs", letter+".jsonl") }

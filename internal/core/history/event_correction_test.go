@@ -251,6 +251,93 @@ func TestClaudeForkLinksRollBackAndRetryFromFrozenObservation(t *testing.T) {
 	}
 }
 
+func TestClaudeForkAccountsForEveryPriorLink(t *testing.T) {
+	for _, mode := range []string{"complete", "origin missing", "project conflict", "lost UUID", "CCS origin"} {
+		t.Run(mode, func(t *testing.T) {
+			db, ctx := openFixtureHistory(t)
+			// A and its two copies each contributed two native rows.
+			first := func(id string) EventWrite { return claudeStreamWrite(t, id, 1) }
+			shared := func(id string) EventWrite { return claudeStreamWrite(t, id, 2) }
+			group := func(leader string, copies ...string) EventWrite {
+				w := shared(leader)
+				w.ClaudeObservations = []EventWrite{first(leader)}
+				for _, id := range copies {
+					v := shared(id)
+					w.Aliases = append(w.Aliases, v.Aliases[0])
+					w.Origins = append(w.Origins, v.Origins[0])
+					w.ClaudeObservations = append(w.ClaudeObservations, first(id), v)
+				}
+				return w
+			}
+			seed := group("a", "m", "z")
+			if _, err := db.WriteCollected(ctx, []EventWrite{seed}, nil); err != nil {
+				t.Fatal(err)
+			}
+			final := claudeStreamWrite(t, "a", 3)
+			final.ClaudeObservations = []EventWrite{first("a"), shared("a")}
+			other := group("m", "z")
+			switch mode {
+			case "origin missing":
+				final.ClaudeObservations = final.ClaudeObservations[1:]
+			case "project conflict":
+				untrusted := first("a")
+				project := "C:/other"
+				untrusted.ProjectKey = &project
+				final.ClaudeObservations = append(final.ClaudeObservations, untrusted)
+			case "lost UUID":
+				final.ClaudeObservations[1].Aliases = final.ClaudeObservations[1].Aliases[:1]
+			case "CCS origin":
+				if _, err := addOrigin(ctx, sqlcgen.New(db.db), 1, EventOrigin{App: seed.App, Kind: "ccs_request", Key: "ccs-other"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			initial := codexEvidenceCounts(t, ctx, db)
+			if initial[0] != 1 || initial[1] != 4 || initial[2] != 6 && !(mode == "CCS origin" && initial[2] == 7) {
+				t.Fatalf("unexpected prior links: %v", initial)
+			}
+			oldProof := claudeCopyValue(seed)
+			var created int64
+			if err := db.reader.QueryRowContext(ctx, "SELECT created_generation FROM event_aliases WHERE identity_value=?", oldProof).Scan(&created); err != nil {
+				t.Fatal(err)
+			}
+			writes := []EventWrite{final, other}
+			for pass := range 2 {
+				got, err := db.WriteCollected(ctx, writes, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				after := codexEvidenceCounts(t, ctx, db)
+				if mode != "complete" {
+					if after != initial || got.UnprovenClaude != 2 || len(codexBackups(t, db)) != 0 {
+						t.Fatalf("pass %d: under-proven split changed %v to %v: %+v", pass, initial, after, got)
+					}
+					continue
+				}
+				if after != [4]uint64{2, 5, 7, initial[3] + 1} || got.UnprovenClaude != 0 || len(codexBackups(t, db)) != 1 {
+					t.Fatalf("pass %d: split from %v to %v: %+v", pass, initial, after, got)
+				}
+				q := sqlcgen.New(db.reader)
+				for _, session := range []string{"a", "m", "z"} {
+					want := int64(2)
+					if session == "a" {
+						want = 1
+					}
+					for _, v := range []EventWrite{first(session), shared(session)} {
+						id, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "native_file", OriginKey: v.EventKey})
+						if err != nil || id != want {
+							t.Fatalf("origin %q owner = %d, want %d: %v", v.EventKey, id, want, err)
+						}
+					}
+				}
+				var owner, generation int64
+				if err := db.reader.QueryRowContext(ctx, "SELECT event_id,created_generation FROM event_aliases WHERE identity_value=?", oldProof).Scan(&owner, &generation); err != nil || owner != 2 || generation != created {
+					t.Fatalf("shared proof changed: owner=%d created=%d, want 2 and %d: %v", owner, generation, created, err)
+				}
+			}
+		})
+	}
+}
+
 func TestClaudeLegacyWinnerRejectsConflictingReadOfOneOrigin(t *testing.T) {
 	db, ctx := openFixtureHistory(t)
 	a := claudeProofWrite("dir/a.jsonl", "C:/a", 2)
