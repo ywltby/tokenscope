@@ -14,6 +14,16 @@
 - 发布与升级的证据单独核对。PR 必需检查为 `gate` 和 `native-ui`；正式进入合入判断前，取同一 Install test 运行的 `upgrade-test` 与 `upgrade-chain`，核对安装包 SHA-256 与构建提交一致。远端验收、合入和发布只有取得相应证据后才登记。旧候选路径、验收编号和当时记录均不代表新版本已通过。
 - 新版安装目录不继承旧自选目录。旧版清理以白名单为限、升级及卸载保留用户数据；Go 包在静默和交互模式均拒绝自身降级。已发布的 Tauri CLI ≤ 2.12.1 原包只在交互维护页读取护栏版本，不能用来证明静默拒绝，详见[发布指南](../releasing.md)。`v0.1.0` 未启用禁止降级，不应声称可以阻止它反装。
 
+## 依赖升级待办
+
+### MyGo v1.0.0 正式发布后择期评估
+
+**2026-12-12 决定，暂缓升级。** TokenScope 继续使用 [MyGo v0.11.1](../../go.mod) 和 [Native UI](../../cmd/tokenscope/main.go)，Windows 构建保留 `mygo_nowebview`。跳过预发布版本。等上游发布 `v1.0.0` 正式版后，再单独评估兼容性与升级时间。本轮用量和界面修复沿用现有依赖。
+
+[上游 Issue #2741](https://github.com/egoist/mygo/issues/2741) 记录了验收插件在 `init()` 中提前创建自动化套接字的问题，导致 `main()` 无法先校验隔离目录和端点。[PR #2723](https://github.com/egoist/mygo/pull/2723) 已将桌面端监听推迟到 `App.WhenReady`，修复随 [v1.0.0-beta.11](https://github.com/egoist/mygo/releases/tag/v1.0.0-beta.11) 发布。TokenScope 当前锁定的版本仍有这一限制，正式包不启用该验收插件。
+
+届时先核对正式版的监听时机，再调整[验收入口](../../cmd/tokenscope/automation_on.go)和[预检](../../internal/core/acceptance/preflight.go)。首次启动先验证隔离路径，应用就绪后再检查连接。复验非法路径退出码为 2 且不留下套接字、[第二实例](../../internal/e2e/scenarios_single_instance.go)不抢占主实例端点。同步更新验收与正式包的版本校验，重跑原生界面和打包回归。
+
 ## 历史交付记录
 
 以下结论和指令保留当时语境。旧栈构建命令、壳接口、原生验收场景和测试数量不作为当前执行入口。
