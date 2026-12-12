@@ -138,7 +138,79 @@ func uiRefresh(c *Case) error {
 	if err = uiClose(s); err != nil {
 		return err
 	}
+	if err = c.Subcase("usage-data-refresh", uiRefreshUsageData); err != nil {
+		return err
+	}
 	return c.Subcase("rolling-boundary", uiRefreshClock)
+}
+
+func uiRefreshUsageData(c *Case) error {
+	if err := uiSeed(c, func(p *settings.Settings) { p.CollectIntervalSecs = uiPtr(uint32(60)) }); err != nil {
+		return err
+	}
+	if err := uiSeedZCodeNoticeLedger(c, privacyZCodePath(c), "manual", 6); err != nil {
+		return err
+	}
+	start := time.Now()
+	s, err := c.Start()
+	if err != nil {
+		return err
+	}
+	if err = uiWaitRequests(s, 6, 12*time.Second); err != nil {
+		return err
+	}
+	if err = uiSettingsSection(s, "Usage data"); err != nil {
+		return err
+	}
+	waitCounters := func(files, requests string) error {
+		return uiEventually(c.Ctx, 10*time.Second, "Usage data shows "+files+" files and "+requests+" requests", func() (bool, error) {
+			nodes, err := s.Tree()
+			if err != nil {
+				return false, err
+			}
+			matches := func(label, value string) bool {
+				key, ok := uiNamedRole(nodes, label, "text")
+				if !ok {
+					return false
+				}
+				_, cy := key.Bounds.Center()
+				_, ok = uiFind(nodes, func(n Node) bool {
+					_, y := n.Bounds.Center()
+					return n.Role == "text" && n.Label == value && n.Bounds.X > key.Bounds.X && y >= cy-3 && y <= cy+3
+				})
+				return ok
+			}
+			return matches("Collected files", files) && matches("Saved requests", requests), nil
+		})
+	}
+	if err = waitCounters("1", "6"); err != nil {
+		return err
+	}
+	if err = seedPrivacyCodeBuddy(c); err != nil {
+		return err
+	}
+	if err = s.Press("Refresh"); err != nil {
+		return err
+	}
+	if err = waitCounters("2", "7"); err != nil {
+		return err
+	}
+	elapsed := time.Since(start)
+	if elapsed >= time.Minute {
+		return fmt.Errorf("usage data counters were not verified before first timer tick: %v", elapsed)
+	}
+	c.Record("manual_settings_collection_ms_since_launch", elapsed.Milliseconds())
+	if err = s.Capture("settings-manual-2-files-7-requests"); err != nil {
+		return err
+	}
+	if err = s.Press("Summary"); err != nil {
+		return err
+	}
+	if err = uiWaitRequests(s, 7, 10*time.Second); err != nil {
+		return err
+	}
+	c.check("usage_data_refresh_collects_while_summary_hidden", true, "Usage data changed from 1 file and 6 requests to 2 files and 7 requests before the first timer tick. Summary also showed 7.")
+	return uiClose(s)
 }
 
 func uiRefreshClock(c *Case) error {

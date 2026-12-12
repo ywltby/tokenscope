@@ -13,18 +13,19 @@ import (
 )
 
 type AuxiliaryOptions struct {
-	Context              context.Context
-	Invalidate           func()
-	ReadCache, Rebuild   func(context.Context) (report.CacheInfo, error)
-	ReadPaths            func(context.Context) ([]SourcePath, error)
-	ReadPriceTable       func(context.Context) (report.PricingView, error)
-	ReadAutostart        func(context.Context) (bool, error)
-	SetAutostart         func(context.Context, bool) error
-	PreviewCCS           func(context.Context, string) (ccsimport.ImportPreview, error)
-	CommitCCS            func(context.Context, string, history.RollupConflictPolicy, bool) (ccsimport.ImportReport, error)
-	DiscardCCS           func(string)
-	CCSPath, PricingPath string
-	OpenPath             func(string) error
+	Context               context.Context
+	Invalidate            func()
+	ReadCache             func(context.Context) (report.CacheInfo, error)
+	RefreshUsage, Rebuild func(context.Context) error
+	ReadPaths             func(context.Context) ([]SourcePath, error)
+	ReadPriceTable        func(context.Context) (report.PricingView, error)
+	ReadAutostart         func(context.Context) (bool, error)
+	SetAutostart          func(context.Context, bool) error
+	PreviewCCS            func(context.Context, string) (ccsimport.ImportPreview, error)
+	CommitCCS             func(context.Context, string, history.RollupConflictPolicy, bool) (ccsimport.ImportReport, error)
+	DiscardCCS            func(string)
+	CCSPath, PricingPath  string
+	OpenPath              func(string) error
 }
 
 type SourcePath struct{ App, Path string }
@@ -43,6 +44,7 @@ type Auxiliary struct {
 	mu        sync.Mutex
 	price     Result[report.PricingView]
 	cache     Result[report.CacheInfo]
+	work      cacheWork
 	paths     Result[[]SourcePath]
 	autostart Result[bool]
 	preview   Result[ccsimport.ImportPreview]
@@ -112,10 +114,8 @@ func (a *Auxiliary) LoadPrices() bool {
 		return table, nil
 	})
 }
-func (a *Auxiliary) LoadCache() bool     { return runAux(a, &a.cache, a.opts.ReadCache) }
 func (a *Auxiliary) LoadPaths() bool     { return runAux(a, &a.paths, a.opts.ReadPaths) }
 func (a *Auxiliary) LoadAutostart() bool { return runAux(a, &a.autostart, a.opts.ReadAutostart) }
-func (a *Auxiliary) Rebuild() bool       { return runAux(a, &a.cache, a.opts.Rebuild) }
 
 func (a *Auxiliary) Autostart(on bool) {
 	if a.opts.SetAutostart == nil {

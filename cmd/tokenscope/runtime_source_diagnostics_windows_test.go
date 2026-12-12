@@ -31,6 +31,148 @@ import (
 	"github.com/ywltby/tokenscope/internal/ui/views"
 )
 
+func writeRuntimeCodeBuddy(t *testing.T, projects string, hasRequest bool) {
+	t.Helper()
+	root := filepath.Join(projects, "p")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"message","role":"user"}`
+	if hasRequest {
+		line = `{"type":"message","role":"assistant","sessionId":"s","id":"new","timestamp":1796169600001,"providerData":{"model":"fixture","usage":{"inputTokens":7,"outputTokens":3}}}`
+	}
+	if err := os.WriteFile(filepath.Join(root, "main.jsonl"), []byte(line+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runtimeHistoryCounts(tt *ui.Tester, files, events string) bool {
+	tt.Frame()
+	return strings.Contains(strings.Join(tt.Texts(), "|"), "Collected files|"+files+"|Saved requests|"+events+"|")
+}
+
+func TestSettingsUsageRefreshCollectsBeforeReadingCounters(t *testing.T) {
+	// The fixture has no timer loop. This click must collect on its own.
+	r, tt, _, _ := newRuntimeSourceWitness(t)
+	awaitRuntimeSourceIdle(t, r)
+	r.aux.LoadCache()
+	clickRuntimeSourceWitness(t, tt, "Settings")
+	clickRuntimeSourceWitness(t, tt, "Usage data")
+	awaitRuntimeSourceCondition(t, "initial history counts", func() bool { return runtimeHistoryCounts(tt, "1", "6") })
+	writeRuntimeCodeBuddy(t, filepath.Join(r.paths.cfg.Root, "sources", "codebuddy-cli", "projects"), true)
+	before := r.business.Collection().RunID
+	clickRuntimeSourceWitness(t, tt, "Refresh")
+	if d := r.business.Dashboard.Snapshot(); d.RefreshPending && r.business.Collection().RunID == before {
+		t.Fatalf("refresh only queued a hidden dashboard query: run %d -> %d, pending=%t, settings=%v",
+			before, r.business.Collection().RunID, d.RefreshPending, tt.Texts())
+	}
+	awaitRuntimeSourceCondition(t, "manual collection and updated counts while still in settings", func() bool {
+		c := r.business.Collection()
+		return c.RunID > before && c.Phase == collectionstatus.Succeeded && c.Trigger != nil && *c.Trigger == report.Manual &&
+			runtimeHistoryCounts(tt, "2", "7")
+	})
+	stats, err := r.service.CacheStats(r.ctx, r.base)
+	if err != nil || stats.Files != 2 || stats.Events != 7 || r.importDB != nil {
+		t.Fatalf("settings counts, DB or unsolicited import: %+v, %v, importer=%v", stats, err, r.importDB)
+	}
+	round := r.business.Collection().RunID
+	clickRuntimeSourceWitness(t, tt, "Summary")
+	awaitRuntimeSourceCondition(t, "summary after settings refresh", func() bool {
+		d := r.business.Dashboard.Snapshot()
+		return !d.Busy && !d.RefreshPending && d.Summary.Totals.Requests == 7
+	})
+	clickRuntimeSourceWitness(t, tt, "Settings")
+	// Resuming a query may independently recheck a live ZCode ledger.
+	last := r.business.Collection()
+	if !runtimeHistoryCounts(tt, "2", "7") || last.RunID > round+1 ||
+		last.RunID > round && (last.Trigger == nil || *last.Trigger != report.Auto || last.Changed) {
+		t.Fatalf("returning to settings repeated the manual action or changed totals: %d -> %+v, %v", round, last, tt.Texts())
+	}
+}
+
+func TestSettingsUsageRefreshRespectsDisabledSourceAndLatestSettings(t *testing.T) {
+	r, tt, _, _ := newRuntimeSourceWitness(t)
+	clickRuntimeSourceWitness(t, tt, "Settings")
+	clickRuntimeSourceWitness(t, tt, "Usage data")
+	writeRuntimeCodeBuddy(t, filepath.Join(r.paths.cfg.Root, "sources", "codebuddy-cli", "projects"), true)
+	for _, enabled := range []bool{false, true} {
+		if err := r.saveSettings(func(s *settings.Settings) error {
+			cfg := settings.DefaultSourceConfig()
+			cfg.Enabled = enabled
+			s.Sources.CodeBuddyCLI = &cfg
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		prev := r.business.Collection().RunID
+		clickRuntimeSourceWitness(t, tt, "Refresh")
+		r.aux.WaitForCache()
+		last := r.business.Collection()
+		files, events := "1", "6"
+		if enabled {
+			files, events = "2", "7"
+		}
+		if last.RunID != prev+1 || last.Phase != collectionstatus.Succeeded || last.Trigger == nil || *last.Trigger != report.Manual || !runtimeHistoryCounts(tt, files, events) {
+			t.Fatalf("source enabled=%t, round=%+v, counts=%v", enabled, last, tt.Texts())
+		}
+	}
+}
+
+func TestSettingsUsageTracksStartupAndScheduledCollection(t *testing.T) {
+	r, tt, _, _ := newRuntimeSourceWitness(t)
+	clickRuntimeSourceWitness(t, tt, "Settings")
+	clickRuntimeSourceWitness(t, tt, "Usage data")
+	awaitRuntimeSourceCondition(t, "initial history counts", func() bool { return runtimeHistoryCounts(tt, "1", "6") })
+	writeRuntimeCodeBuddy(t, filepath.Join(r.paths.cfg.Root, "sources", "codebuddy-cli", "projects"), true)
+	r.collectScheduled()
+	awaitRuntimeSourceCondition(t, "scheduled history counts in settings", func() bool { return runtimeHistoryCounts(tt, "2", "7") })
+	if r.importDB != nil {
+		t.Fatal("showing usage opened the CCS importer")
+	}
+}
+
+func TestSettingsUsageManualRefreshCoversClickDuringOlderCollection(t *testing.T) {
+	r, tt, _, _ := newRuntimeSourceWitness(t, func(runtime *businessRuntime) {
+		app := model.ZCode
+		runtime.business.Initial.Options.Agent = &app
+	})
+	clickRuntimeSourceWitness(t, tt, "Settings")
+	clickRuntimeSourceWitness(t, tt, "Usage data")
+	awaitRuntimeSourceCondition(t, "filtered initial history", func() bool { return runtimeHistoryCounts(tt, "1", "6") })
+
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
+	var held atomic.Bool
+	unregister := r.service.Tracker().RegisterObserver(func(s collectionstatus.Status) {
+		if s.Phase == collectionstatus.Succeeded && held.CompareAndSwap(false, true) {
+			close(started)
+			select {
+			case <-release:
+			case <-r.ctx.Done():
+			}
+		}
+	})
+	defer unregister()
+	go func() { defer close(done); r.collectScheduled() }()
+	awaitRuntimeRead(t, started)
+	older := r.business.Collection().RunID
+	writeRuntimeCodeBuddy(t, filepath.Join(r.paths.cfg.Root, "sources", "codebuddy-cli", "projects"), true)
+	clickRuntimeSourceWitness(t, tt, "Refresh")
+	finish()
+	awaitRuntimeRead(t, done)
+	awaitRuntimeSourceCondition(t, "a new manual round after the in-flight scan", func() bool {
+		last := r.business.Collection()
+		return last.RunID > older && last.Phase == collectionstatus.Succeeded && last.Trigger != nil &&
+			*last.Trigger == report.Manual && runtimeHistoryCounts(tt, "2", "7")
+	})
+	clickRuntimeSourceWitness(t, tt, "Summary")
+	awaitRuntimeSourceCondition(t, "filtered query to resume", func() bool {
+		d := r.business.Dashboard.Snapshot()
+		return !d.Busy && !d.RefreshPending && d.Summary.Totals.Requests == 6
+	})
+}
+
 func TestZCodeConfiguredMissingLedgerRecoveryRefreshesBothRuntimePages(t *testing.T) {
 	control := newRuntimeSourceReadControl()
 	r, tt, _, _ := newRuntimeSourceWitness(t, control.attach)
@@ -438,6 +580,13 @@ func newRuntimeSourceWitness(t *testing.T, setup ...func(*businessRuntime)) (*bu
 	view := views.NewRoot(views.RootOptions{Context: t.Context(), Gate: gate})
 	tt := ui.NewTesterWith(view.Render, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
 	tt.SetLocale("en")
+	// Rendering may enqueue the initial timezone. Do not race it when a
+	// witness needs to exercise the next real collection or continuation.
+	tt.Frame()
+	awaitRuntimeSourceCondition(t, "initial dashboard preferences", func() bool {
+		d := r.business.Dashboard.Snapshot()
+		return !d.Busy && !d.RefreshPending && d.SummaryError == nil && d.EventsError == nil
+	})
 	return r, tt, path, stop
 }
 

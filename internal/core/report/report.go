@@ -57,7 +57,10 @@ type SummaryOptions struct {
 	AsOf                                                                    time.Time
 	Trigger                                                                 Trigger
 	Refresh                                                                 bool
-	resetFingerprints                                                       bool
+	// RequireNewRound waits for the collection gate without joining an older
+	// flight. Unlike Refresh, it still reuses unchanged file checkpoints.
+	RequireNewRound   bool
+	resetFingerprints bool
 }
 
 type SummaryReport struct {
@@ -274,7 +277,7 @@ type pinnedCollection struct {
 }
 
 func (s *Service) pinCollection(ctx context.Context, opts SummaryOptions, collect bool) (pinnedCollection, error) {
-	if !collect || opts.Refresh {
+	if !collect || opts.Refresh || opts.RequireNewRound {
 		return s.pinCollectionAlone(ctx, opts, collect)
 	}
 	key, _ := collectionKey(opts, fmt.Sprintf("%q|%q|%q|%q|%q|%d", opts.PricingPaths.External,

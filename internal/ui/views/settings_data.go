@@ -19,8 +19,10 @@ import (
 func (v *SettingsView) usage(c *ui.Context, p theme.Tokens, m locales.Messages, s controller.SettingsSnapshot, b *Business) {
 	a := b.Auxiliary
 	var cache Result[report.CacheInfo]
+	var collecting bool
+	var retry cacheAction
 	if a != nil {
-		cache = snapshot(a, &a.cache)
+		cache, collecting, retry = a.cacheSnapshot()
 	}
 	components.Card(c.Key("history"), p, components.CardOptions{Title: m.UsageData(), Subtitle: m.HistoryNote()}, func() {
 		f, e := "—", "—"
@@ -30,20 +32,14 @@ func (v *SettingsView) usage(c *ui.Context, p theme.Tokens, m locales.Messages, 
 		settingRow(c.Key("files"), p, m.CacheFiles(), true, func() { ui.Text(c, f).FontFeatures("tnum") })
 		settingRow(c.Key("requests"), p, m.CacheEvents(), true, func() { ui.Text(c, e).FontFeatures("tnum") })
 		if a != nil {
-			if cache.Err != nil {
-				inlineError(c.Key("cache-error"), p, m, cache.Err, func() { a.LoadCache() })
+			if collecting || cache.Busy && !cache.Known {
+				ui.Text(c, m.Loading()).Role(ui.RoleStatus)
+			} else if cache.Err != nil {
+				inlineError(c.Key("cache-error"), p, m, cache.Err, func() { a.requestCache(retry) })
 			}
 			ui.Row(c).Gap(8).Children(func() {
-				components.Button(c, p, components.ButtonOptions{Label: m.Refresh(), Disabled: cache.Busy, OnClick: func() {
-					a.LoadCache()
-					if b.Dashboard != nil {
-						b.Dashboard.Refresh(controller.RefreshManual)
-					}
-					if b.Resources != nil {
-						b.Resources.ReadSourceStatus()
-					}
-				}})
-				components.Button(c, p, components.ButtonOptions{Label: m.Rebuild(), Disabled: cache.Busy || a.opts.Rebuild == nil, OnClick: func() { a.Rebuild() }})
+				components.Button(c, p, components.ButtonOptions{Label: m.Refresh(), Disabled: collecting || a.opts.RefreshUsage == nil, OnClick: func() { a.RefreshUsage() }})
+				components.Button(c, p, components.ButtonOptions{Label: m.Rebuild(), Disabled: collecting || a.opts.Rebuild == nil, OnClick: func() { a.Rebuild() }})
 				components.Button(c, p, components.ButtonOptions{Label: m.Technical(), Kind: components.Text, OnClick: func() {
 					v.technical = !v.technical
 					if v.technical {

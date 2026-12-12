@@ -5,7 +5,9 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/ywltby/tokenscope/internal/app/controller"
@@ -25,6 +27,191 @@ func readyRoot(t *testing.T, b *Business) *RootView {
 		t.Fatal(err)
 	}
 	return NewRoot(RootOptions{Context: t.Context(), Gate: g, Version: func() string { return "v-fixture.7" }})
+}
+
+func TestCacheReadCoalescesInvalidationsAndDropsLateValue(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{}, 8)
+	var reads atomic.Int32
+	a := NewAuxiliary(AuxiliaryOptions{
+		Context: t.Context(), Invalidate: func() { done <- struct{}{} },
+		ReadCache: func(ctx context.Context) (report.CacheInfo, error) {
+			if reads.Add(1) == 1 {
+				close(started)
+				select {
+				case <-ctx.Done():
+					return report.CacheInfo{}, ctx.Err()
+				case <-release:
+				}
+				return report.CacheInfo{Files: 1, Events: 6}, nil
+			}
+			return report.CacheInfo{Files: 2, Events: 7}, nil
+		},
+	})
+	a.LoadCache()
+	<-started
+	a.LoadCache()
+	a.LoadCache()
+	close(release)
+	for {
+		select {
+		case <-done:
+			s := snapshot(a, &a.cache)
+			if s.Busy {
+				continue
+			}
+			if reads.Load() != 2 || s.Revision != 1 || s.Value.Files != 2 || s.Value.Events != 7 || s.Err != nil {
+				t.Fatalf("did not replace a stale read exactly once: %+v, reads=%d", s, reads.Load())
+			}
+			return
+		case <-time.After(3 * time.Second):
+			t.Fatal("cache invalidation never settled")
+		}
+	}
+}
+
+func TestCacheActionRetriesCollectionAndCoalescesExplicitRequests(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var calls, reads, rescans atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	errCollect := errors.New("collection unavailable")
+	var a *Auxiliary
+	a = NewAuxiliary(AuxiliaryOptions{
+		Context: ctx, ReadCache: func(context.Context) (report.CacheInfo, error) {
+			return report.CacheInfo{Events: uint64(reads.Add(1))}, nil
+		}, RefreshUsage: func(ctx context.Context) error {
+			switch calls.Add(1) {
+			case 1:
+				return errCollect
+			case 2:
+				close(started)
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-release:
+				}
+			}
+			a.LoadCache() // success observer, still inside the collector
+			return nil
+		},
+		Rebuild: func(ctx context.Context) error {
+			rescans.Add(1)
+			a.LoadCache()
+			return nil
+		},
+	})
+	a.LoadCache()
+	a.WaitForCache()
+	a.RefreshUsage()
+	a.WaitForCache()
+	s, collecting, retry := a.cacheSnapshot()
+	if collecting || !errors.Is(s.Err, errCollect) || retry != cacheRefresh || s.Value.Events != 1 || reads.Load() != 1 {
+		t.Fatalf("failed manual collection replaced the known counters or lost retry: %+v", s)
+	}
+	a.LoadCache()
+	a.WaitForCache()
+	if s, _, retry := a.cacheSnapshot(); !errors.Is(s.Err, errCollect) || retry != cacheRefresh || s.Value.Events != 2 {
+		t.Fatalf("background read masked manual failure: %+v", s)
+	}
+	a.requestCache(retry)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("retry did not run the failed operation")
+	}
+	a.RefreshUsage()
+	a.RefreshUsage()
+	a.LoadCache()
+	close(release)
+	a.WaitForCache()
+	if s, busy, _ := a.cacheSnapshot(); s.Busy || busy || s.Err != nil || s.Revision != 3 || calls.Load() != 3 || rescans.Load() != 0 {
+		t.Fatalf("queued clicks or invalidations published stale results: %+v, collects=%d, rescans=%d", s, calls.Load(), rescans.Load())
+	}
+	a.Rebuild()
+	a.WaitForCache()
+	if rescans.Load() != 1 || calls.Load() != 3 {
+		t.Fatal("rescan and refresh shared the wrong action")
+	}
+}
+
+func TestCacheActionCancellationDoesNotPublishOrRestart(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started := make(chan struct{})
+	a := NewAuxiliary(AuxiliaryOptions{Context: ctx,
+		ReadCache: func(context.Context) (report.CacheInfo, error) {
+			return report.CacheInfo{Events: 10}, nil
+		},
+		RefreshUsage: func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			return nil
+		},
+	})
+	a.RefreshUsage()
+	<-started
+	a.RefreshUsage()
+	cancel()
+	a.WaitForCache()
+	if s, busy, _ := a.cacheSnapshot(); s.Busy || busy || s.Known || s.Err != nil || a.RefreshUsage() {
+		t.Fatalf("cancelled action published counts or restarted: %+v", s)
+	}
+}
+
+func TestCacheRetryThenInvalidationClearsPreviousCollectionError(t *testing.T) {
+	var calls, reads int
+	var a *Auxiliary
+	a = NewAuxiliary(AuxiliaryOptions{Context: t.Context(),
+		RefreshUsage: func(context.Context) error {
+			calls++
+			if calls == 1 {
+				return errors.New("manual refresh failed")
+			}
+			return nil
+		},
+		ReadCache: func(context.Context) (report.CacheInfo, error) {
+			reads++
+			if reads == 1 {
+				a.LoadCache() // another collection completed after our retry
+				return report.CacheInfo{Events: 6}, nil
+			}
+			return report.CacheInfo{Events: 7}, nil
+		},
+	})
+	a.RefreshUsage()
+	a.WaitForCache()
+	a.RefreshUsage()
+	a.WaitForCache()
+	if s, busy, retry := a.cacheSnapshot(); s.Err != nil || busy || retry != cacheIdle || s.Value.Events != 7 || s.Revision != 1 || reads != 2 || calls != 2 {
+		t.Fatalf("completed retry and invalidation: %+v, retry=%v, calls=%d, reads=%d", s, retry, calls, reads)
+	}
+}
+
+func TestCacheReadFailureAfterRescanRetriesOnlyCounters(t *testing.T) {
+	var rescans, reads int
+	a := NewAuxiliary(AuxiliaryOptions{Context: t.Context(),
+		ReadCache: func(context.Context) (report.CacheInfo, error) {
+			reads++
+			if reads == 1 {
+				return report.CacheInfo{}, errors.New("counter read failed")
+			}
+			return report.CacheInfo{Events: 7}, nil
+		},
+		Rebuild: func(context.Context) error { rescans++; return nil },
+	})
+	a.Rebuild()
+	a.WaitForCache()
+	s, _, retry := a.cacheSnapshot()
+	if s.Err == nil {
+		t.Fatal("counter failure was not surfaced")
+	}
+	a.requestCache(retry)
+	a.WaitForCache()
+	if s, _, _ := a.cacheSnapshot(); rescans != 1 || reads != 2 || s.Err != nil || s.Value.Events != 7 {
+		t.Fatalf("failed counter read repeated a successful rescan: rescans=%d reads=%d state=%+v", rescans, reads, s)
+	}
 }
 
 func TestSettingsSourceResetCancellationAndPersistence(t *testing.T) {

@@ -216,9 +216,6 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 		},
 		Invalidate: invalidate,
 	})
-	r.stopStatus = tracker.RegisterObserver(func(status collectionstatus.Status) {
-		r.observeCollectionStatus(status, invalidate)
-	})
 	ccsPath, err := ccsimport.DefaultSourcePath()
 	if err != nil {
 		r.diagnose("CCS", err.Error())
@@ -241,13 +238,22 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 	}
 	r.aux = views.NewAuxiliary(views.AuxiliaryOptions{Context: work, Invalidate: invalidate,
 		ReadCache: func(ctx context.Context) (report.CacheInfo, error) { return r.service.CacheStats(ctx, r.base) },
-		Rebuild: func(ctx context.Context) (report.CacheInfo, error) {
+		RefreshUsage: func(ctx context.Context) error {
 			o, err := r.options(r.base)
 			if err != nil {
-				return report.CacheInfo{}, err
+				return err
+			}
+			o.Trigger, o.RequireNewRound = report.Manual, true
+			_, _, err = r.service.CollectOnly(ctx, o)
+			return err
+		},
+		Rebuild: func(ctx context.Context) error {
+			o, err := r.options(r.base)
+			if err != nil {
+				return err
 			}
 			o.Trigger = report.Manual
-			return r.service.RebuildCache(ctx, o)
+			return r.service.Rescan(ctx, o)
 		},
 		ReadPaths: r.activePaths,
 		ReadPriceTable: func(ctx context.Context) (report.PricingView, error) {
@@ -290,6 +296,9 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 		},
 	})
 	r.business.Auxiliary = r.aux
+	r.stopStatus = tracker.RegisterObserver(func(status collectionstatus.Status) {
+		r.observeCollectionStatus(status, invalidate)
+	})
 	err = p.check(p.windowState)
 	if err == nil {
 		r.restored, err = windowstate.Load(p.windowState)
@@ -323,6 +332,9 @@ func (r *businessRuntime) observeCollectionStatus(status collectionstatus.Status
 	if status.Phase != collectionstatus.Succeeded {
 		return
 	}
+	// File registrations may change without advancing the usage generation.
+	// LoadCache only queues work while the collector still holds its gate.
+	r.aux.LoadCache()
 	if status.Changed && status.LatestGeneration != nil {
 		r.business.Dashboard.NotifyUsageUpdated(*status.LatestGeneration)
 	}
@@ -360,6 +372,7 @@ func (r *businessRuntime) close() {
 		r.stopStatus()
 	}
 	r.business.Dashboard.Close()
+	r.aux.WaitForCache()
 	r.background.Wait()
 	r.importMu.Lock()
 	r.stopping = true
