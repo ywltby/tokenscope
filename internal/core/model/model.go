@@ -177,6 +177,11 @@ func (e UsageEvent) NativeIdentity() (scheme, value string, ok bool) {
 		if thread == "" {
 			return "", "", false
 		}
+		// Preserve existing keys when the separator is unambiguous. In v2
+		// the thread byte length fixes the split even for UTF-8 or pipes.
+		if strings.Contains(thread, "|") || strings.Contains(e.RecordID, "|") {
+			return "codex-response", "codex|2|" + strconv.Itoa(len(thread)) + ":" + thread + e.RecordID, true
+		}
 		return "codex-response", "codex|1|" + thread + "|" + e.RecordID, true
 	case WorkBuddy, WorkBuddyAI:
 		return "workbuddy-message", e.SessionID + "|" + e.RecordID, true

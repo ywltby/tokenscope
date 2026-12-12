@@ -315,6 +315,23 @@ func TestFourBucketTotalsAndHeapFollowRustContract(t *testing.T) {
 	}
 }
 
+func TestCodexResponseAliasSeparatesBothIDFields(t *testing.T) {
+	seen := make(map[string]bool)
+	for _, ids := range [][2]string{{"a", "b|c"}, {"a|b", "c"}, {"α", "β|c"}, {"α|β", "c"}, {"a%7Cb", "c"}, {"a|", "|c"}, {"a", "||c"}} {
+		e := model.UsageEvent{Agent: model.Codex, SessionID: ids[0], RecordID: ids[1]}
+		scheme, key, ok := e.NativeIdentity()
+		if !ok || scheme != "codex-response" || seen[key] {
+			t.Fatalf("%v collides at %q", ids, key)
+		}
+		seen[key] = true
+		e.SessionID = "child"
+		e.CodexResponse = &model.CodexResponseIdentity{ThreadID: ids[0], ResponseID: ids[1]}
+		if _, copy, ok := e.NativeIdentity(); !ok || key != copy {
+			t.Fatalf("copied thread changed %q to %q", key, copy)
+		}
+	}
+}
+
 func TestUnknownModelPlaceholderIsAgentScopedAndASCII(t *testing.T) {
 	for _, sample := range []struct {
 		app  model.AgentKind

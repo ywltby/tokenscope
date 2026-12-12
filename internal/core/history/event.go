@@ -229,6 +229,25 @@ func readHits(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (rows []Row
 		}
 		byCopy = byCopy || (hit && a.Scheme == "claude-copy")
 	}
+	if len(rows) == 0 && w.App == model.Codex && nonempty(w.SessionID) && nonempty(w.RecordID) &&
+		len(w.Aliases) == 1 && w.Aliases[0].Scheme == "codex-response" && strings.HasPrefix(w.Aliases[0].Value, "codex|2|") {
+		// A moved rollout may have only the ambiguous v1 alias in history.
+		// Treat it as a hint, never as proof of the split between IDs.
+		id, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{
+			App: w.App.String(), Scheme: "codex-response", Value: "codex|1|" + *w.SessionID + "|" + *w.RecordID,
+		})
+		if err == nil {
+			old, err := q.GetEvent(ctx, id)
+			if err != nil {
+				return nil, false, err
+			}
+			if old.App == w.App.String() && sameText(old.SessionID, w.SessionID) && sameText(old.RecordID, w.RecordID) {
+				return []Row{Row(old)}, false, nil
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, false, err
+		}
+	}
 	if len(rows) == 0 && mirror != nil {
 		if _, err := add(q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: mirror.Kind, OriginKey: mirror.Key})); err != nil {
 			return nil, false, err
