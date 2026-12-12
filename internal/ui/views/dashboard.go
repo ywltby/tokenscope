@@ -118,31 +118,36 @@ func (v *DashboardView) render(c *ui.Context, p theme.Tokens, m locales.Messages
 			v.notices(c.Key("notices"), p, m, dash, b, sources, prices, sourceSettings)
 			colors := chartColors(p, prefs.TokenColors.Value)
 			v.hero(c.Key("hero"), p, m, lang, dash, colors)
-			if len(dash.Summary.DataGroups()) != 0 {
-				by := dash.Summary.By
-				title := m.Trend()
-				switch by {
-				case aggregate.ByModel:
-					title = m.ModelChart()
-				case aggregate.ByProject:
-					title = m.ProjectChart()
-				case aggregate.ByAgent:
-					title = m.AppChart()
-				}
-				components.Card(c.Key("chart"), p, components.CardOptions{Title: title}, func() {
-					ui.Column(c).FillWidth().Background(p.SurfaceSolid).Padding(8).Children(func() {
-						charts.TrendChart(c, &v.trend, charts.Options{By: by, Groups: dash.Summary.DataGroups(), Revision: dash.Query.QueryID, Label: title,
-							Locale: displayLocale(lang), ZoomLabel: m.ChartZoom(), ResetLabel: m.ShowAll(), SeriesLabels: bucketLabels(m), Colors: colors, Dark: dark,
-							GroupLabel: func(g aggregate.Group) string { return groupLabel(g, by) },
-						})
-					})
+			by, title := dash.Summary.By, m.Trend()
+			switch by {
+			case aggregate.ByModel:
+				title = m.ModelChart()
+			case aggregate.ByProject:
+				title = m.ProjectChart()
+			case aggregate.ByAgent:
+				title = m.AppChart()
+			}
+			trend := charts.PrepareTrend(c, &v.trend, charts.Options{
+				By: by, Groups: dash.Summary.DataGroups(), Revision: dash.Query.QueryID, Label: title,
+				Locale: displayLocale(lang), ZoomLabel: m.ChartZoom(), ResetLabel: m.ShowAll(),
+				SeriesLabels: bucketLabels(m), Colors: colors, Dark: dark,
+				GroupLabel: func(g aggregate.Group) string { return groupLabel(g, by) },
+			})
+			if !trend.Empty() {
+				components.Card(c.Key("chart"), p, components.CardOptions{
+					Title: title, Actions: func() { trend.Controls(c.Key("chart-controls")) },
+				}, func() {
+					ui.Column(c).FillWidth().Background(p.SurfaceSolid).Radius(10).Border(1, p.Separator).
+						Padding(8, 10).Children(func() { trend.Plot(c.Key("chart-plot")) })
 				})
-				v.aggregation(c.Key("aggregation"), p, m, lang, dark, dash, b, height)
 			} else if dash.Query.QueryID != "" && dash.SummaryError == nil {
 				components.Card(c.Key("empty"), p, components.CardOptions{}, func() {
 					ui.Text(c, m.EmptyUsage()).FontSize(16).TextAlign(ui.Center).FillWidth()
 					ui.Text(c, m.EmptyHint()).FontSize(12).TextAlign(ui.Center).FillWidth().TextColor(p.TextSecondary)
 				})
+			}
+			if len(dash.Summary.DataGroups()) != 0 {
+				v.aggregation(c.Key("aggregation"), p, m, lang, dark, dash, b, height)
 			}
 			if dash.Query.QueryID != "" || dash.EventsError != nil {
 				v.details(c.Key("details"), p, m, lang, dark, dash, b, height)
@@ -232,11 +237,10 @@ func (v *DashboardView) filters(c *ui.Context, p theme.Tokens, m locales.Message
 		}
 		symbol := agentSVG[i]
 		appItems[i] = components.Segment{Label: label, Icon: func(c *ui.Context, ink ui.Color) {
-			if id == model.Codex && c.Theme().Dark {
-				ui.Box(c).Size(21, 21).Radius(4).Background(ui.LightTheme().Background).Center().
-					Children(func() { ui.Icon(c, symbol).Size(17, 17).AccessHidden(true) })
-			} else {
+			if id == "" || id == model.Codex {
 				ui.Icon(c, symbol).Size(18, 18).TextColor(ink).AccessHidden(true)
+			} else {
+				ui.Image(c, symbol).Size(18, 18).AccessHidden(true)
 			}
 		}}
 		if v.spec.Options.Agent != nil && *v.spec.Options.Agent == id {
@@ -251,7 +255,7 @@ func (v *DashboardView) filters(c *ui.Context, p theme.Tokens, m locales.Message
 			selectedDim = i
 		}
 	}
-	ui.Column(c).Gap(6).FillWidth().Children(func() {
+	ui.Column(c).Gap(8).FillWidth().Children(func() {
 		components.Segmented(c.Key("apps"), p, components.SegmentedOptions{Label: m.Apps(), Selected: &selectedApp, Items: appItems, OnChange: func(i int) {
 			v.spec.Options.Agent = nil
 			if i != 0 {
@@ -269,7 +273,7 @@ func (v *DashboardView) filters(c *ui.Context, p theme.Tokens, m locales.Message
 			components.DateRangePicker(c.Key("date"), p, components.DateRangePickerOptions{
 				State: &v.date, Range: v.spec.Options.Range, Resolved: d.Summary.Range, Location: loc, Locale: displayLocale(lang),
 				OnChange: func(r timeutil.QueryRangeOptions) { v.spec.Options.Range = r; v.clearDrill(); v.updateQuery(b, true) },
-			})
+			}).Height(components.SegmentedHeight)
 			components.Segmented(c.Key("dimensions"), p, components.SegmentedOptions{Label: m.Dimensions(), Selected: &selectedDim, Items: dimItems, OnChange: func(i int) {
 				v.spec.Options.By = dimensions[i]
 				v.clearDrill()
@@ -359,12 +363,18 @@ func chartColors(p theme.Tokens, pref [4]string) [4]ui.Color {
 	return out
 }
 
-func textMetric(c *ui.Context, p theme.Tokens, label, value string, notes ...string) {
-	ui.Column(c).Grow(1).Gap(4).Children(func() {
+func metricColumn(c *ui.Context, p theme.Tokens, label string, weight float32, value func()) {
+	ui.Column(c).Grow(weight).Gap(2).Children(func() {
 		ui.Text(c, label).FontSize(12).TextColor(p.TextSecondary)
-		metric := ui.Text(c, value).FontSize(26).FontWeight(600).FontFeatures("tnum")
-		if len(notes) > 0 && notes[0] != "" {
-			metric.Tooltip(notes[0])
+		ui.Column(c).MinHeight(54).Justify(ui.Center).AlignItems(ui.Start).Children(value)
+	})
+}
+
+func textMetric(c *ui.Context, p theme.Tokens, label, value, note string) {
+	metricColumn(c, p, label, 1, func() {
+		text := ui.Text(c, value).FontSize(26).FontWeight(600).FontFeatures("tnum")
+		if note != "" {
+			text.Tooltip(note)
 		}
 	})
 }
@@ -383,32 +393,34 @@ func (v *DashboardView) hero(c *ui.Context, p theme.Tokens, m locales.Messages, 
 	var tokenUnit string
 	prompt := totalInput(g.Tokens.Input, g.Tokens.CacheWrite, g.Tokens.CacheRead)
 	if hasResult {
-		tokenText = g.Tokens.Total().String()
-		tokenUnit = format.SummaryTokenUnit(tokenText, displayLocale(lang))
-		requestText = count(g.Requests)
+		raw := g.Tokens.Total().String()
+		tokenText = format.GroupDecimalInteger(raw)
+		tokenUnit = format.SummaryTokenUnit(raw, displayLocale(lang))
+		if tokenUnit == "tokens" {
+			tokenUnit = ""
+		}
+		requestText = format.GroupDecimalInteger(count(g.Requests))
 		if !prompt.IsZero() {
 			rate = fmt.Sprintf("%.1f%%", 100*percentage(g.Tokens.CacheRead, prompt))
 		}
 	}
 	components.Card(c, p, components.CardOptions{}, func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(20).Children(func() {
-			ui.Column(c).MinWidth(155).Grow(1.3).Gap(4).Children(func() {
-				ui.Text(c, m.EstimatedCost()).FontSize(12).TextColor(p.TextSecondary)
+			metricColumn(c, p, m.EstimatedCost(), 1.3, func() {
 				if !hasResult {
-					ui.Text(c, "—").FontSize(44).FontWeight(600)
+					ui.Text(c, "—").FontSize(44).FontWeight(600).FontFeatures("tnum")
 				} else {
 					cost := groupCost(g, m, lang)
 					cost.Scope, cost.FontSize = components.CostRange, 44
-					components.CostPopover(c.Key("total-cost"), p, cost).AlignSelf(ui.Start)
+					components.CostPopover(c.Key("total-cost"), p, cost)
 				}
 			})
 			metricDivider(c, p)
 			textMetric(c, p, m.TotalTokens(), tokenText, tokenUnit)
 			metricDivider(c, p)
-			textMetric(c, p, m.Requests(), requestText)
+			textMetric(c, p, m.Requests(), requestText, "")
 			metricDivider(c, p)
-			ui.Column(c).Grow(1).Gap(4).Children(func() {
-				ui.Text(c, m.HitRate()).FontSize(12).TextColor(p.TextSecondary)
+			metricColumn(c, p, m.HitRate(), 1, func() {
 				helpPopover(c.Key("hit-rate"), p, rate, m.HitRateHelp(), 26, func() { ui.Text(c, m.HitRateHelp()).FontSize(13) })
 			})
 		})
@@ -431,7 +443,8 @@ func (v *DashboardView) hero(c *ui.Context, p theme.Tokens, m locales.Messages, 
 				for i, b := range buckets {
 					ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(6).Children(func() {
 						ui.Box(c).Size(8, 8).Radius(4).Background(colors[i]).AccessHidden(true)
-						ui.Text(c, labels[i]+" "+format.SummaryTokenUnit(b.String(), displayLocale(lang))).FontSize(12).FontFeatures("tnum")
+						ui.Text(c, labels[i]+" "+format.LegendTokens(b.String(), displayLocale(lang))).
+							FontSize(12).FontFeatures("tnum").TextColor(p.TextSecondary)
 					})
 				}
 			})
@@ -444,8 +457,9 @@ func metricDivider(c *ui.Context, p theme.Tokens) { ui.Box(c).Size(1, 42).Backgr
 type helpState struct{ pinned, open, ignoreHover, ignoreFocus bool }
 
 func helpPopover(c *ui.Context, p theme.Tokens, label, description string, size float32, body func()) {
-	anchor := ui.ButtonBase(c).Label(label).Description(description).KeepFocus().FocusRingColor(p.Accent)
-	anchor.Children(func() { ui.Text(c, label).FontSize(size).FontWeight(600) })
+	anchor := ui.ButtonBase(c).Label(label).Description(description).KeepFocus().Padding(0).
+		AlignSelf(ui.Start).FocusRingColor(p.Accent)
+	anchor.Children(func() { ui.Text(c, label).FontSize(size).FontWeight(600).FontFeatures("tnum") })
 	s := ui.Local(anchor, "help", func() helpState { return helpState{} })
 	h, f := anchor.Hovered(), anchor.Focused()
 	s.ignoreHover = s.ignoreHover && h

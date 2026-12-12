@@ -31,6 +31,14 @@ type segmentSelection struct {
 	rect  segmentRect
 }
 
+const (
+	SegmentedHitSize = 32
+	segmentBorder    = 1
+	segmentPadding   = 2
+	selectionInset   = 1
+	SegmentedHeight  = SegmentedHitSize + 2*(segmentBorder+segmentPadding)
+)
+
 var segmentSlide = ui.Animation{
 	Duration: 200 * time.Millisecond,
 	Ease:     ui.CubicBezier(.25, .1, .25, 1),
@@ -45,7 +53,7 @@ func Segmented(c *ui.Context, p theme.Tokens, options SegmentedOptions) ui.Eleme
 	rects := make([]segmentRect, len(options.Items))
 	var width float32
 	for i, item := range options.Items {
-		var itemWidth float32 = 32
+		var itemWidth float32 = SegmentedHitSize
 		if item.Icon == nil {
 			regular, _ := c.MeasureText(0, ui.Span{Text: item.Label, Size: 13, Weight: 400})
 			selected, _ := c.MeasureText(0, ui.Span{Text: item.Label, Size: 13, Weight: 600})
@@ -55,8 +63,9 @@ func Segmented(c *ui.Context, p theme.Tokens, options SegmentedOptions) ui.Eleme
 		width += itemWidth
 	}
 
-	track := parts.Track.Label(options.Label).Height(32).Width(width+4).Padding(1).
-		AlignItems(ui.Center).Radius(8).Background(p.Fill).Border(1, p.ControlStroke)
+	track := parts.Track.Label(options.Label).Height(SegmentedHeight).
+		Width(width+2*(segmentBorder+segmentPadding)).Padding(segmentPadding).
+		AlignItems(ui.Center).Radius(8).Background(p.Fill).Border(segmentBorder, p.ControlStroke)
 	selected := *options.Selected
 	target := rects[selected]
 	previous := ui.Local(track, "selection", func() segmentSelection {
@@ -73,19 +82,23 @@ func Segmented(c *ui.Context, p theme.Tokens, options SegmentedOptions) ui.Eleme
 	track.Children(func() {
 		// Paint the only selection layer under the radio buttons. Both this
 		// layer and the buttons use the same measured widths on every frame.
-		highlight := ui.Box(c).Absolute().Top(1).Size(highlightWidth, 28).Radius(6).
-			Background(p.AccentSoft).Border(1, p.Accent).Shadow(0, 0, 6, 2, p.SelectedGlow).
+		// MyGo v0.11.1 resolves Absolute against the padding box (inside
+		// the border). Leave one more pixel inside each full-size radio.
+		const inset = segmentPadding + selectionInset
+		highlight := ui.Box(c).Absolute().Top(inset).
+			Size(highlightWidth-2*selectionInset, SegmentedHitSize-2*selectionInset).Radius(6).
+			Background(p.AccentSoft).Border(1, p.Accent).Shadow(0, 0, 2, 0, p.SelectedGlow).
 			PassThrough().AccessHidden(true)
 		if c.Direction() == ui.RightToLeft {
-			highlight.Right(1 + offset)
+			highlight.Right(inset + offset)
 		} else {
-			highlight.Left(1 + offset)
+			highlight.Left(inset + offset)
 		}
 		for i, item := range options.Items {
-			button := parts.Segment(i).Label(item.Label).Size(rects[i].width, 28).Radius(6).
-				FocusRingColor(p.Accent).FocusRingOffset(2)
+			button := parts.Segment(i).Label(item.Label).Size(rects[i].width, SegmentedHitSize).Radius(6).
+				FocusRingColor(p.Accent).FocusRingOffset(-4)
 			if button.FocusVisible() {
-				button.ZIndex(1).Shadow(0, 0, 0, 6, p.FocusHalo)
+				button.ZIndex(1).InsetShadow(0, 0, 3, 0, p.FocusHalo)
 			}
 			color, weight := p.TextSecondary, 400
 			if i == selected {

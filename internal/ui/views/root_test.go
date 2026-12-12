@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/ywltby/tokenscope/internal/app/controller"
 	"github.com/ywltby/tokenscope/internal/app/privacy"
+	"github.com/ywltby/tokenscope/internal/core/settings"
 	"github.com/ywltby/tokenscope/internal/testutil"
 	"github.com/ywltby/tokenscope/internal/ui/theme"
 )
@@ -62,7 +64,7 @@ func TestRootPrivacyRevisionEightMountsNoBusiness(t *testing.T) {
 		{"missing", ""}, {"denied", "privacy_policy_accepted = false\n"},
 		{"corrupt", "[broken\n"},
 		{"revision1", oldConsent(1)}, {"revision2", oldConsent(2)}, {"revision3", oldConsent(3)},
-		{"revision4", oldConsent(4)}, {"revision5", oldConsent(5)}, {"revision6", oldConsent(6)}, {"revision7", oldConsent(7)},
+		{"revision4", oldConsent(4)}, {"revision5", oldConsent(5)}, {"revision6", oldConsent(6)}, {"revision7", oldConsent(7) + "\n[ui]\ntheme='light'\n"},
 	} {
 		t.Run(input.name, func(t *testing.T) {
 			dir := testutil.RecycledTempDir(t)
@@ -79,7 +81,10 @@ func TestRootPrivacyRevisionEightMountsNoBusiness(t *testing.T) {
 			}})
 			g.Bootstrap(t.Context())
 			quit := 0
-			v := NewRoot(RootOptions{Gate: g, Context: t.Context(), OnQuit: func() { quit++ }})
+			v := NewRoot(RootOptions{Gate: g, Context: t.Context(), OnQuit: func() { quit++ }, OnTheme: func(string) bool {
+				t.Fatal("unaccepted settings attempted to override system appearance")
+				return false
+			}})
 			tt := ui.NewTesterWith(v.Render, 980, 620, interactionTesterOptions(true))
 			tt.SetLocale("en")
 			present(t, tt, "Privacy Policy")
@@ -137,5 +142,36 @@ func TestRootAcceptanceAndCanvasFollowAppearance(t *testing.T) {
 	}
 	if count.Load() != 1 {
 		t.Fatalf("initialize=%d", count.Load())
+	}
+}
+
+func TestRootUsesResolvedSystemThemeOnTheSourceChangeFrame(t *testing.T) {
+	mode := "system"
+	path := filepath.Join(testutil.RecycledTempDir(t), "settings.toml")
+	if err := settings.Update(path, func(s *settings.Settings) error {
+		s.UI = &settings.UISettings{Theme: &mode}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctl := controller.NewSettingsController(controller.SettingsDeps{
+		Load: func() (settings.Settings, error) { return settings.Load(path) },
+		Save: func(fn func(*settings.Settings) error) error { return settings.Update(path, fn) },
+	})
+	<-ctl.Refresh()
+	v := readyRoot(t, &Business{Settings: ctl})
+	v.opt.OnTheme = func(source string) bool {
+		if source != mode {
+			t.Fatalf("applied theme source %q, want %q", source, mode)
+		}
+		// The backend's resolved system mode is dark even though the
+		// context was created with the prior light override.
+		return true
+	}
+	tt := newViewTester(v.Render, 980, 620)
+	pixel := tt.Image().RGBAAt(3, 616)
+	want := theme.Palette(true).Canvas
+	if pixel.R != want.R || pixel.G != want.G || pixel.B != want.B {
+		t.Fatalf("change frame painted stale appearance: %v, want %v", pixel, want)
 	}
 }

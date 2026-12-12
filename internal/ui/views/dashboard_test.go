@@ -2,6 +2,7 @@ package views
 
 import (
 	"context"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -81,7 +82,7 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 		}
 		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI", "ZCode"} {
 			n, ok := tt.AccessByRole(ui.RoleRadio, app)
-			if !ok || n.Bounds.Y != first.Bounds.Y || n.Bounds.W < 32 || n.Bounds.X+n.Bounds.W > float32(tc.w) {
+			if !ok || n.Description != app || n.Bounds.Y != first.Bounds.Y || n.Bounds.H != 32 || n.Bounds.W < 32 || n.Bounds.X+n.Bounds.W > float32(tc.w) {
 				t.Fatalf("icon %q outside row: %+v", app, n)
 			}
 			if label, ok := tt.AccessByRole(ui.RoleText, app); ok && label.Bounds.Y >= first.Bounds.Y && label.Bounds.Y < first.Bounds.Y+first.Bounds.H {
@@ -124,6 +125,40 @@ func TestDashboardCollectionClockAndStickyNavigation(t *testing.T) {
 	}
 }
 
+func TestDashboardCyclesAllSevenAppFilters(t *testing.T) {
+	b, _ := testUsage(t)
+	var options report.SummaryOptions
+	b.OnQueryChange = func(current report.SummaryOptions) { options = current }
+	tt := newViewTester(readyRoot(t, b).Render, 980, 620)
+	tt.SetLocale("en")
+	for i, app := range []struct {
+		name  string
+		agent model.AgentKind
+	}{
+		{"Claude Code", model.ClaudeCode},
+		{"Codex", model.Codex},
+		{"WorkBuddy", model.WorkBuddy},
+		{"WorkBuddy AI", model.WorkBuddyAI},
+		{"Antigravity CLI", model.AntigravityCLI},
+		{"CodeBuddy CLI", model.CodeBuddyCLI},
+		{"ZCode", model.ZCode},
+	} {
+		if i == 0 {
+			click(t, tt, app.name)
+		} else {
+			tt.Key(0, ui.KeyRight)
+		}
+		node, ok := tt.AccessByRole(ui.RoleRadio, app.name)
+		if !ok || !node.Checked || !node.Focused || options.Agent == nil || *options.Agent != app.agent {
+			t.Fatalf("%s selected wrong filter: checked=%t focused=%t agent=%v", app.name, node.Checked, node.Focused, options.Agent)
+		}
+	}
+	click(t, tt, "All apps")
+	if node, ok := tt.AccessByRole(ui.RoleRadio, "All apps"); !ok || !node.Checked || options.Agent != nil {
+		t.Fatalf("did not clear app filter: checked=%t agent=%v", node.Checked, options.Agent)
+	}
+}
+
 func TestCodeBuddyFilterWithKeyboard(t *testing.T) {
 	b, _ := testUsage(t)
 	var options report.SummaryOptions
@@ -135,6 +170,41 @@ func TestCodeBuddyFilterWithKeyboard(t *testing.T) {
 	last, ok := tt.AccessByRole(ui.RoleRadio, "CodeBuddy CLI")
 	if !ok || !last.Focused || !last.Checked || options.Agent == nil || *options.Agent != model.CodeBuddyCLI {
 		t.Fatalf("keyboard did not select CodeBuddy: radio=%+v, agent=%v", last, options.Agent)
+	}
+}
+
+func TestDashboardVisualAlignmentAndExactCounts(t *testing.T) {
+	b, f := testUsage(t)
+	f.r.Totals.Requests = 1234
+	f.r.Totals.Tokens.Input = bigint.FromUint64(9007199254740993)
+	f.r.Totals.Tokens.CacheWrite = bigint.BigUint{}
+	<-b.Dashboard.Refresh(controller.RefreshManual)
+	for _, size := range [][2]int{{980, 620}, {1280, 820}} {
+		tt := newViewTester(readyRoot(t, b).Render, size[0], size[1])
+		tt.SetLocale("en")
+		brand := present(t, tt, "TokenScope")
+		nav, ok := tt.AccessByRole(ui.RoleRadioGroup, "Main navigation")
+		if !ok || math.Abs(float64(nav.Bounds.X-brand.X-brand.W-16)) > .5 ||
+			math.Abs(float64(nav.Bounds.Y+nav.Bounds.H/2-brand.Y-brand.H/2)) > .5 {
+			t.Errorf("navigation should sit beside the brand at width %d: brand %v, navigation %v", size[0], brand, nav.Bounds)
+		}
+		label := present(t, tt, "Cache hit rate")
+		value := present(t, tt, "0.0%")
+		if math.Abs(float64(label.X-value.X)) > 1 {
+			t.Errorf("cache-hit label and value have different left edges: %v / %v", label, value)
+		}
+		present(t, tt, "9,007,199,254,741,077")
+		requests := present(t, tt, "1,234")
+		if math.Abs(float64(requests.Y+requests.H/2-value.Y-value.H/2)) > 1 {
+			t.Errorf("cache-hit and request count have different vertical centers: %v / %v", value, requests)
+		}
+		present(t, tt, "Cache write 0 tokens")
+		present(t, tt, "Output 42 tokens")
+		heading, headingOK := tt.AccessByRole(ui.RoleHeading, "Usage by model")
+		knob, ok := tt.AccessByRole(ui.RoleSlider, "Chart range minimum")
+		if !headingOK || !ok || math.Abs(float64(heading.Bounds.Y+heading.Bounds.H/2-knob.Bounds.Y-knob.Bounds.H/2)) > 1 {
+			t.Errorf("range control is not in the chart heading: %v / %v", heading.Bounds, knob.Bounds)
+		}
 	}
 }
 

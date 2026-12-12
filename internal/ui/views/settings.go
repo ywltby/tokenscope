@@ -95,7 +95,7 @@ func (v *SettingsView) render(c *ui.Context, p theme.Tokens, m locales.Messages,
 				components.Segmented(c, p, components.SegmentedOptions{Label: m.NavSettings(), Selected: &v.section, Items: items, OnChange: func(i int) { v.choose(b, i) }})
 			})
 		} else {
-			ui.Row(c).Width(contentW).FillHeight().AlignSelf(ui.Center).Gap(20).Children(func() {
+			ui.Row(c).Width(contentW).FillHeight().AlignSelf(ui.Center).AlignItems(ui.Start).Gap(20).Children(func() {
 				ui.Column(c).Width(168).Shrink(0).Padding(top, 0, 0).Children(func() {
 					ui.Column(c).FillWidth().Padding(8).Gap(4).Role(ui.RoleNavigation).Label(m.NavSettings()).
 						Material(theme.GlassSurface(p.Surface, 20)).Radius(14).Border(1, p.GlassStroke).Children(func() {

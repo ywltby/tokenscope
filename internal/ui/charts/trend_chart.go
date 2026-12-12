@@ -73,9 +73,15 @@ var chartAnimation = ui.Animation{
 	Ease:     ui.CubicBezier(.25, .1, .25, 1),
 }
 
-// TrendChart draws the report groups as four-bucket stacks. The exact
-// counts only use finite chart coordinates for painting and axis layout.
-func TrendChart(c *ui.Context, state *State, o Options) ui.Element {
+// Trend is a chart prepared for one render pass. Its controls and plot can
+// live in separate layout slots while sharing the same viewport.
+type Trend struct {
+	state *State
+	opt   Options
+	p     theme.Tokens
+}
+
+func PrepareTrend(c *ui.Context, state *State, o Options) Trend {
 	if o.By == "" {
 		o.By = aggregate.ByDay
 	}
@@ -84,29 +90,55 @@ func TrendChart(c *ui.Context, state *State, o Options) ui.Element {
 	}
 	chartText(&o)
 	state.read(o, c.Now())
-	if len(state.data) == 0 {
-		return ui.Box(c)
-	}
 	p := theme.Palette(o.Dark)
 	for i, color := range o.Colors {
 		if color.A == 0 {
 			o.Colors[i] = p.Chart[i]
 		}
 	}
-	root := ui.Column(c).FillWidth().Shrink(0)
-	root.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Justify(ui.End).Gap(6).Children(func() {
-			if ui.RangeSlider(c, &state.start, &state.end, 0, 100, 0).Label(o.ZoomLabel).
-				Width(220).Disabled(len(state.data) < 2).Changed() {
+	return Trend{state: state, opt: o, p: p}
+}
+
+func (t Trend) Empty() bool { return len(t.state.data) == 0 }
+
+func (t Trend) Controls(c *ui.Context) {
+	state, o, p := t.state, t.opt, t.p
+	ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
+		// The native slider derives both track and handle sizes from Spacing.
+		// Scope the compact neutral treatment to this control only.
+		compact := *c.Theme()
+		compact.Spacing = 3
+		compact.Accent, compact.InactiveAccent = p.TextMuted, p.TextMuted
+		compact.Border, compact.Focus = p.ControlStroke, p.Accent
+		ui.Themed(c, &compact).Background(ui.Transparent).AlignSelf(ui.Center).Children(func() {
+			if ui.RangeSlider(c, &state.start, &state.end, 0, 100, 0).
+				Label(o.ZoomLabel).Width(150).Disabled(len(state.data) < 2).Changed() {
 				state.clearSelection()
 			}
-			components.Button(c, p, components.ButtonOptions{
-				Label: o.ResetLabel, Kind: components.Text, OnClick: func() {
-					state.start, state.end = 0, 100
-					state.clearSelection()
-				},
-			})
 		})
+		zoomed := state.start != 0 || state.end != 100
+		components.Button(c, p, components.ButtonOptions{
+			Label: o.ResetLabel, Kind: components.Text, Selected: zoomed, OnClick: func() {
+				state.start, state.end = 0, 100
+				state.clearSelection()
+			},
+			Content: func() {
+				ink, weight := p.TextSecondary, 400
+				if zoomed {
+					ink, weight = p.Accent, 600
+				}
+				ui.Text(c, o.ResetLabel).FontSize(13).FontWeight(weight).TextColor(ink).SingleLine()
+			},
+		})
+	})
+}
+
+// Plot draws the four-bucket stacks. Only drawing coordinates, never
+// the displayed exact counts, are converted to floating point.
+func (t Trend) Plot(c *ui.Context) ui.Element {
+	state, o, p := t.state, t.opt, t.p
+	root := ui.Column(c).FillWidth().Shrink(0)
+	root.Children(func() {
 		canvas := ui.Grid(c).Role(ui.RoleGroup).Label(o.Label).Shrink(0)
 		windowW, _ := c.Size()
 		width := canvas.Bounds().W
@@ -128,10 +160,22 @@ func TrendChart(c *ui.Context, state *State, o Options) ui.Element {
 			chart.Plot(c, chart.Axes{}, func(area ui.Element) {
 				state.plot(c, area, layout, o, p)
 			}).ColumnStart(2).RowStart(1)
-			axisLabels(c, layout, day, p.TextMuted)
+			axisLabels(c, layout, day, p.TextSecondary)
 		})
 	})
 	return root
+}
+
+// TrendChart renders a self-contained chart outside a card.
+func TrendChart(c *ui.Context, state *State, o Options) ui.Element {
+	t := PrepareTrend(c, state, o)
+	if t.Empty() {
+		return ui.Box(c)
+	}
+	return ui.Column(c).FillWidth().Shrink(0).Children(func() {
+		t.Controls(c)
+		t.Plot(c)
+	})
 }
 
 func chartText(o *Options) {

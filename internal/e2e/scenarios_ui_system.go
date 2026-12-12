@@ -322,7 +322,7 @@ func uiDPIProbe(s *Session, name string, requested float64) (uiDPIObservation, e
 	}
 	b := img.Bounds()
 	sx, sy := float64(b.Dx())/win.ContentBounds.Width, float64(b.Dy())/win.ContentBounds.Height
-	zoom := n.Bounds.Height / 28 // fixed content-height of the actual nav segment
+	zoom := n.Bounds.Height / components.SegmentedHitSize
 	scale := float64(dpi) / 96
 	if math.Abs(float64(b.Dx()-geom.Width)) > 2 || math.Abs(float64(b.Dy()-geom.Height)) > 2 ||
 		math.Abs(sx-scale) > .03 || math.Abs(sy-scale) > .03 || math.Abs(zoom-requested) > .04 {

@@ -59,6 +59,38 @@ func tokensScientific(digits string) string {
 	return fixedDecimal(mantissa, 2) + " × 10" + superscript(strconv.Itoa(exponent))
 }
 
+// GroupDecimalInteger inserts thousands separators without parsing the
+// integer, so even totals beyond machine precision retain every digit.
+func GroupDecimalInteger(raw string) string {
+	digits := strings.TrimPrefix(raw, "-")
+	if len(digits) <= 3 {
+		return raw
+	}
+	for i := range len(digits) {
+		if digits[i] < '0' || digits[i] > '9' {
+			return raw
+		}
+	}
+	var out strings.Builder
+	out.Grow(len(raw) + (len(digits)-1)/3)
+	out.WriteString(raw[:len(raw)-len(digits)])
+	first := (len(digits)-1)%3 + 1
+	out.WriteString(digits[:first])
+	for i := first; i < len(digits); i += 3 {
+		out.WriteByte(',')
+		out.WriteString(digits[i : i+3])
+	}
+	return out.String()
+}
+
+// LegendTokens keeps the exact count when a compact unit is not applicable.
+func LegendTokens(raw, locale string) string {
+	if value := SummaryTokenUnit(raw, locale); value != "tokens" {
+		return value
+	}
+	return GroupDecimalInteger(raw) + " tokens"
+}
+
 // SummaryTokenUnit gives the approximate unit line below the exact token
 // total. The operand stays decimal text, even beyond a machine integer or
 // floating point range.

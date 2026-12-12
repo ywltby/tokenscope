@@ -114,6 +114,23 @@ func TestSummaryTokenUnit(t *testing.T) {
 	}
 }
 
+func TestExactIntegerGroupingAndLegendTokens(t *testing.T) {
+	if got := format.GroupDecimalInteger("184467440737095516159999"); got != "184,467,440,737,095,516,159,999" {
+		t.Fatalf("grouped arbitrary-precision input = %s", got)
+	}
+	for _, tc := range []struct{ raw, locale, want string }{
+		{"0", "zh-Hans", "0 tokens"},
+		{"5234", "zh-Hans", "5,234 tokens"},
+		{"999", "en", "999 tokens"},
+		{"1000", "en", "≈ 1.00K tokens"},
+		{"10000", "zh-Hans", "≈ 1.00 万 tokens"},
+	} {
+		if got := format.LegendTokens(tc.raw, tc.locale); got != tc.want {
+			t.Errorf("LegendTokens(%q, %q) = %q, want %q", tc.raw, tc.locale, got, tc.want)
+		}
+	}
+}
+
 func TestCompactTokenAxis(t *testing.T) {
 	cases := []struct {
 		value        float64
