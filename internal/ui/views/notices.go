@@ -172,7 +172,10 @@ func (v *DashboardView) notices(c *ui.Context, p theme.Tokens, m locales.Message
 	if v.spec.Options.Rollups == report.DetailOnly {
 		items = append(items, components.Notice{Text: m.DetailOnlyNote(), Actions: []components.NoticeAction{{Label: m.RestoreRollups(), Run: func() { setRollups(report.RollupsAuto) }}}})
 	}
-	for _, warn := range d.Summary.Warnings {
+	for i, warn := range d.Summary.Warnings {
+		if d.Summary.WarningCoveredBySource(i, source.Rows) {
+			continue
+		}
 		if !slices.ContainsFunc(d.Summary.ZCodeDiagnostics, func(f report.SourceFault) bool { return f.WarningText == warn }) {
 			items = append(items, components.Notice{Text: warn, Severity: components.NoticeWarning})
 		}

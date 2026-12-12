@@ -323,7 +323,7 @@ func (r *businessRuntime) readSourceStatus(ctx context.Context) ([]report.Source
 }
 
 func (r *businessRuntime) observeCollectionStatus(status collectionstatus.Status, invalidate func()) {
-	if r.ctx.Err() != nil {
+	if r.ctx.Err() != nil || (status.DataDir != "" && status.DataDir != r.paths.dir) {
 		return
 	}
 	if invalidate != nil {
@@ -338,7 +338,7 @@ func (r *businessRuntime) observeCollectionStatus(status collectionstatus.Status
 	if status.Changed && status.LatestGeneration != nil {
 		r.business.Dashboard.NotifyUsageUpdated(*status.LatestGeneration)
 	}
-	change := status.ZCodeDiagnosticsChange
+	change := status.SourceDiagnosticsChange
 	if change == nil || change.DataDir != r.paths.dir {
 		return
 	}

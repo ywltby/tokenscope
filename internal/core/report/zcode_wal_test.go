@@ -156,12 +156,13 @@ func TestZCodeStatusPinsRuntimeRevisionBeforeDiscovery(t *testing.T) {
 	defer svc.Close()
 	config := discovery.ContextForHome(filepath.Join(root, "home"), discovery.StartupEnv{})
 	opts := SummaryOptions{DataDir: filepath.Join(root, "state"), Discovery: &config}
-	svc.zcodeStatusDir, svc.zcodeRuntimeRevision = opts.DataDir, 1
+	state := &sourceDiagnostics{zcodeRuntimeRevision: 1, noticeRevision: 1}
+	svc.sourceStates[opts.DataDir] = state
 	config.Probe = func(string) discovery.RootProbe {
 		// A collection finishes while this independent status walk is using
 		// its earlier filesystem observation. The old walk cannot publish N+1.
 		svc.mu.Lock()
-		svc.zcodeRuntimeRevision = 2
+		state.zcodeRuntimeRevision = 2
 		svc.mu.Unlock()
 		return discovery.RootProbe{State: discovery.Missing}
 	}

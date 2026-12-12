@@ -95,10 +95,16 @@ var statusAgentOrder = [...]model.AgentKind{
 // file claims. Both collection and the settings/overview status query can
 // use this classification without reopening any source file.
 func BuildSourceStatuses(configured settings.Settings, resolved discovery.ResolvedSources, observations []SourceRootObservation) []SourceStatus {
+	return sourceStatusesFor(configured, resolved, observations, nil)
+}
+
+func sourceStatusesFor(configured settings.Settings, resolved discovery.ResolvedSources, observations []SourceRootObservation, filter *model.AgentKind) []SourceStatus {
 	byRoot := indexSourceObservations(observations)
 	out := make([]SourceStatus, 0, len(statusAgentOrder))
 	for _, app := range statusAgentOrder {
-		out = append(out, buildSourceStatus(app, configured.SourceConfig(app), resolved, byRoot))
+		if includeAgent(filter, app) {
+			out = append(out, buildSourceStatus(app, configured.SourceConfig(app), resolved, byRoot))
+		}
 	}
 	return out
 }
@@ -238,6 +244,36 @@ func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, resolv
 		}
 	}
 	return out
+}
+
+func discoveryCoversRoot(root discovery.ResolvedRoot, rows []SourceStatus) bool {
+	if root.State == discovery.Ready {
+		return false
+	}
+	for _, row := range rows {
+		if row.Agent != root.App {
+			continue
+		}
+		for _, f := range row.Diagnostics {
+			if f.Path == root.DisplayPath {
+				switch f.Kind {
+				case FaultMissing, FaultNotDirectory, FaultNotFile, FaultUnreadable:
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// WarningCoveredBySource keeps the query's original diagnostics available
+// to callers. A view with live source rows uses those for root faults, even
+// after a diagnostic-only recovery left its paged query unchanged.
+func (s SummaryReport) WarningCoveredBySource(index int, rows []SourceStatus) bool {
+	if index < 0 || index >= len(s.warningSources) || s.warningSources[index] == "" {
+		return false
+	}
+	return slices.ContainsFunc(rows, func(row SourceStatus) bool { return row.Agent == s.warningSources[index] })
 }
 
 // sameDiscovery compares two rows built before runtime diagnostics are added.

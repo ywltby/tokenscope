@@ -173,6 +173,149 @@ func TestSettingsUsageManualRefreshCoversClickDuringOlderCollection(t *testing.T
 	})
 }
 
+func TestCodeBuddySourceRecoveryUpdatesBothRuntimePages(t *testing.T) {
+	for _, hasRequest := range []bool{true, false} {
+		name := "unchanged-usage"
+		if hasRequest {
+			name = "new-request"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, tt, _, _ := newRuntimeSourceWitness(t)
+			root := filepath.Join(r.paths.cfg.Root, "sources", "cb-extra", "projects")
+			if err := os.MkdirAll(filepath.Dir(root), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(root, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.saveSettings(func(s *settings.Settings) error {
+				cfg := settings.DefaultSourceConfig()
+				cfg.AdditionalPaths = []settings.AdditionalSourcePath{{Path: root, Enabled: true}}
+				s.Sources.CodeBuddyCLI = &cfg
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r.collectScheduled()
+			awaitRuntimeRead(t, r.business.Resources.ReadSourceStatus())
+			// Freeze the original root error in the query, just like opening
+			// the app while the configured path is still a regular file.
+			awaitRuntimeRead(t, r.business.Dashboard.Refresh(controller.RefreshManual))
+			checkNotice := func(want bool) {
+				t.Helper()
+				tt.Frame()
+				if _, ok := tt.Find("Expand notices"); ok {
+					clickRuntimeSourceWitness(t, tt, "Expand notices")
+				}
+				if got := strings.Contains(strings.Join(tt.Texts(), "|"), "CodeBuddy CLI data path is not a directory: "+root); got != want {
+					t.Errorf("rendered CodeBuddy path warning=%t, want %t: %v", got, want, tt.Texts())
+				}
+				if !want {
+					for _, line := range tt.Texts() {
+						if strings.Contains(line, root) || strings.Contains(line, "CodeBuddy 会话根不可读") {
+							t.Errorf("obsolete raw directory warning in active view: %q", line)
+						}
+					}
+				}
+			}
+			checkNotice(true)
+			if !hasRequest {
+				awaitRuntimeRead(t, r.business.Dashboard.LoadMore())
+			}
+			before := r.business.Dashboard.Snapshot()
+			if err := os.Rename(root, root+".bak"); err != nil {
+				t.Fatal(err)
+			}
+			writeRuntimeCodeBuddy(t, root, hasRequest)
+			r.collectScheduled()
+			round := r.business.Collection()
+			if round.Phase != collectionstatus.Succeeded || round.Changed != hasRequest {
+				t.Fatalf("recovery did not finish with expected generation change: %+v", round)
+			}
+			if hasRequest {
+				awaitRuntimeSourceCondition(t, "seventh request", func() bool {
+					d := r.business.Dashboard.Snapshot()
+					return !d.Busy && d.Summary.Totals.Requests == 7
+				})
+			}
+			awaitRuntimeSourceIdle(t, r)
+			after := r.business.Dashboard.Snapshot()
+			if !hasRequest && (after.Query.QueryID != before.Query.QueryID || after.Query.Generation != before.Query.Generation ||
+				after.RefreshPending || after.RefreshHint || len(after.Events.Rows) != 4 || after.Events.Rows[3].Cursor != before.Events.Rows[3].Cursor) {
+				t.Fatalf("diagnostic-only recovery altered the frozen page: %+v -> %+v", before.Query, after)
+			}
+			if rows := r.business.Resources.SourceSnapshot().Rows; !slices.ContainsFunc(rows, func(row report.SourceStatus) bool {
+				return row.Agent == model.CodeBuddyCLI && row.State == "ready" && row.Files == 1 && len(row.Diagnostics) == 0
+			}) {
+				t.Errorf("requests=%d warnings=%v, shared status did not recover: %+v", after.Summary.Totals.Requests, after.Summary.Warnings, rows)
+			}
+			checkNotice(false)
+			clickRuntimeSourceWitness(t, tt, "Settings")
+			clickRuntimeSourceWitness(t, tt, "Data sources")
+			checkNotice(false)
+			if !hasRequest {
+				clickRuntimeSourceWitness(t, tt, "Summary")
+				awaitRuntimeRead(t, r.business.Dashboard.LoadMore())
+				if d := r.business.Dashboard.Snapshot(); len(d.Events.Rows) != 6 || d.Events.QueryID != before.Query.QueryID {
+					t.Fatalf("could not continue old page: %+v", d.Events)
+				}
+			}
+		})
+	}
+}
+
+func TestCodeBuddyDiscoveryReadDuringRecoveryIsSuperseded(t *testing.T) {
+	control := newRuntimeSourceReadControl()
+	r, _, _, _ := newRuntimeSourceWitness(t, control.attach)
+	project := filepath.Join(r.paths.cfg.Root, "sources", "codebuddy-cli", "projects")
+	if err := os.MkdirAll(filepath.Dir(project), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeRuntimeCodeBuddy(t, project, false)
+	r.collectScheduled()
+	awaitRuntimeRead(t, r.business.Resources.ReadSourceStatus())
+	before := r.business.Dashboard.Snapshot()
+	backup := project + ".old"
+	if err := os.Rename(project, backup); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(project, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	control.active.Store(true)
+	done := r.business.Resources.ReadSourceStatus()
+	old := control.next(t)
+	if !slices.ContainsFunc(old.rows, func(s report.SourceStatus) bool {
+		return s.Agent == model.CodeBuddyCLI && s.State == "inaccessible"
+	}) {
+		t.Fatalf("old independent read missed the temporary fault: %+v", old.rows)
+	}
+	if err := os.Rename(project, project+".bak"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(backup, project); err != nil {
+		t.Fatal(err)
+	}
+	r.collectScheduled()
+	old.reply <- errors.New("stale observation")
+	fresh := control.next(t)
+	if s := r.business.Resources.SourceSnapshot(); !s.Loading || s.ReadError != nil {
+		t.Fatalf("old observation published: %+v", s)
+	}
+	fresh.reply <- nil
+	awaitRuntimeRead(t, done)
+	if s := r.business.Resources.SourceSnapshot(); s.ReadError != nil || !slices.ContainsFunc(s.Rows, func(row report.SourceStatus) bool {
+		return row.Agent == model.CodeBuddyCLI && row.Files == 1 && len(row.Diagnostics) == 0
+	}) {
+		t.Fatalf("no fresh discovery: %+v", s)
+	}
+	r.collectScheduled()
+	control.assertIdle(t, r)
+	if d := r.business.Dashboard.Snapshot(); d.Query.QueryID != before.Query.QueryID || d.Query.Generation != before.Query.Generation {
+		t.Fatalf("discovery replaced query: old=%+v new=%+v", before.Query, d.Query)
+	}
+}
+
 func TestZCodeConfiguredMissingLedgerRecoveryRefreshesBothRuntimePages(t *testing.T) {
 	control := newRuntimeSourceReadControl()
 	r, tt, _, _ := newRuntimeSourceWitness(t, control.attach)
@@ -230,7 +373,7 @@ func TestZCodeConfiguredMissingLedgerRecoveryRefreshesBothRuntimePages(t *testin
 	awaitRuntimeSourceIdle(t, r)
 	control.active.Store(true)
 	r.collectScheduled()
-	if got := r.business.Collection(); got.Changed || got.ZCodeDiagnosticsChange != nil {
+	if got := r.business.Collection(); got.Changed || got.SourceDiagnosticsChange != nil {
 		t.Fatalf("an unchanged discovery observation emitted another status read: %+v", got)
 	}
 	control.assertIdle(t, r)
@@ -476,7 +619,7 @@ func TestZCodeRuntimeStatusReadsOnlyNewScopedRevisionsAndRetries(t *testing.T) {
 	busy := holdRuntimeSource(t, path)
 	r.collectScheduled()
 	occupied := r.business.Collection()
-	if occupied.ZCodeDiagnosticsChange == nil || occupied.Changed {
+	if occupied.SourceDiagnosticsChange == nil || occupied.Changed {
 		t.Fatalf("same-usage busy transition did not carry a diagnostic change: %+v", occupied)
 	}
 	control.next(t).reply <- nil
@@ -489,7 +632,7 @@ func TestZCodeRuntimeStatusReadsOnlyNewScopedRevisionsAndRetries(t *testing.T) {
 	r.observeCollectionStatus(occupied, nil)
 	control.assertIdle(t, r)
 	r.collectScheduled()
-	if round := r.business.Collection(); round.ZCodeDiagnosticsChange != nil {
+	if round := r.business.Collection(); round.SourceDiagnosticsChange != nil {
 		t.Fatalf("repeated busy result emitted another diagnostic change: %+v", round)
 	}
 	control.assertIdle(t, r)
@@ -503,7 +646,7 @@ func TestZCodeRuntimeStatusReadsOnlyNewScopedRevisionsAndRetries(t *testing.T) {
 	if _, _, err := r.service.CollectOnly(r.ctx, opts); err != nil {
 		t.Fatal(err)
 	}
-	if round := r.business.Collection(); round.ZCodeDiagnosticsChange != nil {
+	if round := r.business.Collection(); round.SourceDiagnosticsChange != nil {
 		t.Fatalf("collection filtered to another app replayed ZCode status: %+v", round)
 	}
 	control.assertIdle(t, r)
@@ -517,7 +660,7 @@ func TestZCodeRuntimeStatusReadsOnlyNewScopedRevisionsAndRetries(t *testing.T) {
 	if _, _, err := r.service.CollectOnly(r.ctx, opts); err != nil {
 		t.Fatal(err)
 	}
-	if round := r.business.Collection(); round.ZCodeDiagnosticsChange == nil || round.ZCodeDiagnosticsChange.DataDir != opts.DataDir {
+	if round := r.business.Collection(); round.SourceDiagnosticsChange == nil || round.SourceDiagnosticsChange.DataDir != opts.DataDir {
 		t.Fatalf("a different scope did not report its own change: %+v", round)
 	}
 	control.assertIdle(t, r)
@@ -578,7 +721,12 @@ func newRuntimeSourceWitness(t *testing.T, setup ...func(*businessRuntime)) (*bu
 		t.Fatalf("could not read initial runtime fixture: %+v", got)
 	}
 	view := views.NewRoot(views.RootOptions{Context: t.Context(), Gate: gate})
-	tt := ui.NewTesterWith(view.Render, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{ReduceMotion: true}})
+	// Match the view interaction fixtures. These checks inspect live
+	// controls and counters. Glass pixels are checked in ui-system and
+	// the dedicated surface tests.
+	tt := ui.NewTesterWith(view.Render, 1280, 820, ui.TesterOptions{Preferences: ui.Preferences{
+		ReduceMotion: true, ReduceTransparency: true,
+	}})
 	tt.SetLocale("en")
 	// Rendering may enqueue the initial timezone. Do not race it when a
 	// witness needs to exercise the next real collection or continuation.

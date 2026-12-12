@@ -72,6 +72,7 @@ type SummaryReport struct {
 	Totals               aggregate.Group          `json:"totals"`
 	Sources              []SourceReport           `json:"sources"`
 	Warnings             []string                 `json:"warnings"`
+	warningSources       []model.AgentKind        // indices in Warnings owned by live source discovery
 	ZCodeDiagnostics     []SourceFault            `json:"-"`
 	ZCodeRuntimeRevision uint64                   `json:"-"`
 	RollupCoverage       aggregate.RollupCoverage `json:"rollup_coverage"`
@@ -86,9 +87,10 @@ type ServiceConfig struct {
 }
 
 type preparedSummary struct {
-	by         aggregate.GroupBy
-	agent      model.AgentKind
-	collection *CollectionSnapshot
+	by             aggregate.GroupBy
+	agent          model.AgentKind
+	collection     *CollectionSnapshot
+	warningSources []model.AgentKind
 }
 
 type recentCollection struct {
@@ -118,14 +120,8 @@ type Service struct {
 	flights  map[string]*collectionFlight
 	recent   recentCollection // guarded by collectionGate
 
-	// The latest ZCode states and their revisions are guarded by mu. Frozen
-	// queries only need to order runtime faults, not source discovery.
-	zcodeStatusDir         string
-	zcodeDiscovery         SourceStatus
-	zcodeObservedDiscovery *SourceStatus // a status read that differed from the last collection
-	zcodeFaults            []SourceFault
-	zcodeRuntimeRevision   uint64
-	zcodeNoticeRevision    uint64
+	// Guarded by mu. Only the runtime ZCode revision enters a query.
+	sourceStates map[string]*sourceDiagnostics
 }
 
 // Serializes source state and the Antigravity projection-to-pin interval.
@@ -140,7 +136,7 @@ func NewService(cfg ServiceConfig) *Service {
 		cfg.Tracker = collectionstatus.Global()
 	}
 	return &Service{queries: query.NewManager(cfg.Queries), tracker: cfg.Tracker, now: cfg.Clock, resolve: timeutil.ResolveTZ,
-		history: make(map[string]*history.DB), flights: make(map[string]*collectionFlight)}
+		history: make(map[string]*history.DB), sourceStates: make(map[string]*sourceDiagnostics), flights: make(map[string]*collectionFlight)}
 }
 
 func (s *Service) Tracker() *collectionstatus.Tracker { return s.tracker }
@@ -264,10 +260,13 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 			_ = p.read.Close()
 			return query.Prepared{}, err
 		}
+		warnings, sources := p.collection.warningMessages(opts.Agent)
+		retained := collectionBytes(p.collection) + cap(sources)*int(unsafe.Sizeof(model.AgentKind("")))
 		return query.Prepared{Read: p.read, Pricing: p.collection.Pricing, PricingRevision: p.collection.PricingRevision,
 			MainFingerprint: p.collection.SourceFingerprint, AsOf: opts.AsOf, Timezone: loc, TZLabel: label, Range: rng, Agent: opts.Agent,
-			Auto: opts.Trigger == Auto, Warnings: p.collection.warningMessages(opts.Agent), RollupSelection: selection,
-			Collection: preparedSummary{by: opts.By, agent: collectionAgent(opts.Agent), collection: p.collection}, CollectionRetainedBytes: collectionBytes(p.collection)}, nil
+			Auto: opts.Trigger == Auto, Warnings: warnings, RollupSelection: selection,
+			Collection:              preparedSummary{by: opts.By, agent: collectionAgent(opts.Agent), collection: p.collection, warningSources: sources},
+			CollectionRetainedBytes: retained}, nil
 	})
 }
 
@@ -356,7 +355,7 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 	var run *collectionstatus.Run
 	start := func() *collectionstatus.Run {
 		if run == nil {
-			run = s.tracker.BeginRun(opts.Trigger)
+			run = s.tracker.BeginRunFor(opts.Trigger, opts.DataDir)
 		}
 		return run
 	}
@@ -405,14 +404,11 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 			tracker.FinishError(err.Error())
 			return pinnedCollection{}, err
 		}
-		var diagnosticChange *collectionstatus.ZCodeDiagnosticsChange
-		if includeAgent(opts.Agent, model.ZCode) {
-			diagnosticChange = s.updateZCodeDiagnostics(opts.DataDir, current)
-		}
+		diagnosticChange := s.updateSourceDiagnostics(opts.DataDir, current)
 		if legacy != "" {
 			current.Warnings = append(current.Warnings, CollectionWarning{Message: legacy})
 		}
-		tracker.FinishSuccessWithZCodeDiagnostics(current.Generation, current.Changed, len(current.Warnings) != 0, diagnosticChange)
+		tracker.FinishSuccessWithSourceDiagnostics(current.Generation, current.Changed, len(current.Warnings) != 0, diagnosticChange)
 		if prices.Cacheable {
 			s.recent = recentCollection{key: key, agent: requestedAgent, value: current}
 		}
@@ -423,47 +419,6 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 		return pinnedCollection{}, err
 	}
 	return pinnedCollection{read: read, collection: current}, nil
-}
-
-func (s *Service) updateZCodeDiagnostics(dataDir string, current *CollectionSnapshot) *collectionstatus.ZCodeDiagnosticsChange {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	scopeChanged := dataDir != s.zcodeStatusDir
-	runtimeChanged := scopeChanged || !slices.Equal(s.zcodeFaults, current.zcodeFaults)
-	discoveryChanged := scopeChanged || !s.zcodeDiscovery.sameDiscovery(current.zcodeDiscovery) ||
-		(s.zcodeObservedDiscovery != nil && !s.zcodeObservedDiscovery.sameDiscovery(current.zcodeDiscovery))
-	if runtimeChanged {
-		s.zcodeRuntimeRevision++
-		s.zcodeFaults = slices.Clone(current.zcodeFaults)
-	}
-	if discoveryChanged {
-		s.zcodeDiscovery = current.zcodeDiscovery
-	}
-	current.zcodeDiscovery = SourceStatus{} // Discovery never belongs to a frozen query.
-	current.zcodeRuntimeRevision = s.zcodeRuntimeRevision
-	if !runtimeChanged && !discoveryChanged {
-		return nil
-	}
-	s.zcodeStatusDir = dataDir
-	s.zcodeObservedDiscovery = nil // The new notice supersedes older status observations.
-	s.zcodeNoticeRevision++
-	return &collectionstatus.ZCodeDiagnosticsChange{DataDir: dataDir, Revision: s.zcodeNoticeRevision}
-}
-
-func (s *Service) observeZCodeDiscovery(ctx context.Context, dataDir string, noticeRevision uint64, status SourceStatus) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if ctx.Err() != nil || dataDir != s.zcodeStatusDir || noticeRevision != s.zcodeNoticeRevision {
-		return
-	}
-	// A notice can originate from a status read between two collections that
-	// saw identical roots. Keep that discrepancy until it is reconciled.
-	if s.zcodeDiscovery.sameDiscovery(status) {
-		s.zcodeObservedDiscovery = nil
-	} else {
-		status.Diagnostics = slices.Clone(status.Diagnostics)
-		s.zcodeObservedDiscovery = &status
-	}
 }
 
 func collectionKey(opts SummaryOptions, priceSignature string) (string, bool) {
@@ -567,7 +522,7 @@ func (s *Service) QuerySummary(ctx context.Context, id string) (result SummaryRe
 			zcodeRuntimeRevision = state.collection.zcodeRuntimeRevision
 		}
 		result = SummaryReport{ZCodeDiagnostics: zcodeDiagnostics, ZCodeRuntimeRevision: zcodeRuntimeRevision, QueryID: id, PricingRevision: state.collection.PricingRevision, Timezone: snapshot.TZLabel(), By: finished.By,
-			Groups: finished.Groups, Totals: finished.Totals, Sources: sources, Warnings: snapshot.Warnings(),
+			Groups: finished.Groups, Totals: finished.Totals, Sources: sources, Warnings: snapshot.Warnings(), warningSources: state.warningSources,
 			RollupCoverage: copyRollupCoverage(rollups.Coverage), GeneratedAt: snapshot.AsOfText(), Range: snapshot.RangeView()}
 		return nil
 	})

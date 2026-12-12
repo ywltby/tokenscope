@@ -45,12 +45,13 @@ type SourceReport struct {
 }
 
 type CollectionWarning struct {
-	Agent   model.AgentKind
-	Message string
+	Agent     model.AgentKind
+	Message   string
+	discovery bool
 }
 
 type CollectionSnapshot struct {
-	zcodeDiscovery       SourceStatus // transferred to the service before the snapshot is pinned
+	discoveryRows        []SourceStatus // transferred to the service before the snapshot is pinned
 	zcodeFaults          []SourceFault
 	zcodeRuntimeRevision uint64
 	Generation           uint64
@@ -63,14 +64,21 @@ type CollectionSnapshot struct {
 	SourceFingerprint    string
 }
 
-func (c *CollectionSnapshot) warningMessages(agent *model.AgentKind) []string {
+func (c *CollectionSnapshot) warningMessages(agent *model.AgentKind) ([]string, []model.AgentKind) {
 	result := []string{}
+	var sources []model.AgentKind
 	for _, w := range c.Warnings {
 		if agent == nil || w.Agent == "" || w.Agent == *agent {
+			if w.discovery {
+				if sources == nil {
+					sources = make([]model.AgentKind, len(c.Warnings))
+				}
+				sources[len(result)] = w.Agent
+			}
 			result = append(result, w.Message)
 		}
 	}
-	return result
+	return result, sources
 }
 
 type sourceClaims struct {
@@ -349,10 +357,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	if err != nil {
 		return nil, err
 	}
-	if includeAgent(opts.Agent, model.ZCode) {
-		out.zcodeDiscovery = buildSourceStatus(model.ZCode, opts.Settings.SourceConfig(model.ZCode), stage.Resolved,
-			indexSourceObservations(stage.Attribution.Observations))
-	}
+	out.discoveryRows = sourceStatusesFor(opts.Settings, stage.Resolved, stage.Attribution.Observations, opts.Agent)
 	for _, w := range rootConflictWarnings(stage.Resolved.Roots) {
 		warn("", w)
 	}
@@ -429,14 +434,19 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			contextRev += codex.ParseRevision
 		}
 		hashCollectionPart(digest, contextRev)
+		// Only tag a failed root already explained by a live discovery
+		// fault. Keep walk errors within ready directories and all later
+		// parsing/usage warnings independent of that fault.
+		covered := discoveryCoversRoot(row, out.discoveryRows)
 		for _, w := range stage.Diagnostics[i] {
-			warn(row.App, w)
+			out.Warnings = append(out.Warnings, CollectionWarning{Agent: row.App, Message: w, discovery: covered})
 		}
 		if row.App == model.CodeBuddyCLI && len(stage.Diagnostics[i]) != 0 {
 			out.RetryRequired = true
 		}
 		if len(files) == 0 && row.State != discovery.Ready && !sourceIsDir(root, opts.AcceptanceRoot) {
-			warn(row.App, fmt.Sprintf("%s 目录不存在：%s", sourceDisplayName(row.App), root))
+			out.Warnings = append(out.Warnings, CollectionWarning{Agent: row.App, discovery: covered,
+				Message: fmt.Sprintf("%s 目录不存在：%s", sourceDisplayName(row.App), root)})
 		}
 		stats, seenAgent := statsByAgent[row.App]
 		if !seenAgent {

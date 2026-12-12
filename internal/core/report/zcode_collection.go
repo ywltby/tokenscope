@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -157,50 +155,4 @@ func (s *CollectionSnapshot) recordZCodeFault(fault SourceFault, message string)
 	s.zcodeFaults = append(s.zcodeFaults, fault)
 	s.Warnings = append(s.Warnings, CollectionWarning{Agent: model.ZCode, Message: fault.WarningText})
 	s.RetryRequired = true
-}
-
-// SourceStatuses adds the last collection's runtime diagnoses for the
-// currently selected files without opening a usage database from settings.
-func (s *Service) SourceStatuses(ctx context.Context, opts SummaryOptions) ([]SourceStatus, error) {
-	opts, err := opts.withSourceScope()
-	if err != nil {
-		return nil, err
-	}
-	// Pair this discovery walk with the runtime state at its start. A
-	// newer collection may know about a source this walk did not see.
-	var revision, noticeRevision uint64
-	var faults []SourceFault
-	s.mu.Lock()
-	if opts.DataDir == s.zcodeStatusDir {
-		revision, faults = s.zcodeRuntimeRevision, slices.Clone(s.zcodeFaults)
-		noticeRevision = s.zcodeNoticeRevision
-	}
-	s.mu.Unlock()
-	stage, err := listSourceClaims(ctx, resolvedSources(opts), opts.AcceptanceRoot)
-	if err != nil {
-		return nil, err
-	}
-	rows := BuildSourceStatuses(opts.Settings, stage.Resolved, stage.Attribution.Observations)
-	if revision == 0 {
-		return rows, nil
-	}
-	for i := range rows {
-		if rows[i].Agent != model.ZCode {
-			continue
-		}
-		s.observeZCodeDiscovery(ctx, opts.DataDir, noticeRevision, rows[i])
-		rows[i].ZCodeRuntimeRevision = revision
-		if !rows[i].Enabled {
-			continue
-		}
-		for _, fault := range faults {
-			for _, root := range stage.Resolved.Roots {
-				if root.App == model.ZCode && root.SelectedForCollection() && strings.EqualFold(filepath.Clean(fault.Path), filepath.Clean(root.DiscoveryPath())) {
-					rows[i].Diagnostics = append(rows[i].Diagnostics, fault)
-					break
-				}
-			}
-		}
-	}
-	return rows, nil
 }

@@ -2,16 +2,59 @@ package report
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/ywltby/tokenscope/internal/core/collectionstatus"
 	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/settings"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
+	"github.com/ywltby/tokenscope/internal/testutil"
 )
+
+func TestSourceDiscoveryWarningOwnershipFollowsFilteredSnapshot(t *testing.T) {
+	app := model.CodeBuddyCLI
+	root := discovery.ResolvedRoot{App: app, DisplayPath: "bad", State: discovery.NotADirectory}
+	live := []SourceStatus{{Agent: app, Diagnostics: []SourceFault{{Kind: FaultNotDirectory, Path: root.DisplayPath}}}}
+	if !discoveryCoversRoot(root, live) {
+		t.Fatal("missing classified root")
+	}
+	other := []SourceStatus{{Agent: model.ZCode, Diagnostics: live[0].Diagnostics}}
+	if discoveryCoversRoot(root, other) || discoveryCoversRoot(root, []SourceStatus{{Agent: app}}) {
+		t.Fatal("unrelated status covered a root fault")
+	}
+	root.State = discovery.Ready
+	if discoveryCoversRoot(root, live) {
+		t.Fatal("suppressed errors from within a ready directory")
+	}
+	root.State, root.DisplayPath = discovery.NotADirectory, "elsewhere"
+	if discoveryCoversRoot(root, live) {
+		t.Fatal("suppressed a different root")
+	}
+
+	snapshot := CollectionSnapshot{Warnings: []CollectionWarning{
+		{Agent: model.ZCode, Message: "unrelated", discovery: true},
+		{Message: "global"},
+		{Agent: app, Message: "same", discovery: true},
+		{Agent: app, Message: "same"},
+	}}
+	warnings, owners := snapshot.warningMessages(&app)
+	summary := SummaryReport{Warnings: warnings, warningSources: owners}
+	if !slices.Equal(summary.Warnings, []string{"global", "same", "same"}) ||
+		!summary.WarningCoveredBySource(1, live) || !summary.WarningCoveredBySource(1, []SourceStatus{{Agent: app}}) ||
+		summary.WarningCoveredBySource(1, nil) || summary.WarningCoveredBySource(1, other) ||
+		summary.WarningCoveredBySource(0, live) || summary.WarningCoveredBySource(2, live) {
+		t.Fatal("discovery ownership must follow the exact filtered warning, not its text")
+	}
+	wire, err := json.Marshal(summary)
+	if err != nil || !strings.Contains(string(wire), `"warnings":["global","same","same"]`) || strings.Contains(string(wire), "warningSources") {
+		t.Fatalf("discovery bookkeeping changed serialized diagnostics: %s, %v", wire, err)
+	}
+}
 
 func statusFind(t *testing.T, all []SourceStatus, app model.AgentKind) SourceStatus {
 	t.Helper()
@@ -44,6 +87,126 @@ func statusContext(t *testing.T, env discovery.StartupEnv, states map[string]dis
 	return ctx
 }
 
+func TestSourceDiscoveryScopedToCheckedApplicationsAndStore(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	states := map[string]discovery.ProbeState{}
+	config := statusContext(t, discovery.StartupEnv{}, states)
+	extra := filepath.Join(config.Home, "cb-extra")
+	cfg := settings.Default()
+	cb := settings.DefaultSourceConfig()
+	cb.AdditionalPaths = []settings.AdditionalSourcePath{{Path: extra, Enabled: true}}
+	cfg.Sources.CodeBuddyCLI = &cb
+	svc := NewService(ServiceConfig{Tracker: collectionstatus.New()})
+	defer svc.Close()
+	opts := SummaryOptions{DataDir: root, Discovery: &config, Settings: cfg}
+	round := func(o SummaryOptions, want bool) {
+		t.Helper()
+		if _, _, err := svc.CollectOnly(t.Context(), o); err != nil {
+			t.Fatal(err)
+		}
+		last := svc.Tracker().Snapshot()
+		change := last.SourceDiagnosticsChange
+		if last.Changed || (change != nil) != want || change != nil && change.DataDir != o.DataDir {
+			t.Fatalf("app=%v scope=%s expected diagnostic change=%v, got %+v, round=%+v", o.Agent, o.DataDir, want, change, last)
+		}
+	}
+	round(opts, true)
+	round(opts, false)
+	states[extra] = discovery.NotADirectory
+	rows, err := svc.SourceStatuses(t.Context(), opts)
+	if err != nil || statusFind(t, rows, model.CodeBuddyCLI).State != "inaccessible" {
+		t.Fatalf("intervening independent status: %v/%v", rows, err)
+	}
+	other := opts
+	other.DataDir = filepath.Join(root, "another-store")
+	round(other, true)
+	delete(states, extra)
+	only := opts
+	app := model.Codex
+	only.Agent = &app
+	round(only, false)
+	app = model.CodeBuddyCLI
+	round(only, true)
+	round(only, false)
+	round(opts, false)
+	states[extra] = discovery.NotADirectory
+	app = model.Codex
+	round(only, false)
+	round(opts, true)
+	round(opts, false)
+	delete(states, extra)
+	round(opts, true)
+	round(opts, false)
+}
+
+// No notice is queued if a collection confirms the last healthy state.
+// A concurrent walk can still be returning an older filesystem fault.
+func TestCodeBuddyLateWalkAcrossUnchangedCollection(t *testing.T) {
+	for _, checked := range []model.AgentKind{model.CodeBuddyCLI, model.Codex} {
+		t.Run(checked.String(), func(t *testing.T) {
+			home := testutil.RecycledTempDir(t)
+			config := discovery.ContextForHome(home, discovery.StartupEnv{})
+			project := config.DefaultRoots[model.CodeBuddyCLI][0]
+			if err := os.MkdirAll(filepath.Join(project, "example"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(project, "example", "main.jsonl"), []byte("{}\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			opts := SummaryOptions{DataDir: filepath.Join(home, "state"), Settings: settings.Default(), Discovery: &config}
+			svc := NewService(ServiceConfig{})
+			defer svc.Close()
+			healthy := func() discovery.RootProbe { return discovery.RootProbe{State: discovery.Ready, Canonical: project} }
+			config.Probe = func(path string) discovery.RootProbe {
+				if path == project {
+					return healthy()
+				}
+				return discovery.RootProbe{State: discovery.Missing}
+			}
+			read := func() []SourceStatus {
+				t.Helper()
+				rows, err := svc.SourceStatuses(t.Context(), opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return rows
+			}
+			rows := read()
+			ready := statusFind(t, rows, model.CodeBuddyCLI)
+			if ready.State != "ready" || ready.Files != 1 {
+				t.Fatalf("fixture = %+v", ready)
+			}
+			svc.updateSourceDiagnostics(opts.DataDir, &CollectionSnapshot{discoveryRows: rows})
+			probes := 0
+			config.Probe = func(path string) discovery.RootProbe {
+				if path != project {
+					return discovery.RootProbe{State: discovery.Missing}
+				}
+				probes++
+				if probes == 1 {
+					// Return the earlier NotADirectory result only after the
+					// overlapping successful collection has committed.
+					confirmed := []SourceStatus{statusFind(t, rows, checked)}
+					if change := svc.updateSourceDiagnostics(opts.DataDir, &CollectionSnapshot{discoveryRows: confirmed}); change != nil {
+						t.Fatalf("unchanged collection sent a notice: %+v", change)
+					}
+					return discovery.RootProbe{State: discovery.NotADirectory}
+				}
+				return healthy()
+			}
+			got := statusFind(t, read(), model.CodeBuddyCLI)
+			next := svc.updateSourceDiagnostics(opts.DataDir, &CollectionSnapshot{discoveryRows: []SourceStatus{ready}})
+			if checked == model.CodeBuddyCLI {
+				if !got.sameDiscovery(ready) || next != nil || probes != 2 {
+					t.Fatalf("late fault replaced a confirmed healthy source: %+v, notice=%+v probes=%d", got, next, probes)
+				}
+			} else if got.State != "inaccessible" || next == nil || probes != 1 {
+				t.Fatalf("unrelated collection hid the intervening fault: %+v, notice=%+v probes=%d", got, next, probes)
+			}
+		})
+	}
+}
+
 func TestZCodeStatusWalkCannotRestoreDiscoveryObservationFromBeforeNewNotice(t *testing.T) {
 	config := statusContext(t, discovery.StartupEnv{}, nil)
 	cfg := settings.Default()
@@ -54,8 +217,8 @@ func TestZCodeStatusWalkCannotRestoreDiscoveryObservationFromBeforeNewNotice(t *
 	svc := NewService(ServiceConfig{})
 	defer svc.Close()
 	ready := SourceStatus{Agent: model.ZCode, Dir: config.DefaultRoots[model.ZCode][0], Enabled: true, Exists: true, Files: 1, State: "ready"}
-	before := CollectionSnapshot{zcodeDiscovery: ready}
-	first := svc.updateZCodeDiagnostics(opts.DataDir, &before)
+	before := CollectionSnapshot{discoveryRows: []SourceStatus{ready}}
+	first := svc.updateSourceDiagnostics(opts.DataDir, &before)
 	if first == nil {
 		t.Fatal("the initial scoped discovery did not publish")
 	}
@@ -65,8 +228,8 @@ func TestZCodeStatusWalkCannotRestoreDiscoveryObservationFromBeforeNewNotice(t *
 		if newer.zcodeRuntimeRevision == 0 {
 			// Publish a new discovery-only notice once the old read has taken
 			// its fence but before it completes the filesystem walk.
-			newer.zcodeDiscovery = ready
-			change := svc.updateZCodeDiagnostics(opts.DataDir, &newer)
+			newer.discoveryRows = []SourceStatus{ready}
+			change := svc.updateSourceDiagnostics(opts.DataDir, &newer)
 			if change == nil || change.Revision <= first.Revision || newer.zcodeRuntimeRevision != before.zcodeRuntimeRevision {
 				t.Fatalf("failed to publish a newer discovery-only change: %+v", change)
 			}
@@ -82,7 +245,7 @@ func TestZCodeStatusWalkCannotRestoreDiscoveryObservationFromBeforeNewNotice(t *
 		newer.zcodeRuntimeRevision == 0 {
 		t.Fatalf("fixture did not return a superseded missing observation: %+v", observed)
 	}
-	if change := svc.updateZCodeDiagnostics(opts.DataDir, &CollectionSnapshot{zcodeDiscovery: ready}); change != nil {
+	if change := svc.updateSourceDiagnostics(opts.DataDir, &CollectionSnapshot{discoveryRows: []SourceStatus{ready}}); change != nil {
 		t.Fatalf("a superseded status walk polluted the new discovery baseline: %+v", change)
 	}
 }
@@ -97,10 +260,14 @@ func TestSourceStatusDefaultMissingVsLegacyExplicitAndManual(t *testing.T) {
 	cfg := settings.Default()
 	ctx := statusContext(t, discovery.StartupEnv{}, nil)
 	result := BuildSourceStatuses(cfg, discovery.Resolve(ctx, cfg), nil)
-	if len(result) != 7 || result[5].Agent != model.CodeBuddyCLI || result[6].Agent != model.ZCode {
+	want := []model.AgentKind{model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode}
+	if len(result) != len(want) {
 		t.Fatal(result)
 	}
-	for _, s := range result {
+	for i, s := range result {
+		if s.Agent != want[i] {
+			t.Fatalf("source %d = %s, want %s", i, s.Agent, want[i])
+		}
 		raw, err := json.Marshal(s)
 		if err != nil || s.State != "not_installed" || s.Exists || !s.Enabled || s.Files != 0 ||
 			!strings.HasPrefix(s.Dir, ctx.Home) || strings.Contains(string(raw), "diagnostics") {
