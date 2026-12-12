@@ -17,6 +17,8 @@ import (
 const (
 	UnknownProject = "(未知)"
 	UnknownModel   = "unknown"
+	// Codex permits a real model named "unknown" with its own rates.
+	CodexUnknownModel = "(unknown)"
 )
 
 // AgentKind is the persistent identifier of a supported source.
@@ -40,6 +42,9 @@ func (a AgentKind) String() string { return string(a) }
 
 // IsUnknownModel identifies sources that explicitly preserve unlabelled usage.
 func (a AgentKind) IsUnknownModel(raw string) bool {
+	if a == Codex {
+		return raw == CodexUnknownModel
+	}
 	if a != AntigravityCLI && a != CodeBuddyCLI && a != ZCode {
 		return false
 	}

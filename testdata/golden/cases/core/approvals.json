@@ -7,7 +7,7 @@
   },
   {
     "fixture": "core",
-    "go": "7|codex-quota-v1",
+    "go": "7|codex-quota-v2",
     "pointer": "/history/source_files/1/context_revision",
     "rust": "7|"
   },

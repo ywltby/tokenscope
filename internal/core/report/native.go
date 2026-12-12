@@ -26,7 +26,7 @@ type rejectedFile struct {
 
 func (b *nativeBatch) reject(e model.UsageEvent) {
 	b.Rejected[e.Agent]++
-	if e.Agent != model.CodeBuddyCLI && e.Agent != model.ZCode && e.Agent != model.ClaudeCode {
+	if e.Agent != model.CodeBuddyCLI && e.Agent != model.ZCode && e.Agent != model.ClaudeCode && e.Agent != model.Codex {
 		return
 	}
 	if b.rejectedFiles == nil {
@@ -55,7 +55,7 @@ func (b nativeBatch) retryRejected(files []history.SourceFileRecord) bool {
 func (b *nativeBatch) writableCandidates(input []model.UsageEvent) []model.UsageEvent {
 	var valid []model.UsageEvent
 	for i, e := range input {
-		if (e.Agent == model.CodeBuddyCLI || e.Agent == model.ClaudeCode) && history.ValidateEventWrite(nativeWrite(e)) != nil {
+		if (e.Agent == model.CodeBuddyCLI || e.Agent == model.ClaudeCode || e.Agent == model.Codex) && history.ValidateEventWrite(nativeWrite(e)) != nil {
 			if valid == nil {
 				valid = make([]model.UsageEvent, i, len(input)-1)
 				copy(valid, input[:i])

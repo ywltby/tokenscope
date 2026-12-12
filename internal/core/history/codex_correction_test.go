@@ -154,7 +154,7 @@ func seedQuotaCorrection(t *testing.T, db *DB) (CodexQuotaPair, SourceFileRecord
 	if _, err := db.WriteCollectedWithRegistrations(t.Context(), []EventWrite{strong, weak}, nil, []SourceFileRecord{file}); err != nil {
 		t.Fatal(err)
 	}
-	file.ContextRevision = "7|codex-quota-v1"
+	file.ContextRevision = "7|codex-quota-v2"
 	return CodexQuotaPair{Record: strong, Count: weak, File: file.Key}, file
 }
 

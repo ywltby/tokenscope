@@ -11,12 +11,13 @@ import (
 	"time"
 
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/modelid"
 	"github.com/ywltby/tokenscope/internal/core/source"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/core/source/projectpath"
 )
 
-const ParseRevision = "codex-quota-v1"
+const ParseRevision = "codex-quota-v2"
 
 // Discover walks explicitly supplied roots, including sessions and archived
 // sessions when configured. Missing ordinary roots are reported by the
@@ -122,6 +123,20 @@ func (p *parser) resetSession() {
 	p.state = scanState{}
 }
 
+func (s *scanState) observeModel(raw json.RawMessage) {
+	name, ok := nonemptyString(raw)
+	if !ok {
+		return
+	}
+	if strings.TrimSpace(modelid.IdentityKey(name)) != "" {
+		s.model = name
+	} else if s.model == "" {
+		// An explicit placeholder supplies no priceable identity. Preserve
+		// the usage without replacing a valid model or guessing a price.
+		s.model = model.CodexUnknownModel
+	}
+}
+
 func (s *scanState) observeCWD(raw json.RawMessage) {
 	if value, ok := asString(raw); ok {
 		if normalized, ok := projectpath.Normalize(value); ok {
@@ -188,18 +203,14 @@ func (p *parser) ingest(line string, lineNo uint64) {
 		p.state.observeCWD(pl.cwd)
 	case "turn_context":
 		p.state.strong = nil
-		if m, ok := nonemptyString(pl.model); ok {
-			p.state.model = m
-		}
+		p.state.observeModel(pl.model)
 		p.state.observeCWD(pl.cwd)
 	case "token_usage_record":
 		p.ingestRecord(record, lineNo)
 	case "event_msg":
 		switch pl.kind {
 		case "thread_settings_applied":
-			if m, ok := nonemptyString(object(pl.threadSettings)["model"]); ok {
-				p.state.model = m
-			}
+			p.state.observeModel(object(pl.threadSettings)["model"])
 		case "token_count":
 			p.ingestCount(record, lineNo)
 		}
@@ -232,6 +243,10 @@ func (p *parser) ingestRecord(record rollout, lineNo uint64) {
 		return
 	}
 	if identity == nil {
+		// A usable record takes over the pairing window even when only a
+		// partial identity is available. Its count cannot attest to the
+		// preceding response, including across a quota notification.
+		p.state.strong = nil
 		p.state.weak = event
 		return
 	}

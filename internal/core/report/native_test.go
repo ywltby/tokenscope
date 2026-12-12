@@ -74,6 +74,24 @@ func TestClaudeCopyNativeAliasesSurviveMovedReplayWithoutCopyEvidence(t *testing
 		t.Fatalf("got %d facts, %s tokens", facts, tokens.Total())
 	}
 }
+func TestCodexInvalidCandidateRejectedBeforeStrongDedup(t *testing.T) {
+	bad := model.UsageEvent{Agent: model.Codex, TS: time.Unix(123, 0), SessionID: "s", RecordID: "r", Model: "-", SourcePath: "A", InputTokens: 100,
+		CodexResponse: &model.CodexResponseIdentity{ThreadID: "s", ResponseID: "r"}}
+	good := bad
+	good.TS, good.Model, good.SourcePath = time.Unix(124, 0), "gpt-5", "B"
+	batch := buildNativeBatch([]model.UsageEvent{bad, good})
+	if len(batch.Writes) != 1 || batch.Writes[0].ModelRaw != "gpt-5" || batch.Rejected[model.Codex] != 1 {
+		t.Fatalf("invalid observation won: %+v", batch)
+	}
+	files := []history.SourceFileRecord{
+		{Key: history.SourceFileKey{App: model.Codex, Path: "a"}, Fingerprint: "bad"},
+		{Key: history.SourceFileKey{App: model.Codex, Path: "b"}, Fingerprint: "good"},
+	}
+	if !batch.retryRejected(files) || files[0].Fingerprint != "" || files[1].Fingerprint != "good" {
+		t.Fatalf("wrong retry registrations: %+v", files)
+	}
+}
+
 func TestCodeBuddyRequestReplayUsesStableKey(t *testing.T) {
 	a := model.UsageEvent{Agent: model.CodeBuddyCLI, TS: time.Unix(100, 0), SessionID: "s", RecordID: `["step","m",1]`, Model: "a", InputTokens: 4, SourcePath: "file"}
 	b := a
