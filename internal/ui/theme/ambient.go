@@ -31,7 +31,11 @@ func glow(c *ui.Context, p Tokens, positions [3]ui.Point, period time.Duration, 
 		painter.Transform(motion, 0, 0, func() {
 			for i, at := range positions {
 				box := ui.Rect{X: area.X + area.W*at.X, Y: area.Y + area.H*at.Y, W: area.W * .76, H: area.H * 1.05}
-				painter.FillRadialGradient(box, ui.RadialGradient{Stops: []ui.GradientStop{
+				// MyGo's default radius reaches the farthest corner. Fade out
+				// one DIP before the nearest side so clipping cannot cut a
+				// still-visible gradient as the wave moves.
+				radius := max(.5, min(box.W, box.H)/2-1)
+				painter.FillRadialGradient(box, ui.RadialGradient{Radius: radius, Stops: []ui.GradientStop{
 					{Color: p.Ambient[i], At: 0}, {Color: ui.Transparent, At: 1},
 				}}, 0)
 			}

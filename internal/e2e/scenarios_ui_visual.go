@@ -133,6 +133,14 @@ func uiVisualSize(s *Session, mode string, size [2]int) error {
 	if err = uiAppIconPixels(c, tag, mode == "dark", nodes, client, content); err != nil {
 		return err
 	}
+	filter, ok := uiNamedRole(nodes, "Codex", "radio")
+	if !ok {
+		return fmt.Errorf("%s: no app filter for background sampling", tag)
+	}
+	if err = uiCheckAmbient(c, tag, mode == "dark", size, client, uiPixelRect(filter.Bounds, content, client.Bounds())); err != nil {
+		return err
+	}
+
 	if _, err = uiInspectFrame(s, "window-"+tag, tag, mode); err != nil {
 		return err
 	}
