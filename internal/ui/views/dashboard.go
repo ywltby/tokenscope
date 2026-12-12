@@ -378,7 +378,7 @@ func percentage(num, den bigint.BigUint) float64 {
 
 func (v *DashboardView) hero(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, d controller.Dashboard, colors [4]ui.Color) {
 	g := d.Summary.Totals
-	hasResult := d.Query.QueryID != ""
+	hasResult := len(d.Summary.DataGroups()) != 0
 	tokenText, requestText, rate := "—", "—", "—"
 	var tokenUnit string
 	prompt := totalInput(g.Tokens.Input, g.Tokens.CacheWrite, g.Tokens.CacheRead)

@@ -4,9 +4,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+	"github.com/ywltby/tokenscope/internal/app/controller"
+	"github.com/ywltby/tokenscope/internal/core/aggregate"
 	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/report"
 	"github.com/ywltby/tokenscope/internal/ui/components"
+	"github.com/ywltby/tokenscope/internal/ui/theme"
 	"github.com/ywltby/tokenscope/locales"
 )
 
@@ -61,5 +65,44 @@ func TestCodeBuddyIgnoredOverrideIsExplainedInBothSourceNotices(t *testing.T) {
 				t.Fatalf("%s: missing ignored relative override explanation: %+v", locale, items)
 			}
 		}
+	}
+}
+
+func TestDashboardDailyOnlyNoticeRequiresEntireRangeToBeRollups(t *testing.T) {
+	m := locales.In("zh-Hans")
+	for _, tc := range []struct {
+		name, detail string
+		buckets      uint64
+		mode         report.RollupsMode
+		want         bool
+	}{
+		{name: "mixed", detail: "mixed", buckets: 1, mode: report.RollupsAuto},
+		{name: "daily only", detail: "rollup_only", buckets: 1, mode: report.RollupsAuto, want: true},
+		{name: "no rollup buckets", detail: "rollup_only", mode: report.RollupsAuto},
+		{name: "request detail", detail: "detail", buckets: 1, mode: report.RollupsAuto},
+		{name: "omitted detail field", buckets: 1, mode: report.RollupsAuto},
+		{name: "empty result", mode: report.RollupsAuto},
+		{name: "detail only with stale rollup summary", detail: "rollup_only", buckets: 1, mode: report.DetailOnly},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := DashboardView{spec: controller.QuerySpec{Options: report.SummaryOptions{Rollups: tc.mode}}}
+			d := controller.Dashboard{Summary: report.SummaryReport{
+				Totals:         aggregate.Group{CostDetail: tc.detail},
+				RollupCoverage: aggregate.RollupCoverage{RollupBuckets: tc.buckets},
+			}}
+			tt := newViewTester(func(c *ui.Context) {
+				v.notices(c, theme.Palette(false), m, d, &Business{}, controller.SourceSnapshot{}, controller.PricingSnapshot{}, nil)
+			}, 640, 220)
+			// A second notice can hide in the collapsed list in detail-only mode.
+			if _, ok := tt.AccessByRole(ui.RoleButton, m.NoticeExpand()); ok {
+				click(t, tt, m.NoticeExpand())
+			}
+			if got := tt.HasText(m.DailyOnly()); got != tc.want {
+				t.Errorf("daily-only notice visible = %t, want %t", got, tc.want)
+			}
+			if tc.mode == report.DetailOnly {
+				present(t, tt, m.DetailOnlyNote())
+			}
+		})
 	}
 }

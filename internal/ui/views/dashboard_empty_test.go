@@ -12,6 +12,17 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/report"
 )
 
+func TestDashboardEmptyRangeHasNoQuotedAmount(t *testing.T) {
+	a, err := aggregate.Aggregate(nil, aggregate.ByModel, time.UTC, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tt, _ := renderDashboardReport(t, a, nil)
+	if tt.HasText("$0.00") || tt.HasText("Unknown") || !tt.HasText("—") || !tt.HasText("No usage in this range") {
+		t.Fatalf("empty range has a price or no empty state: %v", tt.Texts())
+	}
+}
+
 func TestDashboardUsesStructuralTotalOnly(t *testing.T) {
 	for _, name := range []string{"", "test-model", "合计"} {
 		t.Run("model-"+name, func(t *testing.T) {

@@ -175,10 +175,89 @@ func businessPricing(c *Case) error {
 	if err := businessPricingRulesCase(c); err != nil {
 		return err
 	}
+	if err := c.Subcase("cost-coverage", businessPricingCoverage); err != nil {
+		return err
+	}
+
 	if err := c.Subcase("status-recovery", businessPricingStatus); err != nil {
 		return err
 	}
 	return c.Subcase("large-table", businessLargePricing)
+}
+
+func businessPricingCoverage(c *Case) (err error) {
+	defer businessFailureEvidence(c, &err)
+	if err = uiSeed(c, nil); err != nil {
+		return err
+	}
+	cases := []struct {
+		model, rate string
+		output      int
+		want        string
+		details     []string
+	}{
+		{"uncovered", "output=2", 0, "Unknown", []string{"Unpriced tokens: 7", "Input (excluding cache) 7 · Unknown"}},
+		{"free", "input=0", 0, "$0.00", []string{"Input (excluding cache) · 7 × $0.00 / M = $0.00"}},
+		{"partial", "output=2", 3, "$0.000006", []string{"Unpriced tokens: 7", "Input (excluding cache) 7 · Unknown", "Output · 3 × $2 / M = $0.000006"}},
+	}
+	var prices strings.Builder
+	for _, tc := range cases {
+		fmt.Fprintf(&prices, "[[model]]\nprefix=%q\n%s\n", tc.model, tc.rate)
+		if err = uiClaudeUsageEvent(uiDefaultClaude(c), "coverage", tc.model, tc.model, time.Now().Add(-time.Minute), map[string]int{"input_tokens": 7, "output_tokens": tc.output}); err != nil {
+			return err
+		}
+	}
+	if err = os.WriteFile(filepath.Join(c.Data, "pricing.toml"), []byte(prices.String()), 0600); err != nil {
+		return err
+	}
+	s, err := c.Start()
+	if err != nil {
+		return err
+	}
+	if err = uiWaitRequests(s, 3, 12*time.Second); err != nil {
+		return err
+	}
+	if err = businessGroupBy(s, "By model", "Usage by model"); err != nil {
+		return err
+	}
+	if _, err = businessMetricCost(s, "$0.000006"); err != nil {
+		return err
+	}
+	for _, tc := range cases {
+		row, err := businessGroup(s, tc.model, 1)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(row.Text, tc.want) {
+			return fmt.Errorf("%s group wants %s, got %v", tc.model, tc.want, row.Text)
+		}
+	}
+	for _, tc := range cases {
+		row, err := businessFindRow(s, "Request details", tc.model, func(r businessTableRow) bool { return slices.Contains(r.Text, tc.model) })
+		if err != nil {
+			return err
+		}
+		btn, err := businessButtonIn(s, row.Node, func(n Node) bool { return n.Role == "button" && n.Label == tc.want })
+		if err != nil {
+			return fmt.Errorf("%s: want %s, got %v: %w", tc.model, tc.want, row.Text, err)
+		}
+		if err = s.Client.Act(c.Ctx, s.Window, btn.ID, "press", nil); err != nil {
+			return err
+		}
+		labels, err := businessWaitPopover(s, "Row cost", tc.details)
+		c.Record("coverage_"+tc.model, labels)
+		if err != nil {
+			return err
+		}
+		if err = s.Capture("cost-" + tc.model); err != nil {
+			return err
+		}
+		if err = businessCostClose(s); err != nil {
+			return err
+		}
+	}
+	c.check("request_coverage_consistent", true, "Verified unknown, explicit zero and partial costs in the model groups, individual requests and exact fee breakdowns.")
+	return uiClose(s)
 }
 
 func businessPricingRulesCase(c *Case) (err error) {

@@ -65,6 +65,11 @@ func uiClaudeEvent(root, bucket, event string, at time.Time) error {
 }
 
 func uiClaudeModelEvent(root, bucket, event, model string, input int, at time.Time) error {
+	return uiClaudeUsageEvent(root, bucket, event, model, at,
+		map[string]int{"input_tokens": input, "output_tokens": 17, "cache_creation_input_tokens": 19, "cache_read_input_tokens": 23})
+}
+
+func uiClaudeUsageEvent(root, bucket, event, model string, at time.Time, usage map[string]int) error {
 	path := filepath.Join(root, bucket, "usage.jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
@@ -78,7 +83,7 @@ func uiClaudeModelEvent(root, bucket, event, model string, input int, at time.Ti
 		"sessionId": "ui-fixture-" + bucket, "cwd": "C:/acceptance/ui-fixture/" + bucket,
 		"message": map[string]any{
 			"id": "ui-event-" + event, "model": model,
-			"usage": map[string]int{"input_tokens": input, "output_tokens": 17, "cache_creation_input_tokens": 19, "cache_read_input_tokens": 23},
+			"usage": usage,
 		},
 	}
 	err = json.NewEncoder(f).Encode(data)

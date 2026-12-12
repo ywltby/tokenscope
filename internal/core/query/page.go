@@ -433,7 +433,9 @@ func (s *Snapshot) eventRow(idx *rowIndex, e model.UsageEvent, drill string) (Ev
 		SessionInitialCWD: e.SessionInitialCWD, EventCWD: e.EventCWD}
 	r.setTokens(e.TokenCounts().ToBig())
 	if estimate := s.Pricing().EstimateForAgent(e.Agent, e.Model, e.TokenCounts(), e.TS); estimate != nil {
-		r.CostUSD = &estimate.Cost
+		if estimate.CoversUsedTokens(e.TokenCounts()) {
+			r.CostUSD = &estimate.Cost
+		}
 		lines := make([]EventCostLine, 0, len(estimate.Lines))
 		for _, line := range estimate.Lines {
 			lines = append(lines, EventCostLine{

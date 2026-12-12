@@ -180,7 +180,7 @@ func (v *DashboardView) notices(c *ui.Context, p theme.Tokens, m locales.Message
 			items = append(items, components.Notice{Text: warn, Severity: components.NoticeWarning})
 		}
 	}
-	if coverage.RollupBuckets > 0 {
+	if coverage.RollupBuckets > 0 && d.Summary.Totals.CostDetail == "rollup_only" && v.spec.Options.Rollups != report.DetailOnly {
 		items = append(items, components.Notice{Text: m.DailyOnly()})
 	}
 	items = append(items, priceNotice(m, price, b.Resources)...)

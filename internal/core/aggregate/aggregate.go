@@ -265,9 +265,7 @@ func (s *State) Push(e Event) error {
 	}
 	g.Key, g.Requests = key, requests
 	g.Tokens = g.Tokens.AddCounts(e.Tokens)
-	if g.CostDetail == "" {
-		g.CostDetail = "detail"
-	}
+	g.CostDetail = mergeDetail(g.CostDetail, "detail")
 	acc.unknownModel = acc.unknownModel || e.Agent.IsUnknownModel(e.Model)
 	s.remember(key, acc, e.Model, e.Agent)
 	return nil

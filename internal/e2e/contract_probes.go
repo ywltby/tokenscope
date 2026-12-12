@@ -527,7 +527,17 @@ func usageContentStates(c *Case) error {
 	if err != nil {
 		return err
 	}
-	if err = uiWaitRequests(s, 0, 8*time.Second); err != nil {
+	if err = uiEventually(c.Ctx, 8*time.Second, "completed empty scope with no quoted cost", func() (bool, error) {
+		nodes, err := s.Tree()
+		if err != nil {
+			return false, err
+		}
+		requests, ok := uiMetric(nodes, "Requests")
+		_, empty := uiFind(nodes, func(n Node) bool { return n.Label == "No usage in this range" })
+		_, quoted := uiMetric(nodes, "Estimated cost")
+		_, chart := uiNamedRole(nodes, "Aggregation", "table")
+		return empty && ok && requests.Label == "—" && !quoted && !chart, nil
+	}); err != nil {
 		return err
 	}
 	if err = s.Capture("empty.png"); err != nil {
@@ -580,6 +590,6 @@ func usageContentStates(c *Case) error {
 	if err = s.Capture("partial.png"); err != nil {
 		return err
 	}
-	c.Prove("empty_unknown_partial_have_correct_content", "Collected real synthetic sources in steps. Empty had zero requests, unknown exposed no known price, and partial exposed its known price and unpriced detail without a dagger.")
+	c.Prove("empty_unknown_partial_have_correct_content", "The completed empty scope showed a dash and no cost button or data table. Unpriced requests showed Unknown. Partial pricing exposed both the subtotal and the remaining unpriced tokens.")
 	return uiClose(s)
 }

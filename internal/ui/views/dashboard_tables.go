@@ -32,7 +32,7 @@ func decimalText(v *decimal.Decimal) string {
 
 func groupCost(g aggregate.Group, m locales.Messages, lang string) components.CostPopoverOptions {
 	opts := components.CostPopoverOptions{Amount: decimalText(g.TotalCostUSD), Partial: g.CostPartiallyUnknown, Locale: displayLocale(lang)}
-	if g.TotalCostUSD == nil && (g.HasEstimatedCost || !g.UnknownPricing) {
+	if g.TotalCostUSD == nil && g.HasEstimatedCost {
 		opts.Amount = g.CostUSD.String()
 	}
 	if g.HasEstimatedCost {
@@ -54,12 +54,25 @@ func groupCost(g aggregate.Group, m locales.Messages, lang string) components.Co
 	if g.UnknownReason != "" {
 		opts.Details = append(opts.Details, g.UnknownReason)
 	}
-	if n := g.UnknownTokens.Total(); !n.IsZero() {
-		opts.Details = append(opts.Details, m.UnpricedTokens()+": "+n.String())
-		b := g.UnknownTokens
-		opts.Details = append(opts.Details, m.Input()+" "+b.Input.String()+" · "+m.Output()+" "+b.Output.String()+" · "+m.CacheWrite()+" "+b.CacheWrite.String()+" · "+m.CacheRead()+" "+b.CacheRead.String())
-	}
+	appendPriceAssumptions(&opts, m, g.CacheWriteSplitEstimated, g.CachePriceZeroEstimated)
+	appendUnpricedBuckets(&opts, m, g.UnknownTokens)
 	return opts
+}
+
+func appendPriceAssumptions(o *components.CostPopoverOptions, m locales.Messages, split, assumedZero bool) {
+	if split {
+		o.Details = append(o.Details, m.CacheWriteTierUnknown(), m.CacheWriteTierEstimate())
+	}
+	if assumedZero {
+		o.Details = append(o.Details, m.CachePriceZeroEstimate())
+	}
+}
+
+func appendUnpricedBuckets(o *components.CostPopoverOptions, m locales.Messages, b model.BigTokenCounts) {
+	if n := b.Total(); !n.IsZero() {
+		o.Details = append(o.Details, m.UnpricedTokens()+": "+n.String(),
+			m.UncachedInput()+" "+b.Input.String()+" · "+m.Output()+" "+b.Output.String()+" · "+m.CacheWrite()+" "+b.CacheWrite.String()+" · "+m.CacheRead()+" "+b.CacheRead.String())
+	}
 }
 
 func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, dark bool, d controller.Dashboard, b *Business, height float32) {
@@ -231,7 +244,8 @@ func eventCost(row query.EventRow, m locales.Messages, lang string) components.C
 	if r := row.Rollup; r != nil {
 		g := aggregate.Group{CostUSD: r.CostUSD, TotalCostUSD: r.TotalCostUSD, SourceCostUSD: r.SourceCostUSD,
 			HasEstimatedCost: r.HasEstimatedCost, CostPartiallyUnknown: r.CostPartiallyUnknown, UnknownPricing: r.UnknownPricing,
-			UnknownTokens: r.UnknownTokens, CostDetail: r.CostDetail}
+			UnknownTokens: r.UnknownTokens, CostDetail: r.CostDetail,
+			CachePriceZeroEstimated: r.CachePriceZeroEstimated, CacheWriteSplitEstimated: r.CacheWriteSplitEstimated}
 		if r.SourceCostState != nil {
 			g.SourceCostState = *r.SourceCostState
 		}
@@ -243,13 +257,14 @@ func eventCost(row query.EventRow, m locales.Messages, lang string) components.C
 		return o
 	}
 	o := components.CostPopoverOptions{Amount: decimalText(row.CostUSD), Locale: displayLocale(lang)}
+	if row.CostBreakdown == nil && row.CostUSD == nil {
+		appendUnpricedBuckets(&o, m, model.BigTokenCounts{Input: row.Input, Output: row.Output, CacheWrite: row.CacheWrite, CacheRead: row.CacheRead})
+	}
 	if d := row.CostBreakdown; d != nil {
 		o.Partial = !d.Complete && row.CostUSD != nil
-		if d.CacheWriteSplitEstimated {
-			o.Details = append(o.Details, m.CacheWriteTierUnknown(), m.CacheWriteTierEstimate())
-		}
-		if d.CachePriceZeroEstimated {
-			o.Details = append(o.Details, m.CachePriceZeroEstimate())
+		appendPriceAssumptions(&o, m, d.CacheWriteSplitEstimated, d.CachePriceZeroEstimated)
+		if n := d.Unknown.Total(); !n.IsZero() {
+			o.Details = append(o.Details, m.UnpricedTokens()+": "+n.String())
 		}
 		if x := d.Matched; x != nil {
 			selection := m.PricingHighestFallback()
@@ -281,7 +296,7 @@ func eventCost(row query.EventRow, m locales.Messages, lang string) components.C
 				label = m.CacheRead()
 			}
 			if !line.Priced {
-				o.Details = append(o.Details, label+" · "+m.Unknown())
+				o.Details = append(o.Details, label+" "+line.Tokens.String()+" · "+m.Unknown())
 				continue
 			}
 			if line.RateKind == pricing.RateSameAsInput {

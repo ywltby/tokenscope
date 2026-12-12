@@ -166,6 +166,53 @@ func TestAggregateDataGroupsDistinguishALiteralTotalAndKeepWireShape(t *testing.
 	}
 }
 
+func TestAggregateCostDetailIsIndependentOfPushOrder(t *testing.T) {
+	request := Event{
+		TS: time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC), Agent: model.ClaudeCode, Model: "fixture/model",
+		Tokens: model.TokenCounts{Input: 7},
+	}
+	rollup := RollupContribution{
+		Day: "2026-12-03", SourceTZ: "UTC", App: request.Agent, Model: request.Model, Requests: 2,
+		Tokens: model.TokenCounts{Input: 10},
+	}
+	for _, tc := range []struct {
+		name        string
+		rollupFirst bool
+	}{
+		{name: "request first"},
+		{name: "rollup first", rollupFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := NewState(ByDay, time.UTC, nil)
+			push := []func() error{
+				func() error { return state.Push(request) },
+				func() error { return state.PushRollup(rollup) },
+			}
+			if tc.rollupFirst {
+				slices.Reverse(push)
+			}
+			for _, f := range push {
+				if err := f(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := state.Finish()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Groups) != 2 || got.Groups[0].Key != rollup.Day {
+				t.Fatalf("want one day group and the total, got %+v", got.Groups)
+			}
+			if group := got.Groups[0]; group.CostDetail != "mixed" || got.Totals.CostDetail != "mixed" {
+				t.Errorf("group CostDetail = %q, total CostDetail = %q, want both mixed", group.CostDetail, got.Totals.CostDetail)
+			}
+			if got.Totals.Requests != 3 || got.Totals.Tokens.Input.String() != "17" {
+				t.Errorf("want 3 requests and 17 input tokens, got %+v", got.Totals)
+			}
+		})
+	}
+}
+
 func TestDecodedGroupRequiresAnExactFooter(t *testing.T) {
 	label := "合计"
 	total := Group{Key: label, Requests: 1}
