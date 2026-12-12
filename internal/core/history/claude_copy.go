@@ -47,34 +47,36 @@ func (d *DB) ClaudeCompanions(ctx context.Context, events []model.UsageEvent) (r
 		}
 	}()
 	result = make(map[string]map[string]bool)
-	seen := make(map[string]bool)
-	for _, e := range events {
-		if _, _, ok := e.CopyIdentity(); !ok {
-			continue
+	seen := make(map[sqlcgen.FindEventByAliasParams]bool)
+	loaded := make(map[int64]bool)
+	lookup := func(scheme, value, record string) error {
+		alias := sqlcgen.FindEventByAliasParams{App: model.ClaudeCode.String(), Scheme: scheme, Value: value}
+		if seen[alias] {
+			return nil
 		}
-		scheme, value, strong := e.NativeIdentity()
-		if !strong || seen[value] {
-			continue
-		}
-		seen[value] = true
+		seen[alias] = true
 		if snap == nil {
 			snap, err = d.ReadSnapshot(ctx)
 			if err != nil {
-				return nil, err
+				return err
 			}
 		}
-		id, err := snap.q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: e.Agent.String(), Scheme: scheme, Value: value})
+		id, err := snap.q.FindEventByAlias(ctx, alias)
 		if errors.Is(err, sql.ErrNoRows) {
-			continue
+			return nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
+		if loaded[id] {
+			return nil
+		}
+		loaded[id] = true
 		after := ""
 		for {
 			keys, err := snap.q.ListClaudeOriginKeysAfter(ctx, sqlcgen.ListClaudeOriginKeysAfterParams{EventID: id, AfterKey: after, PageSize: 64})
 			if err != nil {
-				return nil, err
+				return err
 			}
 			for _, key := range keys {
 				if path, _, ok := claudePosition(key); ok {
@@ -82,13 +84,34 @@ func (d *DB) ClaudeCompanions(ctx context.Context, events []model.UsageEvent) (r
 					if result[path] == nil {
 						result[path] = make(map[string]bool)
 					}
-					result[path][e.RecordID] = true
+					result[path][record] = true
 				}
 			}
 			if len(keys) < 64 {
 				break
 			}
 			after = keys[len(keys)-1]
+		}
+		return nil
+	}
+	for _, e := range events {
+		if e.Agent != model.ClaudeCode {
+			continue
+		}
+		scheme, value, strong := e.NativeIdentity()
+		if !strong {
+			continue
+		}
+		// A message can advance without a UUID or a request ID. Its own
+		// identity is sufficient for a reread, never for a cross-session merge.
+		if err := lookup(scheme, value, e.RecordID); err != nil {
+			return nil, err
+		}
+		if scheme, value, ok := e.CopyIdentity(); ok {
+			// A new terminal can join a different, unchanged group.
+			if err := lookup(scheme, value, e.RecordID); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return result, nil
@@ -214,8 +237,20 @@ func obsoleteClaudeCopies(ctx context.Context, q *sqlcgen.Queries, writes []Even
 		if err != nil {
 			return nil, err
 		}
-		if decision.class != Update && (decision.class != Unchanged || copyValue == "") {
+		if decision.unprovenClaude || decision.claudeWinner != w.EventKey || (decision.class != Update && decision.class != Unchanged) {
 			continue
+		}
+		if copyValue == "" {
+			// An unchanged payload can have a new winning position without
+			// a UUID. A lone winner supersedes the old proof. A partial replay
+			// cannot withdraw proof on behalf of other, unread sessions.
+			links, err := q.CountClaudeLinks(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			if links.Messages != 1 {
+				continue
+			}
 		}
 		for _, value := range aliases {
 			if value != copyValue {

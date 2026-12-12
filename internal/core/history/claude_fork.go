@@ -17,14 +17,13 @@ import (
 // alias can be assigned from complete readings of that original copy.
 type claudeForkMember struct {
 	index   int
-	id      int64
-	anchor  bool
-	aliases []EventAlias
-	origins []string
+	anchors []int64
+	aliases []sqlcgen.TransferAliasParams
+	origins []sqlcgen.TransferOriginParams
 }
 
 func sameForkMember(a, b claudeForkMember) bool {
-	return a.index == b.index && a.id == b.id && a.anchor == b.anchor &&
+	return a.index == b.index && slices.Equal(a.anchors, b.anchors) &&
 		slices.Equal(a.aliases, b.aliases) && slices.Equal(a.origins, b.origins)
 }
 
@@ -116,9 +115,69 @@ func claudeMessageOwners(ctx context.Context, q *sqlcgen.Queries, writes []Event
 	return owners, nil
 }
 
+func (p *claudeForkPlan) keepOld(indexes []int) {
+	if p.hold == nil {
+		p.hold = make(map[int]bool)
+	}
+	for _, i := range indexes {
+		p.hold[i] = true
+	}
+}
+
 func planClaudeForks(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite, owners []claudeMessageOwner) (claudeForkPlan, error) {
 	var plan claudeForkPlan
-	for _, owner := range owners {
+	// Two earlier facts can both contribute sessions to the same new
+	// terminal. Follow that connection transitively before moving any link.
+	// Most scans have no split at all and need no reverse index.
+	var byWrite map[int][]int
+	visited := make(map[int]bool)
+	for start, owner := range owners {
+		if len(owner.indexes) < 2 || visited[start] {
+			continue
+		}
+		if byWrite == nil {
+			byWrite = make(map[int][]int)
+			for n, old := range owners {
+				for _, i := range old.indexes {
+					byWrite[i] = append(byWrite[i], n)
+				}
+			}
+		}
+		visited[start] = true
+		component := []int{start}
+		var indexes []int
+		for n := 0; n < len(component); n++ {
+			for _, i := range owners[component[n]].indexes {
+				if len(byWrite[i]) == 0 {
+					continue
+				}
+				indexes = append(indexes, i)
+				for _, other := range byWrite[i] {
+					if !visited[other] {
+						visited[other] = true
+						component = append(component, other)
+					}
+				}
+				delete(byWrite, i)
+			}
+		}
+		slices.Sort(indexes)
+		members, drops, err := proveClaudeSplit(ctx, q, writes, indexes, owners, component)
+		if err != nil {
+			return plan, err
+		}
+		if len(members) == 0 {
+			plan.keepOld(indexes)
+			continue
+		}
+		plan.members = append(plan.members, members...)
+		plan.obsolete = append(plan.obsolete, drops...)
+	}
+
+	for n, owner := range owners {
+		if visited[n] {
+			continue
+		}
 		id, indexes := owner.id, owner.indexes
 		links, err := q.CountClaudeLinks(ctx, id)
 		if err != nil {
@@ -141,10 +200,10 @@ func planClaudeForks(ctx context.Context, q *sqlcgen.Queries, writes []EventWrit
 			return plan, err
 		}
 		w := writes[indexes[0]]
-		if len(indexes) == 1 && sameClaudeObservation(row, w, tokens) && (claudeCopyValue(w) == "" || slices.Contains(prior, claudeCopyValue(w))) {
+		if sameClaudeObservation(row, w, tokens) && (claudeCopyValue(w) == "" || slices.Contains(prior, claudeCopyValue(w))) {
 			continue
 		}
-		if len(indexes) == 1 && validClaudeCopy(w) {
+		if validClaudeCopy(w) {
 			all, err := allClaudeMembersPresent(ctx, q, id, links.Messages, w)
 			if err != nil {
 				return plan, err
@@ -153,26 +212,7 @@ func planClaudeForks(ctx context.Context, q *sqlcgen.Queries, writes []EventWrit
 				continue
 			}
 		}
-		var split []claudeForkMember
-		if len(indexes) > 1 && len(prior) == 1 && links.Aliases == links.Messages+1 && row.OriginRank == int64(NativeLog) {
-			split, err = proveClaudeSplit(ctx, q, row, tokens, links, prior[0], writes, indexes)
-			if err != nil {
-				return plan, err
-			}
-		}
-		if len(split) != 0 {
-			plan.members = append(plan.members, split...)
-			if !slices.ContainsFunc(split, func(m claudeForkMember) bool { return claudeCopyValue(writes[m.index]) == prior[0] }) {
-				plan.obsolete = append(plan.obsolete, obsoleteClaudeCopy{id, prior[0]})
-			}
-		} else {
-			if plan.hold == nil {
-				plan.hold = make(map[int]bool)
-			}
-			for _, i := range indexes {
-				plan.hold[i] = true
-			}
-		}
+		plan.keepOld(indexes)
 	}
 	return plan, nil
 }
@@ -208,107 +248,171 @@ func allClaudeMembersPresent(ctx context.Context, q *sqlcgen.Queries, id, count 
 	return int64(len(seen)) == count, nil
 }
 
-// A split may leave several sessions sharing one terminal. Prove each
-// destination from actual reads, then account for every durable message
-// and origin, including all the earlier stream lines. Unknown provenance
-// (including a CCS origin) leaves the entire original fact untouched.
-func proveClaudeSplit(ctx context.Context, q *sqlcgen.Queries, old Row, tokens model.TokenCounts, links sqlcgen.CountClaudeLinksRow, proof string, writes []EventWrite, indexes []int) ([]claudeForkMember, error) {
+type claudePrior struct {
+	row                         Row
+	tokens                      model.TokenCounts
+	proof                       string
+	links                       sqlcgen.CountClaudeLinksRow
+	messages, origins           int64
+	anchored, matched, retained bool
+}
+
+// Every old owner must be proved in full, even a single-session owner
+// joining a split. A missing file or a foreign link (e.g. CCS) freezes
+// just this connected set of requests.
+func proveClaudeSplit(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite, indexes []int, owners []claudeMessageOwner, component []int) ([]claudeForkMember, []obsoleteClaudeCopy, error) {
+	old := make(map[int64]*claudePrior, len(component))
+	for _, n := range component {
+		id := owners[n].id
+		stored, err := q.GetEvent(ctx, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		links, err := q.CountClaudeLinks(ctx, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		proofs, err := q.ListClaudeCopyAliases(ctx, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if stored.OriginRank != int64(NativeLog) || links.Messages == 0 || len(proofs) > 1 ||
+			links.Messages > 1 && len(proofs) != 1 || links.Aliases != links.Messages+int64(len(proofs)) {
+			return nil, nil, nil
+		}
+		tokens, err := Row(stored).TokensParsed()
+		if err != nil {
+			return nil, nil, err
+		}
+		prior := &claudePrior{row: Row(stored), tokens: tokens, links: links}
+		if len(proofs) == 1 {
+			prior.proof = proofs[0]
+		}
+		old[id] = prior
+	}
+
 	var split []claudeForkMember
 	assigned := make(map[string]bool)
-	var origins int64
-	var anchor, matchedRow bool
 	for _, index := range indexes {
-		w := writes[index]
-		if _, ok := claudeRead(w); !ok {
-			return nil, nil
+		group := claudeForkMember{index: index}
+		ok, err := group.prove(ctx, q, writes[index], old, assigned)
+		if !ok || err != nil {
+			return nil, nil, err
 		}
-		group := claudeForkMember{index: index, id: old.ID}
-		latest := make(map[string]EventWrite)
-		prior := make(map[string]bool)
-		reads := make(map[string]EventWrite)
-		for i := -1; i < len(w.ClaudeObservations); i++ {
-			v := w
-			if i >= 0 {
-				v = w.ClaudeObservations[i]
-			}
-			event, ok := claudeRead(v)
-			if !ok || !sameText(v.RecordID, old.RecordID) {
-				return nil, nil
-			}
-			if previous, found := reads[v.EventKey]; found {
-				if !sameClaudeRead(previous, v) {
-					return nil, nil
-				}
-				continue
-			}
-			reads[v.EventKey] = v
-			key := *v.SessionID + "|" + *v.RecordID
-			best, exists := latest[key]
-			if !exists || winsClaudeRead(event, best) {
-				latest[key] = v
-			}
-
-			owner, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "native_file", OriginKey: v.EventKey})
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			if owner != old.ID {
-				return nil, nil
-			}
-			group.origins = append(group.origins, v.EventKey)
-			origins++
-			group.anchor = group.anchor || old.EventKey == v.EventKey
-			if sameClaudeObservation(old, v, tokens) && claudeCopyValue(v) == proof && validClaudeCopy(v) {
-				prior[key] = true
-				matchedRow = matchedRow || rowContentEqual(old, v)
-			}
-		}
-		for _, a := range w.Aliases {
-			if a.App != w.App || (a.Scheme != "claude-message" && a.Scheme != "claude-copy") {
-				return nil, nil
-			}
-			owner, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: w.App.String(), Scheme: a.Scheme, Value: a.Value})
-			newAlias := errors.Is(err, sql.ErrNoRows)
-			if err != nil && !newAlias {
-				return nil, err
-			}
-			if !newAlias {
-				if owner != old.ID {
-					return nil, nil
-				}
-				group.aliases = append(group.aliases, a)
-			}
-			if a.Scheme == "claude-copy" {
-				if !validClaudeCopy(w) || a.Value != claudeCopyValue(w) {
-					return nil, nil
-				}
-				continue
-			}
-			terminal, ok := latest[a.Value]
-			if !ok || assigned[a.Value] || !sameClaudeTerminal(w, terminal) {
-				return nil, nil
-			}
-			delete(latest, a.Value)
-			if !newAlias {
-				if !prior[a.Value] {
-					return nil, nil
-				}
-				assigned[a.Value] = true
-			}
-		}
-		if len(latest) != 0 || len(group.origins) == 0 {
-			return nil, nil
-		}
-		anchor = anchor || group.anchor
 		split = append(split, group)
 	}
-	if !anchor || !matchedRow || int64(len(assigned)) != links.Messages || origins != links.Origins {
-		return nil, nil
+	var drops []obsoleteClaudeCopy
+	for _, n := range component {
+		p := old[owners[n].id]
+		if !p.anchored || !p.matched || p.messages != p.links.Messages || p.origins != p.links.Origins {
+			return nil, nil, nil
+		}
+		if p.proof != "" && !p.retained {
+			drops = append(drops, obsoleteClaudeCopy{p.row.ID, p.proof})
+		}
 	}
-	return split, nil
+	return split, drops, nil
+}
+
+// Reconstruct the terminal per session from real source positions. Bind
+// each old origin to its own message owner, never just to any member of
+// the component. The current representative may have changed.
+func (group *claudeForkMember) prove(ctx context.Context, q *sqlcgen.Queries, w EventWrite, old map[int64]*claudePrior, assigned map[string]bool) (bool, error) {
+	latest := make(map[string]EventWrite)
+	reads := make(map[string]EventWrite)
+	sources := make(map[string]int64)
+	matched := make(map[string]bool)
+	for i := -1; i < len(w.ClaudeObservations); i++ {
+		v := w
+		if i >= 0 {
+			v = w.ClaudeObservations[i]
+		}
+		event, ok := claudeRead(v)
+		if !ok || !sameText(v.RecordID, w.RecordID) {
+			return false, nil
+		}
+		if previous, found := reads[v.EventKey]; found {
+			if !sameClaudeRead(previous, v) {
+				return false, nil
+			}
+			continue
+		}
+		reads[v.EventKey] = v
+		key := *v.SessionID + "|" + *v.RecordID
+		if best, exists := latest[key]; !exists || winsClaudeRead(event, best) {
+			latest[key] = v
+		}
+		owner, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "native_file", OriginKey: v.EventKey})
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		p := old[owner]
+		if p == nil || !sameText(p.row.RecordID, v.RecordID) || sources[key] != 0 && sources[key] != owner {
+			return false, nil
+		}
+		sources[key] = owner
+		group.origins = append(group.origins, sqlcgen.TransferOriginParams{PreviousOwner: owner, Kind: "native_file", OriginKey: v.EventKey})
+		p.origins++
+		if p.row.EventKey == v.EventKey {
+			p.anchored = true
+			group.anchors = append(group.anchors, owner)
+		}
+		if sameClaudeObservation(p.row, v, p.tokens) && claudeCopyValue(v) == p.proof && (p.proof == "" || validClaudeCopy(v)) {
+			matched[key] = true
+			p.matched = p.matched || rowContentEqual(p.row, v)
+		}
+	}
+	for _, o := range w.Origins {
+		if _, read := reads[o.Key]; !read || o.Kind != "native_file" || o.App != w.App {
+			return false, nil
+		}
+	}
+	for _, a := range w.Aliases {
+		if a.App != w.App || (a.Scheme != "claude-message" && a.Scheme != "claude-copy") {
+			return false, nil
+		}
+		owner, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: w.App.String(), Scheme: a.Scheme, Value: a.Value})
+		newAlias := errors.Is(err, sql.ErrNoRows)
+		if err != nil && !newAlias {
+			return false, err
+		}
+		p := old[owner]
+		if !newAlias {
+			if p == nil {
+				return false, nil
+			}
+			group.aliases = append(group.aliases, sqlcgen.TransferAliasParams{PreviousOwner: owner, App: w.App.String(), Scheme: a.Scheme, Value: a.Value})
+		}
+		if a.Scheme == "claude-copy" {
+			if !validClaudeCopy(w) || a.Value != claudeCopyValue(w) {
+				return false, nil
+			}
+			if !newAlias {
+				if p.proof != a.Value || p.retained {
+					return false, nil
+				}
+				p.retained = true
+			}
+			continue
+		}
+		terminal, ok := latest[a.Value]
+		if !ok || assigned[a.Value] || !sameClaudeTerminal(w, terminal) || sources[a.Value] != owner {
+			return false, nil
+		}
+		delete(latest, a.Value)
+		assigned[a.Value] = true
+		if !newAlias {
+			if !matched[a.Value] {
+				return false, nil
+			}
+			p.messages++
+		}
+	}
+	slices.Sort(group.anchors)
+	return len(latest) == 0 && len(group.origins) > 0, nil
 }
 
 func winsClaudeRead(event model.UsageEvent, other EventWrite) bool {
@@ -324,13 +428,15 @@ func sameClaudeTerminal(w, v EventWrite) bool {
 		slices.ContainsFunc(w.Origins, func(o EventOrigin) bool { return o.Kind == "native_file" && o.Key == v.EventKey })
 }
 
-// Keep the original ID with the original source key. Transfer the other
-// members' proven native links without recreating their provenance.
+// Each old ID stays with its original source key. If several keys now
+// share a terminal, keep the oldest ID. Move all proven links to their
+// destinations before retiring any surplus row.
 func (p claudeForkPlan) apply(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite, summary *WriteSummary) error {
 	for _, m := range p.members {
 		w := writes[m.index]
-		id := m.id
-		if m.anchor {
+		var id int64
+		if len(m.anchors) > 0 {
+			id = m.anchors[0]
 			row, err := q.GetEvent(ctx, id)
 			if err != nil {
 				return err
@@ -351,13 +457,19 @@ func (p claudeForkPlan) apply(ctx context.Context, q *sqlcgen.Queries, writes []
 			}
 			summary.Inserted++
 			summary.InsertedTokens = summary.InsertedTokens.AddCounts(w.Tokens)
-			for _, origin := range m.origins {
-				if err := q.TransferOrigin(ctx, sqlcgen.TransferOriginParams{PreviousOwner: m.id, Keeper: id, Kind: "native_file", OriginKey: origin}); err != nil {
+		}
+		for _, origin := range m.origins {
+			if origin.PreviousOwner != id {
+				origin.Keeper = id
+				if err := q.TransferOrigin(ctx, origin); err != nil {
 					return err
 				}
 			}
-			for _, a := range m.aliases {
-				if err := q.TransferAlias(ctx, sqlcgen.TransferAliasParams{PreviousOwner: m.id, Keeper: id, App: w.App.String(), Scheme: a.Scheme, Value: a.Value}); err != nil {
+		}
+		for _, a := range m.aliases {
+			if a.PreviousOwner != id {
+				a.Keeper = id
+				if err := q.TransferAlias(ctx, a); err != nil {
 					return err
 				}
 			}
@@ -373,6 +485,23 @@ func (p claudeForkPlan) apply(ctx context.Context, q *sqlcgen.Queries, writes []
 		if err := saveClaudeWinner(ctx, q, id, w.EventKey); err != nil {
 			return err
 		}
+	}
+	for _, m := range p.members {
+		if len(m.anchors) < 2 {
+			continue
+		}
+		var losers []Row
+		for _, id := range m.anchors[1:] {
+			row, err := q.GetEvent(ctx, id)
+			if err != nil {
+				return err
+			}
+			losers = append(losers, Row(row))
+		}
+		if err := mergeFacts(ctx, q, m.anchors[0], losers); err != nil {
+			return err
+		}
+		summary.Merged += uint64(len(losers))
 	}
 	return nil
 }

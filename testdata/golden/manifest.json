@@ -1,7 +1,7 @@
 {
   "cases": {
     "claude_approved/alias": {
-      "approvals_sha256": "3cbac77e048e8b54ccc65c52a8be3d217869e56d9c894249d5fd33cac670c44f",
+      "approvals_sha256": "92b4b516af34b89cee4a7fa2c9885c86ac99b0afc1f7bf6406b64e3da12025fe",
       "input_sha256": {
         "agents/claude/project/a.jsonl": "3ba961587877cfcb8eb19f0725b4b488328f3bab42e4bf7980364a29eceb7122",
         "agents/claude/project/b.jsonl": "bee9d721eba26019a0c9ea0e8624cc5c52b6083e4c2641642f5d9e2b0e82e75f",
@@ -11,7 +11,7 @@
       "rust_output_sha256": "edcbd80f714d5209512b1827fdfe8f2e04b452da43e54d11040dcc4f763a754c"
     },
     "claude_approved/delimiter": {
-      "approvals_sha256": "4fb7c7c2d9fa65f1b63398bc906bfae6c04d061622046e6d8645476897f253d0",
+      "approvals_sha256": "0321fda266805e665004379d253c97d5bde2c906f69f1338b40596c61be668a3",
       "input_sha256": {
         "agents/claude/project/a.jsonl": "b04bc290b21dfe719e8633f44e0c62bba9c8d6e52043fe5ff6d1e96932540ec6",
         "agents/claude/project/b.jsonl": "342fce4bcb47beecbabf777fbc91fb8e25b2340f8b41ca05da2fbc38054505d5",
@@ -21,7 +21,7 @@
       "rust_output_sha256": "4f5f7517c53720512d6527e104033e4f356d7284135b5c9d0956e5eec68b544b"
     },
     "core": {
-      "approvals_sha256": "0ea0e520dee7c3aae085d4ed5757a9c67cb36a61e98f83165034ad6ba9141f41",
+      "approvals_sha256": "52e14fb91f09e4be83f31d31972a839df561152fdf8cb40fafcdf0977ef2d356",
       "input_sha256": {
         "agents/antigravity/brain/fixture-session/.system_generated/logs/transcript.jsonl": "5ca0ded3084d4564899f35591d1b57f0e05b7c951ac562b05606baf6fc92a76a",
         "agents/claude/project/one.jsonl": "613b8656313927e29aac40b77f04e90ce72b1e02e8f346547380edd63357d351",
@@ -53,7 +53,7 @@
       "rust_output_sha256": "1cd80b8c7e88f4976d61bbcbb78bb8c65f9eacd88a93db5929bcf100a725852c"
     },
     "junction_conflict": {
-      "approvals_sha256": "44f060280e1121c63ce309b1c53c1eea1204182adbae2b49d55ee12041b18adb",
+      "approvals_sha256": "69c045ede2ce1b4a26e9f4551ed7d171c04be7eb3810b82abce80d26900efa75",
       "input_sha256": {
         "agents/antigravity/brain/fixture-session/.system_generated/logs/transcript.jsonl": "8a35bbd5cd2aeca867d1fcb68d2dc9a93028dd3b3dbc91770d244bfd710c3319",
         "agents/claude/healthy/request.jsonl": "f3f7afc61f517d6072acfd57e25bd9820c1ea2f9460b69022f9571694354b57d",
@@ -64,7 +64,7 @@
       "rust_output_sha256": "f6cb66cef074b41951b81c2e6a436459b7b7ba9f997947f7f72fa12e32aed1b2"
     },
     "mixed_zone": {
-      "approvals_sha256": "79a16a24ac833681760654dfd02b0008aa73d725cb2e4cd4421dc2b30ccdaf5e",
+      "approvals_sha256": "6beaf35c8c7f367d91963d62f0a30129261d458cdf9af1601c9f470fbe00a4c9",
       "input_sha256": {
         "agents/claude/project/session.jsonl": "00d1d2045aac5b19522e4121ef68d567be9915b16b0ce286cc5749f308269322",
         "data/pricing.toml": "e090f999c7aced42df235b424854ef45e5b6113f1f56e57fcee0c8b50b6fbc8b",
