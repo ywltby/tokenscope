@@ -1,6 +1,12 @@
 [
   {
     "fixture": "junction_conflict",
+    "go": "7|disabled-d76b56741d9489c6|claude-terminal-v1",
+    "pointer": "/history/source_files/0/context_revision",
+    "rust": "7|disabled-d76b56741d9489c6"
+  },
+  {
+    "fixture": "junction_conflict",
     "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:sha:c5e219e94a1f568c|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
     "pointer": "/queries/ownership/drills/same_day/pricing_revision",
     "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:c5e219e94a1f568c|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"

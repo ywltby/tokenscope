@@ -97,6 +97,14 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 	for _, e := range result.AntigravityObservations {
 		pending = append(pending, eventAndCopies{event: e})
 	}
+	var claudeReads map[[2]string][]model.UsageEvent
+	if len(result.ClaudeObservations) > 0 {
+		claudeReads = make(map[[2]string][]model.UsageEvent)
+		for _, e := range result.ClaudeObservations {
+			key := [2]string{e.SessionID, e.RecordID}
+			claudeReads[key] = append(claudeReads[key], e)
+		}
+	}
 	var codeBuddyObservations map[[2]string][]model.UsageEvent
 	if len(result.CodeBuddyObservations) > 0 {
 		codeBuddyObservations = make(map[[2]string][]model.UsageEvent)
@@ -136,7 +144,16 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 				w.ModelRaw, w.ModelIdentity = name, modelid.IdentityKey(name)
 			}
 		}
+		if w.App == model.ClaudeCode {
+			for _, e := range claudeReads[[2]string{item.event.SessionID, item.event.RecordID}] {
+				w.ClaudeObservations = append(w.ClaudeObservations, nativeWrite(e))
+			}
+		}
 		for _, copy := range item.copies {
+			w.ClaudeObservations = append(w.ClaudeObservations, nativeWrite(copy))
+			for _, e := range claudeReads[[2]string{copy.SessionID, copy.RecordID}] {
+				w.ClaudeObservations = append(w.ClaudeObservations, nativeWrite(e))
+			}
 			addNativeIdentity(&w, copy)
 			addCopyIdentity(&w, copy)
 			key := copy.NativeSourceKey()

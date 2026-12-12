@@ -374,6 +374,13 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		}
 	}
 	var events []model.UsageEvent
+	type cachedClaudeFile struct {
+		path, key string
+		row       discovery.ResolvedRoot
+		mapping   *claude.ProjectMapping
+		stamp     fileStamp
+	}
+	var cachedClaude []cachedClaudeFile
 	var quotaPairs []history.CodexQuotaPair
 	var unresolvedQuota bool
 	var retractions []history.EventRetraction
@@ -409,7 +416,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		contextRev := fmt.Sprintf("%d|", ParseRulesRevision)
 		if row.App == model.ClaudeCode {
 			mapping = claude.LoadProjectMappingScoped(row.MappingPath, opts.AcceptanceRoot)
-			contextRev += mapping.Revision()
+			contextRev += mapping.Revision() + "|claude-terminal-v1"
 		} else if row.App == model.AntigravityCLI {
 			ag = antigravity.NewAdapter(root, opts.AcceptanceRoot, antigravity.LoadWorkspace(root, opts.AcceptanceRoot))
 			contextRev += ag.ContextRevision()
@@ -499,6 +506,9 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				if row.App == model.Codex && old.Diagnostic != nil && *old.Diagnostic == history.CodexQuotaDiagnostic {
 					unresolvedQuota = true
 				}
+				if row.App == model.ClaudeCode {
+					cachedClaude = append(cachedClaude, cachedClaudeFile{path, keyPath, row, mapping, before})
+				}
 				stats.AddFile(source.FileParse{Stats: cachedSourceStats(old.Stats)})
 				continue
 			}
@@ -536,7 +546,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				registrations = append(registrations, history.SourceFileRecord{Key: key, Fingerprint: after.fingerprint(textHash), SizeBytes: after.size,
 					MTimeMS: after.mtime, ContextRevision: rev, LastSuccessUTC: &success, Stats: calcSourceStats(parsed.Stats)})
 			}
-			requiresStable := ag != nil || row.App == model.CodeBuddyCLI
+			requiresStable := ag != nil || row.App == model.CodeBuddyCLI || row.App == model.ClaudeCode
 			if requiresStable && (!stable || parsed.Stats.IOErrors != 0) {
 				out.RetryRequired = true
 			} else {
@@ -551,6 +561,32 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			for _, previous := range knownRows {
 				if k := previous.Key; k.App == row.App && k.Root == rootKey && !seen[k.Path] {
 					missing = append(missing, k)
+				}
+			}
+		}
+	}
+	// A newly discovered copy may contain only an old streaming value.
+	// Recheck related messages in enabled, unchanged files before grouping.
+	// Their file statistics and checkpoint have already been counted.
+	if len(cachedClaude) > 0 && len(events) > 0 {
+		companions, err := db.ClaudeCompanions(ctx, events)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range cachedClaude {
+			ids := companions[f.key]
+			if len(ids) == 0 {
+				continue
+			}
+			parsed, err := parseFile(f.path, f.row, opts.AcceptanceRoot, f.mapping, nil)
+			if err != nil || parsed.Stats.IOErrors != 0 || stampFile(f.path, f.row, opts.AcceptanceRoot) != f.stamp {
+				warn(model.ClaudeCode, "Claude Code 的相关来源无法稳定复核："+f.path)
+				out.RetryRequired = true
+				continue
+			}
+			for _, e := range parsed.Events {
+				if ids[e.RecordID] {
+					events = append(events, e)
 				}
 			}
 		}
@@ -587,6 +623,10 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	}
 	if written.AmbiguousModels != 0 {
 		warn(model.Codex, fmt.Sprintf("Codex 模型归属纠正候选不唯一：跳过 %d 条", written.AmbiguousModels))
+	}
+	if written.UnprovenClaude != 0 {
+		warn(model.ClaudeCode, fmt.Sprintf("Claude Code 有 %d 条旧请求缺少完整的胜出来源证据，已保留原用量和项目", written.UnprovenClaude))
+		out.RetryRequired = true
 	}
 	if unresolvedQuota || written.AmbiguousQuotaPairs != 0 {
 		warn(model.Codex, "Codex 额度通知后的部分计数缺少完整配对证据，保留原历史")

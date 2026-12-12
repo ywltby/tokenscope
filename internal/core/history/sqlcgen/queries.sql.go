@@ -149,6 +149,27 @@ func (q *Queries) AddOrigin(ctx context.Context, arg AddOriginParams) (int64, er
 	return result.RowsAffected()
 }
 
+const countClaudeLinks = `-- name: CountClaudeLinks :one
+SELECT
+  (SELECT COUNT(*) FROM event_aliases a WHERE a.event_id = ?1) AS aliases,
+  (SELECT COUNT(*) FROM event_aliases m WHERE m.event_id = ?1
+    AND m.app='claude-code' AND m.identity_scheme='claude-message') AS messages,
+  (SELECT COUNT(*) FROM event_origins o WHERE o.event_id = ?1) AS origins
+`
+
+type CountClaudeLinksRow struct {
+	Aliases  int64
+	Messages int64
+	Origins  int64
+}
+
+func (q *Queries) CountClaudeLinks(ctx context.Context, eventID int64) (CountClaudeLinksRow, error) {
+	row := q.db.QueryRowContext(ctx, countClaudeLinks, eventID)
+	var i CountClaudeLinksRow
+	err := row.Scan(&i.Aliases, &i.Messages, &i.Origins)
+	return i, err
+}
+
 const countCodexProofs = `-- name: CountCodexProofs :one
 SELECT
   (SELECT COUNT(*) FROM event_aliases a WHERE a.event_id = ?1) AS aliases,
@@ -798,6 +819,71 @@ func (q *Queries) InvalidateSourceContext(ctx context.Context, arg InvalidateSou
 	return err
 }
 
+const listClaudeCopyAliases = `-- name: ListClaudeCopyAliases :many
+SELECT identity_value FROM event_aliases
+WHERE event_id = ?1 AND app = 'claude-code' AND identity_scheme = 'claude-copy'
+ORDER BY identity_value
+`
+
+func (q *Queries) ListClaudeCopyAliases(ctx context.Context, eventID int64) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listClaudeCopyAliases, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var identity_value string
+		if err := rows.Scan(&identity_value); err != nil {
+			return nil, err
+		}
+		items = append(items, identity_value)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listClaudeOriginKeysAfter = `-- name: ListClaudeOriginKeysAfter :many
+SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
+WHERE event_id = ?1 AND app = 'claude-code' AND origin_kind = 'native_file'
+  AND origin_key > ?2
+ORDER BY origin_key LIMIT ?3
+`
+
+type ListClaudeOriginKeysAfterParams struct {
+	EventID  int64
+	AfterKey string
+	PageSize int64
+}
+
+func (q *Queries) ListClaudeOriginKeysAfter(ctx context.Context, arg ListClaudeOriginKeysAfterParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listClaudeOriginKeysAfter, arg.EventID, arg.AfterKey, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var origin_key string
+		if err := rows.Scan(&origin_key); err != nil {
+			return nil, err
+		}
+		items = append(items, origin_key)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCodeBuddyOriginKeysBefore = `-- name: ListCodeBuddyOriginKeysBefore :many
 SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
 WHERE event_id = ?1 AND app = 'codebuddy-cli' AND origin_kind = 'native_file'
@@ -1039,6 +1125,25 @@ func (q *Queries) ReadSourceFile(ctx context.Context, arg ReadSourceFileParams) 
 		&i.ParsedEvents,
 	)
 	return i, err
+}
+
+const removeClaudeCopyAlias = `-- name: RemoveClaudeCopyAlias :execrows
+DELETE FROM event_aliases
+WHERE event_id = ?1 AND app = 'claude-code'
+  AND identity_scheme = 'claude-copy' AND identity_value = ?2
+`
+
+type RemoveClaudeCopyAliasParams struct {
+	EventID       int64
+	IdentityValue string
+}
+
+func (q *Queries) RemoveClaudeCopyAlias(ctx context.Context, arg RemoveClaudeCopyAliasParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, removeClaudeCopyAlias, arg.EventID, arg.IdentityValue)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const removeEvent = `-- name: RemoveEvent :exec

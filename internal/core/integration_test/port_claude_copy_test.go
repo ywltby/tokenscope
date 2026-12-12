@@ -16,6 +16,192 @@ import (
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
+func TestClaudeCopyRepresentativeAndProjectConverge(t *testing.T) {
+	for _, order := range []string{"za", "az"} {
+		t.Run(order, func(t *testing.T) { checkClaudeCycles(t, testutil.RecycledTempDir(t), order, true) })
+	}
+}
+
+func TestClaudeCopiesAdvanceTogether(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	opts := claudeWinnerOptions(t, root, "owned")
+	s := portService(t)
+	for _, phase := range []string{"shared", "advanced", "unchanged"} {
+		for _, session := range []string{"a", "z"} {
+			first := claudeWinnerLine(session, "C:/"+session, 7, true)
+			if phase == "advanced" {
+				first += strings.NewReplacer("15:00:00", "15:00:01", "\"uuid\":\"uuid\"", "\"uuid\":\"final\"").Replace(claudeWinnerLine(session, "C:/"+session, 5, true))
+			}
+			if phase != "unchanged" {
+				portWrite(t, filepath.Join(root, "logs", session+".jsonl"), first)
+			}
+		}
+		got, err := s.Summary(t.Context(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Release(got.QueryID)
+		want := "5"
+		if phase == "shared" {
+			want = "7"
+		}
+		if got.Totals.Requests != 1 || got.Totals.Tokens.Input.String() != want || len(got.Warnings) > 0 {
+			t.Errorf("%s wanted 1 request and %s input: %+v / %v", phase, want, got.Totals, got.Warnings)
+		}
+	}
+}
+
+func TestClaudeCopyCannotMergePastAHigherTerminal(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	opts := claudeWinnerOptions(t, root, "owned")
+	a, z := filepath.Join(root, "logs", "a.jsonl"), filepath.Join(root, "logs", "z.jsonl")
+	portWrite(t, a, strings.Replace(claudeWinnerLine("a", "C:/a", 7, false), "15:00:00", "15:00:01", 1))
+	portWrite(t, z, claudeWinnerLine("z", "C:/z", 7, false))
+	s := portService(t)
+	check := func(stage string) {
+		t.Helper()
+		got, err := s.Summary(t.Context(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Release(got.QueryID)
+		if got.Totals.Requests != 2 || got.Totals.Tokens.Total().String() != "20" {
+			t.Fatalf("%s merged conflicting terminals: %+v / %v", stage, got.Totals, got.Warnings)
+		}
+	}
+	check("distinct")
+	// A later terminal is already durable. Seeing only an older pair of
+	// copies on disk cannot authorize deleting either accepted request.
+	portWrite(t, a, claudeWinnerLine("a", "C:/a", 7, true))
+	portWrite(t, z, claudeWinnerLine("z", "C:/z", 7, true))
+	check("older copies")
+	opts.Refresh = true
+	check("rescan")
+}
+
+func TestClaudeCopyLegacyOwnerRequiresOneReparse(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	opts := claudeWinnerOptions(t, root, "owned")
+	ctx := t.Context()
+	s := portService(t)
+	for _, session := range []string{"z", "a"} {
+		portWrite(t, filepath.Join(root, "logs", session+".jsonl"), claudeWinnerLine(session, "C:/"+session, 7, true))
+		got, err := s.Summary(ctx, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Release(got.QueryID)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(opts.DataDir, "history.db")
+	db, err := sqliteengine.OpenReadWrite(path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(ctx, "UPDATE usage_events SET session_id='z',project_key='C:/z',session_initial_cwd='C:/z',event_cwd='C:/z'; DELETE FROM history_meta WHERE key LIKE 'claude_winner_key:%'; UPDATE source_files SET context_revision=replace(context_revision,'|claude-terminal-v1','')")
+	if closeErr := db.Close(); err != nil || closeErr != nil {
+		t.Fatalf("seed %v / %v", err, closeErr)
+	}
+	prior := portAGRegistrations(t, opts.DataDir)
+	for _, phase := range []string{"upgrade", "restart", "forced"} {
+		s = portService(t)
+		opts.Refresh = phase == "forced"
+		checkClaudeWinner(t, s, opts, phase, "a", "C:/a")
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for i, reg := range portAGRegistrations(t, opts.DataDir) {
+			want := prior[i].Observations + 1
+			if opts.Refresh {
+				want++
+			}
+			if reg.Observations != want || !strings.HasSuffix(reg.ContextRevision, "|claude-terminal-v1") || reg.Fingerprint != prior[i].Fingerprint {
+				t.Fatalf("%s: register %+v, prior %+v", phase, reg, prior[i])
+			}
+		}
+	}
+	ro, err := sqliteengine.OpenReadOnly(path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	var aliases, origins int
+	var key, winner string
+	err = ro.QueryRowContext(ctx, "SELECT event_key,(SELECT count(*) FROM event_aliases),(SELECT count(*) FROM event_origins),(SELECT value FROM history_meta WHERE key='claude_winner_key:1') FROM usage_events WHERE id=1").Scan(&key, &aliases, &origins, &winner)
+	if err != nil || aliases != 3 || origins != 2 || !strings.Contains(key, "z.jsonl|0|") || !strings.Contains(winner, "a.jsonl|0|") {
+		t.Fatalf("anchor %q winner %q aliases=%d origins=%d / %v", key, winner, aliases, origins, err)
+	}
+}
+
+func TestClaudeCopyRequiresEqualTerminalObservations(t *testing.T) {
+	for _, mode := range []string{"independent", "missing UUID", "split", "partial-first", "terminal-first", "same-scan", "stale primary", "stale secondary", "later divergence", "other diverges"} {
+		t.Run(mode, func(t *testing.T) {
+			root := testutil.RecycledTempDir(t)
+			opts := claudeWinnerOptions(t, root, "owned")
+			file := func(name string) string { return filepath.Join(root, "logs", name+".jsonl") }
+			left, right := claudeWinnerLine("a", "C:/a", 7, true), claudeWinnerLine("z", "C:/z", 7, true)
+			final := strings.NewReplacer("15:00:00", "15:00:01", "\"uuid\":\"uuid\"", "\"uuid\":\"final\"").Replace(left)
+			addSplit := func(line string, short int) string {
+				return strings.Replace(line, "\"input_tokens\":7", fmt.Sprintf("\"input_tokens\":5,\"cache_creation_input_tokens\":2,\"cache_creation\":{\"ephemeral_5m_input_tokens\":%d,\"ephemeral_1h_input_tokens\":%d}", short, 2-short), 1)
+			}
+			switch mode {
+			case "independent":
+				right = strings.Replace(right, "\"id\":\"message\"", "\"id\":\"other\"", 1)
+			case "missing UUID":
+				right = strings.Replace(right, ",\"uuid\":\"uuid\"", "", 1)
+			case "split":
+				left, right = addSplit(left, 2), addSplit(right, 1)
+			}
+			s := portService(t)
+			check := func(stage string, want uint64) {
+				t.Helper()
+				got, err := s.Summary(t.Context(), opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Release(got.QueryID)
+				if got.Totals.Requests != want || got.Totals.Tokens.Total().String() != fmt.Sprint(want*10) {
+					t.Errorf("%s: expected %d independent requests, got %+v / %v", stage, want, got.Totals, got.Warnings)
+				}
+			}
+			if mode == "stale primary" || mode == "stale secondary" {
+				winner := final
+				if mode == "stale secondary" {
+					winner = strings.NewReplacer("\"sessionId\":\"a\"", "\"sessionId\":\"z\"", "C:/a", "C:/z").Replace(final)
+				}
+				portWrite(t, file("prior"), winner)
+				check("earlier scan has terminal value", 1)
+			}
+			portWrite(t, file("a"), left)
+			if mode == "partial-first" || mode == "same-scan" {
+				check("before final", 1)
+			}
+			if mode == "partial-first" || mode == "terminal-first" || mode == "same-scan" {
+				portWrite(t, file("a"), left+final)
+				if mode != "same-scan" {
+					check("terminal", 1)
+				}
+			}
+			portWrite(t, file("z"), right)
+			if mode == "later divergence" || mode == "other diverges" {
+				check("shared partial", 1)
+				if mode == "later divergence" {
+					portWrite(t, file("a"), left+final)
+				} else {
+					portWrite(t, file("z"), right+strings.NewReplacer("\"sessionId\":\"a\"", "\"sessionId\":\"z\"", "C:/a", "C:/z").Replace(final))
+				}
+			}
+			check("incremental", 2)
+			opts.Refresh = true
+			check("forced", 2)
+			opts = claudeWinnerOptions(t, root, "cold")
+			check("cold", 2)
+		})
+	}
+}
+
 func TestPortClaudeCrossSessionCopiesAndContradictoryEvidence(t *testing.T) {
 	for _, c := range []struct {
 		name string

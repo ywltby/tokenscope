@@ -13,9 +13,13 @@ import (
 // collection and ordinary identity processing. Import and legacy migrations
 // intentionally continue to use writeEventsInTx without candidate matching.
 func writeCollectedEventsInTx(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite, generation uint64,
-	allowProofCorrection map[int]bool, persistedMax *int64, summary *WriteSummary) (bool, error) {
+	allowProofCorrection map[int]bool, persistedMax *int64, summary *WriteSummary, holdClaude map[int]bool) (bool, error) {
 	changed := false
 	for i, w := range writes {
+		if holdClaude[i] {
+			summary.rejectClaude(w)
+			continue
+		}
 		if weakCodex(w) && w.Precedence == NativeLog {
 			next, handled, corrected, err := correctCollectedCodexModel(ctx, q, w, generation, summary)
 			if err != nil {

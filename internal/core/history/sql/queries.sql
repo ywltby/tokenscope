@@ -135,6 +135,29 @@ WHERE event_id = sqlc.arg(event_id) AND app = 'codebuddy-cli' AND origin_kind = 
 ORDER BY origin_key DESC
 LIMIT sqlc.arg(page_size);
 
+-- name: ListClaudeOriginKeysAfter :many
+SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
+WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code' AND origin_kind = 'native_file'
+  AND origin_key > sqlc.arg(after_key)
+ORDER BY origin_key LIMIT sqlc.arg(page_size);
+
+-- name: ListClaudeCopyAliases :many
+SELECT identity_value FROM event_aliases
+WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code' AND identity_scheme = 'claude-copy'
+ORDER BY identity_value;
+
+-- name: CountClaudeLinks :one
+SELECT
+  (SELECT COUNT(*) FROM event_aliases a WHERE a.event_id = sqlc.arg(event_id)) AS aliases,
+  (SELECT COUNT(*) FROM event_aliases m WHERE m.event_id = sqlc.arg(event_id)
+    AND m.app='claude-code' AND m.identity_scheme='claude-message') AS messages,
+  (SELECT COUNT(*) FROM event_origins o WHERE o.event_id = sqlc.arg(event_id)) AS origins;
+
+-- name: RemoveClaudeCopyAlias :execrows
+DELETE FROM event_aliases
+WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code'
+  AND identity_scheme = 'claude-copy' AND identity_value = sqlc.arg(identity_value);
+
 -- name: RemoveEventOrigins :exec
 DELETE FROM event_origins WHERE event_id = ?;
 

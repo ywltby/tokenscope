@@ -1,6 +1,12 @@
 [
   {
     "fixture": "mixed_zone",
+    "go": "7|disabled-d76b56741d9489c6|claude-terminal-v1",
+    "pointer": "/history/source_files/0/context_revision",
+    "rust": "7|disabled-d76b56741d9489c6"
+  },
+  {
+    "fixture": "mixed_zone",
     "pointer": "/queries/mixed/events/rows/1",
     "go": {
       "agent": "claude-code",

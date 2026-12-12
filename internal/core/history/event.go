@@ -51,6 +51,9 @@ type EventWrite struct {
 	SourceFile                                                   string
 	// CodeBuddyObservations are additional distinct, native reads of this request in the same round.
 	CodeBuddyObservations []EventWrite
+	// ClaudeObservations retain complete readings for legacy proof checks.
+	// Only session-terminal observations may supply a cross-session alias.
+	ClaudeObservations []EventWrite
 }
 
 type EventRetraction struct {
@@ -63,6 +66,8 @@ type WriteSummary struct {
 	InsertedTokens                                                                                                 model.BigTokenCounts
 	ZCodeConflicts                                                                                                 map[string]uint64
 	ZCodeLegacySessions                                                                                            map[string]uint64
+	UnprovenClaude                                                                                                 uint64
+	claudeRetry                                                                                                    map[string]bool
 }
 
 type WriteClass string
@@ -263,6 +268,30 @@ func (d *DB) ClassifyWrite(ctx context.Context, w EventWrite) (WriteClass, error
 	default:
 		return "", errors.New("身份冲突：多个身份分别指向不同事件")
 	}
+}
+
+type storedWriteDecision struct {
+	class          WriteClass
+	payload        EventWrite
+	meta           *codeBuddyMetaUpdate
+	legacySession  bool
+	claudeWinner   string
+	unprovenClaude bool
+}
+
+func classifyStoredRow(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWrite, byCopy bool) (storedWriteDecision, error) {
+	if w.App == model.ZCode && row.SessionID == nil && !nonempty(w.SessionID) {
+		return classifyNullableZCodeSession(ctx, q, row, w)
+	}
+	if nativeCodeBuddy(w) && row.OriginRank == int64(NativeLog) {
+		return selectCodeBuddyWinner(ctx, q, row, w)
+	}
+	if nativeClaude(w) && row.OriginRank == int64(NativeLog) {
+		return selectClaudeWinner(ctx, q, row, w, byCopy)
+	}
+	w = bestCodeBuddyObservation(w)
+	class, err := classifyRow(row, w, byCopy)
+	return storedWriteDecision{class: class, payload: w}, err
 }
 
 func classifyRow(row Row, w EventWrite, byCopy bool) (WriteClass, error) {

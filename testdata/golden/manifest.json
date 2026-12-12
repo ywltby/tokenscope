@@ -1,7 +1,7 @@
 {
   "cases": {
     "claude_approved/alias": {
-      "approvals_sha256": "7ffe47399c05d3abc13b334b01da18a763083810349e0c5ead120aecd4c52a01",
+      "approvals_sha256": "3cbac77e048e8b54ccc65c52a8be3d217869e56d9c894249d5fd33cac670c44f",
       "input_sha256": {
         "agents/claude/project/a.jsonl": "3ba961587877cfcb8eb19f0725b4b488328f3bab42e4bf7980364a29eceb7122",
         "agents/claude/project/b.jsonl": "bee9d721eba26019a0c9ea0e8624cc5c52b6083e4c2641642f5d9e2b0e82e75f",
@@ -11,7 +11,7 @@
       "rust_output_sha256": "edcbd80f714d5209512b1827fdfe8f2e04b452da43e54d11040dcc4f763a754c"
     },
     "claude_approved/delimiter": {
-      "approvals_sha256": "7c530126a4518cdb411844b70b2a5918e4f38adb425109fb9659328181b21d33",
+      "approvals_sha256": "4fb7c7c2d9fa65f1b63398bc906bfae6c04d061622046e6d8645476897f253d0",
       "input_sha256": {
         "agents/claude/project/a.jsonl": "b04bc290b21dfe719e8633f44e0c62bba9c8d6e52043fe5ff6d1e96932540ec6",
         "agents/claude/project/b.jsonl": "342fce4bcb47beecbabf777fbc91fb8e25b2340f8b41ca05da2fbc38054505d5",
@@ -21,7 +21,7 @@
       "rust_output_sha256": "4f5f7517c53720512d6527e104033e4f356d7284135b5c9d0956e5eec68b544b"
     },
     "core": {
-      "approvals_sha256": "7eea64fdb81dfd584e8c7afba3ca3fd37ceb7f0741a5aa9e61b4e7595eb7eb4a",
+      "approvals_sha256": "0ea0e520dee7c3aae085d4ed5757a9c67cb36a61e98f83165034ad6ba9141f41",
       "input_sha256": {
         "agents/antigravity/brain/fixture-session/.system_generated/logs/transcript.jsonl": "5ca0ded3084d4564899f35591d1b57f0e05b7c951ac562b05606baf6fc92a76a",
         "agents/claude/project/one.jsonl": "613b8656313927e29aac40b77f04e90ce72b1e02e8f346547380edd63357d351",
@@ -53,7 +53,7 @@
       "rust_output_sha256": "1cd80b8c7e88f4976d61bbcbb78bb8c65f9eacd88a93db5929bcf100a725852c"
     },
     "junction_conflict": {
-      "approvals_sha256": "c74ba429a78a595a8e0575f6039bfa0fd28ce6bcefe615be3c4f6891342d19d9",
+      "approvals_sha256": "44f060280e1121c63ce309b1c53c1eea1204182adbae2b49d55ee12041b18adb",
       "input_sha256": {
         "agents/antigravity/brain/fixture-session/.system_generated/logs/transcript.jsonl": "8a35bbd5cd2aeca867d1fcb68d2dc9a93028dd3b3dbc91770d244bfd710c3319",
         "agents/claude/healthy/request.jsonl": "f3f7afc61f517d6072acfd57e25bd9820c1ea2f9460b69022f9571694354b57d",
@@ -64,7 +64,7 @@
       "rust_output_sha256": "f6cb66cef074b41951b81c2e6a436459b7b7ba9f997947f7f72fa12e32aed1b2"
     },
     "mixed_zone": {
-      "approvals_sha256": "d7dbcd681a24308d9b863f6ed77f28b59d935c9ceadd392b1b8e82a60609dc67",
+      "approvals_sha256": "79a16a24ac833681760654dfd02b0008aa73d725cb2e4cd4421dc2b30ccdaf5e",
       "input_sha256": {
         "agents/claude/project/session.jsonl": "00d1d2045aac5b19522e4121ef68d567be9915b16b0ce286cc5749f308269322",
         "data/pricing.toml": "e090f999c7aced42df235b424854ef45e5b6113f1f56e57fcee0c8b50b6fbc8b",
@@ -78,7 +78,7 @@
   "frozen_clock": "2026-11-01T08:30:00Z",
   "input_mtime": "2026-01-01T00:00:00Z",
   "oracle_sha256": {
-    "known_fixes.json": "dedb3e4bc4f2e9cacb412a8110af51e5f28191cc2cbfbfb788a9448ae394c8df",
+    "known_fixes.json": "68020fe6eb934a1fb83c62671b3e42055fba3be448b3f7c219989af41e97b8d9",
     "oracle/clock.patch": "81bedf033b0eb407aa0fccc561752085e61fca74d424c9fba938871eb60a33b6",
     "oracle/export_golden_oracle.rs": "4d713e7df349080769a1f3c5c637468e9c09a0ae1d075eaf3e4930e37a16f668"
   },

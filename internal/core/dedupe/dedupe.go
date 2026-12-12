@@ -24,6 +24,7 @@ type Result struct {
 	Events                  []model.UsageEvent
 	Dropped                 []DropCount
 	Copies                  []Copy
+	ClaudeObservations      []model.UsageEvent // other reads of a session's terminal message
 	AntigravityObservations []model.UsageEvent
 	CodeBuddyObservations   []model.UsageEvent // distinct observations other than the representative
 }
@@ -125,7 +126,9 @@ func Events(input []model.UsageEvent) Result {
 			// The history transaction compares every physical ledger against
 			// the accepted owner, including mirrors seen together this round.
 			continue
-		case model.ClaudeCode, model.WorkBuddy, model.WorkBuddyAI:
+		case model.ClaudeCode:
+			wins = ClaudeWins
+		case model.WorkBuddy, model.WorkBuddyAI:
 			wins = latestWins
 		case model.Codex:
 			// Strong records store the original response thread and
@@ -165,7 +168,7 @@ func Events(input []model.UsageEvent) Result {
 		g, exists := groups[key]
 		if !exists {
 			g.best = i
-		} else if earlierCopyRepresentative(e, input[g.best]) {
+		} else if EarlierCopyRepresentative(e, input[g.best]) {
 			g.others = append(g.others, g.best)
 			g.best = i
 		} else {
@@ -197,6 +200,8 @@ func Events(input []model.UsageEvent) Result {
 			out.Events = append(out.Events, e)
 		} else if rep, isCopy := copyRep[i]; isCopy {
 			out.Copies = append(out.Copies, Copy{KeptIndex: rep, Event: e})
+		} else if e.Agent == model.ClaudeCode {
+			out.ClaudeObservations = append(out.ClaudeObservations, e)
 		} else if e.Agent == model.AntigravityCLI && agLatest[fileKey(e)] == i {
 			out.AntigravityObservations = append(out.AntigravityObservations, e)
 		} else if e.Agent == model.CodeBuddyCLI {
@@ -223,7 +228,13 @@ func Events(input []model.UsageEvent) Result {
 	return out
 }
 
-func earlierCopyRepresentative(a, b model.UsageEvent) bool {
+// ClaudeWins ranks native observations within one session and message.
+// The source line is a number, even when a historical key encodes it as text.
+func ClaudeWins(a, b model.UsageEvent) bool { return latestWins(a, b) }
+
+// EarlierCopyRepresentative selects the session and its entire project context
+// only after both terminal observations have proved the same copy identity.
+func EarlierCopyRepresentative(a, b model.UsageEvent) bool {
 	if a.SessionID != b.SessionID {
 		return a.SessionID < b.SessionID
 	}

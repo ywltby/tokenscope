@@ -112,29 +112,10 @@ func bestCodeBuddyObservation(w EventWrite) EventWrite {
 	return best
 }
 
-type storedWriteDecision struct {
-	class         WriteClass
-	payload       EventWrite
-	meta          *codeBuddyMetaUpdate
-	legacySession bool
-}
-
 type codeBuddyMetaUpdate struct {
 	before, after  string
 	saveDirectory  *codeBuddyDirectories
 	resetDirectory bool
-}
-
-func classifyStoredRow(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWrite, byCopy bool) (storedWriteDecision, error) {
-	if w.App == model.ZCode && row.SessionID == nil && !nonempty(w.SessionID) {
-		return classifyNullableZCodeSession(ctx, q, row, w)
-	}
-	if nativeCodeBuddy(w) && row.OriginRank == int64(NativeLog) {
-		return selectCodeBuddyWinner(ctx, q, row, w)
-	}
-	w = bestCodeBuddyObservation(w)
-	class, err := classifyRow(row, w, byCopy)
-	return storedWriteDecision{class: class, payload: w}, err
 }
 
 // A proof group shares all fields encoded by the digest, but occurrences can

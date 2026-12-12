@@ -1,6 +1,12 @@
 [
   {
     "fixture": "core",
+    "go": "7|disabled-d76b56741d9489c6|claude-terminal-v1",
+    "pointer": "/history/source_files/0/context_revision",
+    "rust": "7|disabled-d76b56741d9489c6"
+  },
+  {
+    "fixture": "core",
     "go": "7|codex-quota-v1",
     "pointer": "/history/source_files/1/context_revision",
     "rust": "7|"
