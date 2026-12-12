@@ -40,7 +40,7 @@ func businessExactCost(s *Session, probe businessPriceProbe) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = businessClick(s, button); err != nil {
+	if err = s.Client.Act(s.Case.Ctx, s.Window, button.ID, "press", nil); err != nil {
 		return nil, err
 	}
 	labels, err := businessWaitPopover(s, "Row cost", probe.Contains)
@@ -55,6 +55,9 @@ func businessExactCost(s *Session, probe businessPriceProbe) ([]string, error) {
 	return labels, nil
 }
 
+// A virtual list may continue scrolling between reading the tree and
+// dispatching an action. Press the visible button by ID within the chosen
+// row. Another row can have the same rounded amount at the old point.
 func businessButtonIn(s *Session, row Node, want func(Node) bool) (Node, error) {
 	nodes, err := s.Tree()
 	if err != nil {
@@ -62,7 +65,8 @@ func businessButtonIn(s *Session, row Node, want func(Node) bool) (Node, error) 
 	}
 	index := businessNodesByID(nodes)
 	for _, n := range nodes {
-		if want(n) && businessUnder(n, row.ID, index) {
+		if want(n) && businessUnder(n, row.ID, index) && uiVisible(n) &&
+			n.ID != "" && n.Supports("press") && !slices.Contains(n.States, "disabled") {
 			return n, nil
 		}
 	}

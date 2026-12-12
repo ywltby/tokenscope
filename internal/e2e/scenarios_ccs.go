@@ -336,7 +336,7 @@ func businessObserveCCSDaily(s *Session, day string) error {
 	if err != nil {
 		return err
 	}
-	if err = businessClick(s, button); err != nil {
+	if err = s.Client.Act(s.Case.Ctx, s.Window, button.ID, "press", nil); err != nil {
 		return err
 	}
 	labels, err := businessWaitPopover(s, "Row cost", []string{"Recorded daily cost", "$1.5", "Only daily totals are available for this history"})
