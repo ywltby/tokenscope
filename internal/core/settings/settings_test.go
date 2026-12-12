@@ -64,6 +64,52 @@ func TestRevisionEightRequiresPairedConsentFromTOML(t *testing.T) {
 	}
 }
 
+func TestConcurrentSettingsReadsSeeOnlyCompleteReplacements(t *testing.T) {
+	path := filepath.Join(testutil.RecycledTempDir(t), "settings.toml")
+	writeSettingsFixture(t, path, "collect_interval_secs = 5\ntimezone = 'UTC'\n")
+	if err := settings.AcceptPrivacyPolicy(path); err != nil {
+		t.Fatal(err)
+	}
+
+	// Keep a reader active during replacements. Both the scheduler and the
+	// consent check must observe complete settings throughout.
+	start := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 2 {
+		readers.Go(func() {
+			<-start
+			for range 128 {
+				s, err := settings.Load(path)
+				if err != nil || s.CollectIntervalSecs == nil || *s.CollectIntervalSecs != 5 ||
+					s.Timezone == nil || (*s.Timezone != "UTC" && *s.Timezone != "Asia/Shanghai") {
+					t.Errorf("incomplete settings: %+v, %v", s, err)
+					return
+				}
+				if state, err := settings.ReadConsent(path); state != settings.ConsentGranted || err != nil {
+					t.Errorf("consent changed: %s, %v", state, err)
+					return
+				}
+			}
+		})
+	}
+	close(start)
+	for i := range 24 {
+		if err := settings.Update(path, func(s *settings.Settings) error {
+			zone := []string{"UTC", "Asia/Shanghai"}[i%2]
+			s.Timezone = &zone
+			return nil
+		}); err != nil {
+			t.Error(err)
+			break
+		}
+	}
+	readers.Wait()
+	s, err := settings.Load(path)
+	if err != nil || s.Timezone == nil || *s.Timezone != "Asia/Shanghai" {
+		t.Fatalf("lost final time zone: %+v, %v", s, err)
+	}
+}
+
 func TestUpdateUsesLatestValuesAndDoesNotPartiallyCommit(t *testing.T) {
 	path := filepath.Join(testutil.RecycledTempDir(t), "settings.toml")
 	writeSettingsFixture(t, path, "timezone = 'Asia/Tokyo'\n[sources.codex]\nenabled = false\n[sources.claude]\nadditional_paths=[]\n")

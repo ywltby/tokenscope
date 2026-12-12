@@ -245,16 +245,48 @@ func uiChoose(s *Session, label, option string) error {
 }
 
 func uiSelect(s *Session, label, option string) error {
+	before, err := businessTrace(s.Case)
+	if err != nil {
+		return err
+	}
 	n, err := uiSendChoice(s, label, option)
 	if err != nil {
 		return err
 	}
+	return uiEventually(s.Case.Ctx, 8*time.Second, label+" saved "+option, func() (bool, error) {
+		nodes, err := s.Tree()
+		if err != nil {
+			return false, err
+		}
+		return uiSelectionSaved(s.Case, len(before), n, option, nodes)
+	})
+}
+
+func uiSelectionSaved(c *Case, after int, control Node, option string, nodes []Node) (bool, error) {
 	// Language changes can translate the exposed label on the very frame
 	// that commits the selection. Match the same semantic element ID then.
-	_, err = uiWaitNode(s, label+" displays "+option, func(selected Node) bool {
-		return (selected.ID == n.ID || selected.Label == label) && selected.Value == option
+	_, selected := uiFind(nodes, func(n Node) bool {
+		return (n.ID == control.ID || n.Label == control.Label) && n.Value == option
 	})
-	return err
+	if !selected || control.Value == option {
+		return selected, nil
+	}
+	return settingsUpdatedSince(c, after)
+}
+
+// Settings controls display optimistic values. On Windows, opening
+// settings.toml before MoveFileEx finishes can make the save fail.
+// Check the receipt first, then let the scenario verify the actual file.
+func settingsUpdatedSince(c *Case, after int) (bool, error) {
+	rows, err := businessTrace(c)
+	if err != nil {
+		return false, err
+	}
+	path := uiSettingsPath(c)
+	return slices.ContainsFunc(rows, func(row businessTraceEntry) bool {
+		return row.Seq > uint64(after) && row.Event == "settings_write" && row.Origin == "settings_update" &&
+			strings.EqualFold(row.Path, path)
+	}), nil
 }
 
 func uiClose(s *Session) error {

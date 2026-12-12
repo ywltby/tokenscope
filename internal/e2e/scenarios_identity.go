@@ -37,10 +37,11 @@ func businessCheck(c *Case, id string, ok bool, observation string) error {
 }
 
 type businessTraceEntry struct {
-	Event string `json:"event"`
-	Path  string `json:"path"`
-	Seq   uint64 `json:"seq"`
-	Agent string `json:"agent"`
+	Event  string `json:"event"`
+	Origin string `json:"origin"`
+	Path   string `json:"path"`
+	Seq    uint64 `json:"seq"`
+	Agent  string `json:"agent"`
 }
 
 func businessTrace(c *Case) ([]businessTraceEntry, error) {
@@ -300,7 +301,7 @@ func businessWaitRoute(s *Session, label string) error {
 	})
 }
 
-func businessSelect(s *Session, label, option string) error {
+func businessSelect(s *Session, label, option string, persisted bool) error {
 	control, err := businessReveal(s, label, func(n Node) bool {
 		return n.Role == "comboBox" || n.Role == "popUpButton"
 	})
@@ -310,6 +311,13 @@ func businessSelect(s *Session, label, option string) error {
 	if control.Value == option {
 		return nil
 	}
+	var before []businessTraceEntry
+	if persisted {
+		before, err = businessTrace(s.Case)
+		if err != nil {
+			return err
+		}
+	}
 	if err := businessClick(s, control); err != nil {
 		return err
 	}
@@ -318,9 +326,13 @@ func businessSelect(s *Session, label, option string) error {
 	}
 	return uiEventually(s.Case.Ctx, 5*time.Second, "native select "+label+" reached "+option, func() (bool, error) {
 		nodes, err := s.Tree()
-		return slices.ContainsFunc(nodes, func(n Node) bool {
+		selected := slices.ContainsFunc(nodes, func(n Node) bool {
 			return n.ID == control.ID && n.Value == option
-		}), err
+		})
+		if err != nil || !selected || !persisted {
+			return selected, err
+		}
+		return settingsUpdatedSince(s.Case, len(before))
 	})
 }
 
@@ -610,7 +622,7 @@ func businessIdentityHistory(c *Case) (err error) {
 	if err = businessGoSettings(s, "Data sources"); err != nil {
 		return err
 	}
-	if err = businessSelect(s, "Automatic read interval", "5s"); err != nil {
+	if err = businessSelect(s, "Automatic read interval", "5s", true); err != nil {
 		return err
 	}
 	if err = uiEventually(c.Ctx, 6*time.Second, "5-second interval persisted", func() (bool, error) {

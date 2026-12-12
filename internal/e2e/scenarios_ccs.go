@@ -231,7 +231,7 @@ func businessCCSWorkflow(c *Case) (err error) {
 	if err = businessGoSettings(s, "General"); err != nil {
 		return err
 	}
-	if err = businessSelect(s, "Reporting time zone", "Asia/Shanghai"); err != nil {
+	if err = businessSelect(s, "Reporting time zone", "Asia/Shanghai", true); err != nil {
 		return err
 	}
 	if err = uiEventually(c.Ctx, 5*time.Second, "new report time zone on disk", func() (bool, error) {
@@ -285,7 +285,7 @@ func businessBucketDelta(after, before [4]int) (delta [4]int) {
 }
 
 func businessCCSChooseZone(s *Session, zone string) error {
-	return businessSelect(s, "Source time zone", zone)
+	return businessSelect(s, "Source time zone", zone, false)
 }
 
 func businessCCSPreview(s *Session) error {

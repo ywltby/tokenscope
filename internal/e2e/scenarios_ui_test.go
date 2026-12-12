@@ -1,9 +1,11 @@
 package e2e
 
 import (
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/draw"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +17,56 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
+
+func TestUISelectionRequiresItsOwnSettingsWriteBeforeReadingDisk(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	c := &Case{Ctx: t.Context(), Root: root, Data: filepath.Join(root, "tokenscope")}
+	trace := filepath.Join(root, "acceptance-trace.jsonl")
+	before := Node{ID: "zone", Role: "popUpButton", Label: "Reporting time zone", Value: "UTC", Bounds: Rect{Width: 200, Height: 35}}
+	target := before
+	target.Value = "Asia/Shanghai"
+	var events []byte
+	appendWrite := func(path, origin string, seq int) {
+		t.Helper()
+		row, err := json.Marshal(map[string]any{"seq": seq, "event": "settings_write", "path": path, "origin": origin})
+		if err != nil {
+			t.Fatal(err)
+		}
+		events = append(append(events, row...), '\n')
+		if err := os.WriteFile(trace, events, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(name string, shown Node, want bool) {
+		t.Helper()
+		ok, err := uiSelectionSaved(c, 1, before, target.Value, []Node{shown})
+		if err != nil || ok != want {
+			t.Errorf("%s: saved=%t want=%t err=%v", name, ok, want, err)
+		}
+	}
+	appendWrite(uiSettingsPath(c), "settings_update", 1)
+	check("optimistic value and previous interval receipt", target, false)
+	appendWrite(filepath.Join(root, "other.toml"), "settings_update", 2)
+	appendWrite(uiSettingsPath(c), "privacy_consent", 3)
+	check("unrelated receipts", target, false)
+	appendWrite(uiSettingsPath(c), "settings_update", 4)
+	check("rollback", before, false)
+	check("committed", target, true)
+	translated := target
+	translated.Label = "translated label"
+	check("same control after translation", translated, true)
+	target.States = []string{"offscreen"}
+	check("offscreen value", target, false)
+	if ok, err := uiSelectionSaved(c, 4, before, before.Value, []Node{before}); err != nil || !ok {
+		t.Fatalf("reselecting an unchanged value should not require a new write: %t, %v", ok, err)
+	}
+	if err := os.WriteFile(trace, []byte("invalid JSON\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uiSelectionSaved(c, 4, before, translated.Value, []Node{translated}); err == nil {
+		t.Fatal("invalid trace silently treated as pending")
+	}
+}
 
 func TestUIGeometrySeparatesClientPixelsFromDeviceDPI(t *testing.T) {
 	g, err := uiDecodeGeometry([]byte(`{"width":1470,"height":930,"dpi":144}`))

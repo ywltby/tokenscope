@@ -152,7 +152,8 @@ func settingsRetry(c *Case) error {
 	if err = s.Capture("settings-retry-writable.png"); err != nil {
 		return err
 	}
-	c.Prove("settings_failure_retry_restores_all_controls", "Recoverable read error disabled dependent controls. Native Retry restored time zone, close action, language, all six source switches and interval.")
+	c.Prove("settings_failure_retry_restores_all_controls",
+		fmt.Sprintf("Recoverable read error disabled dependent controls. Native Retry restored time zone, close action, language, all %d source switches and interval.", len(uiAppLabels)))
 	return uiClose(s)
 }
 func settingsLateRead(c *Case, fail bool) error {
