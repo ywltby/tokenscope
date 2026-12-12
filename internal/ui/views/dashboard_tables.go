@@ -7,6 +7,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/app/controller"
 	"github.com/ywltby/tokenscope/internal/app/format"
 	"github.com/ywltby/tokenscope/internal/core/aggregate"
+	"github.com/ywltby/tokenscope/internal/core/bigint"
 	"github.com/ywltby/tokenscope/internal/core/decimal"
 	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/pricing"
@@ -15,6 +16,12 @@ import (
 	"github.com/ywltby/tokenscope/internal/ui/theme"
 	"github.com/ywltby/tokenscope/locales"
 )
+
+// Tables show all prompt tokens. Cache columns remain subsets and prices
+// and charts continue to use the original mutually exclusive buckets.
+func totalInput(input, write, read bigint.BigUint) bigint.BigUint {
+	return input.Add(write).Add(read)
+}
 
 func decimalText(v *decimal.Decimal) string {
 	if v == nil {
@@ -94,7 +101,7 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 		case 0:
 			return groupLabel(g, by)
 		case 1:
-			return g.Tokens.Input.Add(g.Tokens.CacheWrite).Add(g.Tokens.CacheRead).String()
+			return totalInput(g.Tokens.Input, g.Tokens.CacheWrite, g.Tokens.CacheRead).String()
 		case 2:
 			return g.Tokens.Output.String()
 		case 3:
@@ -112,7 +119,10 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			components.CostPopover(c.Key(g.Key), p, groupCost(g, m, lang))
 			return
 		}
-		ui.Text(c, cell(g, col)).FontFeatures("tnum").TextAlign(ui.Center)
+		text := ui.Text(c, cell(g, col)).FontFeatures("tnum").TextAlign(ui.Center)
+		if col == 1 {
+			text.Selectable()
+		}
 	}
 	components.Card(c, p, components.CardOptions{Heading: func() {
 		helpPopover(c.Key("heading"), p, m.Aggregation(), m.AggregationHelp(), 17, func() {
@@ -167,7 +177,7 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			}
 			return row.Project
 		case 4:
-			return row.Input.String()
+			return totalInput(row.Input, row.CacheWrite, row.CacheRead).String()
 		case 5:
 			return row.Output.String()
 		case 6:
@@ -204,7 +214,10 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 					components.CostPopover(c.Key(row.RowID), p, eventCost(row, m, lang))
 					return
 				}
-				ui.Text(c, cell(row, col)).FontFeatures("tnum").TextAlign(ui.Center)
+				text := ui.Text(c, cell(row, col)).FontFeatures("tnum").TextAlign(ui.Center)
+				if col == 4 {
+					text.Selectable()
+				}
 			},
 		})
 	})

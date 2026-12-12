@@ -381,7 +381,7 @@ func (v *DashboardView) hero(c *ui.Context, p theme.Tokens, m locales.Messages, 
 	hasResult := d.Query.QueryID != ""
 	tokenText, requestText, rate := "—", "—", "—"
 	var tokenUnit string
-	prompt := g.Tokens.Input.Add(g.Tokens.CacheWrite).Add(g.Tokens.CacheRead)
+	prompt := totalInput(g.Tokens.Input, g.Tokens.CacheWrite, g.Tokens.CacheRead)
 	if hasResult {
 		tokenText = g.Tokens.Total().String()
 		tokenUnit = format.SummaryTokenUnit(tokenText, displayLocale(lang))
