@@ -69,7 +69,11 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 			return WriteSummary{}, err
 		}
 	}
-	if len(allowed) != 0 || len(quota.moves) != 0 {
+	sessionRepairs, err := d.zcodeSessionRepairs(ctx, zcode)
+	if err != nil {
+		return WriteSummary{}, err
+	}
+	if len(allowed) != 0 || len(quota.moves) != 0 || len(sessionRepairs) != 0 {
 		if err := d.backupBeforeCorrection(ctx); err != nil {
 			return WriteSummary{}, err
 		}
@@ -114,7 +118,7 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err != nil {
 		return WriteSummary{}, err
 	}
-	zcodeChanged, err := writeZCodeEvents(ctx, q, zcode, gen, &summary)
+	zcodeChanged, err := writeZCodeEvents(ctx, q, zcode, gen, &summary, sessionRepairs)
 	if err != nil {
 		return WriteSummary{}, err
 	}
@@ -331,6 +335,11 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 			if err != nil {
 				return false, err
 			}
+			if w.App == model.ZCode && w.SessionID == nil {
+				if err := q.UpsertMeta(ctx, sqlcgen.UpsertMetaParams{Key: zcodeNullSessionKey(id), Value: w.EventKey}); err != nil {
+					return false, err
+				}
+			}
 			summary.Inserted++
 			summary.InsertedTokens = summary.InsertedTokens.AddCounts(payload.Tokens)
 			changed = true
@@ -354,6 +363,9 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 			switch decision.class {
 			case Update:
 				payload := decision.payload
+				if w.App == model.ZCode && old.SessionID == nil && payload.SessionID != nil && !allowCorrection {
+					return false, errNeedsCorrectionBackup
+				}
 				if w.App == model.ZCode && old.ProjectKey != nil {
 					// The session's current directory can move between scans.
 					payload.ProjectKey = old.ProjectKey
@@ -379,6 +391,12 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 						summary.ZCodeConflicts = make(map[string]uint64)
 					}
 					summary.ZCodeConflicts[w.SourceFile]++
+					if decision.legacySession {
+						if summary.ZCodeLegacySessions == nil {
+							summary.ZCodeLegacySessions = make(map[string]uint64)
+						}
+						summary.ZCodeLegacySessions[w.SourceFile]++
+					}
 					continue
 				}
 			case Stale:

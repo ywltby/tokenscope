@@ -62,6 +62,7 @@ type WriteSummary struct {
 	ModelsCorrected, AmbiguousModels, AmbiguousQuotaPairs                                                          uint64
 	InsertedTokens                                                                                                 model.BigTokenCounts
 	ZCodeConflicts                                                                                                 map[string]uint64
+	ZCodeLegacySessions                                                                                            map[string]uint64
 }
 
 type WriteClass string

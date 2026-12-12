@@ -568,12 +568,20 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			warn(app, fmt.Sprintf("%d 条事件字段不合法，未写入历史库（其余照常入账）", n))
 		}
 	}
+	if batch.retryRejected(registrations) {
+		out.RetryRequired = true
+	}
 	written, err := db.WriteCollectedWithRegistrations(ctx, batch.Writes, retractions, registrations, quotaPairs...)
 	if err != nil {
 		return nil, err
 	}
 	for _, path := range zround.files {
-		if written.ZCodeConflicts[strings.ToLower(filepath.Clean(path))] != 0 {
+		key := strings.ToLower(filepath.Clean(path))
+		legacy := written.ZCodeLegacySessions[key]
+		if legacy != 0 {
+			out.recordZCodeFault(SourceFault{Kind: FaultZCodeLegacySession, Path: path, Actual: legacy}, fmt.Sprintf("%d 条旧请求的会话无法还原，保留已采信的用量", legacy))
+		}
+		if written.ZCodeConflicts[key] > legacy {
 			out.addZCodeFault(path, FaultZCodeConflict, nil)
 		}
 	}

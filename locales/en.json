@@ -127,6 +127,7 @@
   "zcodeLimit": "This ZCode request batch exceeds the collection limit. Previously collected usage is available. {path}",
   "zcodeInvalid": "Unable to read this ZCode database or its request ledger. {path}",
   "zcodeConflict": "ZCode copies disagree on a request. The previously accepted usage was retained. {path}",
+  "zcodeLegacySession": "Could not distinguish an empty session ID from NULL for {actual} older ZCode requests. Their usage was retained. {path}",
   "zcodePartial": "Some ZCode requests contain invalid fields. Other valid requests were collected. {path}",
   "sourceNotFile": "{app} requires a database file: {path}",
   "sourceDatabaseMissing": "{app} database not found: {path}",

@@ -103,3 +103,26 @@ func TestZCodeUnknownModelUnaffectedByAntigravityProjection(t *testing.T) {
 		t.Fatalf("ZCode model %+v", batch)
 	}
 }
+
+func TestInvalidObservationCannotDisplaceValidCandidate(t *testing.T) {
+	for _, app := range []model.AgentKind{model.CodeBuddyCLI, model.ZCode} {
+		valid := model.UsageEvent{Agent: app, TS: time.Unix(100, 0), SessionID: "s", RecordID: `["step","m",1]`, Model: "a", InputTokens: 7, OutputTokens: 3, SourcePath: "file"}
+		invalid := valid
+		invalid.TS = invalid.TS.Add(time.Millisecond)
+		invalid.CacheWriteSplitKnown, invalid.CacheWrite1h = true, 1
+		for _, order := range [][]model.UsageEvent{{valid, invalid}, {invalid, valid}} {
+			batch := buildNativeBatch(order)
+			if len(batch.Writes) != 1 || batch.Rejected[app] != 1 || batch.Writes[0].EventKey != valid.NativeSourceKey() || !batch.Writes[0].TS.Equal(valid.TS) {
+				t.Errorf("app=%s invalid observation won: %+v", app, batch)
+			}
+			files := []history.SourceFileRecord{
+				{Key: history.SourceFileKey{App: app, Path: "file"}, Fingerprint: "bad"},
+				{Key: history.SourceFileKey{App: app, Path: "other"}, Fingerprint: "good"},
+				{Key: history.SourceFileKey{App: model.Codex, Path: "file"}, Fingerprint: "unrelated"},
+			}
+			if !batch.retryRejected(files) || files[0].Fingerprint != "" || files[1].Fingerprint != "good" || files[2].Fingerprint != "unrelated" {
+				t.Errorf("app=%s rejected checkpoint was cached or affected another source: %+v", app, files)
+			}
+		}
+	}
+}

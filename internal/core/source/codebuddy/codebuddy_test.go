@@ -143,6 +143,23 @@ func testRow(provider string) string {
 	return `{"type":"message","role":"assistant","sessionId":"child","id":"row","timestamp":1700000000001,"providerData":` + provider + "}"
 }
 
+func TestCodeBuddyModelCandidatesNeedAnIdentity(t *testing.T) {
+	for _, tc := range []struct{ fields, want string }{
+		{"", model.UnknownModel},
+		{`"requestModelId":"","model":"",`, model.UnknownModel},
+		{`"requestModelId":"-","model":"-._",`, model.UnknownModel},
+		{`"requestModelId":"-._","model":" alt.v-2 ",`, "alt.v-2"},
+		{`"requestModelId":"a","model":"fallback",`, "a"},
+		{`"requestModelId":"vendor/M_1.2:beta","model":"fallback",`, "vendor/M_1.2:beta"},
+	} {
+		row := testRow("{" + tc.fields + `"usage":{"inputTokens":7,"outputTokens":3}}`)
+		got, err := codebuddy.Parse(strings.NewReader(row+"\n"+row), "file", "root")
+		if err != nil || !got.PendingTail || got.Stats.BadLines != 0 || len(got.Events) != 1 || got.Events[0].Model != tc.want || got.Events[0].TokenCounts() != (model.TokenCounts{Input: 7, Output: 3}) {
+			t.Errorf("fields %q: got %+v / %v, want %q and one complete row", tc.fields, got, err, tc.want)
+		}
+	}
+}
+
 func TestBucketsAndKeys(t *testing.T) {
 	const raw = `{"prompt_tokens":1000,"completion_tokens":50,"prompt_cache_hit_tokens":500,"cache_read_input_tokens":600,"cached_tokens":550,` +
 		`"prompt_tokens_details":{"cached_tokens":600},"prompt_cache_write_tokens":80,"cache_creation_input_tokens":100,"completion_tokens_details":{"reasoning_tokens":20}}`

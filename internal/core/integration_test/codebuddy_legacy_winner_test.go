@@ -200,9 +200,9 @@ func TestCodeBuddyCLILegacyWinnerSurvivesRootChanges(t *testing.T) {
 			if tc.v2Fingerprints {
 				var revised int
 				err = db.QueryRowContext(ctx, "SELECT count(*) FROM source_files WHERE context_revision = ? AND observations = 2 AND root IN (?, ?)",
-					fmt.Sprintf("%d|codebuddy-v3", report.ParseRulesRevision), strings.ToLower(files["n"].root), strings.ToLower(files["y"].root)).Scan(&revised)
+					fmt.Sprintf("%d|%s", report.ParseRulesRevision, codebuddy.ParseRevision), strings.ToLower(files["n"].root), strings.ToLower(files["y"].root)).Scan(&revised)
 				if err != nil || revised != 2 {
-					t.Errorf("n/y did not register successful v3 fingerprints: %d / %v", revised, err)
+					t.Errorf("n/y did not register current fingerprints: %d / %v", revised, err)
 				}
 				var old string
 				err = db.QueryRowContext(ctx, "SELECT context_revision FROM source_files WHERE root = ?", strings.ToLower(files["a"].root)).Scan(&old)

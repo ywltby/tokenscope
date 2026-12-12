@@ -127,6 +127,7 @@
   "zcodeLimit": "此批 ZCode 待写请求超出采集上限，已采集的用量仍可查看。{path}",
   "zcodeInvalid": "无法读取此 ZCode 数据库或其中的请求账本。{path}",
   "zcodeConflict": "ZCode 副本的请求记录存在冲突，保留已采信的用量。{path}",
+  "zcodeLegacySession": "有 {actual} 条 ZCode 旧请求无法区分空会话 ID 和 NULL，已保留原用量。{path}",
   "zcodePartial": "部分 ZCode 请求的字段无效，其余有效请求已采集。{path}",
   "sourceNotFile": "{app} 需要数据库文件：{path}",
   "sourceDatabaseMissing": "找不到 {app} 数据库：{path}",

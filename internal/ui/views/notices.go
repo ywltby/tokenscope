@@ -63,6 +63,8 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 				msg = m.ZcodeInvalid(f.Path)
 			case report.FaultZCodeConflict:
 				msg = m.ZcodeConflict(f.Path)
+			case report.FaultZCodeLegacySession:
+				msg = m.ZcodeLegacySession(strconv.FormatUint(f.Actual, 10), f.Path)
 			case report.FaultZCodePartial:
 				msg = m.ZcodePartial(f.Path)
 			case report.FaultNotDirectory:

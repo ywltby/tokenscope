@@ -17,6 +17,7 @@ import (
 	"github.com/ncruces/go-sqlite3"
 	"github.com/ywltby/tokenscope/internal/core/acceptance"
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/modelid"
 	"github.com/ywltby/tokenscope/internal/core/source"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/core/source/projectpath"
@@ -24,7 +25,7 @@ import (
 )
 
 const (
-	ParseRevision        = "zcode-ledger-v2"
+	ParseRevision        = "zcode-ledger-v3"
 	MaxFileEvents        = 100_000
 	MaxFileBytes   int64 = 64 << 20
 	MaxRoundEvents       = 200_000
@@ -114,6 +115,11 @@ func ledgerDigest(ctx context.Context, r Result) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
+		if e.ZCodeSessionPresent {
+			put(1)
+		} else {
+			put(0)
+		}
 		for _, field := range [...]string{e.RecordID, e.SessionID, e.Model, e.Project} {
 			put(uint64(len(field)))
 			_, _ = io.WriteString(h, field)
@@ -189,19 +195,19 @@ func readRows(ctx context.Context, s *sqliteengine.Snapshot, path string, countL
 
 func usageEvent(r *sqlite3.Stmt, path string) (model.UsageEvent, bool) {
 	var e model.UsageEvent
-	id, valid := optionalText(r, 0)
+	id, _, valid := optionalText(r, 0)
 	if !valid || strings.TrimSpace(id) == "" {
 		return e, false
 	}
-	session, valid := optionalText(r, 1)
+	session, sessionPresent, valid := optionalText(r, 1)
 	if !valid {
 		return e, false
 	}
-	name, valid := optionalText(r, 2)
+	name, _, valid := optionalText(r, 2)
 	if !valid {
 		return e, false
 	}
-	if strings.TrimSpace(name) == "" {
+	if strings.TrimSpace(modelid.IdentityKey(name)) == "" {
 		name = model.UnknownModel
 	}
 	if r.ColumnType(3) != sqlite3.INTEGER || r.ColumnInt64(3) <= 0 {
@@ -228,20 +234,20 @@ func usageEvent(r *sqlite3.Stmt, path string) (model.UsageEvent, bool) {
 			project = normalized
 		}
 	}
-	e = model.UsageEvent{Agent: model.ZCode, TS: ts, SessionID: session, RecordID: id, Model: name, Project: project, SourcePath: path,
+	e = model.UsageEvent{Agent: model.ZCode, TS: ts, SessionID: session, ZCodeSessionPresent: sessionPresent, RecordID: id, Model: name, Project: project, SourcePath: path,
 		InputTokens: input - read - write, OutputTokens: output, CacheReadTokens: read, CacheWriteTokens: write}
 	return e, e.ValidateBuckets() == nil
 }
 
-func optionalText(row *sqlite3.Stmt, col int) (string, bool) {
+func optionalText(row *sqlite3.Stmt, col int) (text string, present, valid bool) {
 	switch row.ColumnType(col) {
 	case sqlite3.NULL:
-		return "", true
+		return "", false, true
 	case sqlite3.TEXT:
 		value := row.ColumnText(col)
-		return value, utf8.ValidString(value) && !strings.ContainsRune(value, 0)
+		return value, true, utf8.ValidString(value) && !strings.ContainsRune(value, 0)
 	default:
-		return "", false
+		return "", false, false
 	}
 }
 

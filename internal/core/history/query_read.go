@@ -88,6 +88,7 @@ func (s *ReadSnapshot) FetchQueryEvents(ctx context.Context, ids []int64) ([]Que
 		}
 		item.Event.RecordID = queryText(r.RecordID, "")
 		item.Event.SessionID = queryText(r.SessionID, "")
+		item.Event.ZCodeSessionPresent = item.Event.Agent == model.ZCode && r.SessionID != nil
 		item.Event.SessionInitialCWD, item.Event.EventCWD = r.SessionInitialCwd, r.EventCwd
 		return item, nil
 	})

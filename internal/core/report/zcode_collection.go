@@ -118,7 +118,7 @@ func zcodeReadFault(err error) SourceFaultKind {
 // IsZCodeRuntime describes faults produced by a collection, not discovery.
 func (k SourceFaultKind) IsZCodeRuntime() bool {
 	switch k {
-	case FaultZCodeBusy, FaultZCodeNoLedger, FaultZCodeLimit, FaultZCodeInvalid, FaultZCodeConflict, FaultZCodePartial:
+	case FaultZCodeBusy, FaultZCodeNoLedger, FaultZCodeLimit, FaultZCodeInvalid, FaultZCodeConflict, FaultZCodePartial, FaultZCodeLegacySession:
 		return true
 	default:
 		return false
@@ -149,7 +149,11 @@ func (s *CollectionSnapshot) addZCodeFault(path string, kind SourceFaultKind, ca
 	default:
 		message = "数据库或请求表无法读取"
 	}
-	fault.WarningText = fmt.Sprintf("ZCode %s：%s", path, message)
+	s.recordZCodeFault(fault, message)
+}
+
+func (s *CollectionSnapshot) recordZCodeFault(fault SourceFault, message string) {
+	fault.WarningText = fmt.Sprintf("ZCode %s：%s", fault.Path, message)
 	s.zcodeFaults = append(s.zcodeFaults, fault)
 	s.Warnings = append(s.Warnings, CollectionWarning{Agent: model.ZCode, Message: fault.WarningText})
 	s.RetryRequired = true

@@ -1328,6 +1328,18 @@ func (msgs Messages) ZcodeConflict(path string) string {
 	return Catalog.Format(msgs.locale, "zcodeConflict", map[string]any{"path": path})
 }
 
+// ZcodeLegacySession says "有 {actual} 条 ZCode 旧请求无法区分空会话 ID 和 NULL，已保留原用量。{path}"
+// in the language the app shows.
+func ZcodeLegacySession(actual string, path string) string {
+	return In(i18n.Locale()).ZcodeLegacySession(actual, path)
+}
+
+// ZcodeLegacySession says "有 {actual} 条 ZCode 旧请求无法区分空会话 ID 和 NULL，已保留原用量。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeLegacySession(actual string, path string) string {
+	return Catalog.Format(msgs.locale, "zcodeLegacySession", map[string]any{"actual": actual, "path": path})
+}
+
 // ZcodePartial says "部分 ZCode 请求的字段无效，其余有效请求已采集。{path}"
 // in the language the app shows.
 func ZcodePartial(path string) string { return In(i18n.Locale()).ZcodePartial(path) }

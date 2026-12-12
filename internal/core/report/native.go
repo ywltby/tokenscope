@@ -13,9 +13,62 @@ import (
 )
 
 type nativeBatch struct {
-	Writes   []history.EventWrite
-	Dropped  []dedupe.DropCount
-	Rejected map[model.AgentKind]uint64
+	Writes        []history.EventWrite
+	Dropped       []dedupe.DropCount
+	Rejected      map[model.AgentKind]uint64
+	rejectedFiles map[rejectedFile]bool
+}
+
+type rejectedFile struct {
+	app  model.AgentKind
+	path string
+}
+
+func (b *nativeBatch) reject(e model.UsageEvent) {
+	b.Rejected[e.Agent]++
+	if e.Agent != model.CodeBuddyCLI && e.Agent != model.ZCode {
+		return
+	}
+	if b.rejectedFiles == nil {
+		b.rejectedFiles = make(map[rejectedFile]bool)
+	}
+	b.rejectedFiles[rejectedFile{e.Agent, strings.ToLower(e.SourcePath)}] = true
+}
+
+// Rejecting an observation must not make its diagnostics disappear on
+// the next scan. Preserve the registration but never cache it as complete.
+func (b nativeBatch) retryRejected(files []history.SourceFileRecord) bool {
+	if len(b.rejectedFiles) == 0 {
+		return false
+	}
+	for i, rec := range files {
+		if b.rejectedFiles[rejectedFile{rec.Key.App, rec.Key.Path}] {
+			files[i].Fingerprint = ""
+		}
+	}
+	return true
+}
+
+// A bad candidate must not suppress a valid observation of the same request.
+// Copy the slice only on the exceptional path. Neither input nor the ranking
+// for valid events changes.
+func (b *nativeBatch) writableCandidates(input []model.UsageEvent) []model.UsageEvent {
+	var valid []model.UsageEvent
+	for i, e := range input {
+		if e.Agent == model.CodeBuddyCLI && history.ValidateEventWrite(nativeWrite(e)) != nil {
+			if valid == nil {
+				valid = make([]model.UsageEvent, i, len(input)-1)
+				copy(valid, input[:i])
+			}
+			b.reject(e)
+		} else if valid != nil {
+			valid = append(valid, e)
+		}
+	}
+	if valid == nil {
+		return input
+	}
+	return valid
 }
 
 func buildNativeBatch(input []model.UsageEvent) nativeBatch {
@@ -23,7 +76,8 @@ func buildNativeBatch(input []model.UsageEvent) nativeBatch {
 }
 
 func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.UsageEvent) (string, bool)) nativeBatch {
-	result := dedupe.Events(input)
+	out := nativeBatch{Rejected: make(map[model.AgentKind]uint64)}
+	result := dedupe.Events(out.writableCandidates(input))
 	type eventAndCopies struct {
 		event      model.UsageEvent
 		copies     []model.UsageEvent
@@ -72,7 +126,8 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 		}
 		return 0
 	})
-	out := nativeBatch{Dropped: result.Dropped, Writes: make([]history.EventWrite, 0, len(pending)), Rejected: make(map[model.AgentKind]uint64)}
+	out.Dropped = result.Dropped
+	out.Writes = make([]history.EventWrite, 0, len(pending))
 	for _, item := range pending {
 		w := nativeWrite(item.event)
 		if projection != nil && item.event.Agent == model.AntigravityCLI && item.event.Agent.IsUnknownModel(item.event.Model) {
@@ -91,16 +146,11 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 		}
 		if w.App == model.CodeBuddyCLI {
 			for _, e := range codeBuddyObservations[[2]string{item.event.SessionID, item.event.RecordID}] {
-				observation := nativeWrite(e)
-				if err := history.ValidateEventWrite(observation); err != nil {
-					out.Rejected[w.App]++
-					continue
-				}
-				w.CodeBuddyObservations = append(w.CodeBuddyObservations, observation)
+				w.CodeBuddyObservations = append(w.CodeBuddyObservations, nativeWrite(e))
 			}
 		}
 		if err := history.ValidateEventWrite(w); err != nil {
-			out.Rejected[w.App]++
+			out.reject(item.event)
 			continue
 		}
 		out.Writes = append(out.Writes, w)
@@ -125,6 +175,10 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 		w.SourceFile = normalizePathKey(e.SourcePath)
 	} else if e.Agent == model.ZCode {
 		w.SourceFile = e.SourcePath
+		if e.ZCodeSessionPresent && e.SessionID == "" {
+			empty := ""
+			w.SessionID = &empty
+		}
 	}
 	if (e.Agent == model.AntigravityCLI || e.Agent == model.ZCode) && e.Project == model.UnknownProject {
 		w.ProjectKey = nil

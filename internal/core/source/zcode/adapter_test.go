@@ -100,6 +100,33 @@ func TestInvalidAndUnknownRows(t *testing.T) {
 	}
 }
 
+func TestZCodeModelPlaceholdersAndSessionDigest(t *testing.T) {
+	path := filepath.Join(testutil.RecycledTempDir(t), "db.sqlite")
+	createFixture(t, path, fixtureDDL(t)+`
+	DELETE FROM model_usage;
+	INSERT INTO model_usage VALUES
+	('a','','-',1,'completed',100,0,0,0,0,'x'),
+	('b','s','-._',1,'completed',5,0,0,0,0,'x'),
+	('c','s','vendor/M_1.2:beta',1,'completed',6,0,0,0,0,'x'),
+	('d','s','a',1,'completed',7,0,0,0,0,'x'),
+	('e','s','',1,'completed',8,0,0,0,0,'x'),
+	('f','s','-',1,'running',9,0,0,0,0,'x');`)
+	got, err := readFixture(t, path, MaxRoundEvents, MaxRoundBytes)
+	if err != nil || len(got.Events) != 5 || !got.Running || got.Stats.BadLines != 0 {
+		t.Fatalf("ledger %+v / %v", got, err)
+	}
+	for i, want := range []string{model.UnknownModel, model.UnknownModel, "vendor/M_1.2:beta", "a", model.UnknownModel} {
+		if got.Events[i].Model != want {
+			t.Errorf("event %d, model %q want %q", i, got.Events[i].Model, want)
+		}
+	}
+	createFixture(t, path, "UPDATE model_usage SET session_id=NULL WHERE id='a'")
+	next, err := readFixture(t, path, MaxRoundEvents, MaxRoundBytes)
+	if err != nil || *next.ContentSHA256 == *got.ContentSHA256 {
+		t.Errorf("digest ignored SQL NULL vs empty session: %v", err)
+	}
+}
+
 func TestSchemaAndBudget(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	ddl := fixtureDDL(t)

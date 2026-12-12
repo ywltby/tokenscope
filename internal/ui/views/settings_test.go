@@ -121,10 +121,11 @@ func TestZCodeSourceNoticesRenderInBothLocales(t *testing.T) {
 		{report.FaultZCodeLimit, "events", "123 requests. The limit is 100 requests", "123 条请求，上限为 100 条"},
 		{report.FaultZCodeInvalid, "", "Unable to read", "无法读取"},
 		{report.FaultZCodeConflict, "", "copies disagree", "存在冲突"},
+		{report.FaultZCodeLegacySession, "", "123 older ZCode requests", "123 条 ZCode 旧请求"},
 		{report.FaultZCodePartial, "", "invalid fields", "字段无效"},
 	} {
 		fault := report.SourceFault{Kind: tc.kind, Path: path, Unit: tc.unit}
-		if tc.unit != "" {
+		if tc.unit != "" || tc.kind == report.FaultZCodeLegacySession {
 			fault.Actual, fault.Limit = 123, 100
 		}
 		rows := []report.SourceStatus{{Agent: model.ZCode, Diagnostics: []report.SourceFault{fault}}}

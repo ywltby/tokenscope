@@ -24,6 +24,7 @@ const (
 	FaultZCodeLimit          SourceFaultKind = "zcode_limit"
 	FaultZCodeInvalid        SourceFaultKind = "zcode_invalid"
 	FaultZCodeConflict       SourceFaultKind = "zcode_conflict"
+	FaultZCodeLegacySession  SourceFaultKind = "zcode_legacy_session"
 	FaultZCodePartial        SourceFaultKind = "zcode_partial"
 	FaultZCodeEnvIgnored     SourceFaultKind = "zcode_env_ignored"
 	FaultZCodeEnvPreference  SourceFaultKind = "zcode_env_preference"

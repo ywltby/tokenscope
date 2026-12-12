@@ -113,9 +113,10 @@ func bestCodeBuddyObservation(w EventWrite) EventWrite {
 }
 
 type storedWriteDecision struct {
-	class   WriteClass
-	payload EventWrite
-	meta    *codeBuddyMetaUpdate
+	class         WriteClass
+	payload       EventWrite
+	meta          *codeBuddyMetaUpdate
+	legacySession bool
 }
 
 type codeBuddyMetaUpdate struct {
@@ -125,6 +126,9 @@ type codeBuddyMetaUpdate struct {
 }
 
 func classifyStoredRow(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWrite, byCopy bool) (storedWriteDecision, error) {
+	if w.App == model.ZCode && row.SessionID == nil && !nonempty(w.SessionID) {
+		return classifyNullableZCodeSession(ctx, q, row, w)
+	}
 	if nativeCodeBuddy(w) && row.OriginRank == int64(NativeLog) {
 		return selectCodeBuddyWinner(ctx, q, row, w)
 	}

@@ -26,6 +26,78 @@ func TestZCodeNullableSessionManifestAfterCollection(t *testing.T) {
 	}
 }
 
+func TestZCodeNullEmptyAndLiteralSessionsInOneManifest(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	source := filepath.Join(root, "ledger.sqlite")
+	writer, err := sqliteengine.OpenReadWrite(source, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = writer.ExecContext(t.Context(), `CREATE TABLE model_usage (
+		id TEXT PRIMARY KEY, session_id TEXT, model_id TEXT, started_at INTEGER, status TEXT,
+		input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);
+		INSERT INTO model_usage VALUES ('a',NULL,'m',1700000000123,'completed',12,3,0,0),
+		('b','','m',1700000000123,'completed',12,3,0,0),('c','NULL','m',1700000000123,'completed',12,3,0,0);`)
+	if closeErr := writer.Close(); err != nil || closeErr != nil {
+		t.Fatalf("fixture: %v / %v", err, closeErr)
+	}
+	opts := portReportOptions(filepath.Join(root, "owned"), []report.SourcePlan{{Agent: model.ZCode, Root: source}})
+	s := portService(t)
+	summary, err := s.Summary(t.Context(), opts)
+	if err != nil || summary.Totals.Requests != 3 || summary.Totals.Tokens.Total().String() != "45" {
+		t.Fatalf("summary %+v / %v", summary.Totals, err)
+	}
+	s.Release(summary.QueryID)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	historyPath := filepath.Join(opts.DataDir, "history.db")
+	for path, query := range map[string]string{source: "SELECT quote(session_id) FROM model_usage ORDER BY id", historyPath: "SELECT quote(session_id) FROM usage_events ORDER BY record_id"} {
+		db, err := sqliteengine.OpenReadOnly(path, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := db.QueryContext(t.Context(), query)
+		if err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+		var sessions []string
+		for rows.Next() {
+			var v string
+			if err := rows.Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			sessions = append(sessions, v)
+		}
+		if err := errors.Join(rows.Err(), rows.Close(), db.Close()); err != nil || !slices.Equal(sessions, []string{"NULL", "''", "'NULL'"}) {
+			t.Errorf("%s sessions %q / %v", path, sessions, err)
+		}
+	}
+	var events []any
+	for i, session := range []any{nil, "", "NULL"} {
+		events = append(events, map[string]any{"app": "zcode", "record_id": string(rune('a' + i)), "session_id": session, "model_raw": "m", "project_key": nil,
+			"session_initial_cwd": nil, "event_cwd": nil, "input_tokens": 12, "output_tokens": 3, "cache_write_tokens": 0, "cache_read_tokens": 0})
+	}
+	raw, err := json.Marshal(map[string]any{"schema_version": 1, "events": events})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(root, "sessions.json")
+	if err := os.WriteFile(manifest, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(testutil.CheckoutRoot(t), "scripts", "inspect_history.py")
+	out, err := exec.CommandContext(t.Context(), "python", "-B", "-X", "utf8", script, historyPath, "--verify-manifest", manifest).CombinedOutput()
+	var result struct {
+		OK      bool           `json:"ok"`
+		Summary map[string]int `json:"summary"`
+	}
+	if err != nil || json.Unmarshal(out, &result) != nil || !result.OK || result.Summary["requests"] != 3 {
+		t.Fatalf("manifest %v: %s", err, out)
+	}
+}
+
 func testZCodeManifestAfterCollection(t *testing.T, recordID string) {
 	t.Helper()
 	ctx := t.Context()

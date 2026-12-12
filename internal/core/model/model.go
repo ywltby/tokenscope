@@ -100,6 +100,8 @@ type UsageEvent struct {
 	CacheWrite5m         uint64
 	CacheWrite1h         uint64
 	CacheWriteSplitKnown bool
+	// ZCodeSessionPresent distinguishes a text session (including "") from SQL NULL.
+	ZCodeSessionPresent bool
 }
 
 var errTokenOverflow = errors.New("token count exceeds uint64")

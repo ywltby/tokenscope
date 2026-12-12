@@ -60,6 +60,74 @@ func codeBuddySummary(t *testing.T, service *report.Service, opts report.Summary
 	return summary
 }
 
+func TestCodeBuddyPlaceholderStepSurvivesReplayAndUpgrade(t *testing.T) {
+	for _, mode := range []string{"forward", "reverse", "incremental", "v3"} {
+		t.Run(mode, func(t *testing.T) {
+			file, _, opts := codeBuddyFixture(t)
+			good := fmt.Sprintf(codeBuddyRepairLine, 7, 3)
+			newer := strings.NewReplacer("sample-model", "-", "1791900000123", "1791900000124", "C:/work/known", "D:/new").Replace(good)
+			other := strings.NewReplacer("sample-model", "hy4-preview", "same-step", "second").Replace(fmt.Sprintf(codeBuddyRepairLine, 7, 0))
+			body := good + newer + other
+			if mode == "reverse" {
+				body = newer + good + other
+			}
+			if mode == "incremental" || mode == "v3" {
+				seed := good
+				if mode == "v3" {
+					seed = other
+				}
+				portWrite(t, file, seed)
+				s := portService(t)
+				before := codeBuddySummary(t, s, opts, true)
+				s.Release(before.QueryID)
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			portWrite(t, file, body)
+			if mode == "v3" {
+				// Successful v3 registration with the first step missing.
+				stat, err := os.Stat(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				db, err := sqliteengine.OpenReadWrite(filepath.Join(opts.DataDir, "history.db"), time.Second)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fingerprint := fmt.Sprintf("%d:%d", stat.Size(), stat.ModTime().UnixMilli())
+				if ns := stat.ModTime().Nanosecond() % 1_000_000; ns != 0 {
+					fingerprint += "." + strconv.Itoa(ns)
+				}
+				_, err = db.ExecContext(t.Context(), "UPDATE source_files SET context_revision='7|codebuddy-v3',fingerprint=?,size_bytes=?,mtime_ms=? WHERE app='codebuddy-cli'", fingerprint, stat.Size(), stat.ModTime().UnixMilli())
+				if closeErr := db.Close(); err != nil || closeErr != nil {
+					t.Fatalf("seed registration: %v / %v", err, closeErr)
+				}
+			}
+			for round := range 3 {
+				opts.Refresh = round == 2
+				s := portService(t)
+				summary := codeBuddySummary(t, s, opts, true)
+				if summary.Totals.Requests != 2 || summary.Totals.Tokens.Total().String() != "17" {
+					t.Fatalf("round %d got %d requests / %s tokens, want 2 / 17: %v", round, summary.Totals.Requests, summary.Totals.Tokens.Total().String(), summary.Warnings)
+				}
+				page, err := s.QueryEvents(t.Context(), summary.QueryID, query.EventFilter{})
+				if err != nil || len(page.Rows) != 2 {
+					t.Fatalf("detail %+v / %v", page, err)
+				}
+				row := page.Rows[0]
+				if row.Model != model.UnknownModel || row.CostUSD != nil || row.Project != "D:/new" {
+					t.Fatalf("mixed old model/project with new observation: %+v", row)
+				}
+				s.Release(summary.QueryID)
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func codeBuddyCheckTotals(t *testing.T, summary report.SummaryReport) {
 	t.Helper()
 	if summary.Totals.Requests != 2 || summary.Totals.Tokens.Total().String() != "1747" {

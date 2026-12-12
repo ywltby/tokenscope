@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/modelid"
 	"github.com/ywltby/tokenscope/internal/core/source"
 	"github.com/ywltby/tokenscope/internal/core/source/projectpath"
 	"github.com/ywltby/tokenscope/internal/core/timeutil"
@@ -137,9 +138,8 @@ type parser struct {
 	sessions       map[string]*projectContext
 }
 
-// ParseRevision replays available files so history can verify older winners
-// using their currently readable counterparts.
-const ParseRevision = "codebuddy-v3"
+// Replay files where a placeholder could have displaced a valid step.
+const ParseRevision = "codebuddy-v4"
 
 // Parse processes complete physical lines. The writer may still be appending
 // the final JSON value, even when it happens to parse before its newline.
@@ -224,10 +224,10 @@ func (p *parser) ingest(line []byte, lineNo uint64) {
 		return
 	}
 	modelID := strings.TrimSpace(provider.RequestModel)
-	if modelID == "" {
+	if strings.TrimSpace(modelid.IdentityKey(modelID)) == "" {
 		modelID = strings.TrimSpace(provider.Model)
 	}
-	if modelID == "" {
+	if strings.TrimSpace(modelid.IdentityKey(modelID)) == "" {
 		modelID = model.UnknownModel
 	}
 	e := model.UsageEvent{Agent: model.CodeBuddyCLI, TS: ts, Model: modelID, SessionID: row.Session, RecordID: id,
