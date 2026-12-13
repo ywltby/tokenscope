@@ -266,14 +266,30 @@ func discoveryCoversRoot(root discovery.ResolvedRoot, rows []SourceStatus) bool 
 	return false
 }
 
+// A discovery warning can describe several apps. Keep that relationship
+// separate from its translated text and the frozen summary JSON.
+type warningOwners [len(statusAgentOrder)]bool
+
+func (o *warningOwners) add(app model.AgentKind) {
+	if i := slices.Index(statusAgentOrder[:], app); i >= 0 {
+		o[i] = true
+	}
+}
+
+func (o warningOwners) has(app model.AgentKind) bool {
+	i := slices.Index(statusAgentOrder[:], app)
+	return i >= 0 && o[i]
+}
+
 // WarningCoveredBySource keeps the query's original diagnostics available
 // to callers. A view with live source rows uses those for root faults, even
 // after a diagnostic-only recovery left its paged query unchanged.
 func (s SummaryReport) WarningCoveredBySource(index int, rows []SourceStatus) bool {
-	if index < 0 || index >= len(s.warningSources) || s.warningSources[index] == "" {
+	if index < 0 || index >= len(s.warningSources) {
 		return false
 	}
-	return slices.ContainsFunc(rows, func(row SourceStatus) bool { return row.Agent == s.warningSources[index] })
+	owners := s.warningSources[index]
+	return owners != (warningOwners{}) && slices.ContainsFunc(rows, func(row SourceStatus) bool { return owners.has(row.Agent) })
 }
 
 // sameDiscovery compares two rows built before runtime diagnostics are added.
@@ -295,9 +311,10 @@ type SourceFileClaim struct {
 }
 
 type SourceFileAttribution struct {
-	FilesByRoot  [][]string
-	Observations []SourceRootObservation
-	Warnings     []string
+	FilesByRoot   [][]string
+	Observations  []SourceRootObservation
+	Warnings      []string
+	warningOwners []warningOwners // same order as Warnings
 }
 
 // ArbitrateSourceClaims isolates all owners of a path claimed by multiple
@@ -334,9 +351,12 @@ func ArbitrateSourceClaims(resolved discovery.ResolvedSources, claims []SourceFi
 			}
 		}
 		if len(apps) > 1 {
+			var owners warningOwners
 			for _, c := range group {
 				conflicts[c.RootIndex] = true
+				owners.add(rows[c.RootIndex].App)
 			}
+			out.warningOwners = append(out.warningOwners, owners)
 			out.Warnings = append(out.Warnings, fmt.Sprintf(
 				"文件归属冲突：%s 同时被 %s 认领；本轮隔离该文件（其余来源照常读取）",
 				first.Path, strings.Join(slices.Sorted(maps.Keys(apps)), " 与 "),
@@ -366,9 +386,17 @@ func activeRootConflict(row discovery.ResolvedRoot) (SourceFault, bool) {
 	return SourceFault{Kind: FaultRootConflict, Path: row.DisplayPath, Peer: row.ConflictWith}, true
 }
 
-func rootConflictWarnings(roots []discovery.ResolvedRoot) []string {
+func rootConflictWarnings(roots []discovery.ResolvedRoot) []CollectionWarning {
+	// With three or more conflicting roots, a peer may report a different
+	// first conflict. Index both endpoints before deduplicating path pairs.
+	apps := make(map[string][]model.AgentKind)
+	for _, row := range roots {
+		if _, active := activeRootConflict(row); active {
+			apps[row.DisplayPath] = append(apps[row.DisplayPath], row.App)
+		}
+	}
 	seen := make(map[[2]string]bool)
-	var warnings []string
+	var warnings []CollectionWarning
 	for _, row := range roots {
 		fault, ok := activeRootConflict(row)
 		if !ok {
@@ -382,9 +410,15 @@ func rootConflictWarnings(roots []discovery.ResolvedRoot) []string {
 			continue
 		}
 		seen[key] = true
-		warnings = append(warnings, fmt.Sprintf(
+		var owners warningOwners
+		for _, path := range key {
+			for _, app := range apps[path] {
+				owners.add(app)
+			}
+		}
+		warnings = append(warnings, CollectionWarning{shared: owners, Message: fmt.Sprintf(
 			"跨应用来源根重叠：%s 与 %s 相同或互为父子，本轮双方都不读取", key[0], key[1],
-		))
+		)})
 	}
 	return warnings
 }

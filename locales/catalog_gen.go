@@ -1406,16 +1406,16 @@ func (msgs Messages) SourceRootConflict(app string, path string, peer string) st
 	return Catalog.Format(msgs.locale, "sourceRootConflict", map[string]any{"app": app, "path": path, "peer": peer})
 }
 
-// SourceFileConflict says "{app} 的来源文件归属冲突：{path} ↔ {peer}"
+// SourceFileConflict says "{app} 的来源目录 {path} 中有文件被多个应用认领，已跳过这些文件。"
 // in the language the app shows.
-func SourceFileConflict(app string, path string, peer string) string {
-	return In(i18n.Locale()).SourceFileConflict(app, path, peer)
+func SourceFileConflict(app string, path string) string {
+	return In(i18n.Locale()).SourceFileConflict(app, path)
 }
 
-// SourceFileConflict says "{app} 的来源文件归属冲突：{path} ↔ {peer}"
+// SourceFileConflict says "{app} 的来源目录 {path} 中有文件被多个应用认领，已跳过这些文件。"
 // in the language of msgs.
-func (msgs Messages) SourceFileConflict(app string, path string, peer string) string {
-	return Catalog.Format(msgs.locale, "sourceFileConflict", map[string]any{"app": app, "path": path, "peer": peer})
+func (msgs Messages) SourceFileConflict(app string, path string) string {
+	return Catalog.Format(msgs.locale, "sourceFileConflict", map[string]any{"app": app, "path": path})
 }
 
 // GoSettings says "去设置 ›"

@@ -72,7 +72,7 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 			case report.FaultRootConflict:
 				msg = m.SourceRootConflict(app, f.Path, f.Peer)
 			case report.FaultFileConflict:
-				msg = m.SourceFileConflict(app, f.Path, f.Peer)
+				msg = m.SourceFileConflict(app, f.Path)
 			default:
 				continue
 			}
@@ -93,7 +93,7 @@ func dashboardSourceNotices(m locales.Messages, rows []report.SourceStatus, froz
 			continue
 		}
 		// The frozen result has the complete runtime diagnoses for its round.
-		if row.ZCodeRuntimeRevision > revision {
+		if !row.Enabled || row.ZCodeRuntimeRevision > revision {
 			return sourceNotices(m, rows)
 		}
 		diagnostics := make([]report.SourceFault, 0, len(row.Diagnostics)+len(frozen))

@@ -74,7 +74,7 @@ type SummaryReport struct {
 	Totals               aggregate.Group          `json:"totals"`
 	Sources              []SourceReport           `json:"sources"`
 	Warnings             []string                 `json:"warnings"`
-	warningSources       []model.AgentKind        // indices in Warnings owned by live source discovery
+	warningSources       []warningOwners          // indices in Warnings owned by live source discovery
 	ZCodeDiagnostics     []SourceFault            `json:"-"`
 	ZCodeRuntimeRevision uint64                   `json:"-"`
 	RollupCoverage       aggregate.RollupCoverage `json:"rollup_coverage"`
@@ -106,7 +106,7 @@ type preparedSummary struct {
 	by             aggregate.GroupBy
 	agent          model.AgentKind
 	collection     *CollectionSnapshot
-	warningSources []model.AgentKind
+	warningSources []warningOwners
 }
 
 type recentCollection struct {
@@ -277,7 +277,7 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 			return query.Prepared{}, err
 		}
 		warnings, sources := p.collection.warningMessages(opts.Agent)
-		retained := collectionBytes(p.collection) + cap(sources)*int(unsafe.Sizeof(model.AgentKind("")))
+		retained := collectionBytes(p.collection) + cap(sources)*int(unsafe.Sizeof(warningOwners{}))
 		return query.Prepared{Read: p.read, Pricing: p.collection.Pricing, PricingRevision: p.collection.PricingRevision,
 			MainFingerprint: p.collection.SourceFingerprint, AsOf: opts.AsOf, Timezone: loc, TZLabel: label, Range: rng, Agent: opts.Agent,
 			Auto: opts.Trigger == Auto, Warnings: warnings, RollupSelection: selection,

@@ -14,6 +14,34 @@ import (
 	"github.com/ywltby/tokenscope/locales"
 )
 
+func TestFileConflictDescribesAffectedRootWithoutEmptyPeer(t *testing.T) {
+	rows := []report.SourceStatus{{Agent: model.CodeBuddyCLI, Enabled: true, Diagnostics: []report.SourceFault{{Kind: report.FaultFileConflict, Path: "C:/fixture/projects"}}}}
+	for locale, part := range map[string]string{"zh-Hans": "多个应用", "en": "multiple apps"} {
+		items := sourceNotices(locales.In(locale), rows)
+		if len(items) != 1 || !strings.Contains(items[0].Text, "CodeBuddy CLI") || !strings.Contains(items[0].Text, "C:/fixture/projects") ||
+			!strings.Contains(items[0].Text, part) || strings.Contains(items[0].Text, "↔") {
+			t.Errorf("%s file conflict had no peer path: %+v", locale, items)
+		}
+	}
+}
+
+func TestDashboardDisabledZCodeNeverRestoresFrozenRuntimeFaults(t *testing.T) {
+	busy := report.SourceFault{Kind: report.FaultZCodeBusy, Path: "busy.sqlite"}
+	for _, rev := range []uint64{0, 1, 2, 3} {
+		rows := []report.SourceStatus{
+			{Agent: model.ZCode, Enabled: false, ZCodeRuntimeRevision: rev},
+			{Agent: model.ClaudeCode, Enabled: true, Diagnostics: []report.SourceFault{{Kind: report.FaultMissing, Path: "claude-test"}}},
+		}
+		items := dashboardSourceNotices(locales.In("en"), rows, []report.SourceFault{busy}, 2)
+		if len(items) != 1 || !strings.Contains(items[0].Text, "claude-test") {
+			t.Errorf("revision %d notices=%+v", rev, items)
+		}
+	}
+	if items := dashboardSourceNotices(locales.In("en"), nil, []report.SourceFault{busy}, 2); len(items) != 1 {
+		t.Errorf("missing source status must retain query diagnostics: %+v", items)
+	}
+}
+
 func TestDashboardDropsEarlierZCodeBusyAfterRecovery(t *testing.T) {
 	rows := []report.SourceStatus{{Agent: model.ZCode, Enabled: true, ZCodeRuntimeRevision: 1, Diagnostics: []report.SourceFault{
 		{Kind: report.FaultZCodeBusy, Path: "C:/fixture/previously-busy.sqlite"},

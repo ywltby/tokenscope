@@ -48,6 +48,7 @@ type CollectionWarning struct {
 	Agent     model.AgentKind
 	Message   string
 	discovery bool
+	shared    warningOwners
 }
 
 type CollectionSnapshot struct {
@@ -64,19 +65,26 @@ type CollectionSnapshot struct {
 	SourceFingerprint    string
 }
 
-func (c *CollectionSnapshot) warningMessages(agent *model.AgentKind) ([]string, []model.AgentKind) {
+func (c *CollectionSnapshot) warningMessages(agent *model.AgentKind) ([]string, []warningOwners) {
 	result := []string{}
-	var sources []model.AgentKind
+	var sources []warningOwners
 	for _, w := range c.Warnings {
-		if agent == nil || w.Agent == "" || w.Agent == *agent {
-			if w.discovery {
-				if sources == nil {
-					sources = make([]model.AgentKind, len(c.Warnings))
-				}
-				sources[len(result)] = w.Agent
-			}
-			result = append(result, w.Message)
+		if agent != nil && w.Agent != "" && w.Agent != *agent {
+			continue
 		}
+		owners := w.shared
+		if w.discovery {
+			owners.add(w.Agent)
+		}
+		// Shared conflicts remain global in the query. The view needs
+		// their participants only when live status is available.
+		if owners != (warningOwners{}) {
+			if sources == nil {
+				sources = make([]warningOwners, len(c.Warnings))
+			}
+			sources[len(result)] = owners
+		}
+		result = append(result, w.Message)
 	}
 	return result, sources
 }
@@ -364,11 +372,9 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		return nil, err
 	}
 	out.discoveryRows = sourceStatusesFor(opts.Settings, stage.Resolved, stage.Attribution.Observations, opts.Agent)
-	for _, w := range rootConflictWarnings(stage.Resolved.Roots) {
-		warn("", w)
-	}
-	for _, w := range stage.Attribution.Warnings {
-		warn("", w)
+	out.Warnings = append(out.Warnings, rootConflictWarnings(stage.Resolved.Roots)...)
+	for i, w := range stage.Attribution.Warnings {
+		out.Warnings = append(out.Warnings, CollectionWarning{Message: w, shared: stage.Attribution.warningOwners[i]})
 	}
 	knownRows, err := db.SourceFiles(ctx)
 	if err != nil {

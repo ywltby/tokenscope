@@ -134,7 +134,7 @@
   "sourceDatabaseUnreadable": "Cannot access the {app} database: {path}",
   "sourceNotDir": "{app} data path is not a directory: {path}",
   "sourceRootConflict": "{app} source roots conflict: {path} ↔ {peer}",
-  "sourceFileConflict": "{app} source file ownership conflict: {path} ↔ {peer}",
+  "sourceFileConflict": "Some files in the {app} source folder {path} were skipped because multiple apps claim them.",
   "goSettings": "Open settings ›",
   "input": "Input",
   "uncachedInput": "Input (excluding cache)",

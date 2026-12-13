@@ -56,6 +56,93 @@ func TestSourceDiscoveryWarningOwnershipFollowsFilteredSnapshot(t *testing.T) {
 	}
 }
 
+func assertSharedWarningOwners(t *testing.T, summary SummaryReport, text string, apps ...model.AgentKind) {
+	t.Helper()
+	var count int
+	for i, warn := range summary.Warnings {
+		if !strings.Contains(warn, text) {
+			continue
+		}
+		count++
+		if summary.WarningCoveredBySource(i, nil) || summary.WarningCoveredBySource(i, []SourceStatus{{Agent: model.WorkBuddyAI}}) {
+			t.Errorf("unrelated status hid %q", warn)
+		}
+		for _, app := range apps {
+			if !summary.WarningCoveredBySource(i, []SourceStatus{{Agent: app, Enabled: true, State: "empty"}}) ||
+				!summary.WarningCoveredBySource(i, []SourceStatus{{Agent: app, State: "disabled"}}) {
+				t.Errorf("%s did not supersede its own conflict: %s", app, warn)
+			}
+		}
+	}
+	if count != 1 {
+		t.Errorf("expected a single frozen %q warning, got %v", text, summary.Warnings)
+	}
+}
+
+func TestCrossAppWarningWithSeveralPeers(t *testing.T) {
+	home := testutil.RecycledTempDir(t)
+	parent := filepath.Join(home, "projects")
+	childA, childB := filepath.Join(parent, "first"), filepath.Join(parent, "second")
+	for _, dir := range []string{childA, childB} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := NewService(ServiceConfig{})
+	defer service.Close()
+	opts := SummaryOptions{DataDir: filepath.Join(home, "owned"), Settings: settings.Default(), Discovery: &discovery.Context{
+		Home: home, DefaultRoots: map[model.AgentKind][]string{model.ClaudeCode: {parent}, model.CodeBuddyCLI: {childA}, model.Codex: {childB}},
+	}}
+	for _, tc := range []struct {
+		app           model.AgentKind
+		first, second bool
+	}{
+		{model.ClaudeCode, true, true}, {model.CodeBuddyCLI, true, false}, {model.Codex, false, true}, {model.WorkBuddyAI, false, false},
+	} {
+		opts.Agent = &tc.app
+		r, err := service.Summary(t.Context(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service.Release(r.QueryID)
+		// Both frozen warnings are global even for a filtered query. Only
+		// a live participant may supersede each one in the dashboard.
+		for path, covered := range map[string]bool{childA: tc.first, childB: tc.second} {
+			index := slices.IndexFunc(r.Warnings, func(w string) bool { return strings.Contains(w, path) })
+			if index < 0 || r.WarningCoveredBySource(index, []SourceStatus{{Agent: tc.app}}) != covered {
+				t.Errorf("%s: missing warning or incorrect ownership for %s: %v", tc.app, path, r.Warnings)
+			}
+		}
+	}
+}
+
+func TestCrossAppRootWarningFollowsBothOwners(t *testing.T) {
+	home := testutil.RecycledTempDir(t)
+	parent := filepath.Join(home, "parent")
+	child := filepath.Join(parent, "projects")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(ServiceConfig{})
+	defer service.Close()
+	for _, root := range []string{parent, child} {
+		opts := SummaryOptions{DataDir: filepath.Join(home, "data"), Settings: settings.Default(), Discovery: &discovery.Context{
+			Home: home, DefaultRoots: map[model.AgentKind][]string{model.ClaudeCode: {parent}, model.CodeBuddyCLI: {root}},
+		}}
+		for _, filter := range []model.AgentKind{"", model.ClaudeCode, model.CodeBuddyCLI} {
+			if filter != "" {
+				opts.Agent = &filter
+			}
+			summary, err := service.Summary(t.Context(), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service.Release(summary.QueryID)
+			assertSharedWarningOwners(t, summary, "跨应用来源根重叠", model.ClaudeCode, model.CodeBuddyCLI)
+		}
+	}
+}
+
 func statusFind(t *testing.T, all []SourceStatus, app model.AgentKind) SourceStatus {
 	t.Helper()
 	for _, s := range all {

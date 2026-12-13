@@ -134,7 +134,7 @@
   "sourceDatabaseUnreadable": "无法访问 {app} 数据库：{path}",
   "sourceNotDir": "{app} 的数据路径不是目录：{path}",
   "sourceRootConflict": "{app} 根目录冲突：{path} ↔ {peer}",
-  "sourceFileConflict": "{app} 的来源文件归属冲突：{path} ↔ {peer}",
+  "sourceFileConflict": "{app} 的来源目录 {path} 中有文件被多个应用认领，已跳过这些文件。",
   "goSettings": "去设置 ›",
   "input": "输入",
   "uncachedInput": "输入（扣除缓存）",

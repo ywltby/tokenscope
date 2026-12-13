@@ -462,6 +462,10 @@ func (r *businessRuntime) QueryBegin(ctx context.Context, o report.SummaryOption
 	}
 	if !r.firstQuery.Swap(true) {
 		o.Trigger = report.Startup
+	} else if collect {
+		// After startup only a dashboard refresh requests collection. A
+		// scheduled run may have finished reading before the user clicked.
+		o.Trigger, o.RequireNewRound = report.Manual, true
 	}
 	result, err := r.service.QueryBegin(ctx, o, collect)
 	if err == nil && r.probe != nil && r.probe.name == "expired-query" {
