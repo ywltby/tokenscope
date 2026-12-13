@@ -3,6 +3,7 @@ package aggregate
 import (
 	"encoding/json"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -121,6 +122,68 @@ func TestAggregateCoverageUsesSourceDayAndBillingIdentityNotGroupingAlias(t *tes
 	if g.Key != "tencent/hy3" || g.Label == nil || *g.Label != "Hy3" || g.Requests != 44 || g.Tokens.Input.String() != "115" || g.UnknownTokens.Input.String() != "15" ||
 		g.CostDetail != "mixed" || g.SourceCostState != "full" || g.SourceCostUSD == nil || g.SourceCostUSD.Cmp(sourceCost) != 0 || len(g.Agents) != 0 {
 		t.Fatalf("covered inclusion/timezone/fee semantics broken: %+v", g)
+	}
+}
+
+func TestRollupUnpricedReasonBelongsToCurrentContribution(t *testing.T) {
+	p := pricing.New()
+	withPrice(t, p, "priced", "2")
+	usd, zero := decimal.FromUint64(3), decimal.FromUint64(0)
+	for _, tc := range []struct {
+		name, detail, model, coverage, unpriced, reason, total string
+		cost                                                   *decimal.Decimal
+		missingDetail                                          bool
+	}{
+		{"recorded", "missing", "daily", "full", "7", "", "3", &usd, true},
+		{"same model", "daily", "daily", "full", "7", "", "3", &usd, true},
+		{"explicit zero", "missing", "daily", "full", "7", "", "0", &zero, true},
+		{"estimated", "missing", "priced", "absent", "7", "", "0.000038", nil, true},
+		{"unpriced", "missing", "daily", "absent", "26", "mixed", "", nil, true},
+		{"daily only missing", "priced", "daily", "absent", "19", "rollup_only", "0.000014", nil, false},
+	} {
+		for _, by := range []GroupBy{ByDay, ByModel, ByAgent, ByProject} {
+			for _, first := range []bool{false, true} {
+				s := NewState(by, time.UTC, p)
+				event := Event{TS: time.Date(2026, 7, 17, 10, 0, 0, 0, time.UTC), Model: tc.detail, Agent: model.ClaudeCode, Project: model.UnknownProject, Tokens: model.TokenCounts{Input: 7}}
+				rollup := RollupContribution{Day: "2026-07-17", SourceTZ: "UTC", Model: tc.model, App: model.ClaudeCode, Requests: 1, Tokens: model.TokenCounts{Input: 19}, SourceCostUSD: tc.cost}
+				if first {
+					if err := s.PushRollup(rollup); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := s.Push(event); err != nil {
+					t.Fatal(err)
+				}
+				if !first {
+					if err := s.PushRollup(rollup); err != nil {
+						t.Fatal(err)
+					}
+				}
+				agg, err := s.Finish()
+				if err != nil {
+					t.Fatal(err)
+				}
+				g := agg.Totals
+				wire, err := json.Marshal(agg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var restored Aggregated
+				if err := json.Unmarshal(wire, &restored); err != nil || !reflect.DeepEqual(restored, agg) {
+					t.Errorf("%s by %s rollup first=%v: group changed on JSON round trip: %v", tc.name, by, first, err)
+				}
+				total := ""
+				if g.TotalCostUSD != nil {
+					total = g.TotalCostUSD.String()
+				}
+				requests, daily := g.UnpricedSources()
+				if !g.UnknownPricing || !g.CostPartiallyUnknown || requests != tc.missingDetail || daily != (tc.reason != "") ||
+					g.UnknownReason != tc.reason || g.SourceCostState != tc.coverage ||
+					g.UnknownTokens.Total().String() != tc.unpriced || g.Tokens.Total().String() != "26" || total != tc.total {
+					t.Errorf("%s by %s rollup first=%v: cost=%s unknown=%s reason=%q coverage=%q", tc.name, by, first, total, g.UnknownTokens.Total(), g.UnknownReason, g.SourceCostState)
+				}
+			}
+		}
 	}
 }
 
@@ -269,11 +332,11 @@ func TestAggregateDistinguishesIncludedFreeAndUnknownFromSourceCosts(t *testing.
 		byKey[g.Key] = g
 	}
 	free := byKey["test/explicitfree"]
-	if free.TotalCostUSD == nil || !free.TotalCostUSD.IsZero() || !free.HasEstimatedCost || free.UnknownTokens.Output.String() != "7" || free.CostDetail != "" || !free.CostPartiallyUnknown {
+	if free.UnknownReason != "" || free.TotalCostUSD == nil || !free.TotalCostUSD.IsZero() || !free.HasEstimatedCost || free.UnknownTokens.Output.String() != "7" || free.CostDetail != "" || !free.CostPartiallyUnknown {
 		t.Errorf("partial zero priced request = %+v", free)
 	}
 	miss := byKey["test/unpricedzero"]
-	if miss.TotalCostUSD != nil || !miss.UnknownPricing || miss.CostPartiallyUnknown {
+	if miss.UnknownReason != "" || miss.TotalCostUSD != nil || !miss.UnknownPricing || miss.CostPartiallyUnknown {
 		t.Errorf("zero-usage unpriced request = %+v", miss)
 	}
 	legacy := byKey["legacy/m"]
@@ -283,7 +346,7 @@ func TestAggregateDistinguishesIncludedFreeAndUnknownFromSourceCosts(t *testing.
 	if unknown := byKey["unknown"]; unknown.Label == nil || *unknown.Label != "unknown" {
 		t.Errorf("Antigravity sentinel borrowed a name: %+v", unknown)
 	}
-	if got.Totals.CostDetail != "mixed" || got.Totals.SourceCostState != "partial" || len(got.Totals.Agents) != 3 {
+	if got.Totals.UnknownReason != "mixed" || got.Totals.CostDetail != "mixed" || got.Totals.SourceCostState != "partial" || len(got.Totals.Agents) != 3 {
 		t.Errorf("total detail/rollup partition or agent union = %+v", got.Totals)
 	}
 }

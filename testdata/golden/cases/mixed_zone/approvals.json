@@ -87,7 +87,7 @@
   {
     "fixture": "mixed_zone",
     "pointer": "/queries/mixed/summary/groups/0/unknown_reason",
-    "go": "rollup_only"
+    "go": "mixed"
   },
   {
     "fixture": "mixed_zone",
@@ -120,7 +120,7 @@
   {
     "fixture": "mixed_zone",
     "pointer": "/queries/mixed/summary/groups/1/unknown_reason",
-    "go": "rollup_only"
+    "go": "mixed"
   },
   {
     "fixture": "mixed_zone",
@@ -188,7 +188,7 @@
   {
     "fixture": "mixed_zone",
     "pointer": "/queries/mixed/summary/totals/unknown_reason",
-    "go": "rollup_only"
+    "go": "mixed"
   },
   {
     "fixture": "mixed_zone",

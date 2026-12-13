@@ -70,6 +70,41 @@ type Group struct {
 	Agents                   []string             `json:"agents,omitempty"`
 }
 
+// UnpricedSources describes only tokens lacking an amount. A source can
+// contribute to the group without contributing any unpriced usage.
+func (g Group) UnpricedSources() (requests, rollups bool) {
+	if bigTokensZero(g.UnknownTokens) {
+		return false, false
+	}
+	switch g.UnknownReason {
+	case "mixed":
+		return true, true
+	case "rollup_only":
+		return false, true
+	default:
+		return true, false
+	}
+}
+
+func (g *Group) addUnpriced(tokens model.TokenCounts, source string) {
+	g.UnknownTokens = g.UnknownTokens.AddCounts(tokens)
+	if !tokens.Total().IsZero() {
+		g.UnknownPricing = true
+		g.UnknownReason = mergeDetail(g.UnknownReason, source)
+	}
+}
+
+// Keep the detail marker through reduction, then omit the request-only
+// defaults from the public result, including JSON round trips.
+func (g *Group) omitDetailDefaults() {
+	if g.CostDetail == "detail" {
+		g.CostDetail = ""
+	}
+	if g.UnknownReason == "detail" {
+		g.UnknownReason = ""
+	}
+}
+
 type Aggregated struct {
 	By     GroupBy `json:"by"`
 	Groups []Group `json:"groups"`
@@ -247,8 +282,8 @@ func (s *State) Push(e Event) error {
 	}
 	estimate := s.pricing.EstimateForAgent(e.Agent, e.Model, e.Tokens, e.TS)
 	if estimate == nil {
-		g.UnknownTokens = g.UnknownTokens.AddCounts(e.Tokens)
-		g.UnknownPricing = true
+		g.addUnpriced(e.Tokens, "detail")
+		g.UnknownPricing = true // A missing price applies even to a zero-usage request.
 	} else {
 		cost, err := checkedCostSum(g.CostUSD, estimate.Cost)
 		if err != nil {
@@ -256,9 +291,8 @@ func (s *State) Push(e Event) error {
 		}
 		g.CostUSD = cost
 		if !estimate.Complete {
-			g.UnknownTokens = g.UnknownTokens.AddCounts(estimate.Unknown)
+			g.addUnpriced(estimate.Unknown, "detail")
 		}
-		g.UnknownPricing = g.UnknownPricing || !estimate.Unknown.Total().IsZero()
 		g.HasEstimatedCost = g.HasEstimatedCost || estimate.CoversUsedTokens(e.Tokens)
 		g.CacheWriteSplitEstimated = g.CacheWriteSplitEstimated || estimate.CacheWriteSplitEstimated
 		g.CachePriceZeroEstimated = g.CachePriceZeroEstimated || estimate.CachePriceZeroEstimated
@@ -304,13 +338,7 @@ func (s *State) PushRollup(r RollupContribution) error {
 	g.Key, g.Requests = key, requests
 	g.Tokens = g.Tokens.AddCounts(r.Tokens)
 	g.CostUSD, g.SourceCostUSD = cost, source
-	g.UnknownTokens = g.UnknownTokens.AddCounts(parts.UnknownTokens)
-	if !bigTokensZero(g.UnknownTokens) {
-		g.UnknownPricing = true
-		if g.UnknownReason == "" {
-			g.UnknownReason = "rollup_only"
-		}
-	}
+	g.addUnpriced(parts.UnknownTokens, "rollup_only")
 	g.HasEstimatedCost = g.HasEstimatedCost || parts.HasEstimatedCost
 	g.CacheWriteSplitEstimated = g.CacheWriteSplitEstimated || parts.CacheWriteSplitEstimated
 	g.CachePriceZeroEstimated = g.CachePriceZeroEstimated || parts.CachePriceZeroEstimated
@@ -453,14 +481,10 @@ func (s *State) Finish() (Aggregated, error) {
 		if err := addGroup(&totals, g); err != nil {
 			return Aggregated{}, err
 		}
-		if g.CostDetail == "detail" {
-			g.CostDetail = ""
-		}
+		g.omitDetailDefaults()
 		rows = append(rows, g)
 	}
-	if totals.CostDetail == "detail" {
-		totals.CostDetail = ""
-	}
+	totals.omitDetailDefaults()
 	if err := finalizeCost(&totals); err != nil {
 		return Aggregated{}, err
 	}
@@ -489,9 +513,7 @@ func addGroup(total *Group, g Group) error {
 	total.HasEstimatedCost = total.HasEstimatedCost || g.HasEstimatedCost
 	total.CacheWriteSplitEstimated = total.CacheWriteSplitEstimated || g.CacheWriteSplitEstimated
 	total.CachePriceZeroEstimated = total.CachePriceZeroEstimated || g.CachePriceZeroEstimated
-	if total.UnknownReason == "" {
-		total.UnknownReason = g.UnknownReason
-	}
+	total.UnknownReason = mergeDetail(total.UnknownReason, g.UnknownReason)
 	total.CostDetail = mergeDetail(total.CostDetail, g.CostDetail)
 	total.SourceCostState = mergeSourceCoverage(total.SourceCostState, g.SourceCostState)
 	for _, app := range g.Agents {

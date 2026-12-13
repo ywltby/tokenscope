@@ -1608,6 +1608,56 @@ func (msgs Messages) UnpricedTokens() string {
 	return Catalog.Format(msgs.locale, "unpricedTokens", nil)
 }
 
+// DailyCostsFull says "所有日汇总均有来源费用。"
+// in the language the app shows.
+func DailyCostsFull() string { return In(i18n.Locale()).DailyCostsFull() }
+
+// DailyCostsFull says "所有日汇总均有来源费用。"
+// in the language of msgs.
+func (msgs Messages) DailyCostsFull() string {
+	return Catalog.Format(msgs.locale, "dailyCostsFull", nil)
+}
+
+// DailyCostsPartial says "只有部分日汇总有来源费用。"
+// in the language the app shows.
+func DailyCostsPartial() string { return In(i18n.Locale()).DailyCostsPartial() }
+
+// DailyCostsPartial says "只有部分日汇总有来源费用。"
+// in the language of msgs.
+func (msgs Messages) DailyCostsPartial() string {
+	return Catalog.Format(msgs.locale, "dailyCostsPartial", nil)
+}
+
+// DailyCostsAbsent says "日汇总未提供来源费用。"
+// in the language the app shows.
+func DailyCostsAbsent() string { return In(i18n.Locale()).DailyCostsAbsent() }
+
+// DailyCostsAbsent says "日汇总未提供来源费用。"
+// in the language of msgs.
+func (msgs Messages) DailyCostsAbsent() string {
+	return Catalog.Format(msgs.locale, "dailyCostsAbsent", nil)
+}
+
+// UnpricedDailyUsage says "部分日汇总用量没有来源费用，也无法按费率估算。"
+// in the language the app shows.
+func UnpricedDailyUsage() string { return In(i18n.Locale()).UnpricedDailyUsage() }
+
+// UnpricedDailyUsage says "部分日汇总用量没有来源费用，也无法按费率估算。"
+// in the language of msgs.
+func (msgs Messages) UnpricedDailyUsage() string {
+	return Catalog.Format(msgs.locale, "unpricedDailyUsage", nil)
+}
+
+// UnpricedRequestUsage says "部分请求用量无法按单价估算费用。"
+// in the language the app shows.
+func UnpricedRequestUsage() string { return In(i18n.Locale()).UnpricedRequestUsage() }
+
+// UnpricedRequestUsage says "部分请求用量无法按单价估算费用。"
+// in the language of msgs.
+func (msgs Messages) UnpricedRequestUsage() string {
+	return Catalog.Format(msgs.locale, "unpricedRequestUsage", nil)
+}
+
 // Aggregation says "聚合"
 // in the language the app shows.
 func Aggregation() string { return In(i18n.Locale()).Aggregation() }

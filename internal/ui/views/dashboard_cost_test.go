@@ -109,6 +109,91 @@ func TestDashboardGroupAndDailyCostPreservePriceAssumptions(t *testing.T) {
 	}
 }
 
+func TestDashboardDailyCostExplanations(t *testing.T) {
+	usd := decimal.FromUint64(3)
+	r := aggregate.RollupContribution{Day: "2026-07-17", SourceTZ: "UTC", Model: "daily", App: model.ClaudeCode, Source: "ccs", Requests: 1, Tokens: model.TokenCounts{Input: 19}, SourceCostUSD: &usd}
+	e := model.UsageEvent{Agent: model.ClaudeCode, Model: "detail", InputTokens: 7, TS: time.Date(2026, 7, 17, 10, 0, 0, 0, time.UTC)}
+	for _, tc := range []struct{ lang, full, partial, absent, daily, request string }{
+		{"zh-Hans", "所有日汇总均有来源费用。", "只有部分日汇总有来源费用。", "日汇总未提供来源费用。", "部分日汇总用量没有来源费用，也无法按费率估算。", "部分请求用量无法按单价估算费用。"},
+		{"en", "All daily totals include a recorded cost.", "Only some daily totals include a recorded cost.", "The daily totals have no recorded cost.", "Some daily usage has no recorded cost and could not be priced.", "Some request usage could not be priced."},
+	} {
+		t.Run(tc.lang, func(t *testing.T) {
+			m := locales.In(tc.lang)
+			reason := "rollup_only"
+			// Missing source cost alone does not imply missing prices.
+			for _, coverage := range []struct {
+				state, explanation string
+				unpriced           bool
+			}{
+				{"full", tc.full, false},
+				{"partial", tc.partial, false},
+				{"partial", tc.partial, true},
+				{"absent", tc.absent, false},
+				{"absent", tc.absent, true},
+			} {
+				state := coverage.state
+				estimated := state != "full" && !coverage.unpriced
+				g := aggregate.Group{SourceCostState: state, CostDetail: "rollup_only", HasEstimatedCost: estimated}
+				day := &query.RollupRowMeta{Day: r.Day, SourceCostState: &state, CostDetail: "rollup_only", HasEstimatedCost: estimated}
+				if coverage.unpriced {
+					g.UnknownReason = reason
+					day.UnknownReason = &reason
+					g.UnknownTokens = g.UnknownTokens.AddCounts(r.Tokens)
+					day.UnknownTokens = g.UnknownTokens
+				}
+				for _, details := range [][]string{groupCost(g, m, tc.lang).Details, eventCost(query.EventRow{Rollup: day}, m, tc.lang).Details} {
+					if !slices.Contains(details, coverage.explanation) || slices.Contains(details, tc.daily) != coverage.unpriced ||
+						slices.Contains(details, state) || slices.Contains(details, reason) || slices.Contains(details, tc.request) {
+						t.Errorf("%s details: %v", state, details)
+					}
+				}
+			}
+			// Both contributions may independently be missing a rate. Keep
+			// the two explanations separate, including the aggregate footer.
+			unknownDaily := r
+			unknownDaily.SourceCostUSD = nil
+			for _, by := range []aggregate.GroupBy{aggregate.ByDay, aggregate.ByModel} {
+				mixed, err := aggregate.AggregateWithRollups([]model.UsageEvent{e}, []aggregate.RollupContribution{unknownDaily}, by, time.UTC, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, g := range append([]aggregate.Group{mixed.Totals}, mixed.Groups...) {
+					d := groupCost(g, m, tc.lang).Details
+					if slices.Contains(d, tc.request) != (g.CostDetail != "rollup_only") || slices.Contains(d, tc.daily) != (g.CostDetail != "") ||
+						slices.Contains(d, "mixed") || slices.Contains(d, "rollup_only") {
+						t.Errorf("%s mixed reasons for %s: %v", by, g.Key, d)
+					}
+				}
+				a, err := aggregate.AggregateWithRollups([]model.UsageEvent{e}, []aggregate.RollupContribution{r}, by, time.UTC, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				full := "full"
+				row := query.EventRow{RowID: "daily", Agent: r.App, Model: r.Model, Rollup: &query.RollupRowMeta{
+					Day: r.Day, Source: r.Source, TotalCostUSD: &usd, SourceCostUSD: &usd, SourceCostState: &full, CostDetail: "rollup_only"}}
+				tt, _ := renderDashboardReport(t, a, []query.EventRow{row})
+				tt.SetLocale(tc.lang)
+				tt.Frame()
+				var scope ui.Rect
+				for _, n := range tt.AccessAll() {
+					if n.Role == ui.RoleButton && !n.Offscreen && n.Name == "$3.00" && (scope.W == 0 || n.Bounds.Y < scope.Y) {
+						scope = n.Bounds
+					}
+				}
+				if scope.W == 0 {
+					t.Fatalf("%s: missing scope cost button: %v", by, tt.Texts())
+				}
+				tt.ClickAt(scope.X+scope.W/2, scope.Y+scope.H/2)
+				tt.Frame()
+				if !tt.HasText(tc.full) || !tt.HasText(tc.request) || !tt.HasText(m.UnpricedTokens()+": 7") ||
+					tt.HasText(tc.daily) || tt.HasText("full") || tt.HasText(reason) {
+					t.Errorf("%s scope cost incorrectly explained: %v", by, tt.Texts())
+				}
+			}
+		})
+	}
+}
+
 func TestDashboardZeroRequestDailyContribution(t *testing.T) {
 	zero := decimal.FromUint64(0)
 	r := aggregate.RollupContribution{Day: "2026-07-17", SourceTZ: "UTC", Model: "daily", App: model.ClaudeCode, Source: "ccs", Tokens: model.TokenCounts{Input: 7}, SourceCostUSD: &zero}

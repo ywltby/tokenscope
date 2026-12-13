@@ -48,11 +48,20 @@ func groupCost(g aggregate.Group, m locales.Messages, lang string) components.Co
 	if g.SourceCostUSD != nil {
 		opts.Parts = append(opts.Parts, components.CostPart{Label: m.HistoricalCost(), Amount: g.SourceCostUSD.String()})
 	}
-	if g.SourceCostState != "" {
-		opts.Details = append(opts.Details, g.SourceCostState)
+	switch g.SourceCostState {
+	case "full":
+		opts.Details = append(opts.Details, m.DailyCostsFull())
+	case "partial":
+		opts.Details = append(opts.Details, m.DailyCostsPartial())
+	case "absent":
+		opts.Details = append(opts.Details, m.DailyCostsAbsent())
 	}
-	if g.UnknownReason != "" {
-		opts.Details = append(opts.Details, g.UnknownReason)
+	requests, rollups := g.UnpricedSources()
+	if rollups {
+		opts.Details = append(opts.Details, m.UnpricedDailyUsage())
+	}
+	if requests {
+		opts.Details = append(opts.Details, m.UnpricedRequestUsage())
 	}
 	appendPriceAssumptions(&opts, m, g.CacheWriteSplitEstimated, g.CachePriceZeroEstimated)
 	appendUnpricedBuckets(&opts, m, g.UnknownTokens)

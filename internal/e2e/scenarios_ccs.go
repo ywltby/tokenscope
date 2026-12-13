@@ -339,10 +339,18 @@ func businessObserveCCSDaily(s *Session, day string) error {
 	if err = s.Client.Act(s.Case.Ctx, s.Window, button.ID, "press", nil); err != nil {
 		return err
 	}
-	labels, err := businessWaitPopover(s, "Row cost", []string{"Recorded daily cost", "$1.5", "Only daily totals are available for this history"})
+	labels, err := businessWaitPopover(s, "Row cost", []string{
+		"Recorded daily cost", "$1.5", "All daily totals include a recorded cost.",
+		"Only daily totals are available for this history",
+	})
 	s.Case.Record("ccs_daily_cost", labels)
 	if err != nil {
 		return err
+	}
+	for _, raw := range []string{"full", "partial", "absent", "rollup_only", "mixed"} {
+		if slices.Contains(labels, raw) {
+			return fmt.Errorf("CCS daily cost exposes internal state %q", raw)
+		}
 	}
 	return businessCostClose(s)
 }

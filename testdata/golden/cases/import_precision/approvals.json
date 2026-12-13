@@ -43,6 +43,36 @@
   },
   {
     "fixture": "import_precision",
+    "pointer": "/queries/imported_proxy_origin/summary/groups/0/unknown_reason",
+    "rust": "rollup_only"
+  },
+  {
+    "fixture": "import_precision",
+    "pointer": "/queries/imported_proxy_origin/summary/groups/1/unknown_reason",
+    "rust": "rollup_only"
+  },
+  {
+    "fixture": "import_precision",
+    "pointer": "/queries/imported_proxy_origin/summary/totals/unknown_reason",
+    "rust": "rollup_only"
+  },
+  {
+    "fixture": "import_precision",
+    "pointer": "/queries/reimport_preserves_coverage/summary/groups/0/unknown_reason",
+    "rust": "rollup_only"
+  },
+  {
+    "fixture": "import_precision",
+    "pointer": "/queries/reimport_preserves_coverage/summary/groups/1/unknown_reason",
+    "rust": "rollup_only"
+  },
+  {
+    "fixture": "import_precision",
+    "pointer": "/queries/reimport_preserves_coverage/summary/totals/unknown_reason",
+    "rust": "rollup_only"
+  },
+  {
+    "fixture": "import_precision",
     "go": {
       "agent": "codebuddy-cli",
       "dir": "<WORKSPACE_ROOT>/fixture-home/.codebuddy/projects",

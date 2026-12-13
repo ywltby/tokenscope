@@ -18,7 +18,7 @@
     "mode": "exact_pairs",
     "fixture": "mixed_zone",
     "exact_pairs": 32,
-    "notes": "按四元组保留来源时区，实测 2 次请求、input 40、output 60。 2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 4 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。 CodeBuddy CLI 新增一条精确核销的来源状态，冻结的 Rust 输出缺少此行。 Claude Code 终值与副本归属修复追加 1 处文件上下文修订，项目映射修订保持原值。"
+    "notes": "按四元组保留来源时区，实测 2 次请求、input 40、output 60。 2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 4 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。 CodeBuddy CLI 新增一条精确核销的来源状态，冻结的 Rust 输出缺少此行。 Claude Code 终值与副本归属修复追加 1 处文件上下文修订，项目映射修订保持原值。混合时区用例的 60 个请求 token 和 40 个日汇总 token 均未计价，3 处原有 unknown_reason 对照改为 mixed，合计与分组口径一致。"
   },
   {
     "id": "rollup-fallback-cartesian-budget",
@@ -91,8 +91,8 @@
     "id": "official-pricing-v13-import-precision",
     "mode": "exact_pairs",
     "fixture": "import_precision",
-    "exact_pairs": 8,
-    "notes": "2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 7 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。 CodeBuddy CLI 新增一条精确核销的来源状态，冻结的 Rust 输出缺少此行。"
+    "exact_pairs": 14,
+    "notes": "2026-12-07 用户批准官方优先计价后，价格索引 v12→v13；追加 7 处 pricing_revision 的完整字符串精确成对核销，其余费用与字段保持原金标比较。 CodeBuddy CLI 新增一条精确核销的来源状态，冻结的 Rust 输出缺少此行。2026-12-13 两次查询的日汇总都有完整来源费用，432 和 320 个未计价 token 均来自请求。只在这两次查询的分组、页脚和合计核销 6 处错误的日汇总缺价原因。"
   },
   {
     "id": "official-pricing-v13-junction-conflict",

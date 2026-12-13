@@ -32,7 +32,7 @@ func TestRowCostFollowsTheChosenButtonAcrossListMotion(t *testing.T) {
 			labels := []string{"Official channel reference price", "$0.024125"}
 			if kind == "daily" {
 				stamp, model, amount = "2026-10-06\nCCS daily total", "Claude Code · CCS", "$1.5"
-				labels = []string{"Recorded daily cost", "$1.5", "Only daily totals are available for this history"}
+				labels = []string{"Recorded daily cost", "$1.5", "All daily totals include a recorded cost.", "Only daily totals are available for this history"}
 			}
 			rect := Rect{X: 100, Y: 600, Width: 45, Height: 19}
 			other := rect
