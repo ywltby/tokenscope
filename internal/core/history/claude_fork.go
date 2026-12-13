@@ -124,44 +124,87 @@ func (p *claudeForkPlan) keepOld(indexes []int) {
 	}
 }
 
+// Two old facts are connected if their messages now share a terminal,
+// or if a terminal claims a copy key the other fact is leaving behind.
+// A key links facts for verification only. It cannot prove that a new
+// session was a member of the old group.
+func claudeForkLinks(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite, owners []claudeMessageOwner) (map[int][]int, error) {
+	// All members of a proven copy share the same message ID. Limit
+	// alias reads to messages that actually split in this batch.
+	message := func(old claudeMessageOwner) string { return *writes[old.indexes[0]].RecordID }
+	split := make(map[string]bool)
+	for _, old := range owners {
+		if len(old.indexes) > 1 {
+			split[message(old)] = true
+		}
+	}
+	links := make(map[int][]int)
+	connect := func(a, b int) {
+		if a != b {
+			links[a] = append(links[a], b)
+			links[b] = append(links[b], a)
+		}
+	}
+	first := make(map[int]int)
+	previous := make(map[string]int)
+	for n, old := range owners {
+		if !split[message(old)] {
+			continue
+		}
+		proofs, err := q.ListClaudeCopyAliases(ctx, old.id)
+		if err != nil {
+			return nil, err
+		}
+		for _, proof := range proofs {
+			previous[proof] = n
+		}
+		for _, i := range old.indexes {
+			if other, ok := first[i]; ok {
+				connect(n, other)
+			} else {
+				first[i] = n
+			}
+		}
+	}
+	for i, w := range writes {
+		if n, ok := first[i]; ok {
+			if other, found := previous[claudeCopyValue(w)]; found {
+				connect(n, other)
+			}
+		}
+	}
+	return links, nil
+}
+
 func planClaudeForks(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite, owners []claudeMessageOwner) (claudeForkPlan, error) {
 	var plan claudeForkPlan
-	// Two earlier facts can both contribute sessions to the same new
-	// terminal. Follow that connection transitively before moving any link.
-	// Most scans have no split at all and need no reverse index.
-	var byWrite map[int][]int
+	var links map[int][]int
 	visited := make(map[int]bool)
 	for start, owner := range owners {
 		if len(owner.indexes) < 2 || visited[start] {
 			continue
 		}
-		if byWrite == nil {
-			byWrite = make(map[int][]int)
-			for n, old := range owners {
-				for _, i := range old.indexes {
-					byWrite[i] = append(byWrite[i], n)
-				}
+		if links == nil {
+			var err error
+			links, err = claudeForkLinks(ctx, q, writes, owners)
+			if err != nil {
+				return plan, err
 			}
 		}
 		visited[start] = true
 		component := []int{start}
 		var indexes []int
 		for n := 0; n < len(component); n++ {
-			for _, i := range owners[component[n]].indexes {
-				if len(byWrite[i]) == 0 {
-					continue
+			indexes = append(indexes, owners[component[n]].indexes...)
+			for _, other := range links[component[n]] {
+				if !visited[other] {
+					visited[other] = true
+					component = append(component, other)
 				}
-				indexes = append(indexes, i)
-				for _, other := range byWrite[i] {
-					if !visited[other] {
-						visited[other] = true
-						component = append(component, other)
-					}
-				}
-				delete(byWrite, i)
 			}
 		}
 		slices.Sort(indexes)
+		indexes = slices.Compact(indexes)
 		members, drops, err := proveClaudeSplit(ctx, q, writes, indexes, owners, component)
 		if err != nil {
 			return plan, err
