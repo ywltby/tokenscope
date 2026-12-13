@@ -41,7 +41,7 @@ func (h *DB) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []
 		if err != nil {
 			return ImportClasses{}, err
 		}
-		if len(rows) > 1 {
+		if proxyReimportCandidate(w) {
 			u, err := reimportProxy(ctx, s.q, w, rows)
 			if err != nil {
 				return ImportClasses{}, err

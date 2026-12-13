@@ -52,6 +52,15 @@ func markPendingProxy(ctx context.Context, q *sqlcgen.Queries, u claudeAliasUpgr
 	return true, q.UpsertMeta(ctx, sqlcgen.UpsertMetaParams{Key: key, Value: a.OldValue})
 }
 
+func proxyReimportCandidate(w EventWrite) bool {
+	return w.App == model.ClaudeCode && len(w.Aliases) == 1 && strings.HasPrefix(w.Aliases[0].Value, "v2:") &&
+		strings.HasPrefix(w.EventKey, "ccs|claude|proxy|")
+}
+
+func conflictingDonor(session *string, donor string) bool {
+	return nonempty(session) && *session != donor
+}
+
 // Only a complete donor alias from the same CCS proxy can reconcile a
 // previously separate native row. The native terminal can exceed the proxy.
 func reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows []Row) (claudeAliasUpgrade, error) {
@@ -63,13 +72,12 @@ func reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows [
 		return none, nil
 	}
 	proxy := rows[0]
-	if proxy.EventKey != w.EventKey || proxy.OriginRank != int64(CcsImport) || nonempty(proxy.RecordID) ||
-		!rowContentEqual(proxy, w) {
+	if proxy.EventKey != w.EventKey || proxy.OriginRank != int64(CcsImport) || nonempty(proxy.RecordID) {
 		return none, nil
 	}
 	a := w.Aliases[0]
 	donor, message, ok := decodeClaudeMessage(a.Value)
-	if !ok || nonempty(proxy.SessionID) && *proxy.SessionID != donor {
+	if !ok {
 		return none, nil
 	}
 	old := donor + "|" + message
@@ -79,6 +87,13 @@ func reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows [
 	}
 	if err != nil || id != proxy.ID {
 		return none, err
+	}
+	// An empty plan would let the ordinary import attach this alias.
+	if conflictingDonor(proxy.SessionID, donor) || conflictingDonor(w.SessionID, donor) {
+		return none, errors.New("身份冲突：旧代理的会话与捐赠消息的会话不符")
+	}
+	if !rowContentEqual(proxy, w) {
+		return none, nil
 	}
 	links, err := q.CountClaudeLinks(ctx, id)
 	if err != nil || links.Aliases != 1 || links.Origins != 1 {
@@ -165,7 +180,7 @@ func (h *DB) planProxyReimports(ctx context.Context, writes []EventWrite) (map[i
 	var plan map[int]claudeAliasUpgrade
 	var snap *ReadSnapshot
 	for i, w := range writes {
-		if w.App != model.ClaudeCode || len(w.Aliases) != 1 || !strings.HasPrefix(w.Aliases[0].Value, "v2:") || !strings.HasPrefix(w.EventKey, "ccs|claude|proxy|") {
+		if !proxyReimportCandidate(w) {
 			continue
 		}
 		if snap == nil {

@@ -17,6 +17,15 @@ import (
 
 func upgradeReading(t *testing.T, o report.SummaryOptions, phase string, requests, total int) {
 	t.Helper()
+	output := requests
+	if requests == 1 {
+		output = 30
+	}
+	checkUpgradeReading(t, o, phase, requests, total, total-output)
+}
+
+func checkUpgradeReading(t *testing.T, o report.SummaryOptions, phase string, requests, total, input int) {
+	t.Helper()
 	s := portService(t)
 	r, err := s.Summary(t.Context(), o)
 	if err != nil {
@@ -28,10 +37,6 @@ func upgradeReading(t *testing.T, o report.SummaryOptions, phase string, request
 	}
 	if requests == 0 {
 		return
-	}
-	input := total - requests
-	if requests == 1 {
-		input = total - 30
 	}
 	if r.Totals.Requests != uint64(requests) || r.Totals.Tokens.Total().String() != strconv.Itoa(total) || r.Totals.Tokens.Input.String() != strconv.Itoa(input) || r.AmbiguousClaudeProxies != 0 || len(r.Warnings) != 0 {
 		t.Fatalf("%s: requests=%d tokens=%s input=%s pending=%d warnings=%v", phase, r.Totals.Requests, r.Totals.Tokens.Total(), r.Totals.Tokens.Input, r.AmbiguousClaudeProxies, r.Warnings)
@@ -45,6 +50,8 @@ func TestLegacyUpgradeCCS(t *testing.T) {
 		"sibling-staged", "sibling-staged-stream", "sibling-dup", "sibling-dup-stream", "single-sid-tail-stream", "sibling-sid-tail-stream",
 		"sibling-sid-stream", "sibling-sid", "representative-sid-tail-stream", "sibling-blank-tail-stream", "single-blank-tail-stream",
 		"sibling-sid-first-tail-stream", "sibling-blank-first-tail-stream", "sibling-mismatch-tail-stream",
+		"single-mismatch-first-tail-stream", "sibling-mismatch-first-stream", "representative-mismatch-first-stream",
+		"sibling-peer-first-tail-stream", "single-mismatch-bound-stream", "sibling-peer-bound-tail-stream",
 	} {
 		t.Run(mode, func(t *testing.T) {
 			root := filepath.Join(base, mode)
@@ -56,6 +63,9 @@ func TestLegacyUpgradeCCS(t *testing.T) {
 				proxy = donor
 			}
 			if strings.Contains(mode, "mismatch") {
+				proxy = "x"
+			}
+			if strings.Contains(mode, "peer") {
 				proxy = other
 			}
 			if strings.HasPrefix(mode, "same") {
@@ -85,7 +95,26 @@ func TestLegacyUpgradeCCS(t *testing.T) {
 					t.Fatalf("legacy aliases=%d: %v", n, err)
 				}
 			})
-			if strings.Contains(mode, "-first-") {
+			mismatch := proxy != "" && proxy != donor
+			reject := func() {
+				t.Helper()
+				im, _ := portOverlapImporter(t, o.DataDir)
+				_, err := im.Preview(t.Context(), source, ccsimport.PreviewOptions{SourceDayTimezone: "Asia/Shanghai", MaxSourceBytes: 2 << 20})
+				if err == nil || !strings.Contains(err.Error(), "身份冲突") {
+					t.Fatalf("mismatched proxy: %v", err)
+				}
+			}
+			switch {
+			case strings.Contains(mode, "-bound-"):
+				// A previous reimport attached the incompatible tuple alongside the old alias.
+				editPositionFixture(t, o.DataDir, func(db *sql.DB) {
+					if _, err := db.Exec("INSERT INTO event_aliases(event_id,app,identity_scheme,identity_value) SELECT event_id,app,identity_scheme,? FROM event_aliases WHERE identity_value='s|msg|2'", model.IdentityPair(donor, "2")); err != nil {
+						t.Fatal(err)
+					}
+				})
+			case strings.Contains(mode, "-first-") && mismatch:
+				reject()
+			case strings.Contains(mode, "-first-"):
 				reimport(o.DataDir, 0)
 			}
 			total := 130
@@ -131,12 +160,18 @@ func TestLegacyUpgradeCCS(t *testing.T) {
 			}
 			upgradeReading(t, o, "upgrade", 0, 0)
 			upgradeReading(t, o, "reopen", 0, 0)
-			if strings.Contains(mode, "mismatch") {
-				im, _ := portOverlapImporter(t, o.DataDir)
-				_, err := im.Preview(t.Context(), source, ccsimport.PreviewOptions{SourceDayTimezone: "Asia/Shanghai", MaxSourceBytes: 2 << 20})
-				if err == nil || !strings.Contains(err.Error(), "身份冲突") {
-					t.Fatalf("mismatched proxy: %v", err)
-				}
+			if mismatch {
+				checkUpgradeReading(t, o, "separate", 2, 280, 220)
+				reject()
+				o.Refresh = true
+				checkUpgradeReading(t, o, "force", 2, 280, 220)
+				editPositionFixture(t, o.DataDir, func(db *sql.DB) {
+					var owners int
+					err := db.QueryRow("SELECT COUNT(DISTINCT event_id) FROM event_origins WHERE origin_kind IN ('ccs_request','native_file')").Scan(&owners)
+					if err != nil || owners != 2 {
+						t.Fatalf("origin owners=%d: %v", owners, err)
+					}
+				})
 				return
 			}
 			reimport(o.DataDir, 0)
@@ -193,6 +228,7 @@ func TestLegacyUpgradeWorkBuddy(t *testing.T) {
 			"direct-earlier", "direct-move", "direct-move-reverse", "stay-earlier", "stay-normal", "move-replace", "move-staged", "direct-normal",
 			"direct-earlier-reverse", "direct-A", "direct-B", "direct-equal", "direct-equal-reverse", "direct-earlier-staged", "direct-earlier-model", "direct-move-earlier",
 			"direct-earlier-overwritten", "move-stranded",
+			"direct-tied", "direct-tied-reverse", "direct-tied-append",
 		} {
 			t.Run(app.String()+"/"+mode, func(t *testing.T) {
 				root := filepath.Join(base, app.String(), mode)
@@ -249,6 +285,12 @@ func TestLegacyUpgradeWorkBuddy(t *testing.T) {
 					})
 				}
 				tail, total := nextA+nextB, 50
+				if strings.HasPrefix(mode, "direct-tied") {
+					portWrite(t, path, b+nextB)
+					checkUpgradeReading(t, o, "B terminal", 1, 30, 29)
+					nextA = line("m", "sSEPr", 29, tb)
+					tail, total = nextA+nextB, 60
+				}
 				if strings.HasSuffix(mode, "reverse") {
 					tail = nextB + nextA
 				}
@@ -283,6 +325,9 @@ func TestLegacyUpgradeWorkBuddy(t *testing.T) {
 					}
 				}
 				portWrite(t, dest, prefix+b+a+tail)
+				if mode == "direct-tied-append" {
+					portWrite(t, dest, b+nextB+a+nextA)
+				}
 				if mode == "move-stranded" {
 					// Both facts exist, but B's old line still belongs to A.
 					upgradeReading(t, o, "split", 2, 20)

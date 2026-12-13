@@ -1217,6 +1217,25 @@ func (q *Queries) RemoveClaudeCopyAlias(ctx context.Context, arg RemoveClaudeCop
 	return result.RowsAffected()
 }
 
+const removeClaudeMessageAlias = `-- name: RemoveClaudeMessageAlias :execrows
+DELETE FROM event_aliases
+WHERE event_id = ?1 AND app = 'claude-code'
+  AND identity_scheme = 'claude-message' AND identity_value = ?2
+`
+
+type RemoveClaudeMessageAliasParams struct {
+	EventID       int64
+	IdentityValue string
+}
+
+func (q *Queries) RemoveClaudeMessageAlias(ctx context.Context, arg RemoveClaudeMessageAliasParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, removeClaudeMessageAlias, arg.EventID, arg.IdentityValue)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const removeEvent = `-- name: RemoveEvent :exec
 DELETE FROM usage_events WHERE id = ?
 `

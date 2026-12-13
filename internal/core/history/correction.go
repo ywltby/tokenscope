@@ -175,7 +175,7 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 	var events WriteSummary
 	var eventsChanged bool
 	for i, w := range writes {
-		if expected, ok := plan[i]; ok {
+		if proxyReimportCandidate(w) {
 			hits, _, err := readHits(ctx, q, w)
 			if err != nil {
 				return ImportOutcome{}, err
@@ -184,13 +184,15 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 			if err != nil {
 				return ImportOutcome{}, err
 			}
-			if u != expected {
+			if u != plan[i] {
 				return ImportOutcome{}, errNeedsCorrectionBackup
 			}
-			if err := u.apply(ctx, q, &events); err != nil {
-				return ImportOutcome{}, err
+			if u.alias.EventID != 0 {
+				if err := u.apply(ctx, q, &events); err != nil {
+					return ImportOutcome{}, err
+				}
+				eventsChanged = true
 			}
-			eventsChanged = true
 		}
 		// Work on a per-row copy so overlapping preview objects cannot have
 		// their origin metadata changed, including on rollback.

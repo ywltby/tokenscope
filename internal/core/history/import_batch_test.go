@@ -11,6 +11,30 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/model"
 )
 
+func TestLegacyProxyRejectsConflictingDonorWithoutPreview(t *testing.T) {
+	ctx := t.Context()
+	db := openRollupTestHistory(t, ctx)
+	const key = "ccs|claude|proxy|p1"
+	w := ccsBatchTestEvent(key, key, time.Unix(1700000000, 0).UTC(), 100, "s|msg|2")
+	session := "x"
+	w.SessionID = &session
+	apply := func() error {
+		_, err := db.ApplyImportBatch(ctx, []EventWrite{w}, nil, KeepExisting, newRollupTestRun(), nil)
+		return err
+	}
+	if err := apply(); err != nil {
+		t.Fatal(err)
+	}
+	before := rollupTestGeneration(t, ctx, db)
+	w.Aliases[0].Value = model.IdentityPair("s|msg", "2")
+	if err := apply(); err == nil || !strings.Contains(err.Error(), "身份冲突") {
+		t.Fatalf("mismatched proxy: %v", err)
+	}
+	if rollupTestGeneration(t, ctx, db) != before || ccsAuditShape(t, ctx, db) != [4]int{1, 1, 0, 1} {
+		t.Fatal("rejected reimport changed history")
+	}
+}
+
 func TestCCSBatchPreviewSimulatesAliasesWithoutClaimingAlternateEventKeys(t *testing.T) {
 	ctx := context.Background()
 	db := openRollupTestHistory(t, ctx)

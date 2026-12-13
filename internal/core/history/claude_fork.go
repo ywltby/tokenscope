@@ -31,6 +31,7 @@ func sameForkMember(a, b claudeForkMember) bool {
 
 type claudeAliasUpgrade struct {
 	alias        sqlcgen.UpgradeClaudeMessageAliasParams
+	revoke       bool
 	proxyID      int64
 	uncertainKey string
 }
@@ -77,8 +78,24 @@ func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v, terminal Even
 			if err != nil {
 				return claudeAliasUpgrade{}, err
 			}
-			if value := restoredClaudeAlias(encoded, old); value != "" {
+			if value, donor := restoredClaudeAlias(encoded, old); value != "" {
 				u.alias.NewValue = value
+				if conflictingDonor(row.SessionID, donor) {
+					// An older reimport may have added the wrong tuple before
+					// collection. Keep the original alias and its generation.
+					links, err := q.CountClaudeLinks(ctx, id)
+					if err != nil {
+						return claudeAliasUpgrade{}, err
+					}
+					owned, err := ownsProxyOrigin(ctx, q, Row(row))
+					if err != nil {
+						return claudeAliasUpgrade{}, err
+					}
+					if !owned || links.Origins != 1 || links.Aliases != 2 {
+						return claudeAliasUpgrade{}, errors.New("身份冲突：无法核实旧代理的消息别名归属")
+					}
+					u.revoke = true
+				}
 				return u, nil
 			}
 		}
@@ -143,18 +160,19 @@ func decodeClaudeMessage(value string) (string, string, bool) {
 	return string(session), string(message), true
 }
 
-func restoredClaudeAlias(encoded []string, old string) string {
-	var found string
+func restoredClaudeAlias(encoded []string, old string) (string, string) {
+	var found, donor string
 	for _, value := range encoded {
-		if session, message, ok := decodeClaudeMessage(value); !ok || session+"|"+message != old {
+		session, message, ok := decodeClaudeMessage(value)
+		if !ok || session+"|"+message != old {
 			continue
 		}
 		if found != "" {
-			return ""
+			return "", ""
 		}
-		found = value
+		found, donor = value, session
 	}
-	return found
+	return found, donor
 }
 
 func legacyClaudeMembers(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite) ([]claudeAliasUpgrade, map[int]bool, error) {
@@ -243,7 +261,13 @@ func (u claudeAliasUpgrade) apply(ctx context.Context, q *sqlcgen.Queries, summa
 	}
 	// Retain the original generation even if the same owner already
 	// has both spellings after a previous collector's partial upgrade.
-	n, err := q.UpgradeClaudeMessageAlias(ctx, u.alias)
+	var n int64
+	var err error
+	if u.revoke {
+		n, err = q.RemoveClaudeMessageAlias(ctx, sqlcgen.RemoveClaudeMessageAliasParams{EventID: owner, IdentityValue: u.alias.NewValue})
+	} else {
+		n, err = q.UpgradeClaudeMessageAlias(ctx, u.alias)
+	}
 	if err != nil {
 		return err
 	}

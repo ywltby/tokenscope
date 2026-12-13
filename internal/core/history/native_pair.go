@@ -87,6 +87,10 @@ func legacyProxyHit(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWri
 		t.CacheRead != w.Tokens.CacheRead || w.Tokens.CacheWrite != 0 && t.CacheWrite != w.Tokens.CacheWrite {
 		return false, err
 	}
+	return ownsProxyOrigin(ctx, q, row)
+}
+
+func ownsProxyOrigin(ctx context.Context, q *sqlcgen.Queries, row Row) (bool, error) {
 	owner, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "ccs_request", OriginKey: row.EventKey})
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -195,7 +199,10 @@ func collidedFingerprint(ctx context.Context, q *sqlcgen.Queries, w EventWrite, 
 		}
 		conflict.positions = append(conflict.positions, v.NativeSourceKey())
 	}
-	if matching.SessionID == "" {
+	// Equal terminals can reproduce the legacy wire without reproducing
+	// the original event key. In that case verify the earlier readings.
+	anchor, anchored := storedPosition(old, r.EventKey)
+	if matching.SessionID == "" || !anchored || anchor.LegacyNativeSourceKey() != r.EventKey {
 		if weakCodex(w) {
 			return conflict, nil
 		}
@@ -217,10 +224,6 @@ func collidedFingerprint(ctx context.Context, q *sqlcgen.Queries, w EventWrite, 
 	}
 	if err != nil || owner != id {
 		return conflict, err
-	}
-	prior, ok := storedPosition(old, r.EventKey)
-	if !ok || prior.LegacyNativeSourceKey() != r.EventKey {
-		return conflict, nil
 	}
 	origin, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "native_file", OriginKey: r.EventKey})
 	if errors.Is(err, sql.ErrNoRows) {
