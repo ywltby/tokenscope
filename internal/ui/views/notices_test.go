@@ -96,6 +96,22 @@ func TestCodeBuddyIgnoredOverrideIsExplainedInBothSourceNotices(t *testing.T) {
 	}
 }
 
+func TestDashboardClaudeProxyNotice(t *testing.T) {
+	for _, lang := range []string{"zh-Hans", "en"} {
+		m := locales.In(lang)
+		for _, n := range []uint64{0, 1} {
+			v := DashboardView{}
+			d := controller.Dashboard{Summary: report.SummaryReport{AmbiguousClaudeProxies: n}}
+			tt := newViewTester(func(c *ui.Context) {
+				v.notices(c, theme.Palette(false), m, d, &Business{}, controller.SourceSnapshot{}, controller.PricingSnapshot{}, nil)
+			}, 980, 220)
+			if tt.HasText(m.ClaudeProxyUncertain()) != (n != 0) {
+				t.Errorf("%s: unexpected proxy notice with %d unresolved identities", lang, n)
+			}
+		}
+	}
+}
+
 func TestDashboardDailyOnlyNoticeRequiresEntireRangeToBeRollups(t *testing.T) {
 	m := locales.In("zh-Hans")
 	for _, tc := range []struct {

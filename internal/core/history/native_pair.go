@@ -79,12 +79,12 @@ func legacyProxyHit(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWri
 	if row.App != model.ClaudeCode.String() || row.OriginRank != int64(CcsImport) ||
 		!strings.HasPrefix(row.EventKey, "ccs|claude|proxy|") || nonempty(row.RecordID) ||
 		(nonempty(row.SessionID) && !sameText(row.SessionID, w.SessionID)) ||
-		row.ModelRaw != w.ModelRaw || row.TsSeconds != w.TS.Unix() || row.TsNanos != 0 {
+		row.TsNanos != 0 || !CCSProxyCompatible(row.TsSeconds, w.TS.Unix(), row.ModelRaw, w.ModelRaw) {
 		return false, nil
 	}
 	t, err := row.TokensParsed()
 	if err != nil || t.Input != w.Tokens.Input || t.Output != w.Tokens.Output ||
-		t.CacheRead != w.Tokens.CacheRead || t.CacheWrite != w.Tokens.CacheWrite {
+		t.CacheRead != w.Tokens.CacheRead || w.Tokens.CacheWrite != 0 && t.CacheWrite != w.Tokens.CacheWrite {
 		return false, err
 	}
 	owner, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "ccs_request", OriginKey: row.EventKey})
@@ -145,8 +145,13 @@ func collidedFingerprint(ctx context.Context, q *sqlcgen.Queries, w EventWrite) 
 	}
 	r, err := q.GetEvent(ctx, id)
 	if err != nil || r.App != w.App.String() || r.OriginRank != int64(NativeLog) ||
-		!nonempty(r.SessionID) || sameText(r.SessionID, w.SessionID) || weakCodex(w) == nonempty(r.RecordID) {
+		!nonempty(r.SessionID) || weakCodex(w) == nonempty(r.RecordID) {
 		return pairConflict{}, err
+	}
+	// WorkBuddy's model can change for a single message, but two messages
+	// in the same session can also share the old unframed fingerprint.
+	if sameText(r.SessionID, w.SessionID) && (weakCodex(w) || sameText(r.RecordID, w.RecordID)) {
+		return pairConflict{}, nil
 	}
 	conflict := pairConflict{owner: id, alias: a, moveAlias: true}
 	t, err := Row(r).TokensParsed()
@@ -232,6 +237,12 @@ func (p pairConflict) split(ctx context.Context, q *sqlcgen.Queries, w EventWrit
 		}
 		summary.Inserted++
 		summary.InsertedTokens = summary.InsertedTokens.AddCounts(w.Tokens)
+		// A pre-fix reread may have added this framed origin to the
+		// shared row. Move only the verified position owned by that row.
+		if err := q.TransferOrigin(ctx, sqlcgen.TransferOriginParams{Keeper: id, PreviousOwner: p.owner,
+			Kind: "native_file", OriginKey: w.EventKey}); err != nil {
+			return err
+		}
 		return q.TransferAlias(ctx, sqlcgen.TransferAliasParams{Keeper: id, PreviousOwner: p.owner,
 			App: w.App.String(), Scheme: p.alias.Scheme, Value: p.alias.Value})
 	}

@@ -184,6 +184,7 @@
   "detailOnlyNote": "Daily totals are excluded from this view.",
   "rollupZoneMismatch": "Daily totals use a different source time zone.",
   "rollupInstant": "Time-of-day ranges exclude daily totals.",
+  "claudeProxyUncertain": "Some older CCS proxy records lack a session ID. They are counted separately from Claude Code requests. Reimport the original CCS data to verify them.",
   "noticeMore": "{count} notices",
   "noticeExpand": "Expand notices",
   "noticeCollapse": "Collapse notices",

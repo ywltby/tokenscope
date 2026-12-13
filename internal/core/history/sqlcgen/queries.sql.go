@@ -885,6 +885,36 @@ func (q *Queries) ListCodeBuddyOriginKeysBefore(ctx context.Context, arg ListCod
 	return items, nil
 }
 
+const listEncodedClaudeMessages = `-- name: ListEncodedClaudeMessages :many
+SELECT identity_value FROM event_aliases
+WHERE event_id = ?1 AND app = 'claude-code' AND identity_scheme = 'claude-message'
+  AND identity_value GLOB 'v2:*' AND instr(identity_value, '|') = 0
+ORDER BY identity_value
+`
+
+func (q *Queries) ListEncodedClaudeMessages(ctx context.Context, eventID int64) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listEncodedClaudeMessages, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var identity_value string
+		if err := rows.Scan(&identity_value); err != nil {
+			return nil, err
+		}
+		items = append(items, identity_value)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMetaAfter = `-- name: ListMetaAfter :many
 SELECT key, value FROM history_meta
 WHERE key > ?1

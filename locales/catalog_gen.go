@@ -1910,6 +1910,16 @@ func (msgs Messages) RollupInstant() string {
 	return Catalog.Format(msgs.locale, "rollupInstant", nil)
 }
 
+// ClaudeProxyUncertain says "部分旧 CCS 代理记录缺少会话标识，已与 Claude Code 请求分别计入。可重新导入原 CCS …"
+// in the language the app shows.
+func ClaudeProxyUncertain() string { return In(i18n.Locale()).ClaudeProxyUncertain() }
+
+// ClaudeProxyUncertain says "部分旧 CCS 代理记录缺少会话标识，已与 Claude Code 请求分别计入。可重新导入原 CCS …"
+// in the language of msgs.
+func (msgs Messages) ClaudeProxyUncertain() string {
+	return Catalog.Format(msgs.locale, "claudeProxyUncertain", nil)
+}
+
 // NoticeMore says "共 {count} 条通知"
 // in the language the app shows.
 func NoticeMore(count string) string { return In(i18n.Locale()).NoticeMore(count) }

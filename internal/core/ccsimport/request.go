@@ -18,10 +18,7 @@ const (
 	inputTokenSemanticsFresh
 )
 
-const (
-	sessionRequestIDPrefix    = "session:"
-	sessionProxyWindowSeconds = 600
-)
+const sessionRequestIDPrefix = "session:"
 
 func mapApp(appType string) (model.AgentKind, bool) {
 	if appType == "claude" {
@@ -224,8 +221,7 @@ func buildProxyIndex(rows []rawRequest) proxyIndex {
 		}
 		for _, p := range proxies[proxyKey(row)] {
 			proxy := &rows[p]
-			if !cacheCreationCompatible(proxy, row) || timestampDistance(proxy.CreatedAt, row.CreatedAt) > sessionProxyWindowSeconds ||
-				!ccsModelsCompatible(proxy.Model, row.Model) {
+			if !cacheCreationCompatible(proxy, row) || !history.CCSProxyCompatible(proxy.CreatedAt, row.CreatedAt, proxy.Model, row.Model) {
 				continue
 			}
 			index.duplicates[i] = true
@@ -282,37 +278,4 @@ func cacheCreationCompatible(proxy, session *rawRequest) bool {
 	return proxy.CacheCreationTokens == session.CacheCreationTokens ||
 		(session.CacheCreationTokens == 0 && session.DataSource != "proxy") ||
 		(proxy.CacheCreationTokens == 0 && proxy.InputTokenSemantics == inputTokenSemanticsLegacy && session.DataSource == "codex_session")
-}
-
-func ccsModelsCompatible(proxy, session string) bool {
-	return ccsFoldASCII(proxy, session) || ccsFoldASCII(proxy, "unknown") || ccsFoldASCII(session, "unknown")
-}
-
-func ccsFoldASCII(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range len(a) {
-		x, y := a[i], b[i]
-		if x >= 'A' && x <= 'Z' {
-			x += 'a' - 'A'
-		}
-		if y >= 'A' && y <= 'Z' {
-			y += 'a' - 'A'
-		}
-		if x != y {
-			return false
-		}
-	}
-	return true
-}
-
-// timestampDistance can represent all differences between signed i64 inputs.
-// For a >= b, a−b is in [0,2^64−1], so its unsigned modular representation is
-// exact even when the inputs cross zero. No signed subtraction or abs(MinInt64).
-func timestampDistance(a, b int64) uint64 {
-	if a < b {
-		a, b = b, a
-	}
-	return uint64(a) - uint64(b)
 }

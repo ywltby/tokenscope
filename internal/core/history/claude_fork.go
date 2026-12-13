@@ -3,9 +3,11 @@ package history
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/ywltby/tokenscope/internal/core/dedupe"
 	"github.com/ywltby/tokenscope/internal/core/history/sqlcgen"
@@ -28,8 +30,9 @@ func sameForkMember(a, b claudeForkMember) bool {
 }
 
 type claudeAliasUpgrade struct {
-	alias   sqlcgen.UpgradeClaudeMessageAliasParams
-	proxyID int64
+	alias        sqlcgen.UpgradeClaudeMessageAliasParams
+	proxyID      int64
+	uncertainKey string
 }
 
 type claudeForkPlan struct {
@@ -42,7 +45,7 @@ type claudeForkPlan struct {
 // A copy's stored session is just its representative. Every member shares
 // its record ID, so that exact suffix disambiguates the old alias. A CCS
 // proxy has no record ID and requires independent evidence.
-func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v EventWrite, next EventAlias, old string) (claudeAliasUpgrade, error) {
+func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v, terminal EventWrite, next EventAlias, old string) (claudeAliasUpgrade, error) {
 	key := sqlcgen.FindEventByAliasParams{App: v.App.String(), Scheme: next.Scheme, Value: old}
 	id, err := q.FindEventByAlias(ctx, key)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -55,6 +58,7 @@ func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v EventWrite, ne
 	if err != nil || row.App != key.App {
 		return claudeAliasUpgrade{}, err
 	}
+	u := claudeAliasUpgrade{alias: sqlcgen.UpgradeClaudeMessageAliasParams{EventID: id, OldValue: old, NewValue: next.Value}}
 	switch row.OriginRank {
 	case int64(NativeLog):
 		if !sameText(row.RecordID, v.RecordID) {
@@ -65,13 +69,28 @@ func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v EventWrite, ne
 			return claudeAliasUpgrade{}, err
 		}
 	case int64(CcsImport):
+		// A reimport can restore the donor's exact tuple even if this
+		// batch contains only a different split of the same old string.
+		if !nonempty(row.RecordID) && strings.HasPrefix(row.EventKey, "ccs|claude|proxy|") {
+			encoded, err := q.ListEncodedClaudeMessages(ctx, id)
+			if err != nil {
+				return claudeAliasUpgrade{}, err
+			}
+			if value := restoredClaudeAlias(encoded, old); value != "" {
+				u.alias.NewValue = value
+				return u, nil
+			}
+		}
 		if ok, err := legacyProxyHit(ctx, q, Row(row), v); err != nil || !ok {
 			return claudeAliasUpgrade{}, err
+		}
+		if !nonempty(row.SessionID) && strings.Contains(*v.SessionID, "|") {
+			u.uncertainKey = v.EventKey
+			return u, nil
 		}
 	default:
 		return claudeAliasUpgrade{}, nil
 	}
-	u := claudeAliasUpgrade{alias: sqlcgen.UpgradeClaudeMessageAliasParams{EventID: id, OldValue: old, NewValue: next.Value}}
 	key.Value = next.Value
 	owner, err := q.FindEventByAlias(ctx, key)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && owner == id {
@@ -86,6 +105,14 @@ func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v EventWrite, ne
 	if err != nil || links.Aliases != 1 || links.Origins != 1 {
 		return claudeAliasUpgrade{}, err
 	}
+	// The proxy can match an early streaming observation. The native
+	// row must match the final reading of that same message.
+	if sameText(v.SessionID, terminal.SessionID) && sameText(v.RecordID, terminal.RecordID) {
+		if _, ok := claudeRead(terminal); !ok {
+			return claudeAliasUpgrade{}, nil
+		}
+		v = terminal
+	}
 	native, err := q.GetEvent(ctx, owner)
 	if err != nil || native.OriginRank != int64(NativeLog) || native.EventKey != v.EventKey || !rowContentEqual(Row(native), v) {
 		return claudeAliasUpgrade{}, err
@@ -99,6 +126,27 @@ func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v EventWrite, ne
 	}
 	u.proxyID, u.alias.EventID = id, owner
 	return u, nil
+}
+
+func restoredClaudeAlias(encoded []string, old string) string {
+	var found string
+	for _, value := range encoded {
+		left, right, ok := strings.Cut(strings.TrimPrefix(value, "v2:"), ":")
+		if !ok || left == "" || right == "" {
+			continue
+		}
+		session, err := hex.DecodeString(left)
+		message, otherErr := hex.DecodeString(right)
+		if err != nil || otherErr != nil || string(session)+"|"+string(message) != old ||
+			model.IdentityPair(string(session), string(message)) != value {
+			continue
+		}
+		if found != "" {
+			return ""
+		}
+		found = value
+	}
+	return found
 }
 
 func legacyClaudeMembers(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite) ([]claudeAliasUpgrade, map[int]bool, error) {
@@ -126,21 +174,23 @@ func legacyClaudeMembers(ctx context.Context, q *sqlcgen.Queries, writes []Event
 			if _, ok := claudeRead(v); !ok {
 				continue
 			}
-			seen[next.Value] = true
-			u, err := legacyClaudeOwner(ctx, q, v, next, old)
+			u, err := legacyClaudeOwner(ctx, q, v, w, next, old)
 			if err != nil {
 				return nil, nil, err
 			}
 			if u.alias.EventID == 0 {
 				continue
 			}
+			seen[next.Value] = true
 			// Two different tuples can both match a donated alias. Do
 			// not let batch order select the proxy's owner.
 			if prior, found := claims[old]; found {
-				ambiguous[prior], ambiguous[index] = true, true
+				if candidates[prior].upgrade != u {
+					ambiguous[candidates[prior].index], ambiguous[index] = true, true
+				}
 				continue
 			}
-			claims[old] = index
+			claims[old] = len(candidates)
 			candidates = append(candidates, candidate{index, u})
 		}
 	}
@@ -158,6 +208,7 @@ func (p claudeForkPlan) upgradeMessages(ctx context.Context, q *sqlcgen.Queries,
 	if err != nil {
 		return err
 	}
+	current = slices.DeleteFunc(current, func(u claudeAliasUpgrade) bool { return u.uncertainKey != "" })
 	if len(ambiguous) != 0 || !slices.Equal(current, p.upgrades) {
 		return errNeedsCorrectionBackup
 	}
@@ -488,9 +539,10 @@ func proveClaudeSplit(ctx context.Context, q *sqlcgen.Queries, writes []EventWri
 
 	var split []claudeForkMember
 	assigned := make(map[string]bool)
+	claimedOrigins := make(map[string]bool)
 	for _, index := range indexes {
 		group := claudeForkMember{index: index}
-		ok, err := group.prove(ctx, q, writes[index], old, assigned)
+		ok, err := group.prove(ctx, q, writes[index], old, assigned, claimedOrigins)
 		if !ok || err != nil {
 			return nil, nil, err
 		}
@@ -512,7 +564,7 @@ func proveClaudeSplit(ctx context.Context, q *sqlcgen.Queries, writes []EventWri
 // Reconstruct the terminal per session from real source positions. Bind
 // each old origin to its own message owner, never just to any member of
 // the component. The current representative may have changed.
-func (group *claudeForkMember) prove(ctx context.Context, q *sqlcgen.Queries, w EventWrite, old map[int64]*claudePrior, assigned map[string]bool) (bool, error) {
+func (group *claudeForkMember) prove(ctx context.Context, q *sqlcgen.Queries, w EventWrite, old map[int64]*claudePrior, assigned, claimedOrigins map[string]bool) (bool, error) {
 	latest := make(map[string]EventWrite)
 	reads := make(map[string]EventWrite)
 	sources := make(map[string]int64)
@@ -537,27 +589,32 @@ func (group *claudeForkMember) prove(ctx context.Context, q *sqlcgen.Queries, w 
 		if best, exists := latest[key]; !exists || winsClaudeRead(event, best) {
 			latest[key] = v
 		}
-		owner, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "native_file", OriginKey: v.EventKey})
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		p := old[owner]
-		if p == nil || !sameText(p.row.RecordID, v.RecordID) || sources[key] != 0 && sources[key] != owner {
-			return false, nil
-		}
-		sources[key] = owner
-		group.origins = append(group.origins, sqlcgen.TransferOriginParams{PreviousOwner: owner, Kind: "native_file", OriginKey: v.EventKey})
-		p.origins++
-		if p.row.EventKey == v.EventKey {
-			p.anchored = true
-			group.anchors = append(group.anchors, owner)
-		}
-		if sameClaudeObservation(p.row, v, p.tokens) && claudeCopyValue(v) == p.proof && (p.proof == "" || validClaudeCopy(v)) {
-			matched[key] = true
-			p.matched = p.matched || rowContentEqual(p.row, v)
+		for _, origin := range claudeOriginKeys(event, v.EventKey) {
+			owner, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "native_file", OriginKey: origin})
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			p := old[owner]
+			if p == nil || claimedOrigins[origin] || !sameText(p.row.RecordID, v.RecordID) || sources[key] != 0 && sources[key] != owner {
+				return false, nil
+			}
+			// Count every stored spelling once, including mixed upgrades.
+			// A collision must never stand in for a missing source.
+			claimedOrigins[origin] = true
+			sources[key] = owner
+			group.origins = append(group.origins, sqlcgen.TransferOriginParams{PreviousOwner: owner, Kind: "native_file", OriginKey: origin})
+			p.origins++
+			if p.row.EventKey == origin {
+				p.anchored = true
+				group.anchors = append(group.anchors, owner)
+			}
+			if sameClaudeObservation(p.row, v, p.tokens) && claudeCopyValue(v) == p.proof && (p.proof == "" || validClaudeCopy(v)) {
+				matched[key] = true
+				p.matched = p.matched || rowContentEqual(p.row, v)
+			}
 		}
 	}
 	for _, o := range w.Origins {

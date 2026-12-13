@@ -176,6 +176,13 @@ func (d *DB) collectedCorrectionPlan(ctx context.Context, writes []EventWrite, s
 				return nil, nil, claudeForkPlan{}, err
 			}
 			upgrades, ambiguous, err := legacyClaudeMembers(ctx, snap.q, writes)
+			upgrades = slices.DeleteFunc(upgrades, func(u claudeAliasUpgrade) bool {
+				if u.uncertainKey != "" {
+					summary.AmbiguousClaudeProxies++
+					summary.retryPosition(model.ClaudeCode, u.uncertainKey)
+				}
+				return u.uncertainKey != ""
+			})
 			if len(ambiguous) != 0 {
 				kept := writes[:0]
 				for i, w := range writes {

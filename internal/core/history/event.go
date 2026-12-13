@@ -68,6 +68,7 @@ type WriteSummary struct {
 	ZCodeLegacySessions                                                                                            map[string]uint64
 	UnprovenNative                                                                                                 map[model.AgentKind]uint64
 	UnprovenClaude                                                                                                 uint64
+	AmbiguousClaudeProxies                                                                                         uint64
 	retryFiles                                                                                                     map[SourceFileKey]bool
 }
 

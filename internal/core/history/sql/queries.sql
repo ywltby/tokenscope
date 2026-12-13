@@ -141,6 +141,12 @@ WHERE event_id = sqlc.arg(event_id) AND app = sqlc.arg(app) AND origin_kind = 'n
   AND origin_key > sqlc.arg(after_key)
 ORDER BY origin_key LIMIT sqlc.arg(page_size);
 
+-- name: ListEncodedClaudeMessages :many
+SELECT identity_value FROM event_aliases
+WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code' AND identity_scheme = 'claude-message'
+  AND identity_value GLOB 'v2:*' AND instr(identity_value, '|') = 0
+ORDER BY identity_value;
+
 -- name: ListClaudeCopyAliases :many
 SELECT identity_value FROM event_aliases
 WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code' AND identity_scheme = 'claude-copy'

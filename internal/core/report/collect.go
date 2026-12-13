@@ -52,17 +52,18 @@ type CollectionWarning struct {
 }
 
 type CollectionSnapshot struct {
-	discoveryRows        []SourceStatus // transferred to the service before the snapshot is pinned
-	zcodeFaults          []SourceFault
-	zcodeRuntimeRevision uint64
-	Generation           uint64
-	RetryRequired        bool
-	Changed              bool
-	Sources              []SourceReport
-	Warnings             []CollectionWarning
-	Pricing              *pricing.Pricing
-	PricingRevision      string
-	SourceFingerprint    string
+	discoveryRows          []SourceStatus // transferred to the service before the snapshot is pinned
+	zcodeFaults            []SourceFault
+	zcodeRuntimeRevision   uint64
+	Generation             uint64
+	RetryRequired          bool
+	ambiguousClaudeProxies uint64
+	Changed                bool
+	Sources                []SourceReport
+	Warnings               []CollectionWarning
+	Pricing                *pricing.Pricing
+	PricingRevision        string
+	SourceFingerprint      string
 }
 
 func (c *CollectionSnapshot) warningMessages(agent *model.AgentKind) ([]string, []warningOwners) {
@@ -433,7 +434,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		contextRev := fmt.Sprintf("%d|", ParseRulesRevision)
 		if row.App == model.ClaudeCode {
 			mapping = claude.LoadProjectMappingScoped(row.MappingPath, opts.AcceptanceRoot)
-			contextRev += mapping.Revision() + "|claude-terminal-v4"
+			contextRev += mapping.Revision() + "|claude-terminal-v5"
 		} else if row.App == model.AntigravityCLI {
 			ag = antigravity.NewAdapter(root, opts.AcceptanceRoot, antigravity.LoadWorkspace(root, opts.AcceptanceRoot))
 			contextRev += ag.ContextRevision()
@@ -666,6 +667,12 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	}
 	if written.UnprovenClaude != 0 {
 		warn(model.ClaudeCode, fmt.Sprintf("Claude Code 有 %d 条旧请求缺少完整的胜出来源证据，已保留原用量和项目", written.UnprovenClaude))
+		out.RetryRequired = true
+	}
+	if written.AmbiguousClaudeProxies != 0 {
+		// Both requests were collected. Report the unresolved identity
+		// separately from skipped reads and failed corrections.
+		out.ambiguousClaudeProxies = written.AmbiguousClaudeProxies
 		out.RetryRequired = true
 	}
 	if unresolvedQuota || written.AmbiguousQuotaPairs != 0 {

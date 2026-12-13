@@ -184,6 +184,7 @@
   "detailOnlyNote": "当前视图不含日粒度历史。",
   "rollupZoneMismatch": "日汇总的来源时区与展示时区不同。",
   "rollupInstant": "时刻范围不计入日粒度历史。",
+  "claudeProxyUncertain": "部分旧 CCS 代理记录缺少会话标识，已与 Claude Code 请求分别计入。可重新导入原 CCS 数据核实归属。",
   "noticeMore": "共 {count} 条通知",
   "noticeExpand": "展开通知",
   "noticeCollapse": "收起通知",

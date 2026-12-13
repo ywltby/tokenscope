@@ -113,6 +113,72 @@ func TestLegacyFingerprintAliasReplay(t *testing.T) {
 	}
 }
 
+func TestWorkBuddyLegacyFingerprintSameSession(t *testing.T) {
+	for _, app := range []model.AgentKind{model.WorkBuddy, model.WorkBuddyAI} {
+		observation := func(raw, record string, line uint64) (EventWrite, string) {
+			w := codexModelWrite("", raw)
+			session := "s"
+			w.App, w.SessionID, w.RecordID = app, &session, &record
+			w.Tokens = model.TokenCounts{Input: 9, Output: 1}
+			e := positionedUsage(app, w.TS, raw, w.SessionID, w.RecordID, w.Tokens)
+			e.SourcePath, e.Line = "dir/session.jsonl", line
+			w.EventKey = e.NativeSourceKey()
+			w.Origins[0].App, w.Origins[0].Key = app, w.EventKey
+			scheme, value, _ := e.NativeIdentity()
+			w.Aliases[0] = EventAlias{App: app, Scheme: scheme, Value: value}
+			return w, e.LegacyNativeSourceKey()
+		}
+		for _, mode := range []string{"same", "reverse", "reread", "model-update"} {
+			t.Run(app.String()+"/"+mode, func(t *testing.T) {
+				db, ctx := openFixtureHistory(t)
+				a, key := observation("m", "s\x1fr", 1)
+				b, other := observation("m\x1fs", "r", 1)
+				if key != other || a.EventKey == b.EventKey {
+					t.Fatal("fixture must collide only on the old wire")
+				}
+				if mode == "reverse" {
+					a, b = b, a
+				}
+				seed := a
+				seed.EventKey = key
+				seed.Origins = []EventOrigin{{Kind: "native_file", Key: key, App: app}}
+				if mode != "model-update" {
+					seed.Aliases = []EventAlias{a.Aliases[0], b.Aliases[0]}
+				}
+				b, _ = observation(b.ModelRaw, *b.RecordID, 2)
+				if mode == "reread" {
+					// 291e793 attached both new origins to the old fact.
+					seed.Origins = append(seed.Origins, a.Origins[0], b.Origins[0])
+				}
+				if _, err := db.WriteCollected(ctx, []EventWrite{seed}, nil); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "model-update" {
+					next, _ := observation("new", *a.RecordID, 2)
+					got, err := db.WriteCollected(ctx, []EventWrite{next}, nil)
+					if err != nil || got.Updated != 1 || got.Inserted != 0 || len(got.UnprovenNative) != 0 || len(codexBackups(t, db)) != 0 {
+						t.Fatalf("same-message model correction: %+v, %v", got, err)
+					}
+					return
+				}
+				q := sqlcgen.New(db.reader)
+				for pass := range 2 {
+					got, err := db.WriteCollected(ctx, []EventWrite{a, b}, nil)
+					if err != nil || got.Inserted != uint64(1-pass) || len(got.UnprovenNative) != 0 || len(codexBackups(t, db)) != 1 {
+						t.Fatalf("pass %d: %+v, %v", pass, got, err)
+					}
+					for i, w := range []EventWrite{a, b} {
+						row, err := q.GetEvent(ctx, int64(i+1))
+						if err != nil || !rowContentEqual(Row(row), w) {
+							t.Fatalf("wrong message payload %d: %+v, %v", i, row, err)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestAmbiguousPairWithoutPriorEvidenceAvoidsRepeatedBackups(t *testing.T) {
 	db, ctx := openFixtureHistory(t)
 	w := codexModelWrite("", "b|c")

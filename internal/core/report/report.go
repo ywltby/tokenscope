@@ -66,20 +66,21 @@ type SummaryOptions struct {
 }
 
 type SummaryReport struct {
-	QueryID              string                   `json:"query_id"`
-	PricingRevision      string                   `json:"pricing_revision"`
-	Timezone             string                   `json:"timezone"`
-	By                   aggregate.GroupBy        `json:"by"`
-	Groups               []aggregate.Group        `json:"groups"`
-	Totals               aggregate.Group          `json:"totals"`
-	Sources              []SourceReport           `json:"sources"`
-	Warnings             []string                 `json:"warnings"`
-	warningSources       []warningOwners          // indices in Warnings owned by live source discovery
-	ZCodeDiagnostics     []SourceFault            `json:"-"`
-	ZCodeRuntimeRevision uint64                   `json:"-"`
-	RollupCoverage       aggregate.RollupCoverage `json:"rollup_coverage"`
-	GeneratedAt          string                   `json:"generated_at"`
-	Range                *query.RangeView         `json:"range"`
+	QueryID                string                   `json:"query_id"`
+	PricingRevision        string                   `json:"pricing_revision"`
+	Timezone               string                   `json:"timezone"`
+	By                     aggregate.GroupBy        `json:"by"`
+	Groups                 []aggregate.Group        `json:"groups"`
+	Totals                 aggregate.Group          `json:"totals"`
+	Sources                []SourceReport           `json:"sources"`
+	Warnings               []string                 `json:"warnings"`
+	AmbiguousClaudeProxies uint64                   `json:"ambiguous_claude_proxies,omitempty"`
+	warningSources         []warningOwners          // indices in Warnings owned by live source discovery
+	ZCodeDiagnostics       []SourceFault            `json:"-"`
+	ZCodeRuntimeRevision   uint64                   `json:"-"`
+	RollupCoverage         aggregate.RollupCoverage `json:"rollup_coverage"`
+	GeneratedAt            string                   `json:"generated_at"`
+	Range                  *query.RangeView         `json:"range"`
 }
 
 // DataGroups excludes the compatibility footer shared with Totals.
@@ -540,6 +541,9 @@ func (s *Service) QuerySummary(ctx context.Context, id string) (result SummaryRe
 		result = SummaryReport{ZCodeDiagnostics: zcodeDiagnostics, ZCodeRuntimeRevision: zcodeRuntimeRevision, QueryID: id, PricingRevision: state.collection.PricingRevision, Timezone: snapshot.TZLabel(), By: finished.By,
 			Groups: finished.Groups, Totals: finished.Totals, Sources: sources, Warnings: snapshot.Warnings(), warningSources: state.warningSources,
 			RollupCoverage: copyRollupCoverage(rollups.Coverage), GeneratedAt: snapshot.AsOfText(), Range: snapshot.RangeView()}
+		if state.agent == "" || state.agent == model.ClaudeCode {
+			result.AmbiguousClaudeProxies = state.collection.ambiguousClaudeProxies
+		}
 		return nil
 	})
 	return result, err

@@ -44,6 +44,17 @@ func claudeRead(w EventWrite) (model.UsageEvent, bool) {
 		slices.ContainsFunc(w.Origins, func(o EventOrigin) bool { return o.Kind == "native_file" && o.Key == w.EventKey && o.App == w.App })
 }
 
+// A verified read may account for both a pre-framing origin and its
+// replacement. These spellings only verify links owned by the old group.
+func claudeOriginKeys(event model.UsageEvent, current string) []string {
+	if event.HasFingerprintSeparator() {
+		if old := event.LegacyNativeSourceKey(); old != current {
+			return []string{current, old}
+		}
+	}
+	return []string{current}
+}
+
 // A saved winner is a locator, never evidence on its own. With no saved
 // winner a single verified origin identifies the persisted observation.
 // Older multi-origin rows require an actual reread of their sources: the
@@ -87,17 +98,23 @@ func readClaudeWinner(ctx context.Context, q *sqlcgen.Queries, row Row, old mode
 		}
 		if reads == nil {
 			reads = make(map[string]EventWrite, len(w.ClaudeObservations)+1)
-			reads[w.EventKey] = w
-			for _, v := range w.ClaudeObservations {
-				if _, ok := claudeRead(v); !ok || !sameText(w.RecordID, v.RecordID) {
+			for i := -1; i < len(w.ClaudeObservations); i++ {
+				v := w
+				if i >= 0 {
+					v = w.ClaudeObservations[i]
+				}
+				event, ok := claudeRead(v)
+				if !ok || !sameText(w.RecordID, v.RecordID) {
 					return old, "", nil
 				}
 				// Two reads can have the same path, line and legacy digest
 				// while disagreeing about the project or cache creation tiers.
-				if prior, seen := reads[v.EventKey]; seen && !sameClaudeRead(prior, v) {
-					return old, "", nil
+				for _, k := range claudeOriginKeys(event, v.EventKey) {
+					if prior, seen := reads[k]; seen && !sameClaudeRead(prior, v) {
+						return old, "", nil
+					}
+					reads[k] = v
 				}
-				reads[v.EventKey] = v
 			}
 		}
 		for _, key := range keys {
@@ -108,7 +125,7 @@ func readClaudeWinner(ctx context.Context, q *sqlcgen.Queries, row Row, old mode
 			if !rowContentEqual(row, v) {
 				continue
 			}
-			if candidate, valid := verifiedPosition(old, key); valid && (winner.SourcePath == "" || dedupe.ClaudeWins(candidate, winner)) {
+			if candidate, valid := storedPosition(old, key); valid && (winner.SourcePath == "" || dedupe.ClaudeWins(candidate, winner)) {
 				winner, winnerKey = candidate, key
 			}
 		}

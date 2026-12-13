@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,10 +19,21 @@ func TestClaudeLegacyProxyAlias(t *testing.T) {
 	for _, tc := range []struct {
 		name, proxySession string
 		otherInput         int
+		offset             time.Duration
+		stream, reimport   bool
 	}{
 		{name: "donated"},
 		{name: "same-session", proxySession: "s"},
-		{name: "reimport-first"},
+		{name: "reimport-first", reimport: true},
+		{name: "offset", offset: time.Second},
+		{name: "offset-reimport", offset: -600 * time.Second, reimport: true},
+		{name: "window", offset: 600 * time.Second},
+		{name: "uppercase"},
+		{name: "stream", stream: true},
+		{name: "stream-reimport", stream: true, reimport: true},
+		{name: "stream-doubled", stream: true},
+		{name: "alternate-only"},
+		{name: "alternate-reimport", reimport: true},
 		{name: "mixed"},
 		{name: "already-doubled"},
 		{name: "other-split", proxySession: "s", otherInput: 100},
@@ -31,9 +43,13 @@ func TestClaudeLegacyProxyAlias(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := filepath.Join(base, tc.name)
 			o := claudeWinnerOptions(t, root, "owned")
+			proxyModel := raw
+			if tc.name == "uppercase" {
+				proxyModel = strings.ToUpper(raw)
+			}
 			source := portActualCCS(t, root,
 				portOverlapSession("session:msg|2", "claude", raw, "session_log", "s", at, 100, 30),
-				portOverlapSession("proxy-a", "claude", raw, "proxy", tc.proxySession, at, 100, 30))
+				portOverlapSession("proxy-a", "claude", proxyModel, "proxy", tc.proxySession, at.Add(tc.offset), 100, 30))
 			im, _ := portOverlapImporter(t, o.DataDir)
 			importCCS := func(want uint64) {
 				t.Helper()
@@ -62,11 +78,11 @@ func TestClaudeLegacyProxyAlias(t *testing.T) {
 					t.Fatalf("seeded %d aliases: %v", n, err)
 				}
 			})
-			if tc.name == "reimport-first" {
+			if tc.reimport {
 				importCCS(0)
 			}
 			path := filepath.Join(root, "logs", "projects", "p", "s.jsonl")
-			ambiguous := tc.name == "ambiguous"
+			ambiguous := tc.name == "ambiguous" || tc.name == "alternate-only"
 			check := func(want uint64, tokens string) {
 				t.Helper()
 				s := portService(t)
@@ -78,8 +94,14 @@ func TestClaudeLegacyProxyAlias(t *testing.T) {
 				if err := s.Close(); err != nil {
 					t.Fatal(err)
 				}
-				if r.Totals.Requests != want || r.Totals.Tokens.Total().String() != tokens || (len(r.Warnings) != 0) != ambiguous {
-					t.Fatalf("requests=%d tokens=%s warnings=%v", r.Totals.Requests, r.Totals.Tokens.Total(), r.Warnings)
+				wantWarnings := ambiguous && tc.name == "ambiguous"
+				var pending uint64
+				if ambiguous && tc.name == "alternate-only" {
+					pending = 1
+				}
+				if r.Totals.Requests != want || r.Totals.Tokens.Total().String() != tokens ||
+					(len(r.Warnings) != 0) != wantWarnings || r.AmbiguousClaudeProxies != pending {
+					t.Fatalf("requests=%d tokens=%s warnings=%v pending=%d", r.Totals.Requests, r.Totals.Tokens.Total(), r.Warnings, r.AmbiguousClaudeProxies)
 				}
 			}
 			var extra string
@@ -95,8 +117,16 @@ func TestClaudeLegacyProxyAlias(t *testing.T) {
 				extra = portReviewClaudeLine("s|msg", "2", at.Format(time.RFC3339), raw, 100, 30)
 			}
 			body := extra + portReviewClaudeLine("s", "msg|2", at.Format(time.RFC3339), raw, 100, 30)
+			if tc.stream {
+				body += portReviewClaudeLine("s", "msg|2", at.Add(time.Second).Format(time.RFC3339), raw, 120, 30)
+				tokens = "150"
+			}
+			if strings.HasPrefix(tc.name, "alternate-") {
+				body = portReviewClaudeLine("s|msg", "2", at.Format(time.RFC3339), raw, 100, 30)
+				requests, tokens = 2, "260"
+			}
 			portWrite(t, path, body)
-			if tc.name == "already-doubled" {
+			if tc.name == "already-doubled" || tc.name == "stream-doubled" {
 				// Simulate 18ca626 missing the proxy and writing a second
 				// fact with its own native source and canonical alias.
 				rename := func(from, to string) {
@@ -111,7 +141,11 @@ func TestClaudeLegacyProxyAlias(t *testing.T) {
 					})
 				}
 				rename("s|msg|2", "hidden")
-				check(2, "260")
+				if tc.stream {
+					check(2, "280")
+				} else {
+					check(2, "260")
+				}
 				rename("hidden", "s|msg|2")
 				portWrite(t, path, body+"{}\n")
 			}
@@ -122,21 +156,37 @@ func TestClaudeLegacyProxyAlias(t *testing.T) {
 			editPositionFixture(t, o.DataDir, func(db *sql.DB) {
 				var alias string
 				var n int
-				if ambiguous {
-					err := db.QueryRow("SELECT identity_value FROM event_aliases WHERE identity_scheme='claude-message'").Scan(&alias)
-					if err != nil || alias != "s|msg|2" {
+				if ambiguous || tc.name == "alternate-reimport" {
+					want := "s|msg|2"
+					if tc.reimport {
+						want = pair
+					}
+					err := db.QueryRow(`SELECT count(*),a.identity_value FROM event_aliases a
+						JOIN event_origins c ON c.event_id=a.event_id AND c.origin_kind='ccs_request'
+						WHERE a.identity_scheme='claude-message'`).Scan(&n, &alias)
+					if err != nil || n != 1 || alias != want {
 						t.Fatalf("ambiguous alias changed: %q err=%v", alias, err)
 					}
 					return
 				}
-				err := db.QueryRow(`SELECT count(*), a.identity_value FROM event_aliases a
+				var sources int
+				err := db.QueryRow(`SELECT count(DISTINCT a.identity_value), a.identity_value, count(DISTINCT f.origin_key) FROM event_aliases a
 					JOIN event_origins c ON a.event_id=c.event_id AND c.origin_kind='ccs_request'
 					JOIN event_origins f ON a.event_id=f.event_id AND f.origin_kind='native_file'
-					WHERE a.identity_scheme='claude-message'`).Scan(&n, &alias)
-				if err != nil || n != 1 || alias != pair {
-					t.Fatalf("shared aliases=%d value=%q err=%v", n, alias, err)
+					WHERE a.identity_scheme='claude-message'`).Scan(&n, &alias, &sources)
+				wantSources := 1
+				if tc.stream {
+					wantSources = 2
+				}
+				if err != nil || n != 1 || alias != pair || sources != wantSources {
+					t.Fatalf("shared aliases=%d value=%q sources=%d err=%v", n, alias, sources, err)
 				}
 			})
+			if tc.name == "alternate-only" {
+				importCCS(0)
+				ambiguous = false
+				check(2, "260")
+			}
 		})
 	}
 }

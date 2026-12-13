@@ -162,6 +162,9 @@ func (v *DashboardView) notices(c *ui.Context, p theme.Tokens, m locales.Message
 	}
 	setRollups := func(mode report.RollupsMode) { v.spec.Options.Rollups = mode; v.clearDrill(); v.updateQuery(b, true) }
 	coverage := d.Summary.RollupCoverage
+	if d.Summary.AmbiguousClaudeProxies != 0 {
+		items = append(items, components.Notice{Text: m.ClaudeProxyUncertain(), Severity: components.NoticeWarning})
+	}
 	detailAction := components.NoticeAction{Label: m.DetailOnly(), Run: func() { setRollups(report.DetailOnly) }}
 	if coverage.TimezoneMismatch != nil {
 		items = append(items, components.Notice{Text: m.RollupZoneMismatch(), Severity: components.NoticeWarning, Actions: []components.NoticeAction{detailAction}})
