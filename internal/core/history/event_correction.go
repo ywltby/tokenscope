@@ -230,11 +230,12 @@ func planCollectedEvents(ctx context.Context, q *sqlcgen.Queries, writes []Event
 func pendingCollectedCorrections(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite, hold map[int]bool) (map[int]bool, error) {
 	allowed := make(map[int]bool)
 	upgraded := make(map[int64]bool)
+	batch := workBuddyReadings(writes)
 	for i, w := range writes {
 		if hold[i] {
 			continue
 		}
-		if conflict, err := collidedPair(ctx, q, w); err != nil {
+		if conflict, err := collidedPair(ctx, q, w, batch); err != nil {
 			return nil, err
 		} else if conflict.owner != 0 {
 			if conflict.winner != "" {

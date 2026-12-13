@@ -119,7 +119,7 @@ func mayHaveMergedAliases(w EventWrite) bool {
 // At a reused file position the pre-framing collector could attach two
 // distinct aliases to a single origin. Keep that origin with its payload.
 // Only move the other alias when both tuples reproduce the old wire.
-func collidedFingerprint(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (pairConflict, error) {
+func collidedFingerprint(ctx context.Context, q *sqlcgen.Queries, w EventWrite, batch workBuddyBatch) (pairConflict, error) {
 	e, ok := rankedObservation(w)
 	if !ok || e.SessionID == "" {
 		return pairConflict{}, nil
@@ -168,6 +168,9 @@ func collidedFingerprint(ctx context.Context, q *sqlcgen.Queries, w EventWrite) 
 		// A partial split may already own the alias and the last
 		// position while earlier framed origins still point elsewhere.
 		foreign, err := foreignWorkBuddyOwner(ctx, q, id, reads)
+		if err == nil && foreign == 0 && batch != nil {
+			foreign, err = batch.strandedOwner(ctx, q, id, reads)
+		}
 		if err != nil || foreign == 0 {
 			return pairConflict{}, err
 		}
@@ -185,24 +188,28 @@ func collidedFingerprint(ctx context.Context, q *sqlcgen.Queries, w EventWrite) 
 	}
 	old := positionedUsage(w.App, time.Unix(r.TsSeconds, r.TsNanos), r.ModelRaw, r.SessionID, r.RecordID, t)
 	wire := old.Model + "\x1f" + old.SessionID + "\x1f" + old.RecordID
-	proven := false
+	var matching model.UsageEvent
 	for _, v := range reads {
 		if v.TS.Equal(old.TS) && v.TokenCounts() == t && wire == v.Model+"\x1f"+v.SessionID+"\x1f"+v.RecordID {
-			proven = true
+			matching = v
 		}
 		conflict.positions = append(conflict.positions, v.NativeSourceKey())
 	}
-	if !proven {
+	if matching.SessionID == "" {
 		if weakCodex(w) {
 			return conflict, nil
 		}
 		// A prior scan may have advanced the shared payload to a new
 		// model. Verify the old positions as well as the stored terminal.
-		prior, ok, err := conflict.overwrittenWorkBuddy(ctx, q, r.EventKey, old, reads)
+		prior, ok, err := conflict.overwrittenWorkBuddy(ctx, q, r.EventKey, old, reads, batch)
 		if err != nil || !ok {
 			return conflict, err
 		}
 		old = prior
+	} else if !weakCodex(w) {
+		if _, _, err := conflict.collectWorkBuddyOrigins(ctx, q, old, matching); err != nil {
+			return conflict, err
+		}
 	}
 	owner, err := lookup(alias(old))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -225,7 +232,7 @@ func collidedFingerprint(ctx context.Context, q *sqlcgen.Queries, w EventWrite) 
 	return conflict, err
 }
 
-func (p *pairConflict) overwrittenWorkBuddy(ctx context.Context, q *sqlcgen.Queries, key string, terminal model.UsageEvent, reads []model.UsageEvent) (model.UsageEvent, bool, error) {
+func (p *pairConflict) overwrittenWorkBuddy(ctx context.Context, q *sqlcgen.Queries, key string, terminal model.UsageEvent, reads []model.UsageEvent, batch workBuddyBatch) (model.UsageEvent, bool, error) {
 	var none model.UsageEvent
 	id := p.owner
 	if _, ok, err := previousPosition(ctx, q, id, terminal); err != nil || !ok {
@@ -245,24 +252,31 @@ func (p *pairConflict) overwrittenWorkBuddy(ctx context.Context, q *sqlcgen.Quer
 		if !ok || prior.LegacyNativeSourceKey() != key {
 			continue
 		}
-		// The legacy anchor is shared. Require distinct framed evidence
-		// for both readings, independent of where they were later seen.
-		var retained, moved bool
-		err := visitNativeOrigins(ctx, q, id, v.Agent, func(pos string) bool {
-			if _, ok := verifiedPosition(prior, pos); ok {
-				retained = true
-			} else if _, ok := verifiedPosition(v, pos); ok {
-				moved = true
-				p.positions = append(p.positions, pos)
-			}
-			return true
-		})
-		if err != nil || !retained || !moved {
+		// Direct upgrades may lack framed origins. In that case require
+		// both exact original readings in this batch as well as the
+		// stored terminal, legacy anchor and both owned aliases.
+		retained, moved, err := p.collectWorkBuddyOrigins(ctx, q, prior, v)
+		if err != nil || (!retained || !moved) && !batch.contains(prior) {
 			return none, false, err
 		}
 		return prior, true, nil
 	}
 	return none, false, nil
+}
+
+// A reread may have shifted lines or moved files. Transfer all framed
+// positions that reproduce the displaced reading, never the shared key.
+func (p *pairConflict) collectWorkBuddyOrigins(ctx context.Context, q *sqlcgen.Queries, prior, v model.UsageEvent) (retained, moved bool, err error) {
+	err = visitNativeOrigins(ctx, q, p.owner, v.Agent, func(pos string) bool {
+		if _, ok := verifiedPosition(prior, pos); ok {
+			retained = true
+		} else if _, ok := verifiedPosition(v, pos); ok {
+			moved = true
+			p.positions = append(p.positions, pos)
+		}
+		return true
+	})
+	return retained, moved, err
 }
 
 func foreignWorkBuddyOwner(ctx context.Context, q *sqlcgen.Queries, keeper int64, reads []model.UsageEvent) (int64, error) {
@@ -286,9 +300,9 @@ func foreignWorkBuddyOwner(ctx context.Context, q *sqlcgen.Queries, keeper int64
 	return foreign, nil
 }
 
-func collidedPair(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (pairConflict, error) {
+func collidedPair(ctx context.Context, q *sqlcgen.Queries, w EventWrite, batch workBuddyBatch) (pairConflict, error) {
 	if mayHaveMergedAliases(w) {
-		if conflict, err := collidedFingerprint(ctx, q, w); err != nil || conflict.owner != 0 {
+		if conflict, err := collidedFingerprint(ctx, q, w, batch); err != nil || conflict.owner != 0 {
 			return conflict, err
 		}
 	}

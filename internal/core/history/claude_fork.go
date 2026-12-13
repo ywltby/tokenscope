@@ -129,24 +129,24 @@ func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v, terminal Even
 	return u, nil
 }
 
-func legacyClaudeSpelling(value string) (string, bool) {
+func decodeClaudeMessage(value string) (string, string, bool) {
 	left, right, ok := strings.Cut(strings.TrimPrefix(value, "v2:"), ":")
 	if !ok || left == "" || right == "" {
-		return "", false
+		return "", "", false
 	}
 	session, err := hex.DecodeString(left)
 	message, otherErr := hex.DecodeString(right)
 	if err != nil || otherErr != nil ||
 		model.IdentityPair(string(session), string(message)) != value {
-		return "", false
+		return "", "", false
 	}
-	return string(session) + "|" + string(message), true
+	return string(session), string(message), true
 }
 
 func restoredClaudeAlias(encoded []string, old string) string {
 	var found string
 	for _, value := range encoded {
-		if prior, ok := legacyClaudeSpelling(value); !ok || prior != old {
+		if session, message, ok := decodeClaudeMessage(value); !ok || session+"|"+message != old {
 			continue
 		}
 		if found != "" {

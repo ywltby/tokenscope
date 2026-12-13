@@ -14,13 +14,16 @@ import (
 // intentionally continue to use writeEventsInTx without candidate matching.
 func writeCollectedEventsInTx(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite, generation uint64,
 	allowProofCorrection map[int]bool, persistedMax *int64, summary *WriteSummary, holdClaude map[int]bool) (bool, error) {
-	changed := false
+	changed, err := splitWorkBuddyBatch(ctx, q, writes, allowProofCorrection, summary)
+	if err != nil {
+		return false, err
+	}
 	for i, w := range writes {
 		if holdClaude[i] {
 			summary.rejectClaude(w)
 			continue
 		}
-		if conflict, err := collidedPair(ctx, q, w); err != nil {
+		if conflict, err := collidedPair(ctx, q, w, nil); err != nil {
 			return false, err
 		} else if conflict.owner != 0 {
 			if conflict.winner == "" {

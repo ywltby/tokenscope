@@ -63,15 +63,16 @@ func reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows [
 		return none, nil
 	}
 	proxy := rows[0]
-	if proxy.EventKey != w.EventKey || proxy.OriginRank != int64(CcsImport) || nonempty(proxy.SessionID) || nonempty(proxy.RecordID) ||
+	if proxy.EventKey != w.EventKey || proxy.OriginRank != int64(CcsImport) || nonempty(proxy.RecordID) ||
 		!rowContentEqual(proxy, w) {
 		return none, nil
 	}
 	a := w.Aliases[0]
-	old, ok := legacyClaudeSpelling(a.Value)
-	if !ok {
+	donor, message, ok := decodeClaudeMessage(a.Value)
+	if !ok || nonempty(proxy.SessionID) && *proxy.SessionID != donor {
 		return none, nil
 	}
+	old := donor + "|" + message
 	id, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: w.App.String(), Scheme: a.Scheme, Value: old})
 	if errors.Is(err, sql.ErrNoRows) {
 		return none, nil
@@ -96,8 +97,7 @@ func reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows [
 	if native.OriginRank != int64(NativeLog) || !nonempty(native.SessionID) || !nonempty(native.RecordID) {
 		return none, nil
 	}
-	donor, ok := strings.CutSuffix(old, "|"+*native.RecordID)
-	if !ok || donor == "" || a.Value != model.IdentityPair(donor, *native.RecordID) {
+	if message != *native.RecordID {
 		return none, nil
 	}
 	tokens, err := native.TokensParsed()
