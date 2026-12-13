@@ -25,6 +25,7 @@ type Result struct {
 	Dropped                 []DropCount
 	Copies                  []Copy
 	ClaudeObservations      []model.UsageEvent // other reads of a session's terminal message
+	WorkBuddyObservations   []model.UsageEvent // earlier positions that can prove a legacy collision
 	AntigravityObservations []model.UsageEvent
 	CodeBuddyObservations   []model.UsageEvent // distinct observations other than the representative
 }
@@ -198,6 +199,8 @@ func Events(input []model.UsageEvent) Result {
 			out.Copies = append(out.Copies, Copy{KeptIndex: rep, Event: e})
 		} else if e.Agent == model.ClaudeCode {
 			out.ClaudeObservations = append(out.ClaudeObservations, e)
+		} else if (e.Agent == model.WorkBuddy || e.Agent == model.WorkBuddyAI) && e.HasFingerprintSeparator() {
+			out.WorkBuddyObservations = append(out.WorkBuddyObservations, e)
 		} else if e.Agent == model.AntigravityCLI && agLatest[fileKey(e)] == i {
 			out.AntigravityObservations = append(out.AntigravityObservations, e)
 		} else if e.Agent == model.CodeBuddyCLI {

@@ -113,6 +113,15 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 		}
 	}
 	var codeBuddyObservations map[[2]string][]model.UsageEvent
+	type workBuddyKey struct {
+		app             model.AgentKind
+		session, record string
+	}
+	workBuddyReads := make(map[workBuddyKey][]model.UsageEvent)
+	for _, e := range result.WorkBuddyObservations {
+		k := workBuddyKey{e.Agent, e.SessionID, e.RecordID}
+		workBuddyReads[k] = append(workBuddyReads[k], e)
+	}
 	if len(result.CodeBuddyObservations) > 0 {
 		codeBuddyObservations = make(map[[2]string][]model.UsageEvent)
 		for _, e := range result.CodeBuddyObservations {
@@ -145,6 +154,9 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 	out.Writes = make([]history.EventWrite, 0, len(pending))
 	for _, item := range pending {
 		w := nativeWrite(item.event)
+		if w.App == model.WorkBuddy || w.App == model.WorkBuddyAI {
+			w.WorkBuddyObservations = workBuddyReads[workBuddyKey{w.App, item.event.SessionID, item.event.RecordID}]
+		}
 		if projection != nil && item.event.Agent == model.AntigravityCLI && item.event.Agent.IsUnknownModel(item.event.Model) {
 			if name, ok := projection(item.event); ok {
 				// Source identity and ties came from the original transcript.

@@ -41,6 +41,16 @@ func (h *DB) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []
 		if err != nil {
 			return ImportClasses{}, err
 		}
+		if len(rows) > 1 {
+			u, err := reimportProxy(ctx, s.q, w, rows)
+			if err != nil {
+				return ImportClasses{}, err
+			}
+			if u.proxyID != 0 {
+				rows = rows[1:]
+				keys[w.EventKey] = u.alias.EventID
+			}
+		}
 		var hit int64
 		add := func(id int64) error {
 			if id == 0 || !writeAllowed(states[id], w) {

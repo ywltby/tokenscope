@@ -203,6 +203,20 @@ func (q *Queries) CountEventsForApp(ctx context.Context, app string) (int64, err
 	return count, err
 }
 
+const countPendingClaudeProxies = `-- name: CountPendingClaudeProxies :one
+SELECT COUNT(*) FROM history_meta AS p
+JOIN event_aliases AS a ON a.app='claude-code' AND a.identity_scheme='claude-message'
+  AND a.identity_value=p.value AND p.key='claude_pending_proxy:' || a.event_id
+WHERE p.key GLOB 'claude_pending_proxy:*'
+`
+
+func (q *Queries) CountPendingClaudeProxies(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPendingClaudeProxies)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countSourceFiles = `-- name: CountSourceFiles :one
 SELECT COUNT(*) FROM source_files
 `

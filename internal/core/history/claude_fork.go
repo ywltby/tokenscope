@@ -36,6 +36,7 @@ type claudeAliasUpgrade struct {
 }
 
 type claudeForkPlan struct {
+	pending  []claudeAliasUpgrade
 	upgrades []claudeAliasUpgrade
 	members  []claudeForkMember
 	hold     map[int]bool
@@ -128,17 +129,24 @@ func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v, terminal Even
 	return u, nil
 }
 
+func legacyClaudeSpelling(value string) (string, bool) {
+	left, right, ok := strings.Cut(strings.TrimPrefix(value, "v2:"), ":")
+	if !ok || left == "" || right == "" {
+		return "", false
+	}
+	session, err := hex.DecodeString(left)
+	message, otherErr := hex.DecodeString(right)
+	if err != nil || otherErr != nil ||
+		model.IdentityPair(string(session), string(message)) != value {
+		return "", false
+	}
+	return string(session) + "|" + string(message), true
+}
+
 func restoredClaudeAlias(encoded []string, old string) string {
 	var found string
 	for _, value := range encoded {
-		left, right, ok := strings.Cut(strings.TrimPrefix(value, "v2:"), ":")
-		if !ok || left == "" || right == "" {
-			continue
-		}
-		session, err := hex.DecodeString(left)
-		message, otherErr := hex.DecodeString(right)
-		if err != nil || otherErr != nil || string(session)+"|"+string(message) != old ||
-			model.IdentityPair(string(session), string(message)) != value {
+		if prior, ok := legacyClaudeSpelling(value); !ok || prior != old {
 			continue
 		}
 		if found != "" {
@@ -213,27 +221,36 @@ func (p claudeForkPlan) upgradeMessages(ctx context.Context, q *sqlcgen.Queries,
 		return errNeedsCorrectionBackup
 	}
 	for _, u := range current {
-		if u.proxyID != 0 {
-			proxy, err := q.GetEvent(ctx, u.proxyID)
-			if err != nil {
-				return err
-			}
-			if err := mergeFacts(ctx, q, u.alias.EventID, []Row{Row(proxy)}); err != nil {
-				return err
-			}
-			summary.Merged++
-		}
-		// Retain the original generation even if the same owner already
-		// has both spellings after a previous collector's partial upgrade.
-		n, err := q.UpgradeClaudeMessageAlias(ctx, u.alias)
-		if err != nil {
+		if err := u.apply(ctx, q, summary); err != nil {
 			return err
-		}
-		if n != 1 {
-			return errNeedsCorrectionBackup
 		}
 	}
 	return nil
+}
+
+func (u claudeAliasUpgrade) apply(ctx context.Context, q *sqlcgen.Queries, summary *WriteSummary) error {
+	owner := u.alias.EventID
+	if u.proxyID != 0 {
+		owner = u.proxyID
+		proxy, err := q.GetEvent(ctx, u.proxyID)
+		if err != nil {
+			return err
+		}
+		if err := mergeFacts(ctx, q, u.alias.EventID, []Row{Row(proxy)}); err != nil {
+			return err
+		}
+		summary.Merged++
+	}
+	// Retain the original generation even if the same owner already
+	// has both spellings after a previous collector's partial upgrade.
+	n, err := q.UpgradeClaudeMessageAlias(ctx, u.alias)
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errNeedsCorrectionBackup
+	}
+	return q.DeleteMeta(ctx, pendingProxyKey(owner))
 }
 
 func planClaudeChanges(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite) (claudeForkPlan, error) {

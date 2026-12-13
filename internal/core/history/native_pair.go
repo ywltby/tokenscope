@@ -99,6 +99,8 @@ func legacyProxyHit(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWri
 // retry a full backup on every collection. Claude rejected conflicting
 // positions, so its old aliases need lookup only.
 type pairConflict struct {
+	keeper    int64
+	positions []string
 	owner     int64
 	winner    string
 	reanchor  bool
@@ -111,7 +113,7 @@ func mayHaveMergedAliases(w EventWrite) bool {
 		!(weakCodex(w) || w.App == model.WorkBuddy || w.App == model.WorkBuddyAI) {
 		return false
 	}
-	return positionedUsage(w.App, w.TS, w.ModelRaw, w.SessionID, w.RecordID, w.Tokens).HasFingerprintSeparator()
+	return len(w.WorkBuddyObservations) > 0 || positionedUsage(w.App, w.TS, w.ModelRaw, w.SessionID, w.RecordID, w.Tokens).HasFingerprintSeparator()
 }
 
 // At a reused file position the pre-framing collector could attach two
@@ -133,6 +135,14 @@ func collidedFingerprint(ctx context.Context, q *sqlcgen.Queries, w EventWrite) 
 	if a != alias(e) {
 		return pairConflict{}, nil
 	}
+	reads := []model.UsageEvent{e}
+	if !weakCodex(w) {
+		for _, v := range w.WorkBuddyObservations {
+			if v.Agent == w.App && v.SessionID == e.SessionID && v.RecordID == e.RecordID && v.HasFingerprintSeparator() && v.SourcePath != "" {
+				reads = append(reads, v)
+			}
+		}
+	}
 	lookup := func(a EventAlias) (int64, error) {
 		return q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: a.App.String(), Scheme: a.Scheme, Value: a.Value})
 	}
@@ -150,17 +160,49 @@ func collidedFingerprint(ctx context.Context, q *sqlcgen.Queries, w EventWrite) 
 	}
 	// WorkBuddy's model can change for a single message, but two messages
 	// in the same session can also share the old unframed fingerprint.
-	if sameText(r.SessionID, w.SessionID) && (weakCodex(w) || sameText(r.RecordID, w.RecordID)) {
-		return pairConflict{}, nil
-	}
 	conflict := pairConflict{owner: id, alias: a, moveAlias: true}
+	if sameText(r.SessionID, w.SessionID) && (weakCodex(w) || sameText(r.RecordID, w.RecordID)) {
+		if weakCodex(w) {
+			return pairConflict{}, nil
+		}
+		// A partial split may already own the alias and the last
+		// position while earlier framed origins still point elsewhere.
+		foreign, err := foreignWorkBuddyOwner(ctx, q, id, reads)
+		if err != nil || foreign == 0 {
+			return pairConflict{}, err
+		}
+		conflict.keeper, conflict.owner = id, foreign
+		id = foreign
+		r, err = q.GetEvent(ctx, id)
+		if err != nil || r.App != w.App.String() || r.OriginRank != int64(NativeLog) || !nonempty(r.SessionID) || !nonempty(r.RecordID) ||
+			sameText(r.SessionID, w.SessionID) && sameText(r.RecordID, w.RecordID) {
+			return pairConflict{}, err
+		}
+	}
 	t, err := Row(r).TokensParsed()
-	if err != nil || t != w.Tokens || !w.TS.Equal(time.Unix(r.TsSeconds, r.TsNanos)) {
+	if err != nil {
 		return conflict, err
 	}
-	old := positionedUsage(w.App, w.TS, r.ModelRaw, r.SessionID, r.RecordID, t)
-	if old.Model+"\x1f"+old.SessionID+"\x1f"+old.RecordID != e.Model+"\x1f"+e.SessionID+"\x1f"+e.RecordID {
-		return conflict, nil
+	old := positionedUsage(w.App, time.Unix(r.TsSeconds, r.TsNanos), r.ModelRaw, r.SessionID, r.RecordID, t)
+	wire := old.Model + "\x1f" + old.SessionID + "\x1f" + old.RecordID
+	proven := false
+	for _, v := range reads {
+		if v.TS.Equal(old.TS) && v.TokenCounts() == t && wire == v.Model+"\x1f"+v.SessionID+"\x1f"+v.RecordID {
+			proven = true
+		}
+		conflict.positions = append(conflict.positions, v.NativeSourceKey())
+	}
+	if !proven {
+		if weakCodex(w) {
+			return conflict, nil
+		}
+		// A prior scan may have advanced the shared payload to a new
+		// model. Verify the old positions as well as the stored terminal.
+		prior, ok, err := overwrittenWorkBuddy(ctx, q, id, r.EventKey, old, reads)
+		if err != nil || !ok {
+			return conflict, err
+		}
+		old = prior
 	}
 	owner, err := lookup(alias(old))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -181,6 +223,60 @@ func collidedFingerprint(ctx context.Context, q *sqlcgen.Queries, w EventWrite) 
 		conflict.winner = r.EventKey
 	}
 	return conflict, err
+}
+
+func overwrittenWorkBuddy(ctx context.Context, q *sqlcgen.Queries, id int64, key string, terminal model.UsageEvent, reads []model.UsageEvent) (model.UsageEvent, bool, error) {
+	var none model.UsageEvent
+	if _, ok, err := previousPosition(ctx, q, id, terminal); err != nil || !ok {
+		return none, false, err
+	}
+	for _, v := range reads {
+		if !v.HasFingerprintSeparator() {
+			continue
+		}
+		raw, ok := strings.CutSuffix(v.Model+"\x1f"+v.SessionID+"\x1f"+v.RecordID, "\x1f"+terminal.SessionID+"\x1f"+terminal.RecordID)
+		if !ok || raw == "" {
+			continue
+		}
+		prior := v
+		prior.Model, prior.SessionID, prior.RecordID = raw, terminal.SessionID, terminal.RecordID
+		prior, ok = storedPosition(prior, key)
+		if !ok || prior.LegacyNativeSourceKey() != key {
+			continue
+		}
+		for _, pos := range []string{prior.NativeSourceKey(), v.NativeSourceKey()} {
+			owner, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "native_file", OriginKey: pos})
+			if errors.Is(err, sql.ErrNoRows) {
+				return none, false, nil
+			}
+			if err != nil || owner != id {
+				return none, false, err
+			}
+		}
+		return prior, true, nil
+	}
+	return none, false, nil
+}
+
+func foreignWorkBuddyOwner(ctx context.Context, q *sqlcgen.Queries, keeper int64, reads []model.UsageEvent) (int64, error) {
+	var foreign int64
+	for _, v := range reads {
+		id, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "native_file", OriginKey: v.NativeSourceKey()})
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if id == keeper {
+			continue
+		}
+		if foreign != 0 && foreign != id {
+			return 0, errors.New("历史请求的来源指向多个事件，取消拆分")
+		}
+		foreign = id
+	}
+	return foreign, nil
 }
 
 func collidedPair(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (pairConflict, error) {
@@ -231,17 +327,24 @@ func collidedPair(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (pairCo
 // The ordinary writer installs the new alias in the same transaction.
 func (p pairConflict) split(ctx context.Context, q *sqlcgen.Queries, w EventWrite, summary *WriteSummary) error {
 	if p.moveAlias {
-		id, err := insertEvent(ctx, q, w)
-		if err != nil {
-			return err
+		id := p.keeper
+		if id == 0 {
+			var err error
+			id, err = insertEvent(ctx, q, w)
+			if err != nil {
+				return err
+			}
+			summary.Inserted++
+			summary.InsertedTokens = summary.InsertedTokens.AddCounts(w.Tokens)
 		}
-		summary.Inserted++
-		summary.InsertedTokens = summary.InsertedTokens.AddCounts(w.Tokens)
-		// A pre-fix reread may have added this framed origin to the
-		// shared row. Move only the verified position owned by that row.
-		if err := q.TransferOrigin(ctx, sqlcgen.TransferOriginParams{Keeper: id, PreviousOwner: p.owner,
-			Kind: "native_file", OriginKey: w.EventKey}); err != nil {
-			return err
+		for _, key := range p.positions {
+			if err := q.TransferOrigin(ctx, sqlcgen.TransferOriginParams{Keeper: id, PreviousOwner: p.owner,
+				Kind: "native_file", OriginKey: key}); err != nil {
+				return err
+			}
+		}
+		if p.keeper != 0 {
+			return nil
 		}
 		return q.TransferAlias(ctx, sqlcgen.TransferAliasParams{Keeper: id, PreviousOwner: p.owner,
 			App: w.App.String(), Scheme: p.alias.Scheme, Value: p.alias.Value})

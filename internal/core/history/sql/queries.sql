@@ -141,6 +141,12 @@ WHERE event_id = sqlc.arg(event_id) AND app = sqlc.arg(app) AND origin_kind = 'n
   AND origin_key > sqlc.arg(after_key)
 ORDER BY origin_key LIMIT sqlc.arg(page_size);
 
+-- name: CountPendingClaudeProxies :one
+SELECT COUNT(*) FROM history_meta AS p
+JOIN event_aliases AS a ON a.app='claude-code' AND a.identity_scheme='claude-message'
+  AND a.identity_value=p.value AND p.key='claude_pending_proxy:' || a.event_id
+WHERE p.key GLOB 'claude_pending_proxy:*';
+
 -- name: ListEncodedClaudeMessages :many
 SELECT identity_value FROM event_aliases
 WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code' AND identity_scheme = 'claude-message'

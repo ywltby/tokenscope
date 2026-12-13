@@ -54,6 +54,8 @@ type EventWrite struct {
 	// ClaudeObservations retain complete readings for legacy proof checks.
 	// Only session-terminal observations may supply a cross-session alias.
 	ClaudeObservations []EventWrite
+	// Earlier readings supply position evidence only, never the payload.
+	WorkBuddyObservations []model.UsageEvent
 }
 
 type EventRetraction struct {

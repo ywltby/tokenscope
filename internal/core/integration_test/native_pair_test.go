@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/query"
@@ -21,6 +22,120 @@ func nativePairLine(app model.AgentKind, session, id string, input int) string {
 		return strings.Replace(portClaudeLine(id, input, "C:/demo"), `"sessionId":"s"`, `"sessionId":"`+session+`"`, 1)
 	default:
 		return fmt.Sprintf(`{"type":"function_call","sessionId":%q,"timestamp":1791900000123,"providerData":{"messageId":%q,"model":"hy3","rawUsage":{"prompt_tokens":%d,"completion_tokens":1}}}`+"\n", session, id, input)
+	}
+}
+
+func TestWorkBuddyContinuousUpgrade(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	for _, app := range []model.AgentKind{model.WorkBuddy, model.WorkBuddyAI} {
+		for _, mode := range []string{"trim", "append", "model", "already-split", "already-updated"} {
+			t.Run(app.String()+"/"+mode, func(t *testing.T) {
+				dir := filepath.Join(root, app.String(), mode)
+				logs := filepath.Join(dir, "logs")
+				opts := portReportOptions(filepath.Join(dir, "owned"), []report.SourcePlan{{Agent: app, Root: logs}})
+				path := filepath.Join(logs, "p", "session.jsonl")
+				line := func(raw, record string, n int) string {
+					body := strings.Replace(nativePairLine(app, "s", record, n), "hy3", raw, 1)
+					return strings.ReplaceAll(body, "SEP", `\u001f`)
+				}
+				a, b := line("m", "sSEPr", 9), line("mSEPs", "r", 9)
+				check := func(body, want string) {
+					t.Helper()
+					portWrite(t, path, body)
+					s := portService(t)
+					r, err := s.Summary(t.Context(), opts)
+					if err != nil {
+						t.Fatal(err)
+					}
+					s.Release(r.QueryID)
+					if err := s.Close(); err != nil {
+						t.Fatal(err)
+					}
+					if r.Totals.Requests != 2 || r.Totals.Tokens.Total().String() != want || len(r.Warnings) != 0 {
+						t.Fatalf("requests=%d tokens=%s warnings=%v", r.Totals.Requests, r.Totals.Tokens.Total(), r.Warnings)
+					}
+				}
+				check(b+a, "20")
+				advanced := b + a + strings.Replace(line("m2", "r", 19), "1791900000123", "1791900000124", 1)
+				if mode == "already-updated" {
+					check(advanced, "30")
+				}
+				if mode == "already-split" {
+					check(b+a+b, "20")
+				}
+				var first string
+				editPositionFixture(t, opts.DataDir, func(db *sql.DB) {
+					if err := db.QueryRow("SELECT event_key FROM usage_events WHERE record_id='r'").Scan(&first); err != nil {
+						t.Fatal(err)
+					}
+					e := model.UsageEvent{Agent: app, TS: time.UnixMilli(1791900000123).UTC(), Model: "m", SessionID: "s",
+						RecordID: "s\x1fr", InputTokens: 9, OutputTokens: 1, SourcePath: path, Line: 0}
+					legacy := e.LegacyNativeSourceKey()
+					if mode == "already-updated" {
+						const keepB = "(SELECT id FROM usage_events WHERE record_id='r')"
+						if _, err := db.Exec("UPDATE event_origins SET event_id=" + keepB + "; UPDATE event_aliases SET event_id=" + keepB + "; DELETE FROM usage_events WHERE record_id<>'r'"); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := db.Exec("UPDATE usage_events SET event_key=?", legacy); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := db.Exec("INSERT INTO event_origins(event_id,app,origin_kind,origin_key,parser_revision) SELECT event_id,app,origin_kind,?,parser_revision FROM event_origins LIMIT 1", legacy); err != nil {
+							t.Fatal(err)
+						}
+						return
+					}
+					// 291e793 attached both framed positions to A. A partial
+					// split by 096b3a0 left the first B position there too.
+					const owner = "(SELECT id FROM usage_events WHERE record_id<>'r')"
+					for _, stmt := range []string{
+						"UPDATE event_origins SET event_id=" + owner + " WHERE origin_key=?",
+						"UPDATE usage_events SET event_key=? WHERE id=" + owner,
+						"INSERT INTO event_origins(event_id,app,origin_kind,origin_key,parser_revision) SELECT event_id,app,origin_kind,?,parser_revision FROM event_origins LIMIT 1",
+					} {
+						arg := legacy
+						if strings.HasPrefix(stmt, "UPDATE event_origins") {
+							arg = first
+						}
+						if _, err := db.Exec(stmt, arg); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if mode == "already-split" {
+						if _, err := db.Exec("UPDATE usage_events SET event_key=(SELECT origin_key FROM event_origins WHERE event_id=usage_events.id LIMIT 1) WHERE record_id='r'"); err != nil {
+							t.Fatal(err)
+						}
+					} else if _, err := db.Exec("UPDATE event_aliases SET event_id=" + owner + "; DELETE FROM usage_events WHERE record_id='r'"); err != nil {
+						t.Fatal(err)
+					}
+				})
+				opts.Refresh = true
+				switch mode {
+				case "already-updated":
+					check(advanced, "30")
+					check(advanced, "30")
+				case "trim", "already-split":
+					if mode == "trim" {
+						check(b+a+b, "20")
+					}
+					check(b+a, "20")
+					check(b+a, "20")
+				default:
+					raw := "mSEPs"
+					if mode == "model" {
+						raw = "m2"
+					}
+					body := b + a + strings.Replace(line(raw, "r", 19), "1791900000123", "1791900000124", 1)
+					check(body, "30")
+					check(body, "30")
+				}
+				editPositionFixture(t, opts.DataDir, func(db *sql.DB) {
+					var record string
+					if err := db.QueryRow("SELECT record_id FROM usage_events JOIN event_origins ON event_id=usage_events.id WHERE origin_key=?", first).Scan(&record); err != nil || record != "r" {
+						t.Fatalf("first B position belongs to %q: %v", record, err)
+					}
+				})
+			})
+		}
 	}
 }
 
@@ -140,7 +255,7 @@ func seedLegacyPair(t *testing.T, db *sql.DB, app model.AgentKind) {
 		"UPDATE event_aliases SET identity_value=(SELECT " + alias + " FROM usage_events WHERE id=" + keeper + ");" +
 		"DELETE FROM usage_events WHERE id=" + loser + ";" +
 		"DELETE FROM history_meta WHERE key LIKE 'native_winner_key:%';" +
-		"UPDATE source_files SET context_revision=replace(replace(replace(context_revision,'claude-terminal-v5','claude-terminal-v2'),'codex-quota-v4','codex-quota-v2'),'workbuddy-model-v3','');"
+		"UPDATE source_files SET context_revision=replace(replace(replace(context_revision,'claude-terminal-v5','claude-terminal-v2'),'codex-quota-v4','codex-quota-v2'),'workbuddy-model-v4','');"
 	if app != model.ClaudeCode {
 		sqlText += "UPDATE usage_events SET event_key=(SELECT origin_key FROM event_origins ORDER BY origin_key LIMIT 1);"
 	}

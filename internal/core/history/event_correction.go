@@ -76,6 +76,7 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 		return WriteSummary{}, err
 	}
 	upgradeMessages := len(claude.upgrades) != 0
+	pending := claude.pending
 	if upgradeMessages || len(allowed) != 0 || len(quota.moves) != 0 || len(sessionRepairs) != 0 || len(claude.obsolete) != 0 || len(claude.members) != 0 {
 		if err := d.backupBeforeCorrection(ctx); err != nil {
 			return WriteSummary{}, err
@@ -130,6 +131,13 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err != nil {
 		return WriteSummary{}, err
 	}
+	for _, u := range pending {
+		added, err := markPendingProxy(ctx, q, u)
+		if err != nil {
+			return WriteSummary{}, err
+		}
+		wrote = wrote || added
+	}
 	observed, err := applyObservations(ctx, q, observations, retractions, gen, &summary)
 	if err != nil {
 		return WriteSummary{}, err
@@ -176,8 +184,10 @@ func (d *DB) collectedCorrectionPlan(ctx context.Context, writes []EventWrite, s
 				return nil, nil, claudeForkPlan{}, err
 			}
 			upgrades, ambiguous, err := legacyClaudeMembers(ctx, snap.q, writes)
+			var pending []claudeAliasUpgrade
 			upgrades = slices.DeleteFunc(upgrades, func(u claudeAliasUpgrade) bool {
 				if u.uncertainKey != "" {
+					pending = append(pending, u)
 					summary.AmbiguousClaudeProxies++
 					summary.retryPosition(model.ClaudeCode, u.uncertainKey)
 				}
@@ -195,9 +205,10 @@ func (d *DB) collectedCorrectionPlan(ctx context.Context, writes []EventWrite, s
 				writes = kept
 			}
 			if err != nil || len(upgrades) > 0 {
-				return writes, nil, claudeForkPlan{upgrades: upgrades}, errors.Join(err, snap.Close())
+				return writes, nil, claudeForkPlan{upgrades: upgrades, pending: pending}, errors.Join(err, snap.Close())
 			}
 			allowed, claude, err := planCollectedEvents(ctx, snap.q, writes)
+			claude.pending = pending
 			return writes, allowed, claude, errors.Join(err, snap.Close())
 		}
 	}

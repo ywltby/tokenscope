@@ -104,6 +104,7 @@ type ServiceConfig struct {
 }
 
 type preparedSummary struct {
+	pendingProxies uint64
 	by             aggregate.GroupBy
 	agent          model.AgentKind
 	collection     *CollectionSnapshot
@@ -277,12 +278,20 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 			_ = p.read.Close()
 			return query.Prepared{}, err
 		}
+		var pending uint64
+		if includeAgent(opts.Agent, model.ClaudeCode) {
+			pending, err = p.read.PendingClaudeProxies(call)
+			if err != nil {
+				_ = p.read.Close()
+				return query.Prepared{}, err
+			}
+		}
 		warnings, sources := p.collection.warningMessages(opts.Agent)
 		retained := collectionBytes(p.collection) + cap(sources)*int(unsafe.Sizeof(warningOwners{}))
 		return query.Prepared{Read: p.read, Pricing: p.collection.Pricing, PricingRevision: p.collection.PricingRevision,
 			MainFingerprint: p.collection.SourceFingerprint, AsOf: opts.AsOf, Timezone: loc, TZLabel: label, Range: rng, Agent: opts.Agent,
 			Auto: opts.Trigger == Auto, Warnings: warnings, RollupSelection: selection,
-			Collection:              preparedSummary{by: opts.By, agent: collectionAgent(opts.Agent), collection: p.collection, warningSources: sources},
+			Collection:              preparedSummary{by: opts.By, agent: collectionAgent(opts.Agent), collection: p.collection, warningSources: sources, pendingProxies: pending},
 			CollectionRetainedBytes: retained}, nil
 	})
 }
@@ -541,9 +550,7 @@ func (s *Service) QuerySummary(ctx context.Context, id string) (result SummaryRe
 		result = SummaryReport{ZCodeDiagnostics: zcodeDiagnostics, ZCodeRuntimeRevision: zcodeRuntimeRevision, QueryID: id, PricingRevision: state.collection.PricingRevision, Timezone: snapshot.TZLabel(), By: finished.By,
 			Groups: finished.Groups, Totals: finished.Totals, Sources: sources, Warnings: snapshot.Warnings(), warningSources: state.warningSources,
 			RollupCoverage: copyRollupCoverage(rollups.Coverage), GeneratedAt: snapshot.AsOfText(), Range: snapshot.RangeView()}
-		if state.agent == "" || state.agent == model.ClaudeCode {
-			result.AmbiguousClaudeProxies = state.collection.ambiguousClaudeProxies
-		}
+		result.AmbiguousClaudeProxies = state.pendingProxies
 		return nil
 	})
 	return result, err

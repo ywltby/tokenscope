@@ -52,18 +52,17 @@ type CollectionWarning struct {
 }
 
 type CollectionSnapshot struct {
-	discoveryRows          []SourceStatus // transferred to the service before the snapshot is pinned
-	zcodeFaults            []SourceFault
-	zcodeRuntimeRevision   uint64
-	Generation             uint64
-	RetryRequired          bool
-	ambiguousClaudeProxies uint64
-	Changed                bool
-	Sources                []SourceReport
-	Warnings               []CollectionWarning
-	Pricing                *pricing.Pricing
-	PricingRevision        string
-	SourceFingerprint      string
+	discoveryRows        []SourceStatus // transferred to the service before the snapshot is pinned
+	zcodeFaults          []SourceFault
+	zcodeRuntimeRevision uint64
+	Generation           uint64
+	RetryRequired        bool
+	Changed              bool
+	Sources              []SourceReport
+	Warnings             []CollectionWarning
+	Pricing              *pricing.Pricing
+	PricingRevision      string
+	SourceFingerprint    string
 }
 
 func (c *CollectionSnapshot) warningMessages(agent *model.AgentKind) ([]string, []warningOwners) {
@@ -670,9 +669,6 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		out.RetryRequired = true
 	}
 	if written.AmbiguousClaudeProxies != 0 {
-		// Both requests were collected. Report the unresolved identity
-		// separately from skipped reads and failed corrections.
-		out.ambiguousClaudeProxies = written.AmbiguousClaudeProxies
 		out.RetryRequired = true
 	}
 	if unresolvedQuota || written.AmbiguousQuotaPairs != 0 {

@@ -138,6 +138,15 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 	if policy != KeepExisting && policy != TakeSource {
 		return ImportOutcome{}, errors.New("unknown CCS rollup conflict policy")
 	}
+	plan, err := h.planProxyReimports(ctx, writes)
+	if err != nil {
+		return ImportOutcome{}, err
+	}
+	if len(plan) > 0 {
+		if err := h.backupBeforeCorrection(ctx); err != nil {
+			return ImportOutcome{}, err
+		}
+	}
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ImportOutcome{}, err
@@ -165,7 +174,24 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 
 	var events WriteSummary
 	var eventsChanged bool
-	for _, w := range writes {
+	for i, w := range writes {
+		if expected, ok := plan[i]; ok {
+			hits, _, err := readHits(ctx, q, w)
+			if err != nil {
+				return ImportOutcome{}, err
+			}
+			u, err := reimportProxy(ctx, q, w, hits)
+			if err != nil {
+				return ImportOutcome{}, err
+			}
+			if u != expected {
+				return ImportOutcome{}, errNeedsCorrectionBackup
+			}
+			if err := u.apply(ctx, q, &events); err != nil {
+				return ImportOutcome{}, err
+			}
+			eventsChanged = true
+		}
 		// Work on a per-row copy so overlapping preview objects cannot have
 		// their origin metadata changed, including on rollback.
 		w.Origins = append([]EventOrigin(nil), w.Origins...)
