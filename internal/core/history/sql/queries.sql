@@ -158,6 +158,16 @@ DELETE FROM event_aliases
 WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code'
   AND identity_scheme = 'claude-copy' AND identity_value = sqlc.arg(identity_value);
 
+-- name: UpgradeClaudeMessageAlias :execrows
+UPDATE OR REPLACE event_aliases SET identity_value = sqlc.arg(new_value)
+WHERE event_aliases.event_id = sqlc.arg(event_id) AND event_aliases.app = 'claude-code'
+  AND event_aliases.identity_scheme = 'claude-message' AND event_aliases.identity_value = sqlc.arg(old_value)
+  AND NOT EXISTS (
+    SELECT 1 FROM event_aliases other
+    WHERE other.app = 'claude-code' AND other.identity_scheme = 'claude-message'
+      AND other.identity_value = sqlc.arg(new_value) AND other.event_id <> sqlc.arg(event_id)
+  );
+
 -- name: RemoveEventOrigins :exec
 DELETE FROM event_origins WHERE event_id = ?;
 

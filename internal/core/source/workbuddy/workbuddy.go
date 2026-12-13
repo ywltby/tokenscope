@@ -19,8 +19,8 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/timeutil"
 )
 
-// ParseRevision invalidates transcripts previously cached after a model rejection.
-const ParseRevision = "workbuddy-model-v1"
+// ParseRevision also replays files cached with ambiguous source fingerprints.
+const ParseRevision = "workbuddy-model-v2"
 
 // Options binds the application identity and the already resolved projects
 // root. Default and manually configured roots are selected by discovery.

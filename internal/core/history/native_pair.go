@@ -73,18 +73,117 @@ func legacyPairHit(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (Row, 
 	return Row(r), true, nil
 }
 
+// Older CCS imports retained the donated alias but dropped the donor's
+// IDs. Check the verified native reading against the proxy at CCS precision.
+func legacyProxyHit(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWrite) (bool, error) {
+	if row.App != model.ClaudeCode.String() || row.OriginRank != int64(CcsImport) ||
+		!strings.HasPrefix(row.EventKey, "ccs|claude|proxy|") || nonempty(row.RecordID) ||
+		(nonempty(row.SessionID) && !sameText(row.SessionID, w.SessionID)) ||
+		row.ModelRaw != w.ModelRaw || row.TsSeconds != w.TS.Unix() || row.TsNanos != 0 {
+		return false, nil
+	}
+	t, err := row.TokensParsed()
+	if err != nil || t.Input != w.Tokens.Input || t.Output != w.Tokens.Output ||
+		t.CacheRead != w.Tokens.CacheRead || t.CacheWrite != w.Tokens.CacheWrite {
+		return false, err
+	}
+	owner, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "ccs_request", OriginKey: row.EventKey})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return owner == row.ID, err
+}
+
 // Older collectors could attach two native positions to one fact. Keep the
 // prior row even if no matching position survives. In that case we must not
 // retry a full backup on every collection. Claude rejected conflicting
 // positions, so its old aliases need lookup only.
 type pairConflict struct {
-	owner    int64
-	winner   string
-	reanchor bool
-	alias    EventAlias
+	owner     int64
+	winner    string
+	reanchor  bool
+	alias     EventAlias
+	moveAlias bool
+}
+
+func mayHaveMergedAliases(w EventWrite) bool {
+	if w.Precedence != NativeLog || len(w.Aliases) != 1 || len(w.Origins) != 1 ||
+		!(weakCodex(w) || w.App == model.WorkBuddy || w.App == model.WorkBuddyAI) {
+		return false
+	}
+	return positionedUsage(w.App, w.TS, w.ModelRaw, w.SessionID, w.RecordID, w.Tokens).HasFingerprintSeparator()
+}
+
+// At a reused file position the pre-framing collector could attach two
+// distinct aliases to a single origin. Keep that origin with its payload.
+// Only move the other alias when both tuples reproduce the old wire.
+func collidedFingerprint(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (pairConflict, error) {
+	e, ok := rankedObservation(w)
+	if !ok || e.SessionID == "" {
+		return pairConflict{}, nil
+	}
+	alias := func(v model.UsageEvent) EventAlias {
+		if weakCodex(w) {
+			return EventAlias{App: w.App, Scheme: "codex-usage", Value: model.CodexUsageAlias(v.SessionID, v.Model, w.Tokens)}
+		}
+		scheme, value, _ := v.NativeIdentity()
+		return EventAlias{App: w.App, Scheme: scheme, Value: value}
+	}
+	a := w.Aliases[0]
+	if a != alias(e) {
+		return pairConflict{}, nil
+	}
+	lookup := func(a EventAlias) (int64, error) {
+		return q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: a.App.String(), Scheme: a.Scheme, Value: a.Value})
+	}
+	id, err := lookup(a)
+	if errors.Is(err, sql.ErrNoRows) {
+		return pairConflict{}, nil
+	}
+	if err != nil {
+		return pairConflict{}, err
+	}
+	r, err := q.GetEvent(ctx, id)
+	if err != nil || r.App != w.App.String() || r.OriginRank != int64(NativeLog) ||
+		!nonempty(r.SessionID) || sameText(r.SessionID, w.SessionID) || weakCodex(w) == nonempty(r.RecordID) {
+		return pairConflict{}, err
+	}
+	conflict := pairConflict{owner: id, alias: a, moveAlias: true}
+	t, err := Row(r).TokensParsed()
+	if err != nil || t != w.Tokens || !w.TS.Equal(time.Unix(r.TsSeconds, r.TsNanos)) {
+		return conflict, err
+	}
+	old := positionedUsage(w.App, w.TS, r.ModelRaw, r.SessionID, r.RecordID, t)
+	if old.Model+"\x1f"+old.SessionID+"\x1f"+old.RecordID != e.Model+"\x1f"+e.SessionID+"\x1f"+e.RecordID {
+		return conflict, nil
+	}
+	owner, err := lookup(alias(old))
+	if errors.Is(err, sql.ErrNoRows) {
+		return conflict, nil
+	}
+	if err != nil || owner != id {
+		return conflict, err
+	}
+	prior, ok := storedPosition(old, r.EventKey)
+	if !ok || prior.LegacyNativeSourceKey() != r.EventKey {
+		return conflict, nil
+	}
+	origin, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "native_file", OriginKey: r.EventKey})
+	if errors.Is(err, sql.ErrNoRows) {
+		return conflict, nil
+	}
+	if err == nil && origin == id {
+		conflict.winner = r.EventKey
+	}
+	return conflict, err
 }
 
 func collidedPair(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (pairConflict, error) {
+	if mayHaveMergedAliases(w) {
+		if conflict, err := collidedFingerprint(ctx, q, w); err != nil || conflict.owner != 0 {
+			return conflict, err
+		}
+	}
 	a, _, possible := legacyPair(w)
 	if !possible || w.App == model.ClaudeCode || len(w.Origins) != 1 {
 		return pairConflict{}, nil
@@ -126,6 +225,16 @@ func collidedPair(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (pairCo
 // Move only the proven losing origin, preserving the row ID and metadata.
 // The ordinary writer installs the new alias in the same transaction.
 func (p pairConflict) split(ctx context.Context, q *sqlcgen.Queries, w EventWrite, summary *WriteSummary) error {
+	if p.moveAlias {
+		id, err := insertEvent(ctx, q, w)
+		if err != nil {
+			return err
+		}
+		summary.Inserted++
+		summary.InsertedTokens = summary.InsertedTokens.AddCounts(w.Tokens)
+		return q.TransferAlias(ctx, sqlcgen.TransferAliasParams{Keeper: id, PreviousOwner: p.owner,
+			App: w.App.String(), Scheme: p.alias.Scheme, Value: p.alias.Value})
+	}
 	if p.reanchor {
 		n, err := q.ReanchorNativePair(ctx, sqlcgen.ReanchorNativePairParams{WinnerKey: p.winner, ID: p.owner, PreviousKey: w.EventKey})
 		if err != nil {

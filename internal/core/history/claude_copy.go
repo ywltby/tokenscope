@@ -107,6 +107,13 @@ func (d *DB) ClaudeCompanions(ctx context.Context, events []model.UsageEvent) (r
 		if err := lookup(scheme, value, e.RecordID); err != nil {
 			return nil, err
 		}
+		// The old spelling is a hint to reread enabled companions only.
+		// The writer separately proves membership before any correction.
+		if strings.Contains(e.SessionID, "|") && !strings.Contains(e.RecordID, "|") {
+			if err := lookup(scheme, e.SessionID+"|"+e.RecordID, e.RecordID); err != nil {
+				return nil, err
+			}
+		}
 		if scheme, value, ok := e.CopyIdentity(); ok {
 			// A new terminal can join a different, unchanged group.
 			if err := lookup(scheme, value, e.RecordID); err != nil {

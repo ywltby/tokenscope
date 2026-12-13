@@ -205,7 +205,7 @@ func TestCodexQuotaNotificationColdAndV7Checkpoint(t *testing.T) {
 				if opts.Refresh {
 					n++
 				}
-				if err != nil || reg.Observations != n || reg.Fingerprint != codexFileProof(info, body) || reg.ContextRevision != "7|codex-quota-v3" || (reg.Diagnostic != nil) != (want == 2) {
+				if err != nil || reg.Observations != n || reg.Fingerprint != codexFileProof(info, body) || reg.ContextRevision != "7|codex-quota-v4" || (reg.Diagnostic != nil) != (want == 2) {
 					t.Fatalf("round %d registration %+v / %v", round, reg, err)
 				}
 				if err := db.Close(); err != nil {

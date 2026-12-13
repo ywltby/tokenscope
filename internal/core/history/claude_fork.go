@@ -27,10 +27,162 @@ func sameForkMember(a, b claudeForkMember) bool {
 		slices.Equal(a.aliases, b.aliases) && slices.Equal(a.origins, b.origins)
 }
 
+type claudeAliasUpgrade struct {
+	alias   sqlcgen.UpgradeClaudeMessageAliasParams
+	proxyID int64
+}
+
 type claudeForkPlan struct {
+	upgrades []claudeAliasUpgrade
 	members  []claudeForkMember
 	hold     map[int]bool
 	obsolete []obsoleteClaudeCopy
+}
+
+// A copy's stored session is just its representative. Every member shares
+// its record ID, so that exact suffix disambiguates the old alias. A CCS
+// proxy has no record ID and requires independent evidence.
+func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v EventWrite, next EventAlias, old string) (claudeAliasUpgrade, error) {
+	key := sqlcgen.FindEventByAliasParams{App: v.App.String(), Scheme: next.Scheme, Value: old}
+	id, err := q.FindEventByAlias(ctx, key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return claudeAliasUpgrade{}, nil
+	}
+	if err != nil {
+		return claudeAliasUpgrade{}, err
+	}
+	row, err := q.GetEvent(ctx, id)
+	if err != nil || row.App != key.App {
+		return claudeAliasUpgrade{}, err
+	}
+	switch row.OriginRank {
+	case int64(NativeLog):
+		if !sameText(row.RecordID, v.RecordID) {
+			return claudeAliasUpgrade{}, nil
+		}
+		links, err := q.CountClaudeLinks(ctx, id)
+		if err != nil || links.Messages < 2 {
+			return claudeAliasUpgrade{}, err
+		}
+	case int64(CcsImport):
+		if ok, err := legacyProxyHit(ctx, q, Row(row), v); err != nil || !ok {
+			return claudeAliasUpgrade{}, err
+		}
+	default:
+		return claudeAliasUpgrade{}, nil
+	}
+	u := claudeAliasUpgrade{alias: sqlcgen.UpgradeClaudeMessageAliasParams{EventID: id, OldValue: old, NewValue: next.Value}}
+	key.Value = next.Value
+	owner, err := q.FindEventByAlias(ctx, key)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && owner == id {
+		return u, nil
+	}
+	if err != nil || row.OriginRank != int64(CcsImport) {
+		return claudeAliasUpgrade{}, err
+	}
+	// A previous upgrade may already have inserted the native event.
+	// Require a standalone proxy and an exact reread of the native owner.
+	links, err := q.CountClaudeLinks(ctx, id)
+	if err != nil || links.Aliases != 1 || links.Origins != 1 {
+		return claudeAliasUpgrade{}, err
+	}
+	native, err := q.GetEvent(ctx, owner)
+	if err != nil || native.OriginRank != int64(NativeLog) || native.EventKey != v.EventKey || !rowContentEqual(Row(native), v) {
+		return claudeAliasUpgrade{}, err
+	}
+	source, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "native_file", OriginKey: v.EventKey})
+	if errors.Is(err, sql.ErrNoRows) {
+		return claudeAliasUpgrade{}, nil
+	}
+	if err != nil || source != owner {
+		return claudeAliasUpgrade{}, err
+	}
+	u.proxyID, u.alias.EventID = id, owner
+	return u, nil
+}
+
+func legacyClaudeMembers(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite) ([]claudeAliasUpgrade, map[int]bool, error) {
+	type candidate struct {
+		index   int
+		upgrade claudeAliasUpgrade
+	}
+	var candidates []candidate
+	seen := make(map[string]bool)
+	claims := make(map[string]int)
+	ambiguous := make(map[int]bool)
+	for index, w := range writes {
+		if !nativeClaude(w) {
+			continue
+		}
+		for i := -1; i < len(w.ClaudeObservations); i++ {
+			v := w
+			if i >= 0 {
+				v = w.ClaudeObservations[i]
+			}
+			next, old, ok := legacyPair(v)
+			if !ok || seen[next.Value] || !sameText(v.RecordID, w.RecordID) || !slices.Contains(w.Aliases, next) {
+				continue
+			}
+			if _, ok := claudeRead(v); !ok {
+				continue
+			}
+			seen[next.Value] = true
+			u, err := legacyClaudeOwner(ctx, q, v, next, old)
+			if err != nil {
+				return nil, nil, err
+			}
+			if u.alias.EventID == 0 {
+				continue
+			}
+			// Two different tuples can both match a donated alias. Do
+			// not let batch order select the proxy's owner.
+			if prior, found := claims[old]; found {
+				ambiguous[prior], ambiguous[index] = true, true
+				continue
+			}
+			claims[old] = index
+			candidates = append(candidates, candidate{index, u})
+		}
+	}
+	var upgrades []claudeAliasUpgrade
+	for _, c := range candidates {
+		if !ambiguous[c.index] {
+			upgrades = append(upgrades, c.upgrade)
+		}
+	}
+	return upgrades, ambiguous, nil
+}
+
+func (p claudeForkPlan) upgradeMessages(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite, summary *WriteSummary) error {
+	current, ambiguous, err := legacyClaudeMembers(ctx, q, writes)
+	if err != nil {
+		return err
+	}
+	if len(ambiguous) != 0 || !slices.Equal(current, p.upgrades) {
+		return errNeedsCorrectionBackup
+	}
+	for _, u := range current {
+		if u.proxyID != 0 {
+			proxy, err := q.GetEvent(ctx, u.proxyID)
+			if err != nil {
+				return err
+			}
+			if err := mergeFacts(ctx, q, u.alias.EventID, []Row{Row(proxy)}); err != nil {
+				return err
+			}
+			summary.Merged++
+		}
+		// Retain the original generation even if the same owner already
+		// has both spellings after a previous collector's partial upgrade.
+		n, err := q.UpgradeClaudeMessageAlias(ctx, u.alias)
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return errNeedsCorrectionBackup
+		}
+	}
+	return nil
 }
 
 func planClaudeChanges(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite) (claudeForkPlan, error) {

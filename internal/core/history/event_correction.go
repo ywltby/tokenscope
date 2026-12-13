@@ -55,7 +55,8 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 			regular = append(regular, w)
 		}
 	}
-	allowed, claude, err := d.collectedCorrectionPlan(ctx, regular)
+	var summary WriteSummary
+	regular, allowed, claude, err := d.collectedCorrectionPlan(ctx, regular, &summary)
 	if err != nil {
 		return WriteSummary{}, err
 	}
@@ -74,7 +75,8 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err != nil {
 		return WriteSummary{}, err
 	}
-	if len(allowed) != 0 || len(quota.moves) != 0 || len(sessionRepairs) != 0 || len(claude.obsolete) != 0 || len(claude.members) != 0 {
+	upgradeMessages := len(claude.upgrades) != 0
+	if upgradeMessages || len(allowed) != 0 || len(quota.moves) != 0 || len(sessionRepairs) != 0 || len(claude.obsolete) != 0 || len(claude.members) != 0 {
 		if err := d.backupBeforeCorrection(ctx); err != nil {
 			return WriteSummary{}, err
 		}
@@ -100,7 +102,17 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 			break
 		}
 	}
-	var summary WriteSummary
+	if upgradeMessages {
+		if err := claude.upgradeMessages(ctx, q, regular, &summary); err != nil {
+			return WriteSummary{}, err
+		}
+		// Only the canonical aliases give exact member counts and owners.
+		// Reuse the regular proof checks inside the backed-up transaction.
+		allowed, claude, err = planCollectedEvents(ctx, q, regular)
+		if err != nil {
+			return WriteSummary{}, err
+		}
+	}
 	if len(pairs) > 0 {
 		current, err := planQuotaCorrections(ctx, q, regular, files, pairs)
 		if err != nil {
@@ -136,7 +148,7 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err := touchCollectedFilesInTx(ctx, q, files, summary.ZCodeConflicts, d.utcNow); err != nil {
 		return WriteSummary{}, err
 	}
-	if wrote || observed || zcodeChanged || summary.Deleted != 0 || len(claude.members) != 0 {
+	if wrote || observed || zcodeChanged || summary.Deleted != 0 || upgradeMessages || len(claude.members) != 0 {
 		if err := bumpGeneration(ctx, q); err != nil {
 			return WriteSummary{}, err
 		}
@@ -156,22 +168,42 @@ func copyProof(w EventWrite) bool {
 	return false
 }
 
-func (d *DB) collectedCorrectionPlan(ctx context.Context, writes []EventWrite) (map[int]bool, claudeForkPlan, error) {
+func (d *DB) collectedCorrectionPlan(ctx context.Context, writes []EventWrite, summary *WriteSummary) ([]EventWrite, map[int]bool, claudeForkPlan, error) {
 	for _, w := range writes {
-		if _, _, pair := legacyPair(w); pair || w.App == model.Codex || copyProof(w) || nativeClaude(w) {
+		if _, _, pair := legacyPair(w); pair || w.App == model.Codex || copyProof(w) || nativeClaude(w) || mayHaveMergedAliases(w) {
 			snap, err := d.ReadSnapshot(ctx)
 			if err != nil {
-				return nil, claudeForkPlan{}, err
+				return nil, nil, claudeForkPlan{}, err
 			}
-			claude, err := planClaudeChanges(ctx, snap.q, writes)
-			if err != nil {
-				return nil, claude, errors.Join(err, snap.Close())
+			upgrades, ambiguous, err := legacyClaudeMembers(ctx, snap.q, writes)
+			if len(ambiguous) != 0 {
+				kept := writes[:0]
+				for i, w := range writes {
+					if ambiguous[i] {
+						summary.rejectClaude(w)
+					} else {
+						kept = append(kept, w)
+					}
+				}
+				writes = kept
 			}
-			allowed, err := pendingCollectedCorrections(ctx, snap.q, writes, claude.hold)
-			return allowed, claude, errors.Join(err, snap.Close())
+			if err != nil || len(upgrades) > 0 {
+				return writes, nil, claudeForkPlan{upgrades: upgrades}, errors.Join(err, snap.Close())
+			}
+			allowed, claude, err := planCollectedEvents(ctx, snap.q, writes)
+			return writes, allowed, claude, errors.Join(err, snap.Close())
 		}
 	}
-	return nil, claudeForkPlan{}, nil
+	return writes, nil, claudeForkPlan{}, nil
+}
+
+func planCollectedEvents(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite) (map[int]bool, claudeForkPlan, error) {
+	claude, err := planClaudeChanges(ctx, q, writes)
+	if err != nil {
+		return nil, claude, err
+	}
+	allowed, err := pendingCollectedCorrections(ctx, q, writes, claude.hold)
+	return allowed, claude, err
 }
 
 // Plan native terminal replacements, copy merges and Codex upgrades.

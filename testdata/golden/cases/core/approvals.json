@@ -1,13 +1,13 @@
 [
   {
     "fixture": "core",
-    "go": "7|disabled-d76b56741d9489c6|claude-terminal-v3",
+    "go": "7|disabled-d76b56741d9489c6|claude-terminal-v4",
     "pointer": "/history/source_files/0/context_revision",
     "rust": "7|disabled-d76b56741d9489c6"
   },
   {
     "fixture": "core",
-    "go": "7|codex-quota-v3",
+    "go": "7|codex-quota-v4",
     "pointer": "/history/source_files/1/context_revision",
     "rust": "7|"
   },
@@ -19,13 +19,13 @@
   },
   {
     "fixture": "core",
-    "go": "7|workbuddy-model-v1",
+    "go": "7|workbuddy-model-v2",
     "pointer": "/history/source_files/2/context_revision",
     "rust": "7|"
   },
   {
     "fixture": "core",
-    "go": "7|workbuddy-model-v1",
+    "go": "7|workbuddy-model-v2",
     "pointer": "/history/source_files/3/context_revision",
     "rust": "7|"
   },

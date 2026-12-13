@@ -48,47 +48,54 @@ func claudeRead(w EventWrite) (model.UsageEvent, bool) {
 // winner a single verified origin identifies the persisted observation.
 // Older multi-origin rows require an actual reread of their sources: the
 // legacy fingerprint omits the project and cache creation tiers.
-func readClaudeWinner(ctx context.Context, q *sqlcgen.Queries, row Row, old model.UsageEvent, w EventWrite) (model.UsageEvent, bool, error) {
+func readClaudeWinner(ctx context.Context, q *sqlcgen.Queries, row Row, old model.UsageEvent, w EventWrite) (model.UsageEvent, string, error) {
 	key, err := q.GetMeta(ctx, claudeWinnerKey(row.ID))
 	if err == nil {
 		id, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "native_file", OriginKey: key})
 		if errors.Is(err, sql.ErrNoRows) {
-			return old, false, nil
+			return old, "", nil
 		}
 		if err != nil {
-			return old, false, err
+			return old, "", err
 		}
-		event, valid := verifiedPosition(old, key)
-		return event, id == row.ID && valid, nil
+		event, valid := storedPosition(old, key)
+		if id != row.ID || !valid {
+			return old, "", nil
+		}
+		return event, key, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return old, false, err
+		return old, "", err
 	}
 
 	const page = 64
 	var winner model.UsageEvent
+	var winnerKey string
 	var reads map[string]EventWrite
 	after := ""
 	for {
 		keys, err := q.ListNativeOriginKeysAfter(ctx, sqlcgen.ListNativeOriginKeysAfterParams{EventID: row.ID, App: model.ClaudeCode.String(), AfterKey: after, PageSize: page})
 		if err != nil {
-			return old, false, err
+			return old, "", err
 		}
 		if after == "" && len(keys) == 1 {
-			event, valid := verifiedPosition(old, keys[0])
-			return event, valid, nil
+			event, valid := storedPosition(old, keys[0])
+			if !valid {
+				return old, "", nil
+			}
+			return event, keys[0], nil
 		}
 		if reads == nil {
 			reads = make(map[string]EventWrite, len(w.ClaudeObservations)+1)
 			reads[w.EventKey] = w
 			for _, v := range w.ClaudeObservations {
 				if _, ok := claudeRead(v); !ok || !sameText(w.RecordID, v.RecordID) {
-					return old, false, nil
+					return old, "", nil
 				}
 				// Two reads can have the same path, line and legacy digest
 				// while disagreeing about the project or cache creation tiers.
 				if prior, seen := reads[v.EventKey]; seen && !sameClaudeRead(prior, v) {
-					return old, false, nil
+					return old, "", nil
 				}
 				reads[v.EventKey] = v
 			}
@@ -96,13 +103,13 @@ func readClaudeWinner(ctx context.Context, q *sqlcgen.Queries, row Row, old mode
 		for _, key := range keys {
 			v, found := reads[key]
 			if !found {
-				return old, false, nil
+				return old, "", nil
 			}
 			if !rowContentEqual(row, v) {
 				continue
 			}
 			if candidate, valid := verifiedPosition(old, key); valid && (winner.SourcePath == "" || dedupe.ClaudeWins(candidate, winner)) {
-				winner = candidate
+				winner, winnerKey = candidate, key
 			}
 		}
 		if len(keys) < page {
@@ -110,7 +117,7 @@ func readClaudeWinner(ctx context.Context, q *sqlcgen.Queries, row Row, old mode
 		}
 		after = keys[len(keys)-1]
 	}
-	return winner, winner.SourcePath != "", nil
+	return winner, winnerKey, nil
 }
 
 func sameClaudeRead(a, b EventWrite) bool {
@@ -158,16 +165,16 @@ func selectClaudeWinner(ctx context.Context, q *sqlcgen.Queries, row Row, w Even
 			d.unprovenClaude = !sameClaudeObservation(row, w, t)
 			return d, nil
 		}
-		prior, ok, err := readClaudeWinner(ctx, q, row, old, w)
+		prior, key, err := readClaudeWinner(ctx, q, row, old, w)
 		if err != nil {
 			return d, err
 		}
-		if !ok {
+		if key == "" {
 			d.unprovenClaude = true
 			return d, nil
 		}
 		d.class = Unchanged
-		d.claudeWinner = prior.NativeSourceKey()
+		d.claudeWinner = key
 		if dedupe.EarlierCopyRepresentative(candidate, prior) {
 			d.class = Update
 			d.claudeWinner = w.EventKey
@@ -175,16 +182,16 @@ func selectClaudeWinner(ctx context.Context, q *sqlcgen.Queries, row Row, w Even
 		return d, nil
 	}
 	if compareObservations(candidate.TS, w.Tokens, "", old.TS, t, "") <= 0 {
-		prior, ok, err := readClaudeWinner(ctx, q, row, old, w)
+		prior, key, err := readClaudeWinner(ctx, q, row, old, w)
 		if err != nil {
 			return d, err
 		}
-		if !ok {
+		if key == "" {
 			d.unprovenClaude = true
 			return d, nil
 		}
 		if dedupe.ClaudeWins(prior, candidate) {
-			d.claudeWinner = prior.NativeSourceKey()
+			d.claudeWinner = key
 			return d, nil
 		}
 	}

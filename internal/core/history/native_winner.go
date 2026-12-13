@@ -64,6 +64,13 @@ func verifiedPosition(e model.UsageEvent, key string) (model.UsageEvent, bool) {
 	return e, ok && e.NativeSourceKey() == key
 }
 
+// Only verify the legacy digest against a row that already owns the origin.
+// Incoming writes must always prove their position with the current format.
+func storedPosition(e model.UsageEvent, key string) (model.UsageEvent, bool) {
+	e, ok := verifiedPosition(e, key)
+	return e, ok || e.SourcePath != "" && e.HasFingerprintSeparator() && e.LegacyNativeSourceKey() == key
+}
+
 // Only native files participate in position ordering. Imports, cache keys
 // and the mirror of a historical count have different identity rules.
 func rankedObservation(w EventWrite) (model.UsageEvent, bool) {
@@ -89,7 +96,7 @@ func previousPosition(ctx context.Context, q *sqlcgen.Queries, id int64, old mod
 		if errors.Is(err, sql.ErrNoRows) {
 			return old, false, nil
 		}
-		e, ok := verifiedPosition(old, key)
+		e, ok := storedPosition(old, key)
 		return e, ok && owner == id, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -105,7 +112,7 @@ func previousPosition(ctx context.Context, q *sqlcgen.Queries, id int64, old mod
 			return old, false, err
 		}
 		for _, k := range keys {
-			if e, ok := verifiedPosition(old, k); ok && (best.SourcePath == "" || dedupe.NativeWins(e, best)) {
+			if e, ok := storedPosition(old, k); ok && (best.SourcePath == "" || dedupe.NativeWins(e, best)) {
 				best = e
 			}
 		}

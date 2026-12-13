@@ -1855,6 +1855,31 @@ func (q *Queries) UpdateRollupTimezone(ctx context.Context, arg UpdateRollupTime
 	return err
 }
 
+const upgradeClaudeMessageAlias = `-- name: UpgradeClaudeMessageAlias :execrows
+UPDATE OR REPLACE event_aliases SET identity_value = ?1
+WHERE event_aliases.event_id = ?2 AND event_aliases.app = 'claude-code'
+  AND event_aliases.identity_scheme = 'claude-message' AND event_aliases.identity_value = ?3
+  AND NOT EXISTS (
+    SELECT 1 FROM event_aliases other
+    WHERE other.app = 'claude-code' AND other.identity_scheme = 'claude-message'
+      AND other.identity_value = ?1 AND other.event_id <> ?2
+  )
+`
+
+type UpgradeClaudeMessageAliasParams struct {
+	NewValue string
+	EventID  int64
+	OldValue string
+}
+
+func (q *Queries) UpgradeClaudeMessageAlias(ctx context.Context, arg UpgradeClaudeMessageAliasParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, upgradeClaudeMessageAlias, arg.NewValue, arg.EventID, arg.OldValue)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const upsertMeta = `-- name: UpsertMeta :exec
 INSERT INTO history_meta (key, value) VALUES (?, ?)
 ON CONFLICT(key) DO UPDATE SET value = excluded.value

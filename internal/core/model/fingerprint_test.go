@@ -82,7 +82,7 @@ func TestClaudeCopyIdentityRejectsAmbiguousDelimiterInEveryEvidenceField(t *test
 func TestPreparedContentFingerprintMatchesOriginalWireBytes(t *testing.T) {
 	e := model.UsageEvent{
 		Agent: model.CodeBuddyCLI, TS: time.Unix(-12345, 9).In(time.FixedZone("test", 19800)),
-		Model: "名称\x1fwith|delimiters", SessionID: "test-session", RecordID: "[\"step\",\"消息\",1]",
+		Model: "名称with|delimiters", SessionID: "test-session", RecordID: "[\"step\",\"消息\",1]",
 		InputTokens: 0, OutputTokens: 256, CacheWriteTokens: 1 << 60, CacheReadTokens: ^uint64(0),
 	}
 	prepared := e.PrepareContentFingerprint()
@@ -100,5 +100,30 @@ func TestPreparedContentFingerprintMatchesOriginalWireBytes(t *testing.T) {
 		if got, expected := e.ContentFingerprint(), fmt.Sprintf("%016x", want); got != expected {
 			t.Errorf("native digest for %q = %s, want %s", path, got, expected)
 		}
+		if e.NativeSourceKey() != e.LegacyNativeSourceKey() {
+			t.Fatalf("ordinary origin changed for %q", path)
+		}
+	}
+}
+
+func TestNativeSourceFingerprintFramesUnitSeparator(t *testing.T) {
+	e := model.UsageEvent{Agent: model.CodeBuddyCLI, TS: time.Unix(-12345, 9),
+		SourcePath: "C:/目录|copy/raw.jsonl", Line: 1, InputTokens: 256}
+	var legacy string
+	seen := make(map[string]bool)
+	for _, fields := range [][3]string{
+		{"名称\x1fwith|delimiters", "test-session", "消息"},
+		{"名称", "with|delimiters\x1ftest-session", "消息"},
+		{"名称", "with|delimiters", "test-session\x1f消息"},
+	} {
+		e.Model, e.SessionID, e.RecordID = fields[0], fields[1], fields[2]
+		if legacy == "" {
+			legacy = e.LegacyNativeSourceKey()
+		}
+		key := e.NativeSourceKey()
+		if e.LegacyNativeSourceKey() != legacy || seen[key] || key == legacy || !strings.HasSuffix(key, "|"+e.ContentFingerprint()) {
+			t.Fatalf("ambiguous source key for %q: %s", fields, key)
+		}
+		seen[key] = true
 	}
 }
