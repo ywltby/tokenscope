@@ -25,10 +25,13 @@ func claudeCopyValue(w EventWrite) string {
 }
 
 func validClaudeCopy(w EventWrite) bool {
-	value := claudeCopyValue(w)
-	parts := strings.Split(value, "|")
 	e, ok := claudeRead(w)
-	if !ok || len(parts) != 4 || strings.TrimSpace(parts[1]) == "" || strings.TrimSpace(parts[2]) == "" {
+	return ok && matchesClaudeCopy(e, claudeCopyValue(w))
+}
+
+func matchesClaudeCopy(e model.UsageEvent, value string) bool {
+	parts := strings.Split(value, "|")
+	if len(parts) != 4 || strings.TrimSpace(parts[1]) == "" || strings.TrimSpace(parts[2]) == "" {
 		return false
 	}
 	e.ClaudeCopy = &model.ClaudeCopyEvidence{RequestID: parts[1], UUID: parts[2]}

@@ -28,7 +28,7 @@ func nativePairLine(app model.AgentKind, session, id string, input int) string {
 func TestWorkBuddyContinuousUpgrade(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	for _, app := range []model.AgentKind{model.WorkBuddy, model.WorkBuddyAI} {
-		for _, mode := range []string{"trim", "append", "model", "already-split", "already-updated"} {
+		for _, mode := range []string{"trim", "append", "model", "already-split", "already-updated", "both", "both-upgraded", "both-model", "both-reverse", "both-moved"} {
 			t.Run(app.String()+"/"+mode, func(t *testing.T) {
 				dir := filepath.Join(root, app.String(), mode)
 				logs := filepath.Join(dir, "logs")
@@ -56,6 +56,15 @@ func TestWorkBuddyContinuousUpgrade(t *testing.T) {
 					}
 				}
 				check(b+a, "20")
+				updatedA, updatedB := "m", "mSEPs"
+				if mode == "both-model" {
+					updatedA, updatedB = "m-a", "m-b"
+				}
+				nextA := strings.Replace(line(updatedA, "sSEPr", 19), "1791900000123", "1791900000124", 1)
+				nextB := strings.Replace(line(updatedB, "r", 29), "1791900000123", "1791900000125", 1)
+				if mode == "both-upgraded" || mode == "both-moved" {
+					check(b+a+nextA, "30")
+				}
 				advanced := b + a + strings.Replace(line("m2", "r", 19), "1791900000123", "1791900000124", 1)
 				if mode == "already-updated" {
 					check(advanced, "30")
@@ -110,6 +119,15 @@ func TestWorkBuddyContinuousUpgrade(t *testing.T) {
 				})
 				opts.Refresh = true
 				switch mode {
+				case "both", "both-upgraded", "both-model", "both-reverse", "both-moved":
+					if mode == "both-moved" {
+						b = "{}\n" + b
+					}
+					if mode == "both-reverse" {
+						nextA, nextB = nextB, nextA
+					}
+					check(b+a+nextA+nextB, "50")
+					check(b+a+nextA+nextB, "50")
 				case "already-updated":
 					check(advanced, "30")
 					check(advanced, "30")
@@ -255,7 +273,7 @@ func seedLegacyPair(t *testing.T, db *sql.DB, app model.AgentKind) {
 		"UPDATE event_aliases SET identity_value=(SELECT " + alias + " FROM usage_events WHERE id=" + keeper + ");" +
 		"DELETE FROM usage_events WHERE id=" + loser + ";" +
 		"DELETE FROM history_meta WHERE key LIKE 'native_winner_key:%';" +
-		"UPDATE source_files SET context_revision=replace(replace(replace(context_revision,'claude-terminal-v5','claude-terminal-v2'),'codex-quota-v4','codex-quota-v2'),'workbuddy-model-v4','');"
+		"UPDATE source_files SET context_revision=replace(replace(replace(context_revision,'claude-terminal-v5','claude-terminal-v2'),'codex-quota-v4','codex-quota-v2'),'workbuddy-model-v5','');"
 	if app != model.ClaudeCode {
 		sqlText += "UPDATE usage_events SET event_key=(SELECT origin_key FROM event_origins ORDER BY origin_key LIMIT 1);"
 	}

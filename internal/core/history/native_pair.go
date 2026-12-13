@@ -198,7 +198,7 @@ func collidedFingerprint(ctx context.Context, q *sqlcgen.Queries, w EventWrite) 
 		}
 		// A prior scan may have advanced the shared payload to a new
 		// model. Verify the old positions as well as the stored terminal.
-		prior, ok, err := overwrittenWorkBuddy(ctx, q, id, r.EventKey, old, reads)
+		prior, ok, err := conflict.overwrittenWorkBuddy(ctx, q, r.EventKey, old, reads)
 		if err != nil || !ok {
 			return conflict, err
 		}
@@ -225,8 +225,9 @@ func collidedFingerprint(ctx context.Context, q *sqlcgen.Queries, w EventWrite) 
 	return conflict, err
 }
 
-func overwrittenWorkBuddy(ctx context.Context, q *sqlcgen.Queries, id int64, key string, terminal model.UsageEvent, reads []model.UsageEvent) (model.UsageEvent, bool, error) {
+func (p *pairConflict) overwrittenWorkBuddy(ctx context.Context, q *sqlcgen.Queries, key string, terminal model.UsageEvent, reads []model.UsageEvent) (model.UsageEvent, bool, error) {
 	var none model.UsageEvent
+	id := p.owner
 	if _, ok, err := previousPosition(ctx, q, id, terminal); err != nil || !ok {
 		return none, false, err
 	}
@@ -244,14 +245,20 @@ func overwrittenWorkBuddy(ctx context.Context, q *sqlcgen.Queries, id int64, key
 		if !ok || prior.LegacyNativeSourceKey() != key {
 			continue
 		}
-		for _, pos := range []string{prior.NativeSourceKey(), v.NativeSourceKey()} {
-			owner, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "native_file", OriginKey: pos})
-			if errors.Is(err, sql.ErrNoRows) {
-				return none, false, nil
+		// The legacy anchor is shared. Require distinct framed evidence
+		// for both readings, independent of where they were later seen.
+		var retained, moved bool
+		err := visitNativeOrigins(ctx, q, id, v.Agent, func(pos string) bool {
+			if _, ok := verifiedPosition(prior, pos); ok {
+				retained = true
+			} else if _, ok := verifiedPosition(v, pos); ok {
+				moved = true
+				p.positions = append(p.positions, pos)
 			}
-			if err != nil || owner != id {
-				return none, false, err
-			}
+			return true
+		})
+		if err != nil || !retained || !moved {
+			return none, false, err
 		}
 		return prior, true, nil
 	}

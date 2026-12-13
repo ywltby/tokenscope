@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ywltby/tokenscope/internal/core/ccsimport"
 	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
@@ -18,6 +19,7 @@ func TestClaudeLegacyProxyAlias(t *testing.T) {
 	const raw = "claude-opus-5-5"
 	for _, tc := range []struct {
 		name, proxySession string
+		sibling            string
 		otherInput         int
 		offset             time.Duration
 		stream, reimport   bool
@@ -36,6 +38,12 @@ func TestClaudeLegacyProxyAlias(t *testing.T) {
 		{name: "late-same"},
 		{name: "late-stream", stream: true},
 		{name: "late-empty"},
+		{name: "late-representative", sibling: "z"},
+		{name: "late-sibling", sibling: "a"},
+		{name: "late-sibling-stream", sibling: "a", stream: true},
+		{name: "late-sibling-empty", sibling: "a"},
+		{name: "late-missing-origin", sibling: "a"},
+		{name: "late-missing-proof", sibling: "a"},
 		{name: "alternate-reimport", reimport: true},
 		{name: "mixed"},
 		{name: "already-doubled"},
@@ -133,6 +141,23 @@ func TestClaudeLegacyProxyAlias(t *testing.T) {
 				body = portReviewClaudeLine("s|msg", "2", at.Format(time.RFC3339), raw, 100, 30)
 				requests, tokens = 2, "260"
 			}
+			copyPath := filepath.Join(filepath.Dir(path), "copy.jsonl")
+			var copyBody string
+			if tc.sibling != "" {
+				shared := func(session string) string {
+					line := func(uuid string, when time.Time, input int) string {
+						rawLine := portReviewClaudeLine(session, msg, when.Format(time.RFC3339), raw, input, 30)
+						return strings.Replace(rawLine, "{", `{"requestId":"req","uuid":"`+uuid+`",`, 1)
+					}
+					lines := line("u1", at, 100)
+					if tc.stream {
+						lines += line("u2", at.Add(time.Second), 120)
+					}
+					return lines
+				}
+				body, copyBody = shared(sid), shared(tc.sibling)
+				portWrite(t, copyPath, copyBody)
+			}
 			portWrite(t, path, body)
 			if late {
 				before := "260"
@@ -140,8 +165,33 @@ func TestClaudeLegacyProxyAlias(t *testing.T) {
 					before = "280"
 				}
 				check(2, before)
-				if tc.name == "late-empty" {
+				if strings.HasPrefix(tc.name, "late-missing-") {
+					editPositionFixture(t, o.DataDir, func(db *sql.DB) {
+						var res sql.Result
+						var err error
+						if tc.name == "late-missing-origin" {
+							res, err = db.Exec("DELETE FROM event_origins WHERE origin_kind='native_file' AND instr(origin_key,?)>0", path)
+						} else {
+							res, err = db.Exec("DELETE FROM event_aliases WHERE identity_scheme='claude-copy'")
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+						if n, err := res.RowsAffected(); err != nil || n != 1 {
+							t.Fatalf("removed %d links: %v", n, err)
+						}
+					})
+					_, err := im.Preview(t.Context(), source, ccsimport.PreviewOptions{SourceDayTimezone: "Asia/Shanghai", MaxSourceBytes: 2 << 20})
+					if err == nil || !strings.Contains(err.Error(), "身份冲突") {
+						t.Fatalf("unproven merge: %v", err)
+					}
+					return
+				}
+				if strings.HasSuffix(tc.name, "-empty") {
 					portWrite(t, path, "{}\n")
+					if copyBody != "" {
+						portWrite(t, copyPath, "{}\n")
+					}
 					check(2, before)
 				}
 				importCCS(0)
@@ -149,6 +199,9 @@ func TestClaudeLegacyProxyAlias(t *testing.T) {
 				check(1, tokens)
 				importCCS(0)
 				portWrite(t, path, body)
+				if copyBody != "" {
+					portWrite(t, copyPath, copyBody)
+				}
 			}
 			if tc.name == "already-doubled" || tc.name == "stream-doubled" {
 				// Simulate 18ca626 missing the proxy and writing a second
@@ -194,15 +247,20 @@ func TestClaudeLegacyProxyAlias(t *testing.T) {
 					return
 				}
 				var sources int
-				err := db.QueryRow(`SELECT count(DISTINCT a.identity_value), a.identity_value, count(DISTINCT f.origin_key) FROM event_aliases a
+				err := db.QueryRow(`SELECT count(DISTINCT a.identity_value), max(CASE WHEN a.identity_value=? THEN a.identity_value ELSE '' END), count(DISTINCT f.origin_key) FROM event_aliases a
 					JOIN event_origins c ON a.event_id=c.event_id AND c.origin_kind='ccs_request'
 					JOIN event_origins f ON a.event_id=f.event_id AND f.origin_kind='native_file'
-					WHERE a.identity_scheme='claude-message'`).Scan(&n, &alias, &sources)
+					WHERE a.identity_scheme='claude-message'`, pair).Scan(&n, &alias, &sources)
 				wantSources := 1
 				if tc.stream {
 					wantSources = 2
 				}
-				if err != nil || n != 1 || alias != pair || sources != wantSources {
+				wantAliases := 1
+				if tc.sibling != "" {
+					wantAliases = 2
+					wantSources *= 2
+				}
+				if err != nil || n != wantAliases || alias != pair || sources != wantSources {
 					t.Fatalf("shared aliases=%d value=%q sources=%d err=%v", n, alias, sources, err)
 				}
 			})

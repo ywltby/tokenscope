@@ -93,8 +93,11 @@ func reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows [
 		return u, nil
 	}
 	native := rows[1]
-	if native.OriginRank != int64(NativeLog) || !nonempty(native.SessionID) || !nonempty(native.RecordID) ||
-		a.Value != model.IdentityPair(*native.SessionID, *native.RecordID) {
+	if native.OriginRank != int64(NativeLog) || !nonempty(native.SessionID) || !nonempty(native.RecordID) {
+		return none, nil
+	}
+	donor, ok := strings.CutSuffix(old, "|"+*native.RecordID)
+	if !ok || donor == "" || a.Value != model.IdentityPair(donor, *native.RecordID) {
 		return none, nil
 	}
 	tokens, err := native.TokensParsed()
@@ -102,12 +105,60 @@ func reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows [
 		return none, err
 	}
 	e := claudeUsage(time.Unix(native.TsSeconds, native.TsNanos), native.ModelRaw, native.SessionID, native.RecordID, tokens)
-	_, winner, err := readClaudeWinner(ctx, q, native, e, EventWrite{})
-	if err != nil || winner == "" {
+	if ok, err := verifyReimportMember(ctx, q, native, e, donor); err != nil || !ok {
 		return none, err
 	}
 	u.proxyID, u.alias.EventID = id, native.ID
 	return u, nil
+}
+
+// Import preserves the native payload. A shared row needs membership
+// evidence, not a new choice of representative or project.
+func verifyReimportMember(ctx context.Context, q *sqlcgen.Queries, row Row, e model.UsageEvent, donor string) (bool, error) {
+	links, err := q.CountClaudeLinks(ctx, row.ID)
+	if err != nil {
+		return false, err
+	}
+	if links.Messages == 1 {
+		if donor != e.SessionID {
+			return false, nil
+		}
+		_, winner, err := readClaudeWinner(ctx, q, row, e, EventWrite{})
+		return winner != "", err
+	}
+	proofs, err := q.ListClaudeCopyAliases(ctx, row.ID)
+	if err != nil || len(proofs) != 1 || !matchesClaudeCopy(e, proofs[0]) {
+		return false, err
+	}
+	// readHits matched the donor alias. Verify the representative alias
+	// too, then reproduce each member's terminal from its owned origins.
+	owner, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: row.App, Scheme: "claude-message", Value: model.IdentityPair(e.SessionID, e.RecordID)})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || owner != row.ID {
+		return false, err
+	}
+	winner, err := q.GetMeta(ctx, claudeWinnerKey(row.ID))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	saved := err == nil
+	member := e
+	member.SessionID = donor
+	var representative, matched bool
+	err = visitNativeOrigins(ctx, q, row.ID, e.Agent, func(key string) bool {
+		if !saved || key == winner {
+			if _, ok := verifiedPosition(e, key); ok {
+				representative = true
+			}
+		}
+		if _, ok := verifiedPosition(member, key); ok {
+			matched = true
+		}
+		return !representative || !matched
+	})
+	return representative && matched, err
 }
 
 func (h *DB) planProxyReimports(ctx context.Context, writes []EventWrite) (map[int]claudeAliasUpgrade, error) {

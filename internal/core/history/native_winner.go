@@ -104,20 +104,32 @@ func previousPosition(ctx context.Context, q *sqlcgen.Queries, id int64, old mod
 	}
 
 	var best model.UsageEvent
+	err = visitNativeOrigins(ctx, q, id, old.Agent, func(k string) bool {
+		if e, ok := storedPosition(old, k); ok && (best.SourcePath == "" || dedupe.NativeWins(e, best)) {
+			best = e
+		}
+		return true
+	})
+	return best, best.SourcePath != "", err
+}
+
+// Stop when the visitor has enough evidence. Stay within this fact's
+// native origins even when the same source position has been reused.
+func visitNativeOrigins(ctx context.Context, q *sqlcgen.Queries, id int64, app model.AgentKind, visit func(string) bool) error {
 	const page = 64
 	after := ""
 	for {
-		keys, err := q.ListNativeOriginKeysAfter(ctx, sqlcgen.ListNativeOriginKeysAfterParams{EventID: id, App: old.Agent.String(), AfterKey: after, PageSize: page})
+		keys, err := q.ListNativeOriginKeysAfter(ctx, sqlcgen.ListNativeOriginKeysAfterParams{EventID: id, App: app.String(), AfterKey: after, PageSize: page})
 		if err != nil {
-			return old, false, err
+			return err
 		}
 		for _, k := range keys {
-			if e, ok := storedPosition(old, k); ok && (best.SourcePath == "" || dedupe.NativeWins(e, best)) {
-				best = e
+			if !visit(k) {
+				return nil
 			}
 		}
 		if len(keys) < page {
-			return best, best.SourcePath != "", nil
+			return nil
 		}
 		after = keys[len(keys)-1]
 	}
