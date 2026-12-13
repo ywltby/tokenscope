@@ -131,7 +131,7 @@ func (v *DashboardView) render(c *ui.Context, p theme.Tokens, m locales.Messages
 				By: by, Groups: dash.Summary.DataGroups(), Revision: dash.Query.QueryID, Label: title,
 				Locale: displayLocale(lang), ZoomLabel: m.ChartZoom(), ResetLabel: m.ShowAll(),
 				SeriesLabels: bucketLabels(m), Colors: colors, Dark: dark,
-				GroupLabel: func(g aggregate.Group) string { return groupLabel(g, by) },
+				GroupLabel: func(g aggregate.Group) string { return displayGroupLabel(g, by, m) },
 			})
 			if !trend.Empty() {
 				components.Card(c.Key("chart"), p, components.CardOptions{
@@ -347,6 +347,23 @@ func groupLabel(g aggregate.Group, by aggregate.GroupBy) string {
 		return appName(model.AgentKind(g.Key))
 	}
 	return g.Key
+}
+
+// Persist the source label and localize only the placeholder at render time.
+// A real model named "unknown" has its own key, rates and drill-down.
+func displayModelLabel(key, label string, m locales.Messages) string {
+	if key == model.CodexUnknownModel && label == model.UnknownModel {
+		return m.UnknownModel()
+	}
+	return label
+}
+
+func displayGroupLabel(g aggregate.Group, by aggregate.GroupBy, m locales.Messages) string {
+	label := groupLabel(g, by)
+	if by == aggregate.ByModel {
+		return displayModelLabel(g.Key, label, m)
+	}
+	return label
 }
 
 func count(v uint64) string { return strconv.FormatUint(v, 10) }

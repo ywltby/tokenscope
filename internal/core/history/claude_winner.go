@@ -24,20 +24,8 @@ func nativeClaude(w EventWrite) bool {
 	return w.App == model.ClaudeCode && w.Precedence == NativeLog && nonempty(w.RecordID) && nonempty(w.SessionID) && strings.HasPrefix(w.EventKey, claudePrefix)
 }
 
-// Decode from the right. A decimal line number cannot be compared as part
-// of a string, and the source path can itself contain a delimiter.
 func claudePosition(key string) (string, uint64, bool) {
-	raw, ok := strings.CutPrefix(key, claudePrefix)
-	end := strings.LastIndexByte(raw, '|')
-	if !ok || end <= 0 || len(raw)-end != 17 {
-		return "", 0, false
-	}
-	split := strings.LastIndexByte(raw[:end], '|')
-	if split <= 0 {
-		return "", 0, false
-	}
-	line, err := strconv.ParseUint(raw[split+1:end], 10, 64)
-	return raw[:split], line, err == nil
+	return nativePosition(key, claudePrefix)
 }
 
 func claudeUsage(ts time.Time, modelRaw string, session, record *string, t model.TokenCounts) model.UsageEvent {
@@ -46,17 +34,11 @@ func claudeUsage(ts time.Time, modelRaw string, session, record *string, t model
 		CacheWrite5m: t.CacheWrite5m, CacheWrite1h: t.CacheWrite1h, CacheWriteSplitKnown: t.CacheWriteSplitKnown}
 }
 
-func verifiedClaudePosition(e model.UsageEvent, key string) (model.UsageEvent, bool) {
-	var ok bool
-	e.SourcePath, e.Line, ok = claudePosition(key)
-	return e, ok && e.NativeSourceKey() == key
-}
-
 func claudeRead(w EventWrite) (model.UsageEvent, bool) {
 	if !nativeClaude(w) {
 		return model.UsageEvent{}, false
 	}
-	e, ok := verifiedClaudePosition(claudeUsage(w.TS, w.ModelRaw, w.SessionID, w.RecordID, w.Tokens), w.EventKey)
+	e, ok := verifiedPosition(claudeUsage(w.TS, w.ModelRaw, w.SessionID, w.RecordID, w.Tokens), w.EventKey)
 	scheme, value, _ := e.NativeIdentity()
 	return e, ok && slices.Contains(w.Aliases, EventAlias{App: w.App, Scheme: scheme, Value: value}) &&
 		slices.ContainsFunc(w.Origins, func(o EventOrigin) bool { return o.Kind == "native_file" && o.Key == w.EventKey && o.App == w.App })
@@ -76,7 +58,7 @@ func readClaudeWinner(ctx context.Context, q *sqlcgen.Queries, row Row, old mode
 		if err != nil {
 			return old, false, err
 		}
-		event, valid := verifiedClaudePosition(old, key)
+		event, valid := verifiedPosition(old, key)
 		return event, id == row.ID && valid, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -88,12 +70,12 @@ func readClaudeWinner(ctx context.Context, q *sqlcgen.Queries, row Row, old mode
 	var reads map[string]EventWrite
 	after := ""
 	for {
-		keys, err := q.ListClaudeOriginKeysAfter(ctx, sqlcgen.ListClaudeOriginKeysAfterParams{EventID: row.ID, AfterKey: after, PageSize: page})
+		keys, err := q.ListNativeOriginKeysAfter(ctx, sqlcgen.ListNativeOriginKeysAfterParams{EventID: row.ID, App: model.ClaudeCode.String(), AfterKey: after, PageSize: page})
 		if err != nil {
 			return old, false, err
 		}
 		if after == "" && len(keys) == 1 {
-			event, valid := verifiedClaudePosition(old, keys[0])
+			event, valid := verifiedPosition(old, keys[0])
 			return event, valid, nil
 		}
 		if reads == nil {
@@ -119,7 +101,7 @@ func readClaudeWinner(ctx context.Context, q *sqlcgen.Queries, row Row, old mode
 			if !rowContentEqual(row, v) {
 				continue
 			}
-			if candidate, valid := verifiedClaudePosition(old, key); valid && (winner.SourcePath == "" || dedupe.ClaudeWins(candidate, winner)) {
+			if candidate, valid := verifiedPosition(old, key); valid && (winner.SourcePath == "" || dedupe.ClaudeWins(candidate, winner)) {
 				winner = candidate
 			}
 		}
@@ -235,7 +217,7 @@ func withClaudeOrigins(w EventWrite) EventWrite {
 		if _, ok := claudeRead(other); !ok {
 			continue
 		}
-		if !slices.Contains(w.Aliases, EventAlias{App: w.App, Scheme: "claude-message", Value: *other.SessionID + "|" + *other.RecordID}) {
+		if !slices.Contains(w.Aliases, EventAlias{App: w.App, Scheme: "claude-message", Value: model.IdentityPair(*other.SessionID, *other.RecordID)}) {
 			continue
 		}
 		for _, origin := range other.Origins {
@@ -251,16 +233,8 @@ func withClaudeOrigins(w EventWrite) EventWrite {
 
 func (s *WriteSummary) rejectClaude(w EventWrite) {
 	s.UnprovenClaude++
-	if s.claudeRetry == nil {
-		s.claudeRetry = make(map[string]bool)
-	}
-	retry := func(key string) {
-		if path, _, ok := claudePosition(key); ok {
-			s.claudeRetry[strings.ToLower(path)] = true
-		}
-	}
-	retry(w.EventKey)
+	s.retryPosition(w.App, w.EventKey)
 	for _, v := range w.ClaudeObservations {
-		retry(v.EventKey)
+		s.retryPosition(w.App, v.EventKey)
 	}
 }

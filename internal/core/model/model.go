@@ -2,6 +2,7 @@
 package model
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -154,6 +155,21 @@ func (e UsageEvent) ValidateBuckets() error {
 	return nil
 }
 
+// IdentityPair keeps existing aliases for ordinary identifiers. The escaped
+// pair contains no pipes, so it cannot collide with ANY legacy pair, including
+// a pair that already contained a pipe in one of its fields.
+func IdentityPair(first, second string) string {
+	if !strings.Contains(first, "|") && !strings.Contains(second, "|") {
+		return first + "|" + second
+	}
+	return "v2:" + hex.EncodeToString([]byte(first)) + ":" + hex.EncodeToString([]byte(second))
+}
+
+// CodexUsageAlias is the weak identity shared by native logs, cache and CCS.
+func CodexUsageAlias(session, rawModel string, t TokenCounts) string {
+	return fmt.Sprintf("%s|%d|%d|%d|%d", IdentityPair(session, rawModel), t.Input, t.Output, t.CacheWrite, t.CacheRead)
+}
+
 // NativeIdentity returns only a proven cross-source identity. Codex weak
 // observations can participate in same-source replay, but have no alias here.
 func (e UsageEvent) NativeIdentity() (scheme, value string, ok bool) {
@@ -168,7 +184,7 @@ func (e UsageEvent) NativeIdentity() (scheme, value string, ok bool) {
 	}
 	switch e.Agent {
 	case ClaudeCode:
-		return "claude-message", e.SessionID + "|" + e.RecordID, true
+		return "claude-message", IdentityPair(e.SessionID, e.RecordID), true
 	case Codex:
 		thread := e.SessionID
 		if e.CodexResponse != nil {
@@ -184,7 +200,7 @@ func (e UsageEvent) NativeIdentity() (scheme, value string, ok bool) {
 		}
 		return "codex-response", "codex|1|" + thread + "|" + e.RecordID, true
 	case WorkBuddy, WorkBuddyAI:
-		return "workbuddy-message", e.SessionID + "|" + e.RecordID, true
+		return "workbuddy-message", IdentityPair(e.SessionID, e.RecordID), true
 	case AntigravityCLI:
 		return "antigravity-cli-step", e.SessionID + "|" + e.RecordID, true
 	case CodeBuddyCLI:

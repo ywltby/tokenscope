@@ -848,42 +848,6 @@ func (q *Queries) ListClaudeCopyAliases(ctx context.Context, eventID int64) ([]s
 	return items, nil
 }
 
-const listClaudeOriginKeysAfter = `-- name: ListClaudeOriginKeysAfter :many
-SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
-WHERE event_id = ?1 AND app = 'claude-code' AND origin_kind = 'native_file'
-  AND origin_key > ?2
-ORDER BY origin_key LIMIT ?3
-`
-
-type ListClaudeOriginKeysAfterParams struct {
-	EventID  int64
-	AfterKey string
-	PageSize int64
-}
-
-func (q *Queries) ListClaudeOriginKeysAfter(ctx context.Context, arg ListClaudeOriginKeysAfterParams) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listClaudeOriginKeysAfter, arg.EventID, arg.AfterKey, arg.PageSize)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var origin_key string
-		if err := rows.Scan(&origin_key); err != nil {
-			return nil, err
-		}
-		items = append(items, origin_key)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listCodeBuddyOriginKeysBefore = `-- name: ListCodeBuddyOriginKeysBefore :many
 SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
 WHERE event_id = ?1 AND app = 'codebuddy-cli' AND origin_kind = 'native_file'
@@ -946,6 +910,48 @@ func (q *Queries) ListMetaAfter(ctx context.Context, arg ListMetaAfterParams) ([
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNativeOriginKeysAfter = `-- name: ListNativeOriginKeysAfter :many
+SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
+WHERE event_id = ?1 AND app = ?2 AND origin_kind = 'native_file'
+  AND origin_key > ?3
+ORDER BY origin_key LIMIT ?4
+`
+
+type ListNativeOriginKeysAfterParams struct {
+	EventID  int64
+	App      string
+	AfterKey string
+	PageSize int64
+}
+
+func (q *Queries) ListNativeOriginKeysAfter(ctx context.Context, arg ListNativeOriginKeysAfterParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listNativeOriginKeysAfter,
+		arg.EventID,
+		arg.App,
+		arg.AfterKey,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var origin_key string
+		if err := rows.Scan(&origin_key); err != nil {
+			return nil, err
+		}
+		items = append(items, origin_key)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -1127,6 +1133,27 @@ func (q *Queries) ReadSourceFile(ctx context.Context, arg ReadSourceFileParams) 
 	return i, err
 }
 
+const reanchorNativePair = `-- name: ReanchorNativePair :execrows
+UPDATE usage_events SET event_key=?1
+WHERE usage_events.id=?2 AND event_key=?3 AND origin_rank=1
+  AND EXISTS (SELECT 1 FROM event_origins WHERE event_id=?2
+              AND origin_kind='native_file' AND origin_key=?1)
+`
+
+type ReanchorNativePairParams struct {
+	WinnerKey   string
+	ID          int64
+	PreviousKey string
+}
+
+func (q *Queries) ReanchorNativePair(ctx context.Context, arg ReanchorNativePairParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, reanchorNativePair, arg.WinnerKey, arg.ID, arg.PreviousKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const removeClaudeCopyAlias = `-- name: RemoveClaudeCopyAlias :execrows
 DELETE FROM event_aliases
 WHERE event_id = ?1 AND app = 'claude-code'
@@ -1185,6 +1212,34 @@ type RemoveOneObservationParams struct {
 
 func (q *Queries) RemoveOneObservation(ctx context.Context, arg RemoveOneObservationParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, removeOneObservation, arg.EventID, arg.SourceFile)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const replacePairAlias = `-- name: ReplacePairAlias :execrows
+UPDATE event_aliases SET identity_value=?1
+WHERE event_id=?2 AND app=?3
+  AND identity_scheme=?4 AND identity_value=?5
+`
+
+type ReplacePairAliasParams struct {
+	NewValue string
+	EventID  int64
+	App      string
+	Scheme   string
+	OldValue string
+}
+
+func (q *Queries) ReplacePairAlias(ctx context.Context, arg ReplacePairAliasParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, replacePairAlias,
+		arg.NewValue,
+		arg.EventID,
+		arg.App,
+		arg.Scheme,
+		arg.OldValue,
+	)
 	if err != nil {
 		return 0, err
 	}

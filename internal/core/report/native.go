@@ -2,7 +2,6 @@ package report
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -24,9 +23,17 @@ type rejectedFile struct {
 	path string
 }
 
+func validateBeforeDedupe(app model.AgentKind) bool {
+	switch app {
+	case model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.CodeBuddyCLI:
+		return true
+	}
+	return false
+}
+
 func (b *nativeBatch) reject(e model.UsageEvent) {
 	b.Rejected[e.Agent]++
-	if e.Agent != model.CodeBuddyCLI && e.Agent != model.ZCode && e.Agent != model.ClaudeCode && e.Agent != model.Codex {
+	if e.Agent != model.ZCode && !validateBeforeDedupe(e.Agent) {
 		return
 	}
 	if b.rejectedFiles == nil {
@@ -55,7 +62,7 @@ func (b nativeBatch) retryRejected(files []history.SourceFileRecord) bool {
 func (b *nativeBatch) writableCandidates(input []model.UsageEvent) []model.UsageEvent {
 	var valid []model.UsageEvent
 	for i, e := range input {
-		if (e.Agent == model.CodeBuddyCLI || e.Agent == model.ClaudeCode || e.Agent == model.Codex) && history.ValidateEventWrite(nativeWrite(e)) != nil {
+		if validateBeforeDedupe(e.Agent) && history.ValidateEventWrite(nativeWrite(e)) != nil {
 			if valid == nil {
 				valid = make([]model.UsageEvent, i, len(input)-1)
 				copy(valid, input[:i])
@@ -202,7 +209,7 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 	}
 	strong := addNativeIdentity(&w, e)
 	if e.Agent == model.Codex && !strong && e.SessionID != "" && e.Model != "" {
-		weak := fmt.Sprintf("%s|%s|%d|%d|%d|%d", e.SessionID, e.Model, e.InputTokens, e.OutputTokens, e.CacheWriteTokens, e.CacheReadTokens)
+		weak := model.CodexUsageAlias(e.SessionID, e.Model, w.Tokens)
 		addAlias(&w, e.Agent, "codex-usage", weak)
 	}
 	addCopyIdentity(&w, e)

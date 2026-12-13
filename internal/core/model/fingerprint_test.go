@@ -68,7 +68,11 @@ func TestClaudeCopyIdentityRejectsAmbiguousDelimiterInEveryEvidenceField(t *test
 			if scheme, value, ok := e.CopyIdentity(); ok || scheme != "" || value != "" {
 				t.Fatalf("ambiguous cross-session evidence got scheme=%q value=%q present=%t", scheme, value, ok)
 			}
-			if scheme, value, ok := e.NativeIdentity(); !ok || scheme != "claude-message" || value != "permitted-session|"+tc.record {
+			want := "permitted-session|" + tc.record
+			if tc.record == "m|r" {
+				want = "v2:7065726d69747465642d73657373696f6e:6d7c72"
+			}
+			if scheme, value, ok := e.NativeIdentity(); !ok || scheme != "claude-message" || value != want {
 				t.Fatalf("within-session identity must remain intact: scheme=%q value=%q present=%t", scheme, value, ok)
 			}
 		})

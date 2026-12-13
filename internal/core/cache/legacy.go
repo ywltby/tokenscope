@@ -217,8 +217,7 @@ func legacyWrite(ev model.UsageEvent, file legacyFile, slot uint64, identity str
 	}
 	scheme, value, ok := ev.NativeIdentity()
 	if !ok && ev.Agent == model.Codex && ev.SessionID != "" && ev.Model != "" {
-		scheme, value, ok = "codex-usage", fmt.Sprintf("%s|%s|%d|%d|%d|%d", ev.SessionID, ev.Model,
-			ev.InputTokens, ev.OutputTokens, ev.CacheWriteTokens, ev.CacheReadTokens), true
+		scheme, value, ok = "codex-usage", model.CodexUsageAlias(ev.SessionID, ev.Model, w.Tokens), true
 	}
 	if ok {
 		w.Aliases = []history.EventAlias{{App: ev.Agent, Scheme: scheme, Value: value}}

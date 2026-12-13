@@ -226,6 +226,9 @@ func applyQuotaCorrections(ctx context.Context, q *sqlcgen.Queries, approved, cu
 		if err := q.RemoveEventAliases(ctx, id); err != nil {
 			return err
 		}
+		if err := q.DeleteMeta(ctx, nativeWinnerKey(id)); err != nil {
+			return err
+		}
 		if err := q.RemoveEvent(ctx, id); err != nil {
 			return err
 		}

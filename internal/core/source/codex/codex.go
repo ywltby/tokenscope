@@ -19,7 +19,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source/projectpath"
 )
 
-const ParseRevision = "codex-quota-v2"
+const ParseRevision = "codex-quota-v3"
 
 // Discover walks explicitly supplied roots, including sessions and archived
 // sessions when configured. Missing ordinary roots are reported by the

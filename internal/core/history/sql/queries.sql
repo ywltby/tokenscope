@@ -135,9 +135,9 @@ WHERE event_id = sqlc.arg(event_id) AND app = 'codebuddy-cli' AND origin_kind = 
 ORDER BY origin_key DESC
 LIMIT sqlc.arg(page_size);
 
--- name: ListClaudeOriginKeysAfter :many
+-- name: ListNativeOriginKeysAfter :many
 SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
-WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code' AND origin_kind = 'native_file'
+WHERE event_id = sqlc.arg(event_id) AND app = sqlc.arg(app) AND origin_kind = 'native_file'
   AND origin_key > sqlc.arg(after_key)
 ORDER BY origin_key LIMIT sqlc.arg(page_size);
 
@@ -273,6 +273,17 @@ LIMIT 1;
 UPDATE event_aliases SET event_id=sqlc.arg(keeper)
 WHERE app=sqlc.arg(app) AND identity_scheme=sqlc.arg(scheme)
   AND identity_value=sqlc.arg(value) AND event_id=sqlc.arg(previous_owner);
+
+-- name: ReanchorNativePair :execrows
+UPDATE usage_events SET event_key=sqlc.arg(winner_key)
+WHERE usage_events.id=sqlc.arg(id) AND event_key=sqlc.arg(previous_key) AND origin_rank=1
+  AND EXISTS (SELECT 1 FROM event_origins WHERE event_id=sqlc.arg(id)
+              AND origin_kind='native_file' AND origin_key=sqlc.arg(winner_key));
+
+-- name: ReplacePairAlias :execrows
+UPDATE event_aliases SET identity_value=sqlc.arg(new_value)
+WHERE event_id=sqlc.arg(event_id) AND app=sqlc.arg(app)
+  AND identity_scheme=sqlc.arg(scheme) AND identity_value=sqlc.arg(old_value);
 
 -- name: TransferOrigin :exec
 UPDATE event_origins SET event_id=sqlc.arg(keeper)

@@ -1,15 +1,21 @@
 [
   {
     "fixture": "claude_approved/delimiter",
-    "go": "7|disabled-d76b56741d9489c6|claude-terminal-v2",
+    "go": "7|disabled-d76b56741d9489c6|claude-terminal-v3",
     "pointer": "/history/source_files/0/context_revision",
     "rust": "7|disabled-d76b56741d9489c6"
   },
   {
     "fixture": "claude_approved/delimiter",
-    "go": "7|disabled-d76b56741d9489c6|claude-terminal-v2",
+    "go": "7|disabled-d76b56741d9489c6|claude-terminal-v3",
     "pointer": "/history/source_files/1/context_revision",
     "rust": "7|disabled-d76b56741d9489c6"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": "v2:666978747572652d61:6d7c72",
+    "pointer": "/history/event_aliases/0/identity_value",
+    "rust": "fixture-a|m|r"
   },
   {
     "fixture": "claude_approved/delimiter",

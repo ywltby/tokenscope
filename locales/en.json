@@ -95,6 +95,7 @@
   "dimensions": "Grouping",
   "day": "Date",
   "model": "Model",
+  "unknownModel": "Unspecified model",
   "project": "Project",
   "app": "App",
   "byDay": "By day",

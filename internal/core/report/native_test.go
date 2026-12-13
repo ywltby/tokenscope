@@ -74,6 +74,24 @@ func TestClaudeCopyNativeAliasesSurviveMovedReplayWithoutCopyEvidence(t *testing
 		t.Fatalf("got %d facts, %s tokens", facts, tokens.Total())
 	}
 }
+
+func TestWorkBuddyRejectsInvalidTerminalBeforeRanking(t *testing.T) {
+	for _, app := range []model.AgentKind{model.WorkBuddy, model.WorkBuddyAI} {
+		good := model.UsageEvent{Agent: app, TS: time.Unix(123, 0), SessionID: "s", RecordID: "r", Model: "hy3", SourcePath: "A", InputTokens: 10}
+		bad := good
+		bad.TS, bad.Model, bad.SourcePath = time.Unix(124, 0), "-", "B"
+		batch := buildNativeBatch([]model.UsageEvent{good, bad})
+		files := []history.SourceFileRecord{
+			{Key: history.SourceFileKey{App: app, Path: "a"}, Fingerprint: "good"},
+			{Key: history.SourceFileKey{App: app, Path: "b"}, Fingerprint: "bad"},
+		}
+		if len(batch.Writes) != 1 || batch.Writes[0].ModelRaw != "hy3" || batch.Rejected[app] != 1 ||
+			!batch.retryRejected(files) || files[0].Fingerprint != "good" || files[1].Fingerprint != "" {
+			t.Fatalf("%s: batch %+v, files %+v", app, batch, files)
+		}
+	}
+}
+
 func TestCodexInvalidCandidateRejectedBeforeStrongDedup(t *testing.T) {
 	bad := model.UsageEvent{Agent: model.Codex, TS: time.Unix(123, 0), SessionID: "s", RecordID: "r", Model: "-", SourcePath: "A", InputTokens: 100,
 		CodexResponse: &model.CodexResponseIdentity{ThreadID: "s", ResponseID: "r"}}

@@ -126,9 +126,9 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err != nil {
 		return WriteSummary{}, err
 	}
-	if len(summary.claudeRetry) > 0 {
+	if len(summary.retryFiles) > 0 {
 		for i, rec := range files {
-			if rec.Key.App == model.ClaudeCode && summary.claudeRetry[rec.Key.Path] {
+			if summary.retryFiles[SourceFileKey{App: rec.Key.App, Path: rec.Key.Path}] {
 				files[i].Fingerprint = ""
 			}
 		}
@@ -158,7 +158,7 @@ func copyProof(w EventWrite) bool {
 
 func (d *DB) collectedCorrectionPlan(ctx context.Context, writes []EventWrite) (map[int]bool, claudeForkPlan, error) {
 	for _, w := range writes {
-		if w.App == model.Codex || copyProof(w) || nativeClaude(w) {
+		if _, _, pair := legacyPair(w); pair || w.App == model.Codex || copyProof(w) || nativeClaude(w) {
 			snap, err := d.ReadSnapshot(ctx)
 			if err != nil {
 				return nil, claudeForkPlan{}, err
@@ -182,6 +182,14 @@ func pendingCollectedCorrections(ctx context.Context, q *sqlcgen.Queries, writes
 	upgraded := make(map[int64]bool)
 	for i, w := range writes {
 		if hold[i] {
+			continue
+		}
+		if conflict, err := collidedPair(ctx, q, w); err != nil {
+			return nil, err
+		} else if conflict.owner != 0 {
+			if conflict.winner != "" {
+				allowed[i] = true
+			}
 			continue
 		}
 		codexStrong := w.App == model.Codex && w.RecordID != nil
@@ -397,6 +405,10 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 			if err != nil {
 				return false, err
 			}
+			if decision.unprovenNative {
+				summary.rejectNative(w)
+				continue
+			}
 			if decision.unprovenClaude || (nativeClaude(w) && decision.class == Stale && copyProof(w) && len(w.Origins) > 1) {
 				summary.rejectClaude(w)
 				continue
@@ -456,6 +468,11 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 					evidence.Aliases = slices.DeleteFunc(slices.Clone(evidence.Aliases), func(a EventAlias) bool { return a.Scheme == "claude-copy" })
 				}
 			}
+			if decision.nativeWinner != "" {
+				if err := q.UpsertMeta(ctx, sqlcgen.UpsertMetaParams{Key: nativeWinnerKey(id), Value: decision.nativeWinner}); err != nil {
+					return false, err
+				}
+			}
 			if decision.meta != nil {
 				if err := saveCodeBuddyWinner(ctx, q, id, old.EventKey, *decision.meta); err != nil {
 					return false, err
@@ -478,6 +495,16 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 			owner, err := q.FindEventByAlias(ctx, p)
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
+				if next, old, ok := legacyPair(w); ok && next == a {
+					n, err := q.ReplacePairAlias(ctx, sqlcgen.ReplacePairAliasParams{EventID: id, App: p.App, Scheme: p.Scheme, OldValue: old, NewValue: p.Value})
+					if err != nil {
+						return false, err
+					}
+					if n != 0 {
+						changed = true
+						continue
+					}
+				}
 				n, err := q.AddAlias(ctx, sqlcgen.AddAliasParams{EventID: id, App: p.App, Scheme: p.Scheme, Value: p.Value, CreatedGeneration: int64(gen)})
 				if err != nil {
 					return false, err
@@ -592,6 +619,11 @@ func mergeFacts(ctx context.Context, q *sqlcgen.Queries, keeper int64, losers []
 		}
 		if err := q.RetargetEventOrigins(ctx, sqlcgen.RetargetEventOriginsParams{Keeper: keeper, Loser: r.ID}); err != nil {
 			return err
+		}
+		if r.App == model.Codex.String() {
+			if err := q.DeleteMeta(ctx, nativeWinnerKey(r.ID)); err != nil {
+				return err
+			}
 		}
 		if r.App == model.ClaudeCode.String() {
 			if err := q.DeleteMeta(ctx, claudeWinnerKey(r.ID)); err != nil {

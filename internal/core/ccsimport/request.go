@@ -134,9 +134,9 @@ func requestWrite(app model.AgentKind, raw *rawRequest, logicalSource string) (h
 	if sessionID != nil {
 		switch {
 		case recordID != nil && *recordID != "":
-			aliases = append(aliases, history.EventAlias{App: app, Scheme: "claude-message", Value: *sessionID + "|" + *recordID})
+			aliases = append(aliases, history.EventAlias{App: app, Scheme: "claude-message", Value: model.IdentityPair(*sessionID, *recordID)})
 		case app == model.Codex:
-			aliases = append(aliases, history.EventAlias{App: app, Scheme: "codex-usage", Value: codexUsageAlias(*sessionID, raw.Model, tokens)})
+			aliases = append(aliases, history.EventAlias{App: app, Scheme: "codex-usage", Value: model.CodexUsageAlias(*sessionID, raw.Model, tokens)})
 		}
 	}
 	return history.EventWrite{
@@ -160,10 +160,6 @@ func cloneRequestString(raw *string) *string {
 	return &v
 }
 
-func codexUsageAlias(sessionID, rawModel string, tokens model.TokenCounts) string {
-	return fmt.Sprintf("%s|%s|%d|%d|%d|%d", sessionID, rawModel, tokens.Input, tokens.Output, tokens.CacheWrite, tokens.CacheRead)
-}
-
 func sessionRowAliases(app model.AgentKind, raw *rawRequest) []history.EventAlias {
 	if raw.SessionID == nil || *raw.SessionID == "" {
 		return nil
@@ -178,7 +174,7 @@ func sessionRowAliases(app model.AgentKind, raw *rawRequest) []history.EventAlia
 		if id == "" || !ok {
 			return nil
 		}
-		return []history.EventAlias{{App: app, Scheme: "claude-message", Value: session + "|" + id}}
+		return []history.EventAlias{{App: app, Scheme: "claude-message", Value: model.IdentityPair(session, id)}}
 	case model.Codex:
 		// Kept for legacy identity computation only. Codex is currently
 		// excluded by mapApp and cannot donate aliases or enter a new import.
@@ -191,7 +187,7 @@ func sessionRowAliases(app model.AgentKind, raw *rawRequest) []history.EventAlia
 			Input:  freshInput(raw.AppType, raw.InputTokenSemantics, input, read, write),
 			Output: uint64(raw.OutputTokens), CacheWrite: write, CacheRead: read,
 		}
-		return []history.EventAlias{{App: app, Scheme: "codex-usage", Value: codexUsageAlias(session, raw.Model, tokens)}}
+		return []history.EventAlias{{App: app, Scheme: "codex-usage", Value: model.CodexUsageAlias(session, raw.Model, tokens)}}
 	default:
 		return nil
 	}

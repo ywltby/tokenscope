@@ -14,6 +14,34 @@ import (
 	"github.com/ywltby/tokenscope/locales"
 )
 
+func TestDashboardDistinguishesUnspecifiedCodexModel(t *testing.T) {
+	a, err := aggregate.Aggregate([]model.UsageEvent{
+		{Agent: model.Codex, Model: model.CodexUnknownModel, InputTokens: 7, OutputTokens: 3},
+		{Agent: model.Codex, Model: "unknown", InputTokens: 7, OutputTokens: 3},
+	}, aggregate.ByModel, time.UTC, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d controller.Dashboard
+	d.Summary = report.SummaryReport{By: a.By, Groups: a.Groups, Totals: a.Totals}
+	d.Query.QueryID = "models"
+	var v DashboardView
+	v.spec.Options.By = a.By
+	tt := newViewTester(func(c *ui.Context) {
+		lang := c.Locale()
+		v.aggregation(c, theme.Palette(false), locales.In(lang), lang, false, d, &Business{}, 820)
+	}, 1280, 820)
+	for _, tc := range []struct{ locale, label string }{{"en", "Unspecified model"}, {"zh-Hans", "未指定模型"}} {
+		tt.SetLocale(tc.locale)
+		tt.Frame()
+		for _, label := range []string{tc.label, "unknown"} {
+			if n, ok := tt.AccessByRole(ui.RoleRow, label); !ok || !n.Focusable {
+				t.Fatalf("%s missing model row %q: %v", tc.locale, label, tt.Texts())
+			}
+		}
+	}
+}
+
 func TestDashboardRetainsLiteralTotalBeyondFirstBatch(t *testing.T) {
 	const literal = "合计"
 	events := make([]model.UsageEvent, 205)

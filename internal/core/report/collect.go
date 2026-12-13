@@ -433,7 +433,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		contextRev := fmt.Sprintf("%d|", ParseRulesRevision)
 		if row.App == model.ClaudeCode {
 			mapping = claude.LoadProjectMappingScoped(row.MappingPath, opts.AcceptanceRoot)
-			contextRev += mapping.Revision() + "|claude-terminal-v2"
+			contextRev += mapping.Revision() + "|claude-terminal-v3"
 		} else if row.App == model.AntigravityCLI {
 			ag = antigravity.NewAdapter(root, opts.AcceptanceRoot, antigravity.LoadWorkspace(root, opts.AcceptanceRoot))
 			contextRev += ag.ContextRevision()
@@ -444,6 +444,8 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			contextRev += codebuddy.ParseRevision
 		} else if row.App == model.Codex {
 			contextRev += codex.ParseRevision
+		} else if row.App == model.WorkBuddy || row.App == model.WorkBuddyAI {
+			contextRev += workbuddy.ParseRevision
 		}
 		hashCollectionPart(digest, contextRev)
 		// Only tag a failed root already explained by a live discovery
@@ -655,6 +657,12 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	}
 	if written.AmbiguousModels != 0 {
 		warn(model.Codex, fmt.Sprintf("Codex 模型归属纠正候选不唯一：跳过 %d 条", written.AmbiguousModels))
+	}
+	for _, app := range sourceOrder {
+		if n := written.UnprovenNative[app]; n > 0 {
+			warn(app, fmt.Sprintf("%s 有 %d 条旧请求缺少完整的胜出来源证据，已保留原用量和项目", sourceDisplayName(app), n))
+			out.RetryRequired = true
+		}
 	}
 	if written.UnprovenClaude != 0 {
 		warn(model.ClaudeCode, fmt.Sprintf("Claude Code 有 %d 条旧请求缺少完整的胜出来源证据，已保留原用量和项目", written.UnprovenClaude))

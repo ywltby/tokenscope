@@ -111,7 +111,7 @@ func Events(input []model.UsageEvent) Result {
 			// for an old record's exact weak replay fingerprint.
 			key := weakCodexKey{e.SessionID, e.Model, e.InputTokens, e.OutputTokens, e.CacheWriteTokens, e.CacheReadTokens}
 			if old, exists := weak[key]; exists {
-				if !replayWins(e, input[old]) {
+				if !NativeWins(e, input[old]) {
 					drop(i)
 					continue
 				}
@@ -128,12 +128,8 @@ func Events(input []model.UsageEvent) Result {
 			continue
 		case model.ClaudeCode:
 			wins = ClaudeWins
-		case model.WorkBuddy, model.WorkBuddyAI:
-			wins = latestWins
-		case model.Codex:
-			// Strong records store the original response thread and
-			// response ID in the normalized session and record fields.
-			wins = replayWins
+		case model.WorkBuddy, model.WorkBuddyAI, model.Codex:
+			wins = NativeWins
 		case model.AntigravityCLI, model.CodeBuddyCLI:
 			wins = latestSourceKeyWins
 		default:
@@ -230,7 +226,7 @@ func Events(input []model.UsageEvent) Result {
 
 // ClaudeWins ranks native observations within one session and message.
 // The source line is a number, even when a historical key encodes it as text.
-func ClaudeWins(a, b model.UsageEvent) bool { return latestWins(a, b) }
+func ClaudeWins(a, b model.UsageEvent) bool { return NativeWins(a, b) }
 
 // EarlierCopyRepresentative selects the session and its entire project context
 // only after both terminal observations have proved the same copy identity.
@@ -277,16 +273,14 @@ func sameInstantWins(a, b model.UsageEvent) bool {
 	return a.Line > b.Line
 }
 
-func latestWins(a, b model.UsageEvent) bool {
+// NativeWins compares two observations of one Claude Code, WorkBuddy or
+// Codex request. Codex keeps its original completion time on replay.
+func NativeWins(a, b model.UsageEvent) bool {
 	if n := a.TS.Round(0).Compare(b.TS.Round(0)); n != 0 {
+		if a.Agent == model.Codex {
+			return n < 0
+		}
 		return n > 0
-	}
-	return sameInstantWins(a, b)
-}
-
-func replayWins(a, b model.UsageEvent) bool {
-	if n := a.TS.Round(0).Compare(b.TS.Round(0)); n != 0 {
-		return n < 0
 	}
 	return sameInstantWins(a, b)
 }

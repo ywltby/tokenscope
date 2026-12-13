@@ -74,7 +74,7 @@ func (d *DB) ClaudeCompanions(ctx context.Context, events []model.UsageEvent) (r
 		loaded[id] = true
 		after := ""
 		for {
-			keys, err := snap.q.ListClaudeOriginKeysAfter(ctx, sqlcgen.ListClaudeOriginKeysAfterParams{EventID: id, AfterKey: after, PageSize: 64})
+			keys, err := snap.q.ListNativeOriginKeysAfter(ctx, sqlcgen.ListNativeOriginKeysAfterParams{EventID: id, App: model.ClaudeCode.String(), AfterKey: after, PageSize: 64})
 			if err != nil {
 				return err
 			}

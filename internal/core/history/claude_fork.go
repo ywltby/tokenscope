@@ -273,7 +273,7 @@ func allClaudeMembersPresent(ctx context.Context, q *sqlcgen.Queries, id, count 
 		if claudeCopyValue(v) != proof || !validClaudeCopy(v) {
 			continue
 		}
-		key := *v.SessionID + "|" + *v.RecordID
+		key := model.IdentityPair(*v.SessionID, *v.RecordID)
 		if seen[key] {
 			continue
 		}
@@ -381,7 +381,7 @@ func (group *claudeForkMember) prove(ctx context.Context, q *sqlcgen.Queries, w 
 			continue
 		}
 		reads[v.EventKey] = v
-		key := *v.SessionID + "|" + *v.RecordID
+		key := model.IdentityPair(*v.SessionID, *v.RecordID)
 		if best, exists := latest[key]; !exists || winsClaudeRead(event, best) {
 			latest[key] = v
 		}

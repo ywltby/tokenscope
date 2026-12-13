@@ -95,6 +95,7 @@
   "dimensions": "聚合维度",
   "day": "日期",
   "model": "模型",
+  "unknownModel": "未指定模型",
   "project": "项目",
   "app": "应用",
   "byDay": "按日",

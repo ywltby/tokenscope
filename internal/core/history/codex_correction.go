@@ -20,7 +20,21 @@ func writeCollectedEventsInTx(ctx context.Context, q *sqlcgen.Queries, writes []
 			summary.rejectClaude(w)
 			continue
 		}
-		if weakCodex(w) && w.Precedence == NativeLog {
+		if conflict, err := collidedPair(ctx, q, w); err != nil {
+			return false, err
+		} else if conflict.owner != 0 {
+			if conflict.winner == "" {
+				summary.rejectNative(w)
+				continue
+			}
+			if !allowProofCorrection[i] {
+				return false, errNeedsCorrectionBackup
+			}
+			if err := conflict.split(ctx, q, w, summary); err != nil {
+				return false, err
+			}
+			changed = true
+		} else if weakCodex(w) && w.Precedence == NativeLog {
 			next, handled, corrected, err := correctCollectedCodexModel(ctx, q, w, generation, summary)
 			if err != nil {
 				return false, err

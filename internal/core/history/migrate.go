@@ -359,6 +359,14 @@ CREATE TABLE IF NOT EXISTS ccs_daily_usage (
 CREATE INDEX IF NOT EXISTS idx_ccs_daily_day ON ccs_daily_usage(day, app, model);
 `
 
+// Keep v3/v4 grouping byte-for-byte compatible with model.CodexUsageAlias.
+// The v4 loser join uses this value as a key, before normal replay is possible.
+const migratedCodexAlias = `(CASE WHEN instr(e.session_id, '|') OR instr(e.model_raw, '|')
+    THEN 'v2:' || lower(hex(e.session_id)) || ':' || lower(hex(e.model_raw))
+    ELSE e.session_id || '|' || e.model_raw END)
+    || '|' || e.input_tokens || '|' || e.output_tokens
+    || '|' || e.cache_write_tokens || '|' || e.cache_read_tokens`
+
 const schemaV3 = `
 CREATE TABLE ccs_daily_usage_v3 (
     id INTEGER PRIMARY KEY,
@@ -404,8 +412,7 @@ UPDATE usage_events SET observed_at_seconds = ts_seconds, observed_at_nanos = ts
     observed_at_utc = strftime('%Y-%m-%dT%H:%M:%SZ', ts_seconds, 'unixepoch');
 INSERT INTO event_aliases(event_id, app, identity_scheme, identity_value, created_generation)
 SELECT e.id, 'codex', 'codex-usage',
-       e.session_id || '|' || e.model_raw || '|' || e.input_tokens || '|' || e.output_tokens
-         || '|' || e.cache_write_tokens || '|' || e.cache_read_tokens,
+       ` + migratedCodexAlias + `,
        0
 FROM usage_events e
 WHERE e.app = 'codex'
@@ -425,16 +432,14 @@ WHERE e.app = 'codex'
   AND NOT EXISTS (
       SELECT 1 FROM event_aliases y
       WHERE y.app = 'codex' AND y.identity_scheme = 'codex-usage'
-        AND y.identity_value = e.session_id || '|' || e.model_raw || '|' || e.input_tokens
-          || '|' || e.output_tokens || '|' || e.cache_write_tokens || '|' || e.cache_read_tokens
+        AND y.identity_value = ` + migratedCodexAlias + `
   );
 `
 
 const schemaV4 = `
 CREATE TEMP TABLE v4_keeper AS
 SELECT id AS keeper_id,
-       session_id || '|' || model_raw || '|' || input_tokens || '|' || output_tokens
-         || '|' || cache_write_tokens || '|' || cache_read_tokens AS grp
+       ` + migratedCodexAlias + ` AS grp
 FROM (
     SELECT id, session_id, model_raw, input_tokens, output_tokens,
            cache_write_tokens, cache_read_tokens,
@@ -445,13 +450,12 @@ FROM (
            ) AS rn
     FROM usage_events
     WHERE app = 'codex' AND COALESCE(session_id, '') <> '' AND model_raw <> ''
-)
+) AS e
 WHERE rn = 1;
 
 CREATE TEMP TABLE v4_loser AS
 SELECT e.id,
-       e.session_id || '|' || e.model_raw || '|' || e.input_tokens || '|' || e.output_tokens
-         || '|' || e.cache_write_tokens || '|' || e.cache_read_tokens AS grp
+       ` + migratedCodexAlias + ` AS grp
 FROM usage_events e
 WHERE e.app = 'codex' AND COALESCE(e.session_id, '') <> '' AND e.model_raw <> ''
   AND NOT EXISTS (SELECT 1 FROM v4_keeper k WHERE k.keeper_id = e.id)

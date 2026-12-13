@@ -66,8 +66,9 @@ type WriteSummary struct {
 	InsertedTokens                                                                                                 model.BigTokenCounts
 	ZCodeConflicts                                                                                                 map[string]uint64
 	ZCodeLegacySessions                                                                                            map[string]uint64
+	UnprovenNative                                                                                                 map[model.AgentKind]uint64
 	UnprovenClaude                                                                                                 uint64
-	claudeRetry                                                                                                    map[string]bool
+	retryFiles                                                                                                     map[SourceFileKey]bool
 }
 
 type WriteClass string
@@ -229,6 +230,13 @@ func readHits(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (rows []Row
 		}
 		byCopy = byCopy || (hit && a.Scheme == "claude-copy")
 	}
+	if len(rows) == 0 {
+		if row, ok, err := legacyPairHit(ctx, q, w); err != nil {
+			return nil, false, err
+		} else if ok {
+			return []Row{row}, false, nil
+		}
+	}
 	if len(rows) == 0 && w.App == model.Codex && nonempty(w.SessionID) && nonempty(w.RecordID) &&
 		len(w.Aliases) == 1 && w.Aliases[0].Scheme == "codex-response" && strings.HasPrefix(w.Aliases[0].Value, "codex|2|") {
 		// A moved rollout may have only the ambiguous v1 alias in history.
@@ -294,6 +302,8 @@ type storedWriteDecision struct {
 	payload        EventWrite
 	meta           *codeBuddyMetaUpdate
 	legacySession  bool
+	nativeWinner   string
+	unprovenNative bool
 	claudeWinner   string
 	unprovenClaude bool
 }
@@ -307,6 +317,19 @@ func classifyStoredRow(ctx context.Context, q *sqlcgen.Queries, row Row, w Event
 	}
 	if nativeClaude(w) && row.OriginRank == int64(NativeLog) {
 		return selectClaudeWinner(ctx, q, row, w, byCopy)
+	}
+	if candidate, ok := rankedObservation(w); ok {
+		if row.OriginRank == int64(NativeLog) && !(codexMirror(w) != nil && !nonempty(row.RecordID)) {
+			return selectNativeWinner(ctx, q, row, w, candidate)
+		}
+		// A first native observation may replace a CCS row or strengthen
+		// a Codex count. Keep the established precedence checks.
+		class, err := classifyRow(row, w, byCopy)
+		d := storedWriteDecision{class: class, payload: w}
+		if class == Update {
+			d.nativeWinner = w.EventKey
+		}
+		return d, err
 	}
 	w = bestCodeBuddyObservation(w)
 	class, err := classifyRow(row, w, byCopy)

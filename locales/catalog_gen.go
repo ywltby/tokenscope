@@ -1002,6 +1002,16 @@ func (msgs Messages) Model() string {
 	return Catalog.Format(msgs.locale, "model", nil)
 }
 
+// UnknownModel says "未指定模型"
+// in the language the app shows.
+func UnknownModel() string { return In(i18n.Locale()).UnknownModel() }
+
+// UnknownModel says "未指定模型"
+// in the language of msgs.
+func (msgs Messages) UnknownModel() string {
+	return Catalog.Format(msgs.locale, "unknownModel", nil)
+}
+
 // Project says "项目"
 // in the language the app shows.
 func Project() string { return In(i18n.Locale()).Project() }

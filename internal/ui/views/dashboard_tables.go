@@ -121,7 +121,7 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 	cell := func(g aggregate.Group, col int) string {
 		switch col {
 		case 0:
-			return groupLabel(g, by)
+			return displayGroupLabel(g, by, m)
 		case 1:
 			return totalInput(g.Tokens.Input, g.Tokens.CacheWrite, g.Tokens.CacheRead).String()
 		case 2:
@@ -163,7 +163,7 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 		components.ScrollTable(c.Key("groups"), &v.groupTable, components.ScrollTableOptions{
 			Key: fmt.Sprintf("groups/%d", v.selection), Label: m.Aggregation(), Revision: d.Query.QueryID, Columns: columns, Rows: len(groups),
 			Dark: dark, MaxHeight: min(420, height*.58), ShowChevron: by != aggregate.ByModel, OnSelect: selectGroup,
-			RowKey: func(i int) string { return "data/" + groups[i].Key }, RowLabel: func(i int) string { return groupLabel(groups[i], by) },
+			RowKey: func(i int) string { return "data/" + groups[i].Key }, RowLabel: func(i int) string { return cell(groups[i], 0) },
 			CellText: func(row, col int) string { return cell(groups[row], col) },
 			Cell:     func(row, col int) { draw(groups[row], col, false) },
 			Total: func(col int) {
@@ -216,7 +216,11 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 	}
 	components.Card(c, p, components.CardOptions{Title: m.Detail(), Actions: func() {
 		if v.drillLabel != "" {
-			ui.Text(c, v.drillLabel).MaxWidth(260).SingleLine().Tooltip(v.drillLabel)
+			label := v.drillLabel
+			if key := v.spec.Events.Model; key != nil {
+				label = displayModelLabel(*key, label, m)
+			}
+			ui.Text(c, label).MaxWidth(260).SingleLine().Tooltip(label)
 			components.Button(c, p, components.ButtonOptions{Label: m.ClearFilter(), Kind: components.Text, OnClick: func() { v.clearDrill(); v.updateQuery(b, true) }})
 		}
 	}}, func() {
