@@ -15,6 +15,35 @@ import (
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
+func testRequestWrites(t *testing.T, p *ImportPreview, rows []rawRequest) []history.EventWrite {
+	t.Helper()
+	writes, err := stageRequests(t.Context(), nil, p, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writes
+}
+
+func TestInvalidProxyCannotClaimSession(t *testing.T) {
+	valid := requestTestRaw("valid", "proxy", 1800000100)
+	donor := requestTestRaw("session:two", "session_log", 1800000100)
+	donor.SessionID = requestTestPtr("s")
+	noID, badSemantics := valid, valid
+	noID.RequestID = requestTestPtr("")
+	badSemantics.RequestID = requestTestPtr("bad")
+	badSemantics.InputTokenSemantics = 3
+	for _, invalid := range []rawRequest{noID, badSemantics} {
+		for _, rows := range [][]rawRequest{{invalid, donor}, {invalid, valid, donor}} {
+			var preview ImportPreview
+			writes := testRequestWrites(t, &preview, rows)
+			if preview.RequestsRejected != 1 || preview.RequestsSkippedDuplicateOfProxy != uint64(len(rows)-2) ||
+				len(writes) != 1 || len(writes[0].Aliases) != 1 || writes[0].Aliases[0].Value != "s|two" {
+				t.Errorf("preview=%+v writes=%+v", preview, writes)
+			}
+		}
+	}
+}
+
 func TestCCSProxyDonationCandidateIdentity(t *testing.T) {
 	ctx := t.Context()
 	db, err := history.Open(ctx, filepath.Join(testutil.RecycledTempDir(t), "history.db"))
@@ -34,12 +63,12 @@ func TestCCSProxyDonationCandidateIdentity(t *testing.T) {
 		missing := prefix
 		missing.SessionID = nil
 		for _, conflict := range []rawRequest{other, prefix, missing} {
-			writes := collectRequestWrites(&ImportPreview{}, []rawRequest{conflict, donor})
+			writes := testRequestWrites(t, &ImportPreview{}, []rawRequest{conflict, donor})
 			if _, err := db.ClassifyImport(ctx, writes, nil); err == nil || !strings.Contains(err.Error(), "身份冲突") {
 				t.Errorf("expected first import to reject conflicting donation %+v, got %v", writes, err)
 			}
 			for _, rows := range [][]rawRequest{{conflict, matching, donor}, {matching, conflict, donor}} {
-				writes := collectRequestWrites(&ImportPreview{}, rows)
+				writes := testRequestWrites(t, &ImportPreview{}, rows)
 				if len(writes) != 2 {
 					t.Fatalf("got %d writes, want 2", len(writes))
 				}

@@ -10,6 +10,19 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/model"
 )
 
+func testProxyIndex(t *testing.T, rows []rawRequest) proxyIndex {
+	t.Helper()
+	valid := make([]int, len(rows))
+	for i := range rows {
+		valid[i] = i
+	}
+	index, err := matchProxyRows(t.Context(), nil, rows, valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return index
+}
+
 func TestCCSRequestWriteExactMonetaryEvidenceAndIdentity(t *testing.T) {
 	row := requestTestRaw("session:msg", "session_log", 253402207200)
 	row.Model = " Provider/Claude_Opus-4.7 "
@@ -125,7 +138,7 @@ func TestCCSProxyWindowInclusiveAndExtremesDoNotDonateAliases(t *testing.T) {
 		proxy := requestTestRaw("p", "proxy", tc.p)
 		session := requestTestRaw("session:msg", "session_log", tc.s)
 		session.SessionID = requestTestPtr("s")
-		index := buildProxyIndex([]rawRequest{proxy, session})
+		index := testProxyIndex(t, []rawRequest{proxy, session})
 		w := history.EventWrite{App: model.ClaudeCode}
 		index.inheritAliases(0, &w)
 		if index.isDuplicateSessionRow(0) || index.isDuplicateSessionRow(1) != tc.want || (len(w.Aliases) == 1) != tc.want {
@@ -157,7 +170,7 @@ func TestCCSProxyAliasRetentionFirstMatchAndCCSCompatibility(t *testing.T) {
 	differentBucket.CacheReadTokens++
 	crossApp := a
 	crossApp.AppType = "claude-desktop"
-	index := buildProxyIndex([]rawRequest{pBad, pOne, pTwo, a, b, a, aSpecial, badSource, differentBucket, crossApp})
+	index := testProxyIndex(t, []rawRequest{pBad, pOne, pTwo, a, b, a, aSpecial, badSource, differentBucket, crossApp})
 	wantDup := []bool{false, false, false, true, true, true, true, false, false, false}
 	for i, want := range wantDup {
 		if got := index.isDuplicateSessionRow(i); got != want {
@@ -198,7 +211,7 @@ func TestCCSLegacyFreshInputAndCodexAliasesRemainSeparate(t *testing.T) {
 	session := proxy
 	session.DataSource, session.CacheCreationTokens, session.InputTokenSemantics = "codex_session", 40, 2
 	session.SessionID = requestTestPtr("s")
-	index := buildProxyIndex([]rawRequest{proxy, session})
+	index := testProxyIndex(t, []rawRequest{proxy, session})
 	got := sessionRowAliases(model.Codex, &session)
 	if !index.isDuplicateSessionRow(1) || !reflect.DeepEqual(got, []history.EventAlias{{App: model.Codex, Scheme: "codex-usage", Value: "s|original|110|30|40|10"}}) {
 		t.Fatalf("old Codex equivalence wrong: %v, %+v", index.isDuplicateSessionRow(1), got)

@@ -177,9 +177,17 @@ func (i *Importer) Preview(ctx context.Context, path string, opts PreviewOptions
 		RequestsTotal: uint64(len(requests)), RollupsTotal: uint64(len(rollups)),
 		RejectedReasons: []string{}, OverlapExamples: []string{}, UnsupportedApps: []UnsupportedApp{},
 	}
-	writes := collectRequestWrites(&p, requests)
+	snap, err := i.history.ReadSnapshot(ctx)
+	if err != nil {
+		return ImportPreview{}, err
+	}
+	defer snap.Close()
+	writes, err := stageRequests(ctx, snap, &p, requests)
+	if err != nil {
+		return ImportPreview{}, err
+	}
 	rw := collectRollupWrites(&p, rollups)
-	classes, err := i.history.ClassifyImport(ctx, writes, rw)
+	classes, err := snap.ClassifyImport(ctx, writes, rw)
 	if err != nil {
 		return ImportPreview{}, err
 	}
@@ -206,20 +214,18 @@ func (i *Importer) Preview(ctx context.Context, path string, opts PreviewOptions
 	return p, nil
 }
 
-func collectRequestWrites(p *ImportPreview, rows []RawRequest) []history.EventWrite {
-	index := buildProxyIndex(rows)
+func stageRequests(ctx context.Context, snap *history.ReadSnapshot, p *ImportPreview, rows []RawRequest) ([]history.EventWrite, error) {
 	unsupported := make(map[string]uint64)
 	var writes []history.EventWrite
+	// Only validated rows participate in matching. Keep source order for
+	// diagnostics and for otherwise indistinguishable proxy candidates.
+	valid := make([]int, 0, len(rows))
 	for n := range rows {
 		row := &rows[n]
 		app, ok := mapApp(row.AppType)
 		if !ok {
 			unsupported[row.AppType]++
 			p.RequestsSkippedOtherApp++
-			continue
-		}
-		if index.isDuplicateSessionRow(n) {
-			p.RequestsSkippedDuplicateOfProxy++
 			continue
 		}
 		w, err := requestWrite(app, row, LogicalSource)
@@ -230,16 +236,31 @@ func collectRequestWrites(p *ImportPreview, rows []RawRequest) []history.EventWr
 			}
 			continue
 		}
-		index.inheritAliases(n, &w)
+		valid = append(valid, n)
 		writes = append(writes, w)
 	}
+	index, err := matchProxyRows(ctx, snap, rows, valid)
+	if err != nil {
+		return nil, err
+	}
+	kept := writes[:0]
+	for i, n := range valid {
+		if index.isDuplicateSessionRow(n) {
+			p.RequestsSkippedDuplicateOfProxy++
+			continue
+		}
+		index.inheritAliases(n, &writes[i])
+		kept = append(kept, writes[i])
+	}
+	clear(writes[len(kept):])
+	writes = kept
 	p.RequestsImportable = uint64(len(writes))
 	p.RecordsWithoutProject = p.RequestsImportable
 	for app, n := range unsupported {
 		p.UnsupportedApps = append(p.UnsupportedApps, UnsupportedApp{app, n})
 	}
 	sort.Slice(p.UnsupportedApps, func(a, b int) bool { return p.UnsupportedApps[a].App < p.UnsupportedApps[b].App })
-	return writes
+	return writes, nil
 }
 
 func collectRollupWrites(p *ImportPreview, rows []RawRollup) []history.DailyRollupWrite {

@@ -398,7 +398,9 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		stamp     fileStamp
 	}
 	var cachedClaude, cachedWorkBuddy []cachedFile
-	const ambiguousWorkBuddy = "|unit-separator"
+	// Revisit old marked files once. Their previous checkpoint could
+	// hide unresolved evidence after the terminal file was disabled.
+	const ambiguousWorkBuddy = "|unit-separator-v2"
 	recheckWorkBuddy := make(map[model.AgentKind]bool)
 	var quotaPairs []history.CodexQuotaPair
 	var unresolvedQuota bool

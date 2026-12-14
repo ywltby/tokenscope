@@ -148,8 +148,18 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	}
 	if len(summary.retryFiles) > 0 {
 		for i, rec := range files {
-			if summary.retryFiles[SourceFileKey{App: rec.Key.App, Path: rec.Key.Path}] {
+			key := SourceFileKey{App: rec.Key.App, Path: rec.Key.Path}
+			if summary.retryFiles[key] {
 				files[i].Fingerprint = ""
+				delete(summary.retryFiles, key)
+			}
+		}
+		// Cached companions have no registration in this transaction.
+		for key := range summary.retryFiles {
+			if key.App == model.WorkBuddy || key.App == model.WorkBuddyAI {
+				if err := q.RetrySourcePath(ctx, sqlcgen.RetrySourcePathParams{App: key.App.String(), Path: key.Path}); err != nil {
+					return WriteSummary{}, err
+				}
 			}
 		}
 	}

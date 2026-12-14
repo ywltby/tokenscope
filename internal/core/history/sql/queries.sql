@@ -147,6 +147,32 @@ JOIN event_aliases AS a ON a.app='claude-code' AND a.identity_scheme='claude-mes
   AND a.identity_value=p.value AND p.key='claude_pending_proxy:' || a.event_id
 WHERE p.key GLOB 'claude_pending_proxy:*';
 
+-- name: ListClaudeProxyMessages :many
+SELECT identity_value FROM event_aliases
+WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code' AND identity_scheme = 'claude-message'
+ORDER BY identity_value;
+
+-- name: FindClaudeProxyOrigin :one
+SELECT origin_key FROM event_origins
+WHERE event_id = sqlc.arg(event_id) AND origin_kind = 'ccs_request'
+  AND origin_key GLOB 'ccs|claude|proxy|*'
+ORDER BY id LIMIT 1;
+
+-- name: ClaudeMessageProxy :one
+SELECT o.origin_key, u.origin_rank, u.session_id, u.record_id
+FROM event_aliases a
+JOIN usage_events u ON u.id=a.event_id
+JOIN event_origins o ON o.event_id=u.id
+WHERE a.app='claude-code' AND a.identity_scheme='claude-message' AND a.identity_value=sqlc.arg(value)
+  AND o.origin_kind='ccs_request' AND o.origin_key GLOB 'ccs|claude|proxy|*'
+ORDER BY o.id LIMIT 1;
+
+-- name: ClaudeProxyBinding :one
+SELECT u.session_id, u.record_id,
+  EXISTS (SELECT 1 FROM event_aliases a WHERE a.event_id=u.id AND a.identity_scheme='claude-message') AS claimed
+FROM event_origins o JOIN usage_events u ON u.id=o.event_id
+WHERE o.origin_kind='ccs_request' AND o.origin_key=sqlc.arg(origin_key) AND u.app='claude-code';
+
 -- name: ListEncodedClaudeMessages :many
 SELECT identity_value FROM event_aliases
 WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code' AND identity_scheme = 'claude-message'
@@ -360,6 +386,10 @@ WHERE app=sqlc.arg(app) AND root=sqlc.arg(root) AND path=sqlc.arg(path);
 -- name: SetSourceFileUnreadable :execrows
 UPDATE source_files SET state='unreadable', diagnostic=sqlc.narg(diagnostic)
 WHERE app=sqlc.arg(app) AND root=sqlc.arg(root) AND path=sqlc.arg(path);
+
+-- name: RetrySourcePath :exec
+UPDATE source_files SET fingerprint=''
+WHERE app=sqlc.arg(app) AND path=sqlc.arg(path) AND fingerprint<>'';
 
 -- name: InvalidateSourceContext :exec
 UPDATE source_files SET fingerprint=''

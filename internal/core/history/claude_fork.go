@@ -44,10 +44,66 @@ type claudeForkPlan struct {
 	obsolete []obsoleteClaudeCopy
 }
 
+func proxyAliasConflict(row Row, value string) bool {
+	session, message, ok := decodeClaudeMessage(value)
+	binding := ClaudeProxyBinding{SessionID: row.SessionID, RecordID: row.RecordID}
+	return ok && binding.Conflicts(session, message)
+}
+
+func verifyStandaloneProxy(ctx context.Context, q *sqlcgen.Queries, row Row) error {
+	links, err := q.CountClaudeLinks(ctx, row.ID)
+	if err != nil {
+		return err
+	}
+	owned, err := ownsProxyOrigin(ctx, q, row)
+	if err != nil {
+		return err
+	}
+	if !owned || links.Origins != 1 || links.Aliases != links.Messages {
+		return errors.New("身份冲突：无法核实旧代理的消息别名归属")
+	}
+	return nil
+}
+
+func revokeProxyAlias(id int64, value string) claudeAliasUpgrade {
+	return claudeAliasUpgrade{revoke: true, alias: sqlcgen.UpgradeClaudeMessageAliasParams{EventID: id, OldValue: value, NewValue: value}}
+}
+
+type proxyReview struct {
+	checked map[int64]bool
+	revoked []claudeAliasUpgrade
+}
+
+// Review the whole proxy even if only its valid donor survived on disk.
+// An undecodable legacy spelling is not evidence of an identity conflict.
+func (p *proxyReview) inspect(ctx context.Context, q *sqlcgen.Queries, row Row) error {
+	if p.checked[row.ID] || !nonempty(row.SessionID) && !nonempty(row.RecordID) {
+		return nil
+	}
+	p.checked[row.ID] = true
+	values, err := q.ListClaudeProxyMessages(ctx, row.ID)
+	if err != nil {
+		return err
+	}
+	verified := false
+	for _, value := range values {
+		if !proxyAliasConflict(row, value) {
+			continue
+		}
+		if !verified {
+			if err := verifyStandaloneProxy(ctx, q, row); err != nil {
+				return err
+			}
+			verified = true
+		}
+		p.revoked = append(p.revoked, revokeProxyAlias(row.ID, value))
+	}
+	return nil
+}
+
 // A copy's stored session is just its representative. Every member shares
-// its record ID, so that exact suffix disambiguates the old alias. A CCS
-// proxy has no record ID and requires independent evidence.
-func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v, terminal EventWrite, next EventAlias, old string) (claudeAliasUpgrade, error) {
+// its record ID, so that exact suffix disambiguates the old alias.
+func (p *proxyReview) legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v, terminal EventWrite, next EventAlias, old string) (claudeAliasUpgrade, error) {
 	key := sqlcgen.FindEventByAliasParams{App: v.App.String(), Scheme: next.Scheme, Value: old}
 	id, err := q.FindEventByAlias(ctx, key)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -72,38 +128,25 @@ func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v, terminal Even
 			return claudeAliasUpgrade{}, err
 		}
 	case int64(CcsImport):
-		if nonempty(row.RecordID) || !strings.HasPrefix(row.EventKey, "ccs|claude|proxy|") {
+		if !strings.HasPrefix(row.EventKey, "ccs|claude|proxy|") {
 			return claudeAliasUpgrade{}, nil
 		}
-		value, donor := next.Value, *v.SessionID
-		if !exact {
-			encoded, err := q.ListEncodedClaudeMessages(ctx, id)
-			if err != nil {
-				return claudeAliasUpgrade{}, err
-			}
-			value, donor = restoredClaudeAlias(encoded, old)
+		if err := p.inspect(ctx, q, Row(row)); err != nil {
+			return claudeAliasUpgrade{}, err
 		}
+		if exact {
+			return claudeAliasUpgrade{}, nil
+		}
+		encoded, err := q.ListEncodedClaudeMessages(ctx, id)
+		if err != nil {
+			return claudeAliasUpgrade{}, err
+		}
+		value := restoredClaudeAlias(encoded, old)
 		if value != "" {
+			if proxyAliasConflict(Row(row), value) {
+				return claudeAliasUpgrade{}, nil
+			}
 			u.alias.NewValue = value
-			if !conflictingDonor(row.SessionID, donor) {
-				if exact {
-					return claudeAliasUpgrade{}, nil
-				}
-				return u, nil
-			}
-			links, err := q.CountClaudeLinks(ctx, id)
-			if err != nil {
-				return claudeAliasUpgrade{}, err
-			}
-			owned, err := ownsProxyOrigin(ctx, q, Row(row))
-			if err != nil {
-				return claudeAliasUpgrade{}, err
-			}
-			if !owned || links.Origins != 1 || links.Aliases != links.Messages {
-				return claudeAliasUpgrade{}, errors.New("身份冲突：无法核实旧代理的消息别名归属")
-			}
-			u.revoke = true
-			u.alias.OldValue = value
 			return u, nil
 		}
 		if ok, err := legacyProxyHit(ctx, q, Row(row), v); err != nil || !ok {
@@ -170,19 +213,19 @@ func decodeClaudeMessage(value string) (string, string, bool) {
 	return string(session), string(message), true
 }
 
-func restoredClaudeAlias(encoded []string, old string) (string, string) {
-	var found, donor string
+func restoredClaudeAlias(encoded []string, old string) string {
+	var found string
 	for _, value := range encoded {
 		session, message, ok := decodeClaudeMessage(value)
 		if !ok || session+"|"+message != old {
 			continue
 		}
 		if found != "" {
-			return "", ""
+			return ""
 		}
-		found, donor = value, session
+		found = value
 	}
-	return found, donor
+	return found
 }
 
 func legacyClaudeMembers(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite) ([]claudeAliasUpgrade, map[int]bool, error) {
@@ -191,6 +234,7 @@ func legacyClaudeMembers(ctx context.Context, q *sqlcgen.Queries, writes []Event
 		upgrade claudeAliasUpgrade
 	}
 	var candidates []candidate
+	review := proxyReview{checked: make(map[int64]bool)}
 	seen := make(map[string]bool)
 	claims := make(map[string]int)
 	ambiguous := make(map[int]bool)
@@ -217,9 +261,9 @@ func legacyClaudeMembers(ctx context.Context, q *sqlcgen.Queries, writes []Event
 			if next.Value == old {
 				seen[next.Value] = true
 			}
-			u, err := legacyClaudeOwner(ctx, q, v, w, next, next.Value)
+			u, err := review.legacyClaudeOwner(ctx, q, v, w, next, next.Value)
 			if err == nil && u.alias.EventID == 0 && old != next.Value {
-				u, err = legacyClaudeOwner(ctx, q, v, w, next, old)
+				u, err = review.legacyClaudeOwner(ctx, q, v, w, next, old)
 			}
 			if err != nil {
 				return nil, nil, err
@@ -241,7 +285,7 @@ func legacyClaudeMembers(ctx context.Context, q *sqlcgen.Queries, writes []Event
 			candidates = append(candidates, candidate{index, u})
 		}
 	}
-	var upgrades []claudeAliasUpgrade
+	upgrades := review.revoked
 	for _, c := range candidates {
 		if !ambiguous[c.index] {
 			upgrades = append(upgrades, c.upgrade)
@@ -279,6 +323,10 @@ func (u claudeAliasUpgrade) apply(ctx context.Context, q *sqlcgen.Queries, summa
 			return err
 		}
 		summary.Merged++
+		if u.alias.OldValue == "" {
+			// The native row already owns the canonical spelling.
+			return q.DeleteMeta(ctx, pendingProxyKey(owner))
+		}
 	}
 	// Retain the original generation even if the same owner already
 	// has both spellings after a previous collector's partial upgrade.

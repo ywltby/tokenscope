@@ -29,6 +29,11 @@ func (s *WriteSummary) rejectNative(w EventWrite) {
 	}
 	s.UnprovenNative[w.App]++
 	s.retryPosition(w.App, w.EventKey)
+	// A terminal can disappear before the next scan. Keep the earlier
+	// evidence retryable independently of its winning file.
+	for _, v := range w.WorkBuddyObservations {
+		s.retryPosition(w.App, v.NativeSourceKey())
+	}
 }
 
 func nativeWinnerKey(id int64) string {

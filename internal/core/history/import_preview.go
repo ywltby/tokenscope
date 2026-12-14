@@ -23,6 +23,11 @@ func (h *DB) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []
 		return ImportClasses{}, err
 	}
 	defer s.Close()
+	return s.ClassifyImport(ctx, writes, rollups)
+}
+
+// ClassifyImport pins classification to the snapshot used to select donors.
+func (s *ReadSnapshot) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []DailyRollupWrite) (ImportClasses, error) {
 	generation, err := s.Generation(ctx)
 	if err != nil {
 		return ImportClasses{}, err
@@ -46,7 +51,9 @@ func (h *DB) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []
 			if err != nil {
 				return ImportClasses{}, err
 			}
-			if u.proxyID != 0 {
+			if u.revoke {
+				rows = rows[:1]
+			} else if u.proxyID != 0 {
 				rows = rows[1:]
 				keys[w.EventKey] = u.alias.EventID
 			}

@@ -149,6 +149,55 @@ func (q *Queries) AddOrigin(ctx context.Context, arg AddOriginParams) (int64, er
 	return result.RowsAffected()
 }
 
+const claudeMessageProxy = `-- name: ClaudeMessageProxy :one
+SELECT o.origin_key, u.origin_rank, u.session_id, u.record_id
+FROM event_aliases a
+JOIN usage_events u ON u.id=a.event_id
+JOIN event_origins o ON o.event_id=u.id
+WHERE a.app='claude-code' AND a.identity_scheme='claude-message' AND a.identity_value=?1
+  AND o.origin_kind='ccs_request' AND o.origin_key GLOB 'ccs|claude|proxy|*'
+ORDER BY o.id LIMIT 1
+`
+
+type ClaudeMessageProxyRow struct {
+	OriginKey  string
+	OriginRank int64
+	SessionID  *string
+	RecordID   *string
+}
+
+func (q *Queries) ClaudeMessageProxy(ctx context.Context, value string) (ClaudeMessageProxyRow, error) {
+	row := q.db.QueryRowContext(ctx, claudeMessageProxy, value)
+	var i ClaudeMessageProxyRow
+	err := row.Scan(
+		&i.OriginKey,
+		&i.OriginRank,
+		&i.SessionID,
+		&i.RecordID,
+	)
+	return i, err
+}
+
+const claudeProxyBinding = `-- name: ClaudeProxyBinding :one
+SELECT u.session_id, u.record_id,
+  EXISTS (SELECT 1 FROM event_aliases a WHERE a.event_id=u.id AND a.identity_scheme='claude-message') AS claimed
+FROM event_origins o JOIN usage_events u ON u.id=o.event_id
+WHERE o.origin_kind='ccs_request' AND o.origin_key=?1 AND u.app='claude-code'
+`
+
+type ClaudeProxyBindingRow struct {
+	SessionID *string
+	RecordID  *string
+	Claimed   bool
+}
+
+func (q *Queries) ClaudeProxyBinding(ctx context.Context, originKey string) (ClaudeProxyBindingRow, error) {
+	row := q.db.QueryRowContext(ctx, claudeProxyBinding, originKey)
+	var i ClaudeProxyBindingRow
+	err := row.Scan(&i.SessionID, &i.RecordID, &i.Claimed)
+	return i, err
+}
+
 const countClaudeLinks = `-- name: CountClaudeLinks :one
 SELECT
   (SELECT COUNT(*) FROM event_aliases a WHERE a.event_id = ?1) AS aliases,
@@ -422,6 +471,20 @@ func (q *Queries) FetchQuerySummary(ctx context.Context, ids []int64) ([]FetchQu
 		return nil, err
 	}
 	return items, nil
+}
+
+const findClaudeProxyOrigin = `-- name: FindClaudeProxyOrigin :one
+SELECT origin_key FROM event_origins
+WHERE event_id = ?1 AND origin_kind = 'ccs_request'
+  AND origin_key GLOB 'ccs|claude|proxy|*'
+ORDER BY id LIMIT 1
+`
+
+func (q *Queries) FindClaudeProxyOrigin(ctx context.Context, eventID int64) (string, error) {
+	row := q.db.QueryRowContext(ctx, findClaudeProxyOrigin, eventID)
+	var origin_key string
+	err := row.Scan(&origin_key)
+	return origin_key, err
 }
 
 const findEventByAlias = `-- name: FindEventByAlias :one
@@ -841,6 +904,35 @@ ORDER BY identity_value
 
 func (q *Queries) ListClaudeCopyAliases(ctx context.Context, eventID int64) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listClaudeCopyAliases, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var identity_value string
+		if err := rows.Scan(&identity_value); err != nil {
+			return nil, err
+		}
+		items = append(items, identity_value)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listClaudeProxyMessages = `-- name: ListClaudeProxyMessages :many
+SELECT identity_value FROM event_aliases
+WHERE event_id = ?1 AND app = 'claude-code' AND identity_scheme = 'claude-message'
+ORDER BY identity_value
+`
+
+func (q *Queries) ListClaudeProxyMessages(ctx context.Context, eventID int64) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listClaudeProxyMessages, eventID)
 	if err != nil {
 		return nil, err
 	}
@@ -1391,6 +1483,21 @@ type RetargetEventOriginsParams struct {
 
 func (q *Queries) RetargetEventOrigins(ctx context.Context, arg RetargetEventOriginsParams) error {
 	_, err := q.db.ExecContext(ctx, retargetEventOrigins, arg.Keeper, arg.Loser)
+	return err
+}
+
+const retrySourcePath = `-- name: RetrySourcePath :exec
+UPDATE source_files SET fingerprint=''
+WHERE app=?1 AND path=?2 AND fingerprint<>''
+`
+
+type RetrySourcePathParams struct {
+	App  string
+	Path string
+}
+
+func (q *Queries) RetrySourcePath(ctx context.Context, arg RetrySourcePathParams) error {
+	_, err := q.db.ExecContext(ctx, retrySourcePath, arg.App, arg.Path)
 	return err
 }
 

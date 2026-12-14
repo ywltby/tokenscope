@@ -26,14 +26,15 @@ func nativePairLine(app model.AgentKind, session, id string, input int) string {
 }
 
 func TestWorkBuddyCachedUpgradeEvidence(t *testing.T) {
-	for _, mode := range []string{"same-root", "reenabled"} {
+	for _, mode := range []string{"same-root", "reenabled", "empty", "disabled"} {
 		t.Run(mode, func(t *testing.T) {
-			checkWorkBuddyCachedUpgrade(t, mode == "reenabled")
+			checkWorkBuddyCachedUpgrade(t, mode)
 		})
 	}
 }
 
-func checkWorkBuddyCachedUpgrade(t *testing.T, reenabled bool) {
+func checkWorkBuddyCachedUpgrade(t *testing.T, mode string) {
+	reenabled := mode != "same-root"
 	root := testutil.RecycledTempDir(t)
 	for _, app := range []model.AgentKind{model.WorkBuddy, model.WorkBuddyAI} {
 		t.Run(app.String(), func(t *testing.T) {
@@ -42,6 +43,9 @@ func checkWorkBuddyCachedUpgrade(t *testing.T, reenabled bool) {
 			plans := []report.SourcePlan{{Agent: app, Root: logs}}
 			if reenabled {
 				plans = append(plans, report.SourcePlan{Agent: app, Root: filepath.Join(dir, "logs2")})
+			}
+			if mode == "disabled" {
+				plans = append(plans, report.SourcePlan{Agent: app, Root: filepath.Join(dir, "terminal")})
 			}
 			opts := portReportOptions(filepath.Join(dir, "owned"), plans)
 			first := filepath.Join(logs, "p", "session.jsonl")
@@ -71,6 +75,9 @@ func checkWorkBuddyCachedUpgrade(t *testing.T, reenabled bool) {
 			}
 			portWrite(t, first, earlyB+finalB)
 			portWrite(t, second, finalA)
+			if mode == "disabled" {
+				portWrite(t, filepath.Join(plans[1].Root, "p", "before.jsonl"), "{}\n")
+			}
 			check(2, "50", false)
 			editPositionFixture(t, opts.DataDir, func(db *sql.DB) {
 				anchor := model.UsageEvent{Agent: app, TS: time.UnixMilli(1791900000123).UTC(), Model: "m", SessionID: "s",
@@ -102,10 +109,19 @@ func checkWorkBuddyCachedUpgrade(t *testing.T, reenabled bool) {
 			} else {
 				portWrite(t, second, earlyA+finalA)
 			}
-			check(2, "50", false)
-			check(2, "50", false)
+			want := "50"
+			switch mode {
+			case "empty":
+				portWrite(t, second, "{}\n")
+				want = "40"
+			case "disabled":
+				opts.SourcePlans = plans[:2]
+				want = "40"
+			}
+			check(2, want, false)
+			check(2, want, false)
 			opts.Refresh = true
-			check(2, "50", false)
+			check(2, want, false)
 		})
 	}
 }

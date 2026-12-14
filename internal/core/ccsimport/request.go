@@ -1,6 +1,7 @@
 package ccsimport
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strings"
@@ -119,7 +120,7 @@ func requestWrite(app model.AgentKind, raw *rawRequest, logicalSource string) (h
 	if err != nil {
 		return history.EventWrite{}, fmt.Errorf("created_at 无法解释为时间戳（%s）: %w", requestID, err)
 	}
-	key := logicalSource + "|" + raw.AppType + "|" + raw.DataSource + "|" + requestID
+	key := requestKey(logicalSource, raw)
 	var recordID, sessionID *string
 	if id, ok := strings.CutPrefix(requestID, sessionRequestIDPrefix); ok {
 		recordID = &id
@@ -221,49 +222,174 @@ func proxyDonationConflict(proxy, donor *rawRequest) bool {
 	return ok && message != "" && *proxy.RequestID != *donor.RequestID
 }
 
-func buildProxyIndex(rows []rawRequest) proxyIndex {
-	proxies := make(map[proxyFingerprint][]int)
-	for i := range rows {
-		row := &rows[i]
-		if row.DataSource == "proxy" && row.StatusCode != nil && *row.StatusCode >= 200 && *row.StatusCode < 300 {
-			key := proxyKey(row)
-			proxies[key] = append(proxies[key], i)
+func requestKey(source string, row *rawRequest) string {
+	return source + "|" + row.AppType + "|" + row.DataSource + "|" + *row.RequestID
+}
+
+type proxyDonation struct {
+	donor, proxy int
+	alias        history.EventAlias
+	fixed        bool
+}
+
+type proxyMatcher struct {
+	snap     *history.ReadSnapshot
+	rows     []rawRequest
+	proxies  map[proxyFingerprint][]int
+	bindings map[int]history.ClaudeProxyBinding
+}
+
+func proxyUsageMatches(proxy, donor *rawRequest) bool {
+	return cacheCreationCompatible(proxy, donor) && history.CCSProxyCompatible(proxy.CreatedAt, donor.CreatedAt, proxy.Model, donor.Model)
+}
+
+func (m proxyMatcher) compatible(ctx context.Context, p int, donor *rawRequest) (bool, error) {
+	proxy := &m.rows[p]
+	if proxyDonationConflict(proxy, donor) {
+		return false, nil
+	}
+	if m.snap == nil || len(m.proxies[proxyKey(donor)]) == 1 {
+		return true, nil
+	}
+	b, ok := m.bindings[p]
+	if !ok {
+		var err error
+		b, err = m.snap.ClaudeProxyBinding(ctx, requestKey(LogicalSource, proxy))
+		if err != nil {
+			return false, err
+		}
+		m.bindings[p] = b
+	}
+	return !b.Conflicts(*donor.SessionID, strings.TrimPrefix(*donor.RequestID, sessionRequestIDPrefix)), nil
+}
+
+// An existing owner wins even when it occurs last. If it has left
+// the snapshot, the session is still accounted for, but no new proxy
+// should receive the alias. Keep all-conflict batches on the normal
+// validation path so preview and commit both reject them.
+func (m proxyMatcher) selectProxy(ctx context.Context, row *rawRequest, aliases []history.EventAlias) (selected int, duplicate, fixed bool, err error) {
+	var owner string
+	if m.snap != nil && len(aliases) > 0 {
+		owner, err = m.snap.ClaudeMessageProxy(ctx, aliases[0].Value)
+		if err != nil {
+			return -1, false, false, err
 		}
 	}
-	index := proxyIndex{duplicates: make([]bool, len(rows))}
-	for i := range rows {
-		row := &rows[i]
-		if !ccsSessionSource(row.DataSource) {
+	fallback := -1
+	for _, p := range m.proxies[proxyKey(row)] {
+		proxy := &m.rows[p]
+		if !proxyUsageMatches(proxy, row) {
 			continue
 		}
-		selected := -1
-		for _, p := range proxies[proxyKey(row)] {
-			proxy := &rows[p]
-			if !cacheCreationCompatible(proxy, row) || !history.CCSProxyCompatible(proxy.CreatedAt, row.CreatedAt, proxy.Model, row.Model) {
+		if len(aliases) == 0 {
+			return -1, true, false, nil
+		}
+		if fallback == -1 {
+			fallback = p
+		}
+		if owner != "" {
+			if proxyDonationConflict(proxy, row) {
 				continue
 			}
-			if selected == -1 {
-				selected = p
+			if requestKey(LogicalSource, proxy) == owner {
+				return p, true, true, nil
 			}
-			if !proxyDonationConflict(proxy, row) {
-				selected = p
+			duplicate = true
+			continue
+		}
+		ok, err := m.compatible(ctx, p, row)
+		if err != nil {
+			return -1, false, false, err
+		}
+		if ok {
+			return p, true, false, nil
+		}
+	}
+	if duplicate {
+		return -1, true, true, nil
+	}
+	return fallback, fallback != -1, true, nil
+}
+
+// Preserve first choices whenever possible. Only redistribute a second
+// distinct message to a still unused compatible proxy. Work backwards
+// so a constrained later donor can keep the only proxy it can use.
+func (m proxyMatcher) distribute(ctx context.Context, donations []proxyDonation, counts map[int]int) error {
+	for i := len(donations) - 1; i >= 0; i-- {
+		d := &donations[i]
+		// The old donor may already have left CCS before its native
+		// terminal arrives. Its saved alias still occupies this proxy.
+		if d.fixed || counts[d.proxy] < 2 && !m.bindings[d.proxy].Claimed {
+			continue
+		}
+		row := &m.rows[d.donor]
+		for _, p := range m.proxies[proxyKey(row)] {
+			if counts[p] != 0 || !proxyUsageMatches(&m.rows[p], row) {
+				continue
+			}
+			ok, err := m.compatible(ctx, p, row)
+			if err != nil {
+				return err
+			}
+			if ok && !m.bindings[p].Claimed {
+				counts[d.proxy]--
+				d.proxy = p
+				counts[p]++
 				break
 			}
 		}
-		if selected == -1 {
+	}
+	return nil
+}
+
+func matchProxyRows(ctx context.Context, snap *history.ReadSnapshot, rows []rawRequest, valid []int) (proxyIndex, error) {
+	m := proxyMatcher{snap: snap, rows: rows, proxies: make(map[proxyFingerprint][]int), bindings: make(map[int]history.ClaudeProxyBinding)}
+	for _, i := range valid {
+		row := &rows[i]
+		if row.DataSource == "proxy" && row.StatusCode != nil && *row.StatusCode >= 200 && *row.StatusCode < 300 {
+			key := proxyKey(row)
+			m.proxies[key] = append(m.proxies[key], i)
+		}
+	}
+	index := proxyIndex{duplicates: make([]bool, len(rows)), inherited: make(map[int][]history.EventAlias)}
+	type claim struct {
+		proxy int
+		value string
+	}
+	seen := make(map[claim]bool)
+	counts := make(map[int]int)
+	var donations []proxyDonation
+	for _, i := range valid {
+		row := &rows[i]
+		if !ccsSessionSource(row.DataSource) || len(m.proxies[proxyKey(row)]) == 0 {
 			continue
 		}
-		index.duplicates[i] = true
-		if app, ok := mapApp(row.AppType); ok {
-			if aliases := sessionRowAliases(app, row); len(aliases) != 0 {
-				if index.inherited == nil {
-					index.inherited = make(map[int][]history.EventAlias)
-				}
-				index.inherited[selected] = append(index.inherited[selected], aliases...)
+		app, _ := mapApp(row.AppType)
+		aliases := sessionRowAliases(app, row)
+		p, duplicate, fixed, err := m.selectProxy(ctx, row, aliases)
+		if err != nil {
+			return proxyIndex{}, err
+		}
+		index.duplicates[i] = duplicate
+		if p < 0 {
+			continue
+		}
+		for _, a := range aliases {
+			key := claim{p, a.Value}
+			if !seen[key] {
+				seen[key] = true
+				counts[p]++
+				donations = append(donations, proxyDonation{i, p, a, fixed})
 			}
 		}
 	}
-	return index
+	if err := m.distribute(ctx, donations, counts); err != nil {
+		return proxyIndex{}, err
+	}
+	for _, d := range donations {
+		index.inherited[d.proxy] = append(index.inherited[d.proxy], d.alias)
+	}
+	return index, nil
 }
 
 func (index proxyIndex) isDuplicateSessionRow(i int) bool {

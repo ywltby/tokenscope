@@ -61,6 +61,40 @@ func conflictingDonor(session *string, donor string) bool {
 	return nonempty(session) && *session != donor
 }
 
+// A native terminal may now represent a proxy, even under a different
+// event key. Resolve the durable source before considering a new alias.
+type ClaudeProxyBinding sqlcgen.ClaudeProxyBindingRow
+
+func (b ClaudeProxyBinding) Conflicts(session, message string) bool {
+	return conflictingDonor(b.SessionID, session) || nonempty(b.RecordID) && *b.RecordID != message
+}
+
+func (s *ReadSnapshot) ClaudeProxyBinding(ctx context.Context, key string) (ClaudeProxyBinding, error) {
+	binding, err := s.q.ClaudeProxyBinding(ctx, key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ClaudeProxyBinding{}, nil
+	}
+	return ClaudeProxyBinding(binding), err
+}
+
+// ClaudeMessageProxy returns the verified source even when that proxy
+// was purged from the current CCS snapshot. Never pin a bad legacy link.
+func (s *ReadSnapshot) ClaudeMessageProxy(ctx context.Context, value string) (string, error) {
+	row, err := s.q.ClaudeMessageProxy(ctx, value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	binding := ClaudeProxyBinding{SessionID: row.SessionID, RecordID: row.RecordID}
+	session, message, ok := decodeClaudeMessage(value)
+	if !ok || row.OriginRank == int64(CcsImport) && binding.Conflicts(session, message) {
+		return "", nil
+	}
+	return row.OriginKey, nil
+}
+
 // Only a complete donor alias from the same CCS proxy can reconcile a
 // previously separate native row. The native terminal can exceed the proxy.
 func reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows []Row) (claudeAliasUpgrade, error) {
@@ -104,12 +138,38 @@ func reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows [
 	if proxy.EventKey != w.EventKey || proxy.OriginRank != int64(CcsImport) || nonempty(proxy.RecordID) {
 		return none, nil
 	}
-	if len(rows) > 2 || len(w.Aliases) != 1 || donor == "" || strings.Contains(w.Aliases[0].Value, "|") ||
+	if len(rows) > 2 || len(w.Aliases) != 1 || donor == "" ||
 		len(w.Origins) != 1 || len(w.CodeBuddyObservations) != 0 ||
-		w.Origins[0].Kind != "ccs_request" || w.Origins[0].Key != w.EventKey {
+		w.Origins[0].Kind != "ccs_request" || w.Origins[0].Key != w.EventKey || !rowContentEqual(proxy, w) {
 		return none, nil
 	}
 	a := w.Aliases[0]
+	if len(rows) == 1 && strings.Contains(a.Value, "|") {
+		return none, nil
+	}
+	links, err := q.CountClaudeLinks(ctx, proxy.ID)
+	if err != nil || links.Origins != 1 {
+		return none, err
+	}
+	if ok, err := legacyProxyHit(ctx, q, proxy, w); err != nil || !ok {
+		return none, err
+	}
+	// A prior importer gave the donor to the first fingerprint match.
+	// Reimport proves which successful proxy may receive it. Native
+	// collection may already have revoked it and saved a separate fact.
+	if len(rows) == 2 && links.Aliases == 0 {
+		other := rows[1]
+		if other.OriginRank == int64(CcsImport) && strings.HasPrefix(other.EventKey, "ccs|claude|proxy|") && proxyAliasConflict(other, a.Value) {
+			if err := verifyStandaloneProxy(ctx, q, other); err != nil {
+				return none, err
+			}
+			return revokeProxyAlias(other.ID, a.Value), nil
+		}
+		return mergeReimportMember(ctx, q, proxy.ID, other, donor, message, "")
+	}
+	if links.Aliases != 1 || strings.Contains(a.Value, "|") {
+		return none, nil
+	}
 	old := donor + "|" + message
 	id, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: w.App.String(), Scheme: a.Scheme, Value: old})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -118,28 +178,25 @@ func reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows [
 	if err != nil || id != proxy.ID {
 		return none, err
 	}
-	if !rowContentEqual(proxy, w) {
-		return none, nil
-	}
-	links, err := q.CountClaudeLinks(ctx, id)
-	if err != nil || links.Aliases != 1 || links.Origins != 1 {
-		return none, err
-	}
-	if ok, err := legacyProxyHit(ctx, q, proxy, w); err != nil || !ok {
-		return none, err
-	}
 	u := claudeAliasUpgrade{alias: sqlcgen.UpgradeClaudeMessageAliasParams{EventID: id, OldValue: old, NewValue: a.Value}}
 	if len(rows) == 1 {
 		// A different donor split resolves the warning even when the
 		// original file is temporarily empty. Leave the native row alone.
 		return u, nil
 	}
-	native := rows[1]
+	return mergeReimportMember(ctx, q, id, rows[1], donor, message, old)
+}
+
+func mergeReimportMember(ctx context.Context, q *sqlcgen.Queries, id int64, native Row, donor, message, old string) (claudeAliasUpgrade, error) {
+	var none claudeAliasUpgrade
 	if native.OriginRank != int64(NativeLog) || !nonempty(native.SessionID) || !nonempty(native.RecordID) {
 		return none, nil
 	}
 	if message != *native.RecordID {
 		return none, nil
+	}
+	if _, err := q.FindClaudeProxyOrigin(ctx, native.ID); !errors.Is(err, sql.ErrNoRows) {
+		return none, err
 	}
 	tokens, err := native.TokensParsed()
 	if err != nil {
@@ -149,8 +206,9 @@ func reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows [
 	if ok, err := verifyReimportMember(ctx, q, native, e, donor); err != nil || !ok {
 		return none, err
 	}
-	u.proxyID, u.alias.EventID = id, native.ID
-	return u, nil
+	return claudeAliasUpgrade{proxyID: id, alias: sqlcgen.UpgradeClaudeMessageAliasParams{
+		EventID: native.ID, OldValue: old, NewValue: model.IdentityPair(donor, message),
+	}}, nil
 }
 
 // Import preserves the native payload. A shared row needs membership
