@@ -16,11 +16,15 @@ import (
 
 func (s *WriteSummary) retryPosition(app model.AgentKind, key string) {
 	if path, _, ok := nativePosition(key, "native|"+app.String()+"|"); ok {
-		if s.retryFiles == nil {
-			s.retryFiles = make(map[SourceFileKey]bool)
-		}
-		s.retryFiles[SourceFileKey{App: app, Path: strings.ToLower(path)}] = true
+		s.retryPath(app, path)
 	}
+}
+
+func (s *WriteSummary) retryPath(app model.AgentKind, path string) {
+	if s.retryFiles == nil {
+		s.retryFiles = make(map[SourceFileKey]bool)
+	}
+	s.retryFiles[SourceFileKey{App: app, Path: strings.ToLower(path)}] = true
 }
 
 func (s *WriteSummary) rejectNative(w EventWrite) {
@@ -32,7 +36,10 @@ func (s *WriteSummary) rejectNative(w EventWrite) {
 	// A terminal can disappear before the next scan. Keep the earlier
 	// evidence retryable independently of its winning file.
 	for _, v := range w.WorkBuddyObservations {
-		s.retryPosition(w.App, v.NativeSourceKey())
+		s.retryPath(w.App, v.SourcePath)
+	}
+	for _, path := range w.WorkBuddyRetryPaths {
+		s.retryPath(w.App, path)
 	}
 }
 

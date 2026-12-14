@@ -56,6 +56,8 @@ type EventWrite struct {
 	ClaudeObservations []EventWrite
 	// Earlier readings supply position evidence only, never the payload.
 	WorkBuddyObservations []model.UsageEvent
+	// Other files may supply the next terminal but cannot prove a split.
+	WorkBuddyRetryPaths []string
 }
 
 type EventRetraction struct {

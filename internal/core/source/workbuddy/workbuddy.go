@@ -19,8 +19,8 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/timeutil"
 )
 
-// ParseRevision also replays files cached with ambiguous source fingerprints.
-const ParseRevision = "workbuddy-model-v7"
+// v7 could cache ordinary intermediate files during an unresolved split.
+const ParseRevision = "workbuddy-model-v8"
 
 // Options binds the application identity and the already resolved projects
 // root. Default and manually configured roots are selected by discovery.

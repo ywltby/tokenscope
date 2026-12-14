@@ -19,13 +19,13 @@
   },
   {
     "fixture": "core",
-    "go": "7|workbuddy-model-v7",
+    "go": "7|workbuddy-model-v8",
     "pointer": "/history/source_files/2/context_revision",
     "rust": "7|"
   },
   {
     "fixture": "core",
-    "go": "7|workbuddy-model-v7",
+    "go": "7|workbuddy-model-v8",
     "pointer": "/history/source_files/3/context_revision",
     "rust": "7|"
   },

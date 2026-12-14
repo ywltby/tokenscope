@@ -84,7 +84,8 @@ func buildNativeBatch(input []model.UsageEvent) nativeBatch {
 
 func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.UsageEvent) (string, bool)) nativeBatch {
 	out := nativeBatch{Rejected: make(map[model.AgentKind]uint64)}
-	result := dedupe.Events(out.writableCandidates(input))
+	valid := out.writableCandidates(input)
+	result := dedupe.Events(valid)
 	type eventAndCopies struct {
 		event      model.UsageEvent
 		copies     []model.UsageEvent
@@ -117,10 +118,21 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 		app             model.AgentKind
 		session, record string
 	}
-	workBuddyReads := make(map[workBuddyKey][]model.UsageEvent)
-	for _, e := range result.WorkBuddyObservations {
+	type workBuddyHistory struct {
+		proof []model.UsageEvent
+		paths []string
+	}
+	workBuddyReads := make(map[workBuddyKey]workBuddyHistory)
+	for _, i := range result.WorkBuddyEarlier {
+		e := valid[i]
 		k := workBuddyKey{e.Agent, e.SessionID, e.RecordID}
-		workBuddyReads[k] = append(workBuddyReads[k], e)
+		earlier := workBuddyReads[k]
+		if e.HasFingerprintSeparator() {
+			earlier.proof = append(earlier.proof, e)
+		} else if n := len(earlier.paths); n == 0 || earlier.paths[n-1] != e.SourcePath {
+			earlier.paths = append(earlier.paths, e.SourcePath)
+		}
+		workBuddyReads[k] = earlier
 	}
 	if len(result.CodeBuddyObservations) > 0 {
 		codeBuddyObservations = make(map[[2]string][]model.UsageEvent)
@@ -155,7 +167,8 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 	for _, item := range pending {
 		w := nativeWrite(item.event)
 		if w.App == model.WorkBuddy || w.App == model.WorkBuddyAI {
-			w.WorkBuddyObservations = workBuddyReads[workBuddyKey{w.App, item.event.SessionID, item.event.RecordID}]
+			earlier := workBuddyReads[workBuddyKey{w.App, item.event.SessionID, item.event.RecordID}]
+			w.WorkBuddyObservations, w.WorkBuddyRetryPaths = earlier.proof, earlier.paths
 		}
 		if projection != nil && item.event.Agent == model.AntigravityCLI && item.event.Agent.IsUnknownModel(item.event.Model) {
 			if name, ok := projection(item.event); ok {

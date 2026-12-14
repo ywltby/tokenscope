@@ -26,7 +26,7 @@ func nativePairLine(app model.AgentKind, session, id string, input int) string {
 }
 
 func TestWorkBuddyCachedUpgradeEvidence(t *testing.T) {
-	for _, mode := range []string{"same-root", "reenabled", "empty", "disabled"} {
+	for _, mode := range []string{"same-root", "reenabled", "empty", "disabled", "middle-disabled", "middle-empty", "middle-incomplete", "middle-cached"} {
 		t.Run(mode, func(t *testing.T) {
 			checkWorkBuddyCachedUpgrade(t, mode)
 		})
@@ -35,6 +35,7 @@ func TestWorkBuddyCachedUpgradeEvidence(t *testing.T) {
 
 func checkWorkBuddyCachedUpgrade(t *testing.T, mode string) {
 	reenabled := mode != "same-root"
+	middle := strings.HasPrefix(mode, "middle-")
 	root := testutil.RecycledTempDir(t)
 	for _, app := range []model.AgentKind{model.WorkBuddy, model.WorkBuddyAI} {
 		t.Run(app.String(), func(t *testing.T) {
@@ -44,12 +45,16 @@ func checkWorkBuddyCachedUpgrade(t *testing.T, mode string) {
 			if reenabled {
 				plans = append(plans, report.SourcePlan{Agent: app, Root: filepath.Join(dir, "logs2")})
 			}
-			if mode == "disabled" {
+			if mode == "disabled" || middle {
 				plans = append(plans, report.SourcePlan{Agent: app, Root: filepath.Join(dir, "terminal")})
 			}
 			opts := portReportOptions(filepath.Join(dir, "owned"), plans)
 			first := filepath.Join(logs, "p", "session.jsonl")
 			second := filepath.Join(plans[len(plans)-1].Root, "p", "after.jsonl")
+			var mid string
+			if middle {
+				mid = filepath.Join(plans[1].Root, "p", "middle.jsonl")
+			}
 			line := func(raw, record string, input int, stamp string) string {
 				body := strings.Replace(nativePairLine(app, "s", record, input), "hy3", raw, 1)
 				return strings.Replace(strings.ReplaceAll(body, "SEP", `\u001f`), "1791900000123", stamp, 1)
@@ -75,8 +80,11 @@ func checkWorkBuddyCachedUpgrade(t *testing.T, mode string) {
 			}
 			portWrite(t, first, earlyB+finalB)
 			portWrite(t, second, finalA)
-			if mode == "disabled" {
+			if mode == "disabled" || middle {
 				portWrite(t, filepath.Join(plans[1].Root, "p", "before.jsonl"), "{}\n")
+			}
+			if mode == "middle-cached" {
+				portWrite(t, mid, finalA)
 			}
 			check(2, "50", false)
 			editPositionFixture(t, opts.DataDir, func(db *sql.DB) {
@@ -91,6 +99,13 @@ func checkWorkBuddyCachedUpgrade(t *testing.T, mode string) {
 				if _, err := db.Exec("UPDATE usage_events SET event_key=?", anchor.LegacyNativeSourceKey()); err != nil {
 					t.Fatal(err)
 				}
+				if mode == "middle-cached" {
+					// v7 could checkpoint an ordinary loser while both its
+					// earlier evidence and its terminal were still pending.
+					if _, err := db.Exec("UPDATE source_files SET context_revision='7|workbuddy-model-v7' WHERE path=?", strings.ToLower(mid)); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if _, err := db.Exec(`INSERT INTO event_origins(event_id,app,origin_kind,origin_key,parser_revision)
 					SELECT event_id,app,origin_kind,?,parser_revision FROM event_origins LIMIT 1`, anchor.LegacyNativeSourceKey()); err != nil {
 					t.Fatal(err)
@@ -101,6 +116,12 @@ func checkWorkBuddyCachedUpgrade(t *testing.T, mode string) {
 				check(1, "30", false)
 				opts.SourcePlans = plans[1:]
 				portWrite(t, filepath.Join(plans[1].Root, "p", "before.jsonl"), earlyA)
+				if middle {
+					if mode != "middle-cached" {
+						portWrite(t, mid, finalA)
+					}
+					portWrite(t, second, line("last", "r", 39, "1791900000126"))
+				}
 			}
 			check(1, "30", true)
 			check(1, "30", true)
@@ -117,6 +138,12 @@ func checkWorkBuddyCachedUpgrade(t *testing.T, mode string) {
 			case "disabled":
 				opts.SourcePlans = plans[:2]
 				want = "40"
+			case "middle-disabled":
+				opts.SourcePlans = plans[:2]
+			case "middle-empty", "middle-cached":
+				portWrite(t, second, "")
+			case "middle-incomplete":
+				portWrite(t, second, "{\"status\":\"incomplete\"}\n")
 			}
 			check(2, want, false)
 			check(2, want, false)
@@ -374,7 +401,7 @@ func seedLegacyPair(t *testing.T, db *sql.DB, app model.AgentKind) {
 		"UPDATE event_aliases SET identity_value=(SELECT " + alias + " FROM usage_events WHERE id=" + keeper + ");" +
 		"DELETE FROM usage_events WHERE id=" + loser + ";" +
 		"DELETE FROM history_meta WHERE key LIKE 'native_winner_key:%';" +
-		"UPDATE source_files SET context_revision=replace(replace(replace(context_revision,'claude-terminal-v5','claude-terminal-v2'),'codex-quota-v4','codex-quota-v2'),'workbuddy-model-v7','workbuddy-model-v6');"
+		"UPDATE source_files SET context_revision=replace(replace(replace(context_revision,'claude-terminal-v5','claude-terminal-v2'),'codex-quota-v4','codex-quota-v2'),'workbuddy-model-v8','workbuddy-model-v6');"
 	if app != model.ClaudeCode {
 		sqlText += "UPDATE usage_events SET event_key=(SELECT origin_key FROM event_origins ORDER BY origin_key LIMIT 1);"
 	}
