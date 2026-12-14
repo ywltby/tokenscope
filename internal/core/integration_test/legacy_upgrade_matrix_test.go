@@ -81,9 +81,11 @@ func TestLegacyUpgradeCCS(t *testing.T) {
 			if strings.HasPrefix(mode, "representative") {
 				other = "z"
 			}
-			source := portActualCCS(t, root, portOverlapSession("session:2", "claude", raw, "session_log", donor, at, 100, 30),
+			mismatch := proxy != "" && proxy != donor
+			message := portOverlapSession("session:2", "claude", raw, "session_log", donor, at, 100, 30)
+			source := portActualCCS(t, root, message,
 				portOverlapSession("proxy-a", "claude", raw, "proxy", proxy, at, 100, 30))
-			reimport := func(data string, n uint64) {
+			importSource := func(data, source string, n uint64) {
 				t.Helper()
 				im, _ := portOverlapImporter(t, data)
 				p := portOverlapPreview(t, im, source, "Asia/Shanghai")
@@ -92,8 +94,23 @@ func TestLegacyUpgradeCCS(t *testing.T) {
 					t.Fatalf("inserted=%d duplicates=%d", r.RequestsInserted, p.RequestsSkippedDuplicateOfProxy)
 				}
 			}
-			reimport(o.DataDir, 1)
+			reimport := func(data string, n uint64) {
+				t.Helper()
+				importSource(data, source, n)
+			}
+			if mismatch {
+				seed := portActualCCS(t, testutil.RecycledTempDir(t), message,
+					portOverlapSession("proxy-a", "claude", raw, "proxy", donor, at, 100, 30))
+				importSource(o.DataDir, seed, 1)
+			} else {
+				reimport(o.DataDir, 1)
+			}
 			editPositionFixture(t, o.DataDir, func(db *sql.DB) {
+				if mismatch {
+					if _, err := db.Exec("UPDATE usage_events SET session_id=? WHERE event_key LIKE 'ccs|claude|proxy|%'", proxy); err != nil {
+						t.Fatal(err)
+					}
+				}
 				res, err := db.Exec("UPDATE event_aliases SET identity_value='s|msg|2' WHERE identity_scheme='claude-message' AND identity_value=?", model.IdentityPair(donor, "2"))
 				if err != nil {
 					t.Fatal(err)
@@ -102,7 +119,6 @@ func TestLegacyUpgradeCCS(t *testing.T) {
 					t.Fatalf("legacy aliases=%d: %v", n, err)
 				}
 			})
-			mismatch := proxy != "" && proxy != donor
 			reject := func() {
 				t.Helper()
 				im, _ := portOverlapImporter(t, o.DataDir)

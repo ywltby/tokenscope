@@ -15,6 +15,47 @@ import (
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
+func TestCCSProxyDonationCandidateIdentity(t *testing.T) {
+	ctx := t.Context()
+	db, err := history.Open(ctx, filepath.Join(testutil.RecycledTempDir(t), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, session := range []string{"x", "x|y"} {
+		matching := requestTestRaw("matching", "proxy", 1800000100)
+		matching.SessionID = &session
+		donor := requestTestRaw("session:two", "session_log", 1800000100)
+		donor.SessionID = &session
+		other := requestTestRaw("other", "proxy", 1800000101)
+		other.SessionID = requestTestPtr("z")
+		prefix := requestTestRaw("session:one", "proxy", 1800000101)
+		prefix.SessionID = &session
+		missing := prefix
+		missing.SessionID = nil
+		for _, conflict := range []rawRequest{other, prefix, missing} {
+			writes := collectRequestWrites(&ImportPreview{}, []rawRequest{conflict, donor})
+			if _, err := db.ClassifyImport(ctx, writes, nil); err == nil || !strings.Contains(err.Error(), "身份冲突") {
+				t.Errorf("expected first import to reject conflicting donation %+v, got %v", writes, err)
+			}
+			for _, rows := range [][]rawRequest{{conflict, matching, donor}, {matching, conflict, donor}} {
+				writes := collectRequestWrites(&ImportPreview{}, rows)
+				if len(writes) != 2 {
+					t.Fatalf("got %d writes, want 2", len(writes))
+				}
+				for _, write := range writes {
+					if strings.HasSuffix(write.EventKey, "|matching") && (len(write.Aliases) != 1 || write.Aliases[0].Value != model.IdentityPair(session, "two")) {
+						t.Errorf("expected alias on compatible proxy, got %+v", writes)
+					}
+				}
+				if _, err := db.ClassifyImport(ctx, writes, nil); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	}
+}
+
 func TestCCSPreviewCommitDiscardBindsGenerationAndTransfersAlias(t *testing.T) {
 	ctx := context.Background()
 	root := testutil.RecycledTempDir(t)

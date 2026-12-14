@@ -20,7 +20,7 @@ import (
 )
 
 // ParseRevision also replays files cached with ambiguous source fingerprints.
-const ParseRevision = "workbuddy-model-v6"
+const ParseRevision = "workbuddy-model-v7"
 
 // Options binds the application identity and the already resolved projects
 // root. Default and manually configured roots are selected by discovery.

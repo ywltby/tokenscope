@@ -65,15 +65,12 @@ func conflictingDonor(session *string, donor string) bool {
 // previously separate native row. The native terminal can exceed the proxy.
 func reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows []Row) (claudeAliasUpgrade, error) {
 	var none claudeAliasUpgrade
-	if len(rows) == 0 {
-		return none, nil
-	}
-	proxy := rows[0]
-	if proxy.EventKey != w.EventKey || proxy.OriginRank != int64(CcsImport) || nonempty(proxy.RecordID) {
-		return none, nil
-	}
 	// Ordinary writes also add aliases. Validate every donation before
 	// deciding whether this import needs a legacy alias upgrade.
+	var proxy Row
+	if len(rows) > 0 {
+		proxy = rows[0]
+	}
 	var donor, message string
 	for _, a := range w.Aliases {
 		if a.Scheme != "claude-message" || a.App != w.App {
@@ -81,12 +78,31 @@ func reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows [
 		}
 		var ok bool
 		donor, message, ok = decodeClaudeMessage(a.Value)
-		if !ok {
-			return none, errors.New("身份冲突：无法核实捐赠消息的会话")
+		if !ok || conflictingDonor(w.SessionID, donor) {
+			return none, errors.New("身份冲突：无法核实代理与捐赠消息的会话")
 		}
-		if conflictingDonor(proxy.SessionID, donor) || conflictingDonor(w.SessionID, donor) {
+		if nonempty(w.RecordID) && *w.RecordID != message {
+			return none, errors.New("身份冲突：代理消息与捐赠消息不符")
+		}
+		if nonempty(proxy.RecordID) && *proxy.RecordID != message {
+			return none, errors.New("身份冲突：原生消息与捐赠消息不符")
+		}
+		if !conflictingDonor(proxy.SessionID, donor) {
+			continue
+		}
+		if proxy.OriginRank != int64(NativeLog) || !nonempty(proxy.RecordID) {
 			return none, errors.New("身份冲突：旧代理的会话与捐赠消息的会话不符")
 		}
+		owner, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: proxy.App, Scheme: a.Scheme, Value: a.Value})
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return none, err
+		}
+		if owner != proxy.ID {
+			return none, errors.New("身份冲突：捐赠消息不属于已有原生副本")
+		}
+	}
+	if proxy.EventKey != w.EventKey || proxy.OriginRank != int64(CcsImport) || nonempty(proxy.RecordID) {
+		return none, nil
 	}
 	if len(rows) > 2 || len(w.Aliases) != 1 || donor == "" || strings.Contains(w.Aliases[0].Value, "|") ||
 		len(w.Origins) != 1 || len(w.CodeBuddyObservations) != 0 ||

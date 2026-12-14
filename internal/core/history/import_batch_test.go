@@ -22,7 +22,7 @@ func TestLegacyProxyRejectsConflictingDonorWithoutPreview(t *testing.T) {
 		_, err := db.ApplyImportBatch(ctx, []EventWrite{w}, nil, KeepExisting, newRollupTestRun(), nil)
 		return err
 	}
-	if err := apply(); err != nil {
+	if _, err := db.WriteCollected(ctx, []EventWrite{w}, nil); err != nil {
 		t.Fatal(err)
 	}
 	before := rollupTestGeneration(t, ctx, db)
@@ -30,7 +30,7 @@ func TestLegacyProxyRejectsConflictingDonorWithoutPreview(t *testing.T) {
 	if err := apply(); err == nil || !strings.Contains(err.Error(), "身份冲突") {
 		t.Fatalf("mismatched proxy: %v", err)
 	}
-	if rollupTestGeneration(t, ctx, db) != before || ccsAuditShape(t, ctx, db) != [4]int{1, 1, 0, 1} {
+	if rollupTestGeneration(t, ctx, db) != before || ccsAuditShape(t, ctx, db) != [4]int{1, 1, 0, 0} {
 		t.Fatal("rejected reimport changed history")
 	}
 }

@@ -61,9 +61,10 @@ func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v, terminal Even
 		return claudeAliasUpgrade{}, err
 	}
 	u := claudeAliasUpgrade{alias: sqlcgen.UpgradeClaudeMessageAliasParams{EventID: id, OldValue: old, NewValue: next.Value}}
+	exact := old == next.Value
 	switch row.OriginRank {
 	case int64(NativeLog):
-		if !sameText(row.RecordID, v.RecordID) {
+		if exact || !sameText(row.RecordID, v.RecordID) {
 			return claudeAliasUpgrade{}, nil
 		}
 		links, err := q.CountClaudeLinks(ctx, id)
@@ -71,33 +72,39 @@ func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v, terminal Even
 			return claudeAliasUpgrade{}, err
 		}
 	case int64(CcsImport):
-		// A reimport can restore the donor's exact tuple even if this
-		// batch contains only a different split of the same old string.
-		if !nonempty(row.RecordID) && strings.HasPrefix(row.EventKey, "ccs|claude|proxy|") {
+		if nonempty(row.RecordID) || !strings.HasPrefix(row.EventKey, "ccs|claude|proxy|") {
+			return claudeAliasUpgrade{}, nil
+		}
+		value, donor := next.Value, *v.SessionID
+		if !exact {
 			encoded, err := q.ListEncodedClaudeMessages(ctx, id)
 			if err != nil {
 				return claudeAliasUpgrade{}, err
 			}
-			if value, donor := restoredClaudeAlias(encoded, old); value != "" {
-				u.alias.NewValue = value
-				if conflictingDonor(row.SessionID, donor) {
-					// An older reimport may have added the wrong tuple before
-					// collection. Keep the original alias and its generation.
-					links, err := q.CountClaudeLinks(ctx, id)
-					if err != nil {
-						return claudeAliasUpgrade{}, err
-					}
-					owned, err := ownsProxyOrigin(ctx, q, Row(row))
-					if err != nil {
-						return claudeAliasUpgrade{}, err
-					}
-					if !owned || links.Origins != 1 || links.Aliases != links.Messages {
-						return claudeAliasUpgrade{}, errors.New("身份冲突：无法核实旧代理的消息别名归属")
-					}
-					u.revoke = true
+			value, donor = restoredClaudeAlias(encoded, old)
+		}
+		if value != "" {
+			u.alias.NewValue = value
+			if !conflictingDonor(row.SessionID, donor) {
+				if exact {
+					return claudeAliasUpgrade{}, nil
 				}
 				return u, nil
 			}
+			links, err := q.CountClaudeLinks(ctx, id)
+			if err != nil {
+				return claudeAliasUpgrade{}, err
+			}
+			owned, err := ownsProxyOrigin(ctx, q, Row(row))
+			if err != nil {
+				return claudeAliasUpgrade{}, err
+			}
+			if !owned || links.Origins != 1 || links.Aliases != links.Messages {
+				return claudeAliasUpgrade{}, errors.New("身份冲突：无法核实旧代理的消息别名归属")
+			}
+			u.revoke = true
+			u.alias.OldValue = value
+			return u, nil
 		}
 		if ok, err := legacyProxyHit(ctx, q, Row(row), v); err != nil || !ok {
 			return claudeAliasUpgrade{}, err
@@ -196,14 +203,24 @@ func legacyClaudeMembers(ctx context.Context, q *sqlcgen.Queries, writes []Event
 			if i >= 0 {
 				v = w.ClaudeObservations[i]
 			}
-			next, old, ok := legacyPair(v)
-			if !ok || seen[next.Value] || !sameText(v.RecordID, w.RecordID) || !slices.Contains(w.Aliases, next) {
+			if !nonempty(v.SessionID) || !sameText(v.RecordID, w.RecordID) {
+				continue
+			}
+			next := EventAlias{App: w.App, Scheme: "claude-message", Value: model.IdentityPair(*v.SessionID, *v.RecordID)}
+			if seen[next.Value] || !slices.Contains(w.Aliases, next) {
 				continue
 			}
 			if _, ok := claudeRead(v); !ok {
 				continue
 			}
-			u, err := legacyClaudeOwner(ctx, q, v, w, next, old)
+			old := *v.SessionID + "|" + *v.RecordID
+			if next.Value == old {
+				seen[next.Value] = true
+			}
+			u, err := legacyClaudeOwner(ctx, q, v, w, next, next.Value)
+			if err == nil && u.alias.EventID == 0 && old != next.Value {
+				u, err = legacyClaudeOwner(ctx, q, v, w, next, old)
+			}
 			if err != nil {
 				return nil, nil, err
 			}
@@ -213,13 +230,14 @@ func legacyClaudeMembers(ctx context.Context, q *sqlcgen.Queries, writes []Event
 			seen[next.Value] = true
 			// Two different tuples can both match a donated alias. Do
 			// not let batch order select the proxy's owner.
-			if prior, found := claims[old]; found {
+			claim := u.alias.OldValue
+			if prior, found := claims[claim]; found {
 				if candidates[prior].upgrade != u {
 					ambiguous[candidates[prior].index], ambiguous[index] = true, true
 				}
 				continue
 			}
-			claims[old] = len(candidates)
+			claims[claim] = len(candidates)
 			candidates = append(candidates, candidate{index, u})
 		}
 	}

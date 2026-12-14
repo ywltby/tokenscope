@@ -391,13 +391,15 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		}
 	}
 	var events []model.UsageEvent
-	type cachedClaudeFile struct {
+	type cachedFile struct {
 		path, key string
 		row       discovery.ResolvedRoot
 		mapping   *claude.ProjectMapping
 		stamp     fileStamp
 	}
-	var cachedClaude []cachedClaudeFile
+	var cachedClaude, cachedWorkBuddy []cachedFile
+	const ambiguousWorkBuddy = "|unit-separator"
+	recheckWorkBuddy := make(map[model.AgentKind]bool)
 	var quotaPairs []history.CodexQuotaPair
 	var unresolvedQuota bool
 	var retractions []history.EventRetraction
@@ -528,13 +530,17 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			if row.App == model.Codex {
 				cached = old.CodexContentStamp()
 			}
-			if !opts.Refresh && fp != "" && (ag == nil || textHash != "") && old.State == "present" && cached == fp && old.ContextRevision == rev {
-				hashCollectionFile(digest, keyPath, old.Fingerprint, rev)
+			isWorkBuddy := row.App == model.WorkBuddy || row.App == model.WorkBuddyAI
+			ambiguous := isWorkBuddy && old.ContextRevision == rev+ambiguousWorkBuddy
+			if !opts.Refresh && fp != "" && (ag == nil || textHash != "") && old.State == "present" && cached == fp && (old.ContextRevision == rev || ambiguous) {
+				hashCollectionFile(digest, keyPath, old.Fingerprint, old.ContextRevision)
 				if row.App == model.Codex && old.Diagnostic != nil && *old.Diagnostic == history.CodexQuotaDiagnostic {
 					unresolvedQuota = true
 				}
 				if row.App == model.ClaudeCode {
-					cachedClaude = append(cachedClaude, cachedClaudeFile{path, keyPath, row, mapping, before})
+					cachedClaude = append(cachedClaude, cachedFile{path, keyPath, row, mapping, before})
+				} else if ambiguous {
+					cachedWorkBuddy = append(cachedWorkBuddy, cachedFile{path, keyPath, row, nil, before})
 				}
 				stats.AddFile(source.FileParse{Stats: cachedSourceStats(old.Stats)})
 				continue
@@ -545,6 +551,15 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 			after := stampFile(path, row, opts.AcceptanceRoot)
 			stable := before.valid && after == before
+			if isWorkBuddy && len(parsed.Events) > 0 {
+				recheckWorkBuddy[row.App] = true
+				for _, event := range parsed.Events {
+					if event.HasFingerprintSeparator() {
+						rev += ambiguousWorkBuddy
+						break
+					}
+				}
+			}
 			if row.App == model.Codex && parsed.ContentSHA256 != nil {
 				// Use the bytes just parsed. Reusing the stored hash here could
 				// turn a same-timestamp rewrite into authority to erase a request.
@@ -624,6 +639,21 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				}
 			}
 		}
+	}
+	for _, file := range cachedWorkBuddy {
+		if !recheckWorkBuddy[file.row.App] {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		parsed, err := parseFile(file.path, file.row, opts.AcceptanceRoot, nil, nil)
+		if err != nil || parsed.Stats.IOErrors != 0 || parsed.PendingTail || stampFile(file.path, file.row, opts.AcceptanceRoot) != file.stamp {
+			warn(file.row.App, sourceDisplayName(file.row.App)+" 的相关来源无法稳定复核："+file.path)
+			out.RetryRequired = true
+			continue
+		}
+		events = append(events, parsed.Events...)
 	}
 	batch := buildNativeBatchWithModels(events, func(e model.UsageEvent) (string, bool) {
 		row, ok := agModels[e.SourcePath]

@@ -25,6 +25,91 @@ func nativePairLine(app model.AgentKind, session, id string, input int) string {
 	}
 }
 
+func TestWorkBuddyCachedUpgradeEvidence(t *testing.T) {
+	for _, mode := range []string{"same-root", "reenabled"} {
+		t.Run(mode, func(t *testing.T) {
+			checkWorkBuddyCachedUpgrade(t, mode == "reenabled")
+		})
+	}
+}
+
+func checkWorkBuddyCachedUpgrade(t *testing.T, reenabled bool) {
+	root := testutil.RecycledTempDir(t)
+	for _, app := range []model.AgentKind{model.WorkBuddy, model.WorkBuddyAI} {
+		t.Run(app.String(), func(t *testing.T) {
+			dir := filepath.Join(root, app.String())
+			logs := filepath.Join(dir, "logs")
+			plans := []report.SourcePlan{{Agent: app, Root: logs}}
+			if reenabled {
+				plans = append(plans, report.SourcePlan{Agent: app, Root: filepath.Join(dir, "logs2")})
+			}
+			opts := portReportOptions(filepath.Join(dir, "owned"), plans)
+			first := filepath.Join(logs, "p", "session.jsonl")
+			second := filepath.Join(plans[len(plans)-1].Root, "p", "after.jsonl")
+			line := func(raw, record string, input int, stamp string) string {
+				body := strings.Replace(nativePairLine(app, "s", record, input), "hy3", raw, 1)
+				return strings.Replace(strings.ReplaceAll(body, "SEP", `\u001f`), "1791900000123", stamp, 1)
+			}
+			earlyA := line("mSEPs", "r", 9, "1791900000123")
+			earlyB := line("m", "sSEPr", 9, "1791900000123")
+			finalA := line("new", "r", 19, "1791900000125")
+			finalB := line("m", "sSEPr", 29, "1791900000124")
+			check := func(wantRequests uint64, wantTokens string, warn bool) {
+				t.Helper()
+				service := portService(t)
+				result, err := service.Summary(t.Context(), opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				service.Release(result.QueryID)
+				if err := service.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if result.Totals.Requests != wantRequests || result.Totals.Tokens.Total().String() != wantTokens || (len(result.Warnings) > 0) != warn {
+					t.Fatalf("requests=%d tokens=%s warnings=%v", result.Totals.Requests, result.Totals.Tokens.Total(), result.Warnings)
+				}
+			}
+			portWrite(t, first, earlyB+finalB)
+			portWrite(t, second, finalA)
+			check(2, "50", false)
+			editPositionFixture(t, opts.DataDir, func(db *sql.DB) {
+				anchor := model.UsageEvent{Agent: app, TS: time.UnixMilli(1791900000123).UTC(), Model: "m", SessionID: "s",
+					RecordID: "s\x1fr", InputTokens: 9, OutputTokens: 1, SourcePath: first}
+				if _, err := db.Exec(`UPDATE event_aliases SET event_id=(SELECT id FROM usage_events WHERE record_id<>'r');
+					DELETE FROM event_origins WHERE event_id=(SELECT id FROM usage_events WHERE record_id='r');
+					DELETE FROM usage_events WHERE record_id='r';
+					UPDATE source_files SET context_revision='7|workbuddy-model-v6'`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec("UPDATE usage_events SET event_key=?", anchor.LegacyNativeSourceKey()); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(`INSERT INTO event_origins(event_id,app,origin_kind,origin_key,parser_revision)
+					SELECT event_id,app,origin_kind,?,parser_revision FROM event_origins LIMIT 1`, anchor.LegacyNativeSourceKey()); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if reenabled {
+				opts.SourcePlans = plans[:1]
+				check(1, "30", false)
+				opts.SourcePlans = plans[1:]
+				portWrite(t, filepath.Join(plans[1].Root, "p", "before.jsonl"), earlyA)
+			}
+			check(1, "30", true)
+			check(1, "30", true)
+			if reenabled {
+				opts.SourcePlans = plans
+			} else {
+				portWrite(t, second, earlyA+finalA)
+			}
+			check(2, "50", false)
+			check(2, "50", false)
+			opts.Refresh = true
+			check(2, "50", false)
+		})
+	}
+}
+
 func TestWorkBuddyContinuousUpgrade(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	for _, app := range []model.AgentKind{model.WorkBuddy, model.WorkBuddyAI} {
@@ -273,7 +358,7 @@ func seedLegacyPair(t *testing.T, db *sql.DB, app model.AgentKind) {
 		"UPDATE event_aliases SET identity_value=(SELECT " + alias + " FROM usage_events WHERE id=" + keeper + ");" +
 		"DELETE FROM usage_events WHERE id=" + loser + ";" +
 		"DELETE FROM history_meta WHERE key LIKE 'native_winner_key:%';" +
-		"UPDATE source_files SET context_revision=replace(replace(replace(context_revision,'claude-terminal-v5','claude-terminal-v2'),'codex-quota-v4','codex-quota-v2'),'workbuddy-model-v6','');"
+		"UPDATE source_files SET context_revision=replace(replace(replace(context_revision,'claude-terminal-v5','claude-terminal-v2'),'codex-quota-v4','codex-quota-v2'),'workbuddy-model-v7','workbuddy-model-v6');"
 	if app != model.ClaudeCode {
 		sqlText += "UPDATE usage_events SET event_key=(SELECT origin_key FROM event_origins ORDER BY origin_key LIMIT 1);"
 	}

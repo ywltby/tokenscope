@@ -204,6 +204,23 @@ func proxyKey(raw *rawRequest) proxyFingerprint {
 	return proxyFingerprint{app: raw.AppType, input: raw.InputTokens, output: raw.OutputTokens, read: raw.CacheReadTokens}
 }
 
+func proxyDonationConflict(proxy, donor *rawRequest) bool {
+	if donor.AppType != "claude" || donor.SessionID == nil || *donor.SessionID == "" || donor.RequestID == nil {
+		return false
+	}
+	if message, ok := strings.CutPrefix(*donor.RequestID, sessionRequestIDPrefix); !ok || message == "" {
+		return false
+	}
+	if proxy.SessionID != nil && *proxy.SessionID != "" && *proxy.SessionID != *donor.SessionID {
+		return true
+	}
+	if proxy.RequestID == nil {
+		return false
+	}
+	message, ok := strings.CutPrefix(*proxy.RequestID, sessionRequestIDPrefix)
+	return ok && message != "" && *proxy.RequestID != *donor.RequestID
+}
+
 func buildProxyIndex(rows []rawRequest) proxyIndex {
 	proxies := make(map[proxyFingerprint][]int)
 	for i := range rows {
@@ -219,23 +236,31 @@ func buildProxyIndex(rows []rawRequest) proxyIndex {
 		if !ccsSessionSource(row.DataSource) {
 			continue
 		}
+		selected := -1
 		for _, p := range proxies[proxyKey(row)] {
 			proxy := &rows[p]
 			if !cacheCreationCompatible(proxy, row) || !history.CCSProxyCompatible(proxy.CreatedAt, row.CreatedAt, proxy.Model, row.Model) {
 				continue
 			}
-			index.duplicates[i] = true
-			if app, ok := mapApp(row.AppType); ok {
-				if aliases := sessionRowAliases(app, row); len(aliases) != 0 {
-					if index.inherited == nil {
-						index.inherited = make(map[int][]history.EventAlias)
-					}
-					index.inherited[p] = append(index.inherited[p], aliases...)
-				}
+			if selected == -1 {
+				selected = p
 			}
-			// Rust chooses the first matching successful proxy, not the
-			// nearest timestamp or the row with the most detailed price.
-			break
+			if !proxyDonationConflict(proxy, row) {
+				selected = p
+				break
+			}
+		}
+		if selected == -1 {
+			continue
+		}
+		index.duplicates[i] = true
+		if app, ok := mapApp(row.AppType); ok {
+			if aliases := sessionRowAliases(app, row); len(aliases) != 0 {
+				if index.inherited == nil {
+					index.inherited = make(map[int][]history.EventAlias)
+				}
+				index.inherited[selected] = append(index.inherited[selected], aliases...)
+			}
 		}
 	}
 	return index
