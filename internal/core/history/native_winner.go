@@ -137,6 +137,13 @@ func visitNativeOrigins(ctx context.Context, q *sqlcgen.Queries, id int64, app m
 
 func selectNativeWinner(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWrite, candidate model.UsageEvent) (storedWriteDecision, error) {
 	d := storedWriteDecision{class: Stale, payload: w}
+	// A model change can remove the last separator from a formerly
+	// colliding reading. A foreign alias cannot authorize an update.
+	if (w.App == model.WorkBuddy || w.App == model.WorkBuddyAI) &&
+		(!sameText(row.SessionID, w.SessionID) || !sameText(row.RecordID, w.RecordID)) {
+		d.unprovenNative = true
+		return d, nil
+	}
 	t, err := row.TokensParsed()
 	if err != nil {
 		return d, err

@@ -26,6 +26,17 @@ func upgradeReading(t *testing.T, o report.SummaryOptions, phase string, request
 
 func checkUpgradeReading(t *testing.T, o report.SummaryOptions, phase string, requests, total, input int) {
 	t.Helper()
+	r := readUpgradeSummary(t, o, phase)
+	if requests == 0 {
+		return
+	}
+	if r.Totals.Requests != uint64(requests) || r.Totals.Tokens.Total().String() != strconv.Itoa(total) || r.Totals.Tokens.Input.String() != strconv.Itoa(input) || r.AmbiguousClaudeProxies != 0 || len(r.Warnings) != 0 {
+		t.Fatalf("%s: requests=%d tokens=%s input=%s pending=%d warnings=%v", phase, r.Totals.Requests, r.Totals.Tokens.Total(), r.Totals.Tokens.Input, r.AmbiguousClaudeProxies, r.Warnings)
+	}
+}
+
+func readUpgradeSummary(t *testing.T, o report.SummaryOptions, phase string) report.SummaryReport {
+	t.Helper()
 	s := portService(t)
 	r, err := s.Summary(t.Context(), o)
 	if err != nil {
@@ -35,12 +46,7 @@ func checkUpgradeReading(t *testing.T, o report.SummaryOptions, phase string, re
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if requests == 0 {
-		return
-	}
-	if r.Totals.Requests != uint64(requests) || r.Totals.Tokens.Total().String() != strconv.Itoa(total) || r.Totals.Tokens.Input.String() != strconv.Itoa(input) || r.AmbiguousClaudeProxies != 0 || len(r.Warnings) != 0 {
-		t.Fatalf("%s: requests=%d tokens=%s input=%s pending=%d warnings=%v", phase, r.Totals.Requests, r.Totals.Tokens.Total(), r.Totals.Tokens.Input, r.AmbiguousClaudeProxies, r.Warnings)
-	}
+	return r
 }
 
 func TestLegacyUpgradeCCS(t *testing.T) {
@@ -52,6 +58,7 @@ func TestLegacyUpgradeCCS(t *testing.T) {
 		"sibling-sid-first-tail-stream", "sibling-blank-first-tail-stream", "sibling-mismatch-tail-stream",
 		"single-mismatch-first-tail-stream", "sibling-mismatch-first-stream", "representative-mismatch-first-stream",
 		"sibling-peer-first-tail-stream", "single-mismatch-bound-stream", "sibling-peer-bound-tail-stream",
+		"single-mismatch-bound-multi-stream", "sibling-mismatch-bound-multi-stream",
 	} {
 		t.Run(mode, func(t *testing.T) {
 			root := filepath.Join(base, mode)
@@ -108,6 +115,11 @@ func TestLegacyUpgradeCCS(t *testing.T) {
 			case strings.Contains(mode, "-bound-"):
 				// A previous reimport attached the incompatible tuple alongside the old alias.
 				editPositionFixture(t, o.DataDir, func(db *sql.DB) {
+					if strings.Contains(mode, "-multi-") {
+						if _, err := db.Exec("INSERT INTO event_aliases(event_id,app,identity_scheme,identity_value) SELECT event_id,app,identity_scheme,'x|aux' FROM event_aliases WHERE identity_value='s|msg|2'"); err != nil {
+							t.Fatal(err)
+						}
+					}
 					if _, err := db.Exec("INSERT INTO event_aliases(event_id,app,identity_scheme,identity_value) SELECT event_id,app,identity_scheme,? FROM event_aliases WHERE identity_value='s|msg|2'", model.IdentityPair(donor, "2")); err != nil {
 						t.Fatal(err)
 					}
@@ -171,6 +183,13 @@ func TestLegacyUpgradeCCS(t *testing.T) {
 					if err != nil || owners != 2 {
 						t.Fatalf("origin owners=%d: %v", owners, err)
 					}
+					if strings.Contains(mode, "-multi-") {
+						var n int
+						err := db.QueryRow("SELECT COUNT(*) FROM event_aliases JOIN event_origins USING(event_id) WHERE origin_kind='ccs_request' AND identity_value IN ('x|aux','s|msg|2')").Scan(&n)
+						if err != nil || n != 2 {
+							t.Fatalf("retained proxy aliases=%d: %v", n, err)
+						}
+					}
 				})
 				return
 			}
@@ -200,9 +219,9 @@ func seedWorkBuddyUpgrade(t *testing.T, dir string, b model.UsageEvent, direct b
 			}
 		}
 		var id int64
-		keep := "s\x1fr"
-		if direct {
-			keep = "r"
+		keep := b.RecordID
+		if !direct {
+			keep = "s\x1fr"
 		}
 		if err := db.QueryRow("SELECT id FROM usage_events WHERE record_id=?", keep).Scan(&id); err != nil {
 			t.Fatal(err)
@@ -214,10 +233,84 @@ func seedWorkBuddyUpgrade(t *testing.T, dir string, b model.UsageEvent, direct b
 		exec("DELETE FROM history_meta WHERE key LIKE 'native_winner_key:%'")
 		if direct {
 			exec("DELETE FROM event_origins")
+			exec("UPDATE event_aliases SET identity_value=? WHERE identity_value=?", b.SessionID+"|"+b.RecordID, model.IdentityPair(b.SessionID, b.RecordID))
 		}
 		exec("INSERT INTO event_origins(event_id,app,origin_kind,origin_key,parser_revision) VALUES (?,?,'native_file',?,1)", id, b.Agent.String(), b.LegacyNativeSourceKey())
 		exec("UPDATE source_files SET context_revision='7|workbuddy-model-v2'")
 	})
+}
+
+func TestLegacyWorkBuddyTerminalIdentity(t *testing.T) {
+	base := testutil.RecycledTempDir(t)
+	for _, app := range []model.AgentKind{model.WorkBuddy, model.WorkBuddyAI} {
+		for _, mode := range []string{"mixed", "mixed-tied", "mixed-leading", "cut", "cut-staged", "cut-reverse"} {
+			t.Run(app.String()+"/"+mode, func(t *testing.T) {
+				root := filepath.Join(base, app.String(), mode)
+				logs := filepath.Join(root, "logs")
+				path := filepath.Join(logs, "proj", "session.jsonl")
+				o := portReportOptions(filepath.Join(root, "owned"), []report.SourcePlan{{Agent: app, Root: logs}})
+				const start = 1791900000123
+				cut := strings.HasPrefix(mode, "cut")
+				sid := "x|y"
+				if cut {
+					sid = "s"
+				}
+				line := func(raw, session, record string, input int, ms int64) string {
+					body := strings.Replace(nativePairLine(app, session, record, input), "hy3", raw, 1)
+					return strings.ReplaceAll(strings.Replace(body, "1791900000123", strconv.FormatInt(ms, 10), 1), "SEP", "\\u001f")
+				}
+				a, b := line("mSEP"+sid, "s", "r", 9, start), line("m", sid, "sSEPr", 9, start)
+				portWrite(t, path, b+a)
+				upgradeReading(t, o, "seed", 2, 20)
+				original := model.UsageEvent{Agent: app, TS: time.UnixMilli(start).UTC(), Model: "m", SessionID: sid, RecordID: "s\x1fr", InputTokens: 9, OutputTokens: 1, SourcePath: path}
+				seedWorkBuddyUpgrade(t, o.DataDir, original, true)
+				nextB := line("m", sid, "sSEPr", 29, start+2)
+				total := 50
+				nextA := line("mSEP"+sid, "s", "r", 19, start+3)
+				if mode == "mixed-tied" {
+					nextA, total = line("mSEP"+sid, "s", "r", 29, start+2), 60
+				}
+				body := b + nextB + a + nextA
+				if mode == "mixed-leading" {
+					body = a + nextA + b + nextB
+				}
+				if cut {
+					if mode == "cut-staged" {
+						portWrite(t, path, b+nextB)
+						checkUpgradeReading(t, o, "B", 1, 30, 29)
+					}
+					ta := int64(start + 3)
+					if mode == "cut-reverse" {
+						ta = start + 1
+					}
+					body = b + nextB + line("new", "s", "r", 19, ta)
+					portWrite(t, path, body)
+					for i := range 3 {
+						o.Refresh = i == 2
+						r := readUpgradeSummary(t, o, "missing A")
+						if r.Totals.Requests != 1 || r.Totals.Tokens.Total().String() != "30" || len(r.Warnings) == 0 {
+							t.Fatalf("read %d: expected B and a warning, got %+v %v", i, r.Totals, r.Warnings)
+						}
+					}
+					body += a
+				}
+				portWrite(t, path, body)
+				upgradeReading(t, o, "complete", 2, total)
+				editPositionFixture(t, o.DataDir, func(db *sql.DB) {
+					var n int
+					err := db.QueryRow(`SELECT COUNT(*) FROM event_aliases a JOIN usage_events u ON a.event_id=u.id
+						WHERE a.identity_scheme='workbuddy-message' AND
+						 ((u.record_id=? AND a.identity_value=?) OR (u.record_id='r' AND a.identity_value='s|r'))`,
+						original.RecordID, model.IdentityPair(sid, original.RecordID)).Scan(&n)
+					if err != nil || n != 2 {
+						t.Fatalf("verified aliases=%d: %v", n, err)
+					}
+				})
+				o.Refresh = true
+				upgradeReading(t, o, "force", 2, total)
+			})
+		}
+	}
 }
 
 func TestLegacyUpgradeWorkBuddy(t *testing.T) {

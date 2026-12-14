@@ -53,7 +53,7 @@ func markPendingProxy(ctx context.Context, q *sqlcgen.Queries, u claudeAliasUpgr
 }
 
 func proxyReimportCandidate(w EventWrite) bool {
-	return w.App == model.ClaudeCode && len(w.Aliases) == 1 && strings.HasPrefix(w.Aliases[0].Value, "v2:") &&
+	return w.Precedence == CcsImport && w.App == model.ClaudeCode && len(w.Aliases) != 0 &&
 		strings.HasPrefix(w.EventKey, "ccs|claude|proxy|")
 }
 
@@ -65,21 +65,35 @@ func conflictingDonor(session *string, donor string) bool {
 // previously separate native row. The native terminal can exceed the proxy.
 func reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows []Row) (claudeAliasUpgrade, error) {
 	var none claudeAliasUpgrade
-	if w.Precedence != CcsImport || w.App != model.ClaudeCode || len(rows) == 0 || len(rows) > 2 ||
-		!strings.HasPrefix(w.EventKey, "ccs|claude|proxy|") || len(w.Aliases) != 1 || len(w.Origins) != 1 ||
-		w.Aliases[0].Scheme != "claude-message" || w.Aliases[0].App != w.App || len(w.CodeBuddyObservations) != 0 ||
-		w.Origins[0].Kind != "ccs_request" || w.Origins[0].Key != w.EventKey {
+	if len(rows) == 0 {
 		return none, nil
 	}
 	proxy := rows[0]
 	if proxy.EventKey != w.EventKey || proxy.OriginRank != int64(CcsImport) || nonempty(proxy.RecordID) {
 		return none, nil
 	}
-	a := w.Aliases[0]
-	donor, message, ok := decodeClaudeMessage(a.Value)
-	if !ok {
+	// Ordinary writes also add aliases. Validate every donation before
+	// deciding whether this import needs a legacy alias upgrade.
+	var donor, message string
+	for _, a := range w.Aliases {
+		if a.Scheme != "claude-message" || a.App != w.App {
+			continue
+		}
+		var ok bool
+		donor, message, ok = decodeClaudeMessage(a.Value)
+		if !ok {
+			return none, errors.New("身份冲突：无法核实捐赠消息的会话")
+		}
+		if conflictingDonor(proxy.SessionID, donor) || conflictingDonor(w.SessionID, donor) {
+			return none, errors.New("身份冲突：旧代理的会话与捐赠消息的会话不符")
+		}
+	}
+	if len(rows) > 2 || len(w.Aliases) != 1 || donor == "" || strings.Contains(w.Aliases[0].Value, "|") ||
+		len(w.Origins) != 1 || len(w.CodeBuddyObservations) != 0 ||
+		w.Origins[0].Kind != "ccs_request" || w.Origins[0].Key != w.EventKey {
 		return none, nil
 	}
+	a := w.Aliases[0]
 	old := donor + "|" + message
 	id, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: w.App.String(), Scheme: a.Scheme, Value: old})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -87,10 +101,6 @@ func reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows [
 	}
 	if err != nil || id != proxy.ID {
 		return none, err
-	}
-	// An empty plan would let the ordinary import attach this alias.
-	if conflictingDonor(proxy.SessionID, donor) || conflictingDonor(w.SessionID, donor) {
-		return none, errors.New("身份冲突：旧代理的会话与捐赠消息的会话不符")
 	}
 	if !rowContentEqual(proxy, w) {
 		return none, nil

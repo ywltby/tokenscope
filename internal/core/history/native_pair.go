@@ -218,7 +218,14 @@ func collidedFingerprint(ctx context.Context, q *sqlcgen.Queries, w EventWrite, 
 			return conflict, err
 		}
 	}
-	owner, err := lookup(alias(old))
+	retained := alias(old)
+	owner, err := lookup(retained)
+	if errors.Is(err, sql.ErrNoRows) && !weakCodex(w) && !strings.Contains(retained.Value, "|") {
+		// Before the first write the retained row can still own the
+		// unescaped alias. Its stored IDs determine the exact split.
+		retained.Value = old.SessionID + "|" + old.RecordID
+		owner, err = lookup(retained)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return conflict, nil
 	}

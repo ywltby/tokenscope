@@ -35,6 +35,43 @@ func TestLegacyProxyRejectsConflictingDonorWithoutPreview(t *testing.T) {
 	}
 }
 
+func TestLegacyProxyChecksEveryDonor(t *testing.T) {
+	ctx := t.Context()
+	db := openRollupTestHistory(t, ctx)
+	const key = "ccs|claude|proxy|p2"
+	session := "x"
+	write := func(ids ...string) EventWrite {
+		w := ccsBatchTestEvent(key, key, time.Unix(1700000000, 0).UTC(), 100, ids...)
+		w.SessionID = &session
+		return w
+	}
+	commit := func(w EventWrite) error {
+		_, err := db.ApplyImportBatch(ctx, []EventWrite{w}, nil, KeepExisting, newRollupTestRun(), nil)
+		return err
+	}
+	if err := commit(write("x|old3")); err != nil {
+		t.Fatal(err)
+	}
+	valid := model.IdentityPair("x", "old|3")
+	if err := commit(write(valid, "x|aux")); err != nil {
+		t.Fatal(err)
+	}
+	before := rollupTestGeneration(t, ctx, db)
+	encoded := model.IdentityPair("s|msg", "2")
+	for _, w := range []EventWrite{write("s|2"), write(encoded), write("x|aux", encoded), write("s|2", valid), write(valid, "s|2")} {
+		_, err := db.ClassifyImport(ctx, []EventWrite{w}, nil)
+		if err == nil || !strings.Contains(err.Error(), "身份冲突") {
+			t.Errorf("preview %v: %v", w.Aliases, err)
+		}
+		if err := commit(w); err == nil || !strings.Contains(err.Error(), "身份冲突") {
+			t.Errorf("commit %v: %v", w.Aliases, err)
+		}
+	}
+	if rollupTestGeneration(t, ctx, db) != before || ccsAuditShape(t, ctx, db) != [4]int{1, 1, 0, 2} {
+		t.Fatal("rejected batch changed history")
+	}
+}
+
 func TestCCSBatchPreviewSimulatesAliasesWithoutClaimingAlternateEventKeys(t *testing.T) {
 	ctx := context.Background()
 	db := openRollupTestHistory(t, ctx)

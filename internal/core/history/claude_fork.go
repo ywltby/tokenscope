@@ -91,7 +91,7 @@ func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v, terminal Even
 					if err != nil {
 						return claudeAliasUpgrade{}, err
 					}
-					if !owned || links.Origins != 1 || links.Aliases != 2 {
+					if !owned || links.Origins != 1 || links.Aliases != links.Messages {
 						return claudeAliasUpgrade{}, errors.New("身份冲突：无法核实旧代理的消息别名归属")
 					}
 					u.revoke = true
@@ -147,6 +147,9 @@ func legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries, v, terminal Even
 }
 
 func decodeClaudeMessage(value string) (string, string, bool) {
+	if session, message, plain := strings.Cut(value, "|"); plain {
+		return session, message, session != "" && message != "" && !strings.Contains(message, "|")
+	}
 	left, right, ok := strings.Cut(strings.TrimPrefix(value, "v2:"), ":")
 	if !ok || left == "" || right == "" {
 		return "", "", false
