@@ -43,6 +43,10 @@ func (s *ReadSnapshot) ClassifyImport(ctx context.Context, writes []EventWrite, 
 	keys := make(map[string]int64)
 	origins := make(map[[2]string]int64)
 	aliases := make(map[EventAlias]int64)
+	declarations, err := prepareDeclarations(ctx, s.q, writes)
+	if err != nil {
+		return ImportClasses{}, err
+	}
 	moves, err := collectProxyMoves(writes)
 	if err != nil {
 		return ImportClasses{}, err
@@ -50,18 +54,15 @@ func (s *ReadSnapshot) ClassifyImport(ctx context.Context, writes []EventWrite, 
 	var next int64 = -1
 	var repairs map[int]*priorProxyTransfer
 	for i, w := range writes {
+		w.declaration = declarations[i]
 		if err := validateWrite(w); err != nil {
 			return ImportClasses{}, err
 		}
-		rows, byCopy, err := moves.readImportHits(ctx, s.q, w)
+		rows, byCopy, u, err := moves.reviewImport(ctx, s.q, w, true)
 		if err != nil {
 			return ImportClasses{}, err
 		}
-		if proxyReimportCandidate(w) {
-			u, err := moves.reimportProxy(ctx, s.q, w, rows)
-			if err != nil {
-				return ImportClasses{}, err
-			}
+		if u.alias.EventID != 0 {
 			if u.revoke {
 				rows = rows[:len(rows)-1]
 			} else if u.mergeFrom != 0 {
@@ -178,6 +179,9 @@ func (s *ReadSnapshot) ClassifyImport(ctx context.Context, writes []EventWrite, 
 	}
 	// Leave staged writes untouched if any classification failed.
 	for i := range writes {
+		if writes[i].declaration != nil || declarations[i] != nil {
+			writes[i].declaration = declarations[i]
+		}
 		if writes[i].cacheRepair != nil || repairs[i] != nil {
 			writes[i].cacheRepair = repairs[i]
 		}

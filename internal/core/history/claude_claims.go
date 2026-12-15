@@ -19,6 +19,7 @@ type ClaudeProxyClaims struct {
 	values         []string
 	legacy         map[string]string
 	native         *Row
+	overwritten    *Row // a later session replaced the proxy, with all receipts still attached
 	restorable     bool
 	sessionKeys    map[string]string // message alias -> separately imported CCS session
 	donors         []EventWrite
@@ -122,8 +123,19 @@ func readProxyClaims(ctx context.Context, q *sqlcgen.Queries, proxy EventWrite, 
 			return nil, err
 		}
 	}
-	if links.Origins == 1 && r.OriginRank == int64(CcsImport) && (!c.reanchor || primarySession) && rowContentEqual(Row(r), proxy) {
-		return c, nil
+	if links.Origins == 1 && r.OriginRank == int64(CcsImport) && (!c.reanchor || primarySession) {
+		if rowContentEqual(Row(r), proxy) {
+			return c, nil
+		}
+		if primarySession && c.Multiple() && len(c.sessionKeys) == len(values) && proxy.successfulProxy() {
+			for _, d := range donors {
+				if d.EventKey != r.EventKey && rowContentEqual(Row(r), d) {
+					row := Row(r)
+					c.overwritten = &row
+					return c, nil
+				}
+			}
+		}
 	}
 	// Only the sole message of a related proxy can bring a native
 	// payload. Never split a multi-message native representative.
@@ -159,7 +171,10 @@ func collectProxyMoves(writes []EventWrite) (proxyMoves, error) {
 	for i := range writes {
 		w := &writes[i]
 		c := w.PreviousProxy
-		if c == nil || c.Multiple() {
+		if c == nil || c.Multiple() && c.overwritten == nil {
+			continue
+		}
+		if c.overwritten != nil && moves[c.id] != nil && moves[c.id].PreviousProxy == c {
 			continue
 		}
 		if !c.CanReassign() {

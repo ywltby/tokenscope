@@ -160,6 +160,16 @@ WHERE event_id = sqlc.arg(event_id) AND origin_kind = 'ccs_request'
   AND origin_key GLOB 'ccs|claude|proxy|*'
 ORDER BY id LIMIT 1;
 
+-- name: ClaudeCCSReceipts :many
+SELECT o.origin_key, o.source_model_raw, r.id AS batch_id,
+  r.requests_inserted, r.requests_updated, r.net_input_tokens, r.net_output_tokens,
+  r.net_cache_write_tokens, r.net_cache_read_tokens
+FROM event_origins o INDEXED BY idx_origin_event
+JOIN import_runs r ON r.id = o.import_run_id
+WHERE o.event_id = sqlc.arg(event_id) AND o.app='claude-code' AND o.origin_kind='ccs_request'
+  AND r.logical_source='ccs' AND r.status='committed'
+ORDER BY o.id;
+
 -- name: ClaudeMessageProxy :one
 SELECT o.origin_key, u.origin_rank, u.session_id, u.record_id
 FROM event_aliases a

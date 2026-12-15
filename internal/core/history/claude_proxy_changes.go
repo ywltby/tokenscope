@@ -26,11 +26,19 @@ func (moves proxyMoves) corrections(writes []EventWrite) ImportCorrections {
 		covered = covered.AddCounts(to.Tokens)
 	}
 	for _, w := range moves {
+		if r := w.PreviousProxy.overwritten; r != nil {
+			old, _ := r.TokensParsed() // Already checked against the exact session.
+			proxy := w.PreviousProxy.proxy
+			move(proxy, EventWrite{EventKey: proxy.EventKey, Tokens: old})
+		}
 		if w.PreviousProxy.native != nil {
 			move(w.PreviousProxy.proxy, *w)
 		}
 	}
 	for i := range writes {
+		if d := writes[i].declaration; d != nil && writes[i].EventKey == d.declared.EventKey && !rowContentEqual(d.before, d.plain) {
+			move(d.plain, d.declared)
+		}
 		if p := writes[i].cacheRepair; p != nil {
 			old, _ := p.sender.TokensParsed() // Verified while preparing the repair.
 			move(writes[i], EventWrite{EventKey: writes[i].EventKey, Tokens: old})

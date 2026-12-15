@@ -99,10 +99,24 @@ func sessionProxyMatches(proxy Row, donor EventWrite) (bool, error) {
 func storedSessionProxy(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWrite) (bool, error) {
 	owner, err := q.ClaudeMessageProxy(ctx, w.Aliases[0].Value)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		// The read-only preview still sees the original spelling. The
+		// transaction upgrades it before writing this session's receipt.
+		if _, old, encoded := legacyPair(w); encoded && sameText(row.SessionID, w.SessionID) {
+			owner, err = q.ClaudeMessageProxy(ctx, old)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
 	}
-	if err != nil || row.EventKey != w.EventKey && row.EventKey != owner.OriginKey {
+	if err != nil {
 		return false, err
+	}
+	if row.EventKey != w.EventKey && row.EventKey != owner.OriginKey {
+		// A previously imported sibling can still own the primary key.
+		// Check its receipt and its own message on this exact event.
+		if ok, err := ownsSessionKey(ctx, q, row, *w.SessionID); err != nil || !ok {
+			return false, err
+		}
 	}
 	row.EventKey = owner.OriginKey
 	if nonempty(row.RecordID) {
@@ -116,6 +130,24 @@ func storedSessionProxy(ctx context.Context, q *sqlcgen.Queries, row Row, w Even
 		}
 	}
 	if ok, err := sessionProxyMatches(row, w); err != nil || !ok {
+		return false, err
+	}
+	return ownsCCSOrigin(ctx, q, row)
+}
+
+func ownsSessionKey(ctx context.Context, q *sqlcgen.Queries, row Row, session string) (bool, error) {
+	rest, ok := strings.CutPrefix(row.EventKey, "ccs|claude|")
+	source, message, split := strings.Cut(rest, "|session:")
+	if !ok || !split || message == "" || !CCSSessionSource(source) {
+		return false, nil
+	}
+	id, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{
+		App: row.App, Scheme: "claude-message", Value: model.IdentityPair(session, message),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || id != row.ID {
 		return false, err
 	}
 	return ownsCCSOrigin(ctx, q, row)
@@ -146,6 +178,32 @@ func classifyImportRow(ctx context.Context, q *sqlcgen.Queries, row Row, w Event
 		}
 	}
 	return classifyRow(row, w, byCopy)
+}
+
+// A session-only replay may be the first input after a spelling upgrade.
+// A stored session fixes the split in the old wire. Never guess it for an
+// anonymous proxy or take a message from a group on a partial snapshot.
+func priorSessionProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (Row, bool, error) {
+	a, old, ok := legacyPair(w)
+	if !ok || !validCCSSession(&w, a) {
+		return Row{}, false, nil
+	}
+	id, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: a.App.String(), Scheme: a.Scheme, Value: old})
+	if errors.Is(err, sql.ErrNoRows) {
+		return Row{}, false, nil
+	}
+	if err != nil {
+		return Row{}, false, err
+	}
+	r, err := q.GetEvent(ctx, id)
+	if err != nil || !sameText(r.SessionID, w.SessionID) {
+		return Row{}, false, err
+	}
+	if ok, err := legacyProxyHit(ctx, q, Row(r), w); err != nil || !ok {
+		return Row{}, false, err
+	}
+	links, err := q.CountClaudeLinks(ctx, id)
+	return Row(r), links.Origins == 1 && links.Aliases == 1 && links.Messages == 1, err
 }
 
 // Only an independently stored session with both matching IDs and its own

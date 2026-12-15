@@ -70,6 +70,8 @@ type EventWrite struct {
 	// Set on both proxies when different generations wrote the two
 	// spellings of a single verified CCS donor to separate rows.
 	ProxySplit *ClaudeProxySplit
+	// The declared proxy arrived after its message had been donated.
+	declaration *claudeDeclaration
 }
 
 type EventRetraction struct {

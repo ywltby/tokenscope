@@ -61,6 +61,9 @@ func TestClaudeProxyLookupPlans(t *testing.T) {
 	if _, err := q.FindClaudeProxyOrigin(ctx, 1); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatal(err)
 	}
+	if _, err := q.ClaudeCCSReceipts(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
 	for _, list := range []func(context.Context, int64) ([]string, error){
 		q.ListClaudeProxyMessages, q.ListEncodedClaudeMessages, q.ListClaudeCopyAliases,
 	} {

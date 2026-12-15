@@ -188,6 +188,12 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 	}
 	for i := range plan {
 		w := writes[i]
+		if d := w.declaration; d != nil && w.EventKey == d.declared.EventKey {
+			if err := d.apply(ctx, q, runID, &events); err != nil {
+				return ImportOutcome{}, err
+			}
+			eventsChanged = true
+		}
 		if p := w.cacheRepair; p != nil {
 			if err := updateEventRow(ctx, q, simulateImportRow(p.sender.ID, w.EventKey, w)); err != nil {
 				return ImportOutcome{}, err
@@ -203,13 +209,13 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 	}
 	applyRequest := func(i int) error {
 		w := writes[i]
+		if d := w.declaration; d != nil && w.EventKey == d.declared.EventKey {
+			return nil
+		}
+		w.declaration = nil
 		w.ProxySplit = nil // The transaction already has the projected rows.
-		if proxyReimportCandidate(w) {
-			hits, _, err := readHits(ctx, q, w)
-			if err != nil {
-				return err
-			}
-			u, err := moves.reimportProxy(ctx, q, w, hits)
+		if needsAliasReview(w) {
+			_, _, u, err := moves.reviewImport(ctx, q, w, false)
 			if err != nil {
 				return err
 			}

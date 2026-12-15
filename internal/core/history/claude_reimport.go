@@ -58,6 +58,11 @@ func proxyReimportCandidate(w EventWrite) bool {
 		strings.HasPrefix(w.EventKey, "ccs|claude|proxy|")
 }
 
+func needsAliasReview(w EventWrite) bool {
+	return proxyReimportCandidate(w) || len(w.Aliases) == 1 && !strings.Contains(w.Aliases[0].Value, "|") &&
+		validCCSSession(&w, w.Aliases[0])
+}
+
 func conflictingDonor(session *string, donor string) bool {
 	return nonempty(session) && *session != donor
 }
@@ -94,8 +99,28 @@ func claudeMessageProxy(ctx context.Context, q *sqlcgen.Queries, value string) (
 	}
 	binding := ClaudeProxyBinding{SessionID: row.SessionID, RecordID: row.RecordID}
 	session, message, ok := decodeClaudeMessage(value)
-	if !ok || row.OriginRank == int64(CcsImport) && binding.Conflicts(session, message) {
+	if !ok {
 		return "", nil
+	}
+	if row.OriginRank == int64(CcsImport) && binding.Conflicts(session, message) {
+		// An older session-only replay could replace the body, leaving
+		// the primary session key and both message receipts intact.
+		// Pin that key for allocation only. readProxyClaims must still
+		// reproduce every donor before the stored payload can change.
+		if conflictingDonor(row.SessionID, session) || !nonempty(row.RecordID) || strings.HasPrefix(row.OriginKey, "ccs|claude|proxy|session:") {
+			return "", nil
+		}
+		id, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "ccs_request", OriginKey: row.OriginKey})
+		if err != nil {
+			return "", err
+		}
+		r, err := q.GetEvent(ctx, id)
+		if err != nil || !strings.HasSuffix(r.EventKey, "|session:"+message) {
+			return "", err
+		}
+		if ok, err := ownsSessionKey(ctx, q, Row(r), session); err != nil || !ok {
+			return "", err
+		}
 	}
 	return row.OriginKey, nil
 }
@@ -142,25 +167,49 @@ func (r Row) MatchesCCSSource(w EventWrite) bool {
 	return r.EventKey == w.EventKey && r.OriginRank == int64(CcsImport) && rowContentEqual(r, w)
 }
 
-func (moves proxyMoves) readImportHits(ctx context.Context, q *sqlcgen.Queries, w EventWrite) ([]Row, bool, error) {
+// Preview and preflight project releases. In the transaction the releases
+// are already visible, so always re-read the actual rows there.
+func (moves proxyMoves) reviewImport(ctx context.Context, q *sqlcgen.Queries, w EventWrite, project bool) ([]Row, bool, claudeAliasUpgrade, error) {
+	var u claudeAliasUpgrade
 	rows, byCopy, err := readHits(ctx, q, w)
-	if len(moves) != 0 {
+	if err != nil {
+		return nil, false, u, err
+	}
+	if !proxyReimportCandidate(w) && len(rows) == 0 && needsAliasReview(w) {
+		proxy, ok, err := priorSessionProxy(ctx, q, w)
+		if err != nil || !ok {
+			return nil, false, u, err
+		}
+		a, old, _ := legacyPair(w)
+		u.alias = sqlcgen.UpgradeClaudeMessageAliasParams{EventID: proxy.ID, OldValue: old, NewValue: a.Value}
+		return []Row{proxy}, false, u, nil
+	}
+	if project && len(moves) != 0 {
 		for i, row := range rows {
 			if outgoing, ok := moves[row.ID]; ok {
 				rows[i] = outgoing.PreviousProxy.raw()
 			}
 		}
 	}
-	if err == nil && w.ProxySplit != nil {
+	if project && w.ProxySplit != nil {
 		rows, err = w.ProxySplit.project(w, rows)
 	}
-	return rows, byCopy, err
+	if project && err == nil && w.declaration != nil {
+		rows, err = w.declaration.project(w, rows)
+	}
+	if err == nil && proxyReimportCandidate(w) {
+		u, err = moves.reimportProxy(ctx, q, w, rows)
+	}
+	return rows, byCopy, u, err
 }
 
 // A projected release keeps one raw CCS origin and no donated messages.
 // Both spellings of an incoming session must see this same state.
 func (moves proxyMoves) vacates(w EventWrite, id int64) bool {
-	return moves[id] != nil || w.ProxySplit != nil && w.EventKey == w.ProxySplit.second.EventKey && id == w.ProxySplit.released.ID
+	if d := w.declaration; d != nil && d.before.ID == id {
+		return d.vacated
+	}
+	return moves[id] != nil && !moves[id].PreviousProxy.Multiple() || w.ProxySplit != nil && w.EventKey == w.ProxySplit.second.EventKey && id == w.ProxySplit.released.ID
 }
 
 // Only a complete donor alias from the same CCS proxy can reconcile a
@@ -172,6 +221,17 @@ func (moves proxyMoves) reimportProxy(ctx context.Context, q *sqlcgen.Queries, w
 	var proxy Row
 	if len(rows) > 0 {
 		proxy = rows[0]
+	}
+	// Direct batch callers may not have classified the input first. An
+	// alias alone must never join two different proxy receipts.
+	if proxy.ID != 0 && declaredMessage(w) {
+		key, err := q.FindClaudeProxyOrigin(ctx, proxy.ID)
+		if err == nil && key != w.EventKey {
+			return none, errDeclaration
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return none, err
+		}
 	}
 	var donor, message string
 	for _, a := range w.Aliases {
@@ -287,6 +347,18 @@ func (moves proxyMoves) reimportProxy(ctx context.Context, q *sqlcgen.Queries, w
 	if len(rows) == 1 {
 		// A different donor split resolves the warning even when the
 		// original file is temporarily empty. Leave the native row alone.
+		return u, nil
+	}
+	// A standalone CCS replay may have created the canonical spelling
+	// on a second row before the original proxy's spelling was upgraded.
+	// The matcher has resolved competing splits in the complete snapshot.
+	// An anonymous old proxy cannot supply that proof on a session-only replay.
+	if rows[1].OriginRank == int64(CcsImport) && w.successfulProxy() && validCCSSession(w.CCSSession, a) && links.Messages == 1 {
+		merge, err := mergeCCSSession(ctx, q, proxy, rows[1], *w.CCSSession, a)
+		if err != nil || merge.mergeFrom == 0 {
+			return none, err
+		}
+		u.mergeFrom = merge.mergeFrom
 		return u, nil
 	}
 	return mergeReimportMember(ctx, q, id, rows[1], donor, message, old, w.CCSSession)
@@ -421,7 +493,7 @@ func (h *DB) planProxyReimports(ctx context.Context, writes []EventWrite, moves 
 			}
 			plan[i] = claudeAliasUpgrade{}
 		}
-		if !proxyReimportCandidate(w) {
+		if !needsAliasReview(w) {
 			continue
 		}
 		if snap == nil {
@@ -432,15 +504,11 @@ func (h *DB) planProxyReimports(ctx context.Context, writes []EventWrite, moves 
 			}
 			defer snap.Close()
 		}
-		rows, _, err := moves.readImportHits(ctx, snap.q, w)
+		_, _, u, err := moves.reviewImport(ctx, snap.q, w, true)
 		if err != nil {
 			return nil, err
 		}
-		u, err := moves.reimportProxy(ctx, snap.q, w, rows)
-		if err != nil {
-			return nil, err
-		}
-		if u.alias.EventID != 0 || w.ProxySplit != nil {
+		if u.alias.EventID != 0 || w.ProxySplit != nil || w.declaration != nil {
 			if plan == nil {
 				plan = make(map[int]claudeAliasUpgrade)
 			}

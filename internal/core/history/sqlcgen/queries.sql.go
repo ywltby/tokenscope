@@ -149,6 +149,62 @@ func (q *Queries) AddOrigin(ctx context.Context, arg AddOriginParams) (int64, er
 	return result.RowsAffected()
 }
 
+const claudeCCSReceipts = `-- name: ClaudeCCSReceipts :many
+SELECT o.origin_key, o.source_model_raw, r.id AS batch_id,
+  r.requests_inserted, r.requests_updated, r.net_input_tokens, r.net_output_tokens,
+  r.net_cache_write_tokens, r.net_cache_read_tokens
+FROM event_origins o INDEXED BY idx_origin_event
+JOIN import_runs r ON r.id = o.import_run_id
+WHERE o.event_id = ?1 AND o.app='claude-code' AND o.origin_kind='ccs_request'
+  AND r.logical_source='ccs' AND r.status='committed'
+ORDER BY o.id
+`
+
+type ClaudeCCSReceiptsRow struct {
+	OriginKey           string
+	SourceModelRaw      *string
+	BatchID             int64
+	RequestsInserted    int64
+	RequestsUpdated     int64
+	NetInputTokens      string
+	NetOutputTokens     string
+	NetCacheWriteTokens string
+	NetCacheReadTokens  string
+}
+
+func (q *Queries) ClaudeCCSReceipts(ctx context.Context, eventID int64) ([]ClaudeCCSReceiptsRow, error) {
+	rows, err := q.db.QueryContext(ctx, claudeCCSReceipts, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaudeCCSReceiptsRow{}
+	for rows.Next() {
+		var i ClaudeCCSReceiptsRow
+		if err := rows.Scan(
+			&i.OriginKey,
+			&i.SourceModelRaw,
+			&i.BatchID,
+			&i.RequestsInserted,
+			&i.RequestsUpdated,
+			&i.NetInputTokens,
+			&i.NetOutputTokens,
+			&i.NetCacheWriteTokens,
+			&i.NetCacheReadTokens,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claudeMessageProxy = `-- name: ClaudeMessageProxy :one
 SELECT o.origin_key, u.origin_rank, u.session_id, u.record_id
 FROM event_aliases a

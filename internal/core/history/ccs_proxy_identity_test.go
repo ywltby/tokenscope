@@ -41,6 +41,31 @@ func checkRejectedDonation(t *testing.T, db *DB, proxy EventWrite) {
 	}
 }
 
+func TestProxyDonationRequiresBothSourcesForDeclaration(t *testing.T) {
+	ctx := t.Context()
+	db := openRollupTestHistory(t, ctx)
+	a := proxyDonationForKey("ccs|claude|proxy|a", "s", "s|x")
+	b := proxyDonationForKey("ccs|claude|proxy|session:x", "s", "s|x")
+	id := "x"
+	b.RecordID = &id
+	for _, w := range []*EventWrite{&a, &b} {
+		w.Origins[0].SourceModelRaw = &w.ModelRaw
+		w.Origins[0].CCSSuccessfulProxy = true
+	}
+	if _, err := db.ApplyImportBatch(ctx, []EventWrite{a}, nil, KeepExisting, newRollupTestRun(), nil); err != nil {
+		t.Fatal(err)
+	}
+	checkRejectedDonation(t, db, b)
+	a.Aliases = nil
+	writes := []EventWrite{b, a}
+	for range 2 {
+		p, err := db.ClassifyImport(ctx, writes, nil)
+		if err != nil || p.Events[0] != Insert || p.Events[1] != Unchanged {
+			t.Fatalf("repeated preview: %+v %v", p, err)
+		}
+	}
+}
+
 func TestProxyDonationFirstImport(t *testing.T) {
 	for _, session := range []string{"s", "s|msg"} {
 		t.Run(session, func(t *testing.T) {

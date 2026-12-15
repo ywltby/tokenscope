@@ -294,7 +294,7 @@ func (m proxyMatcher) selectProxy(ctx context.Context, row *rawRequest, aliases 
 	}
 	// A successful proxy can already supply this exact message alias.
 	// Donating it to a peer would collapse two distinct proxy requests.
-	if owner == "" && len(aliases) == 1 {
+	if len(aliases) == 1 {
 		if p, ok := m.declared[aliases[0]]; ok {
 			proxy := &m.rows[p]
 			if proxyKey(proxy) != proxyKey(row) || !proxyUsageMatches(proxy, row) {
