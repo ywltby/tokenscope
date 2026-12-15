@@ -14,6 +14,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/app/controller"
 	"github.com/ywltby/tokenscope/internal/core/ccsimport"
 	"github.com/ywltby/tokenscope/internal/core/history"
+	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/modelsdev"
 	"github.com/ywltby/tokenscope/internal/core/openrouter"
 	"github.com/ywltby/tokenscope/internal/core/pricing"
@@ -169,15 +170,17 @@ func TestPriceSectionRetainsScrollAnchorAcrossRefreshAndNavigation(t *testing.T)
 
 func TestCCSExplicitPreviewCancelAndCommit(t *testing.T) {
 	started, discarded, committed := make(chan string, 2), make(chan string, 2), make(chan string, 2)
+	removed := model.BigTokenCounts{}.AddCounts(model.TokenCounts{Input: 100, Output: 30})
 	aux := NewAuxiliary(AuxiliaryOptions{Context: t.Context(), CCSPath: "fixture/cc-switch.db",
 		PreviewCCS: func(_ context.Context, tz string) (ccsimport.ImportPreview, error) {
 			started <- tz
-			return ccsimport.ImportPreview{PlanID: "fixture-plan", WouldInsert: 3, RequestsImportable: 3}, nil
+			return ccsimport.ImportPreview{PlanID: "fixture-plan", WouldInsert: 3, RequestsImportable: 4,
+				WouldUnchanged: 1, WouldMerge: 1, WouldRemoveTokens: removed}, nil
 		},
 		DiscardCCS: func(id string) { discarded <- id },
 		CommitCCS: func(_ context.Context, id string, _ history.RollupConflictPolicy, _ bool) (ccsimport.ImportReport, error) {
 			committed <- id
-			return ccsimport.ImportReport{RequestsInserted: 3}, nil
+			return ccsimport.ImportReport{RequestsInserted: 3, RequestsMerged: 1, RemovedTokens: removed}, nil
 		},
 	})
 	tt := newViewTester(readyRoot(t, &Business{Auxiliary: aux}).Render, 1280, 820)
@@ -188,7 +191,13 @@ func TestCCSExplicitPreviewCancelAndCommit(t *testing.T) {
 		t.Fatal("merely displaying CCS path imported anything")
 	}
 	click(t, tt, "Import usage from CCS")
-	eventuallyFrame(t, tt, func() bool { return tt.HasText("Importable 3") })
+	eventuallyFrame(t, tt, func() bool { return tt.HasText("Importable 4") })
+	if !tt.HasText("Duplicate records to merge 1 · Tokens to remove 130") {
+		t.Error("preview omitted the history reduction")
+	}
+	tt.SetLocale("zh-Hans")
+	present(t, tt, "预计合并 1 条重复历史记录，减少 130 token")
+	tt.SetLocale("en")
 	if got := <-started; got != "local" {
 		t.Fatalf("default zone %s", got)
 	}
@@ -197,9 +206,14 @@ func TestCCSExplicitPreviewCancelAndCommit(t *testing.T) {
 		t.Fatalf("cancel committed or discarded wrong plan: %s", got)
 	}
 	click(t, tt, "Import usage from CCS")
-	eventuallyFrame(t, tt, func() bool { return tt.HasText("Importable 3") })
+	eventuallyFrame(t, tt, func() bool { return tt.HasText("Importable 4") })
 	click(t, tt, "Confirm import")
 	eventuallyFrame(t, tt, func() bool { return tt.HasText("Import complete: 3 new") })
+	if !tt.HasText("Duplicate records merged 1 · Tokens removed 130") {
+		t.Error("receipt omitted the history reduction")
+	}
+	tt.SetLocale("zh-Hans")
+	present(t, tt, "已合并 1 条重复历史记录，减少 130 token")
 	select {
 	case got := <-committed:
 		if got != "fixture-plan" {

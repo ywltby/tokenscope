@@ -58,6 +58,14 @@ type EventWrite struct {
 	WorkBuddyObservations []model.UsageEvent
 	// Other files may supply the next terminal but cannot prove a split.
 	WorkBuddyRetryPaths []string
+	// A single validated CCS donor can prove a previously imported
+	// session row. Never count this observation as a new origin.
+	CCSSession *EventWrite
+	// Set only for a unique redistribution of a complete CCS snapshot.
+	PreviousProxy *ClaudeProxyClaims
+	// Set on both proxies when different generations wrote the two
+	// spellings of a single verified CCS donor to separate rows.
+	ProxySplit *ClaudeProxySplit
 }
 
 type EventRetraction struct {
@@ -67,7 +75,7 @@ type EventRetraction struct {
 type WriteSummary struct {
 	Inserted, Updated, Deleted, Unchanged, Conflicts, Stale, AliasesAdded, OriginsAdded, Merged, OverlapCandidates uint64
 	ModelsCorrected, AmbiguousModels, AmbiguousQuotaPairs                                                          uint64
-	InsertedTokens                                                                                                 model.BigTokenCounts
+	InsertedTokens, RemovedTokens                                                                                  model.BigTokenCounts
 	ZCodeConflicts                                                                                                 map[string]uint64
 	ZCodeLegacySessions                                                                                            map[string]uint64
 	UnprovenNative                                                                                                 map[model.AgentKind]uint64
@@ -338,7 +346,15 @@ func classifyStoredRow(ctx context.Context, q *sqlcgen.Queries, row Row, w Event
 	}
 	w = bestCodeBuddyObservation(w)
 	class, err := classifyRow(row, w, byCopy)
-	return storedWriteDecision{class: class, payload: w}, err
+	d := storedWriteDecision{class: class, payload: w}
+	// Promotion keeps the original CCS event key. Persist the actual
+	// native terminal before the other streaming origins become ambiguous.
+	if class == Update && nativeClaude(w) {
+		if _, ok := claudeRead(w); ok {
+			d.claudeWinner = w.EventKey
+		}
+	}
+	return d, err
 }
 
 func classifyRow(row Row, w EventWrite, byCopy bool) (WriteClass, error) {
@@ -486,7 +502,10 @@ func insertEvent(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (int64, 
 }
 
 func updateEvent(ctx context.Context, q *sqlcgen.Queries, id int64, w EventWrite, parserRev int64) error {
-	p := eventParams(id, w, parserRev)
+	return updateEventRow(ctx, q, Row(eventParams(id, w, parserRev)))
+}
+
+func updateEventRow(ctx context.Context, q *sqlcgen.Queries, p Row) error {
 	return q.UpdateEvent(ctx, sqlcgen.UpdateEventParams{ID: p.ID, EventKey: p.EventKey, TsSeconds: p.TsSeconds, TsNanos: p.TsNanos,
 		ModelRaw: p.ModelRaw, ModelIdentity: p.ModelIdentity, IdentityRevision: p.IdentityRevision, SessionID: p.SessionID, RecordID: p.RecordID,
 		ProjectKey: p.ProjectKey, SessionInitialCwd: p.SessionInitialCwd, EventCwd: p.EventCwd, InputTokens: p.InputTokens, OutputTokens: p.OutputTokens,

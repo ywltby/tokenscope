@@ -60,6 +60,8 @@ type ImportPreview struct {
 	RejectedReasons                 []string             `json:"rejected_reasons"`
 	WouldInsert                     uint64               `json:"would_insert"`
 	WouldUpdate                     uint64               `json:"would_update"`
+	WouldMerge                      uint64               `json:"would_merge"`
+	WouldRemoveTokens               model.BigTokenCounts `json:"would_remove_tokens"`
 	WouldUnchanged                  uint64               `json:"would_unchanged"`
 	WouldConflict                   uint64               `json:"would_conflict"`
 	WouldStale                      uint64               `json:"would_stale"`
@@ -81,6 +83,8 @@ type ImportReport struct {
 	LogicalSource      string               `json:"logical_source"`
 	RequestsInserted   uint64               `json:"requests_inserted"`
 	RequestsUpdated    uint64               `json:"requests_updated"`
+	RequestsMerged     uint64               `json:"requests_merged"`
+	RemovedTokens      model.BigTokenCounts `json:"removed_tokens"`
 	RequestsUnchanged  uint64               `json:"requests_unchanged"`
 	RequestsConflicted uint64               `json:"requests_conflicted"`
 	RequestsStale      uint64               `json:"requests_stale"`
@@ -229,6 +233,9 @@ func stageRequests(ctx context.Context, snap *history.ReadSnapshot, p *ImportPre
 			continue
 		}
 		w, err := requestWrite(app, row, LogicalSource)
+		if err == nil {
+			err = history.ValidateEventWrite(w)
+		}
 		if err != nil {
 			p.RequestsRejected++
 			if len(p.RejectedReasons) < 20 {
@@ -242,6 +249,16 @@ func stageRequests(ctx context.Context, snap *history.ReadSnapshot, p *ImportPre
 	index, err := matchProxyRows(ctx, snap, rows, valid)
 	if err != nil {
 		return nil, err
+	}
+	// Keep the exact skipped observation for a historical merge or spelling upgrade.
+	// Copy it before compacting, even when the donor precedes the proxy.
+	for i, n := range valid {
+		writes[i].ProxySplit = index.splits[n]
+		if s, ok := index.session[n]; ok && (s.legacy || len(index.inherited[n]) == 1) {
+			donor := writes[s.write]
+			writes[i].CCSSession = &donor
+			writes[i].PreviousProxy = s.previous
+		}
 	}
 	kept := writes[:0]
 	for i, n := range valid {
@@ -319,6 +336,7 @@ func rollupWrite(app model.AgentKind, raw RawRollup, zone string) (history.Daily
 
 func classifyPreview(p *ImportPreview, writes []history.EventWrite, classes history.ImportClasses) {
 	p.HistoryGeneration = classes.Generation
+	p.WouldMerge, p.WouldRemoveTokens = classes.Merged, classes.RemovedTokens
 	for n, class := range classes.Events {
 		w := &writes[n]
 		switch class {
@@ -383,6 +401,7 @@ func (i *Importer) Commit(ctx context.Context, planID string, policy history.Rol
 	}
 	return ImportReport{
 		RunID: out.RunID, LogicalSource: LogicalSource, RequestsInserted: out.Events.Inserted, RequestsUpdated: out.Events.Updated,
+		RequestsMerged: out.Events.Merged, RemovedTokens: out.Events.RemovedTokens,
 		RequestsUnchanged: out.Events.Unchanged, RequestsConflicted: out.Events.Conflicts, RequestsStale: out.Events.Stale,
 		RequestsOverlap: out.Events.OverlapCandidates, RollupsSnapshotted: out.Rollups.Inserted + out.Rollups.Replaced,
 		RollupsConflicted: out.Rollups.Conflicted, NetNewTokens: out.Events.InsertedTokens, GenerationAfter: out.GenerationAfter,

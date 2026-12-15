@@ -178,6 +178,32 @@ func (q *Queries) ClaudeMessageProxy(ctx context.Context, value string) (ClaudeM
 	return i, err
 }
 
+const claudeProxyAliasGeneration = `-- name: ClaudeProxyAliasGeneration :one
+SELECT a.event_id, a.created_generation
+FROM event_aliases a JOIN event_origins o ON o.event_id = a.event_id
+WHERE a.app='claude-code' AND a.identity_scheme='claude-message' AND a.identity_value=?1
+  AND o.app='claude-code' AND o.origin_kind='ccs_request' AND o.origin_key=?2
+  AND o.source_model_raw=?3
+`
+
+type ClaudeProxyAliasGenerationParams struct {
+	Value     string
+	OriginKey string
+	Model     *string
+}
+
+type ClaudeProxyAliasGenerationRow struct {
+	EventID           int64
+	CreatedGeneration int64
+}
+
+func (q *Queries) ClaudeProxyAliasGeneration(ctx context.Context, arg ClaudeProxyAliasGenerationParams) (ClaudeProxyAliasGenerationRow, error) {
+	row := q.db.QueryRowContext(ctx, claudeProxyAliasGeneration, arg.Value, arg.OriginKey, arg.Model)
+	var i ClaudeProxyAliasGenerationRow
+	err := row.Scan(&i.EventID, &i.CreatedGeneration)
+	return i, err
+}
+
 const claudeProxyBinding = `-- name: ClaudeProxyBinding :one
 SELECT u.session_id, u.record_id,
   EXISTS (SELECT 1 FROM event_aliases a WHERE a.event_id=u.id AND a.identity_scheme='claude-message') AS claimed

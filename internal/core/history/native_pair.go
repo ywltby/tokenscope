@@ -76,6 +76,13 @@ func legacyPairHit(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (Row, 
 // Older CCS imports retained the donated alias but dropped the donor's
 // IDs. Check the verified native reading against the proxy at CCS precision.
 func legacyProxyHit(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWrite) (bool, error) {
+	if ok, err := legacyProxyMatches(row, w); !ok || err != nil {
+		return false, err
+	}
+	return ownsCCSOrigin(ctx, q, row)
+}
+
+func legacyProxyMatches(row Row, w EventWrite) (bool, error) {
 	if row.App != model.ClaudeCode.String() || row.OriginRank != int64(CcsImport) ||
 		!strings.HasPrefix(row.EventKey, "ccs|claude|proxy|") || nonempty(row.RecordID) ||
 		(nonempty(row.SessionID) && !sameText(row.SessionID, w.SessionID)) ||
@@ -87,10 +94,10 @@ func legacyProxyHit(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWri
 		t.CacheRead != w.Tokens.CacheRead || w.Tokens.CacheWrite != 0 && t.CacheWrite != w.Tokens.CacheWrite {
 		return false, err
 	}
-	return ownsProxyOrigin(ctx, q, row)
+	return true, nil
 }
 
-func ownsProxyOrigin(ctx context.Context, q *sqlcgen.Queries, row Row) (bool, error) {
+func ownsCCSOrigin(ctx context.Context, q *sqlcgen.Queries, row Row) (bool, error) {
 	owner, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "ccs_request", OriginKey: row.EventKey})
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

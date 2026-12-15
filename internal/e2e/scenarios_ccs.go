@@ -19,6 +19,9 @@ func businessCCS(c *Case) error {
 	if err := businessCCSWorkflow(c); err != nil {
 		return err
 	}
+	if err := c.Subcase("history-merge", businessCCSMerge); err != nil {
+		return err
+	}
 	return c.Subcase("covered-requests", businessCCSCoverage)
 }
 
@@ -353,6 +356,99 @@ func businessObserveCCSDaily(s *Session, day string) error {
 		}
 	}
 	return businessCostClose(s)
+}
+
+func businessCCSMerge(c *Case) (err error) {
+	defer businessFailureEvidence(c, &err)
+	if err := uiSeed(c, nil); err != nil {
+		return err
+	}
+	source, err := writeCCSMergeFixture(c.Root)
+	if err != nil {
+		return err
+	}
+	s, err := c.Start()
+	if err != nil {
+		return err
+	}
+	if err = uiWaitRequests(s, 1, 15*time.Second); err != nil {
+		return err
+	}
+	if err = businessGoSettings(s, "Usage data"); err != nil {
+		return err
+	}
+	if err = businessCCSPreview(s); err != nil {
+		return err
+	}
+	if err = businessCCSCommit(s, "Import complete: 1 new · 0 updated · 0 daily totals"); err != nil {
+		return err
+	}
+	before, err := inspectCCSHistory(c.Ctx, businessHistory(c))
+	if err != nil {
+		return err
+	}
+	if err = businessCheck(c, "proxy_and_native_separate", before.Requests == 2 && before.RequestTokens == [4]int{220, 60}, fmt.Sprintf("%+v", before)); err != nil {
+		return err
+	}
+	if err = addCCSMergeDonor(c.Ctx, source); err != nil {
+		return err
+	}
+	fingerprint, err := businessFileHash(source)
+	if err != nil {
+		return err
+	}
+	for i, step := range []struct{ count, tokens int }{{1, 130}, {0, 0}} {
+		if err = businessCCSPreview(s); err != nil {
+			return err
+		}
+		preview := fmt.Sprintf("Duplicate records to merge %d · Tokens to remove %d", step.count, step.tokens)
+		if _, err = businessReveal(s, preview, nil); err != nil {
+			return err
+		}
+		if _, err = s.Wait("Estimated net new tokens: 0"); err != nil {
+			return err
+		}
+		if i == 0 {
+			if err = s.Capture("ccs-merge-preview"); err != nil {
+				return err
+			}
+		}
+		unchanged, err := inspectCCSHistory(c.Ctx, businessHistory(c))
+		if err != nil {
+			return err
+		}
+		if unchanged != before {
+			return errors.New("CCS merge preview changed history")
+		}
+		if err = businessCCSCommit(s, "Import complete: 0 new · 0 updated · 0 daily totals"); err != nil {
+			return err
+		}
+		receipt := fmt.Sprintf("Duplicate records merged %d · Tokens removed %d", step.count, step.tokens)
+		if _, err = businessReveal(s, receipt, nil); err != nil {
+			return err
+		}
+		if i == 0 {
+			if err = s.Capture("ccs-merge-receipt"); err != nil {
+				return err
+			}
+		}
+		after, err := inspectCCSHistory(c.Ctx, businessHistory(c))
+		if err != nil {
+			return err
+		}
+		if err = businessCheck(c, fmt.Sprintf("merge_receipt_%d", i), after.Batches == before.Batches+1 && after.Requests == 1 && after.RequestTokens == [4]int{120, 30}, fmt.Sprintf("%s · %s · %+v", preview, receipt, after)); err != nil {
+			return err
+		}
+		before = after
+	}
+	hash, err := businessFileHash(source)
+	if err != nil {
+		return err
+	}
+	if err = businessCheck(c, "merge_fixture_unchanged", hash == fingerprint, hash); err != nil {
+		return err
+	}
+	return uiClose(s)
 }
 
 func businessCCSCoverage(c *Case) (err error) {

@@ -3,6 +3,7 @@ package ccsimport
 import (
 	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -187,6 +188,90 @@ func TestCCSProxyAliasRetentionFirstMatchAndCCSCompatibility(t *testing.T) {
 	if !reflect.DeepEqual(one.Aliases, []history.EventAlias{alias("s|a"), alias("s|b")}) ||
 		!reflect.DeepEqual(two.Aliases, []history.EventAlias{alias("s|a")}) {
 		t.Fatalf("ordered inheritance or exact dedup broke: %+v and %+v", one.Aliases, two.Aliases)
+	}
+}
+
+// Message 0 can use only P0. Each other message can use P(k-1) or Pk,
+// so there is exactly one complete matching, even with both orders shuffled.
+func TestCCSUniqueProxyChain(t *testing.T) {
+	permutations := func(n int, run func([]int)) {
+		order := make([]int, n)
+		for i := range order {
+			order[i] = i
+		}
+		var visit func(int)
+		visit = func(i int) {
+			if i == n {
+				run(order)
+				return
+			}
+			for j := i; j < n; j++ {
+				order[i], order[j] = order[j], order[i]
+				visit(i + 1)
+				order[i], order[j] = order[j], order[i]
+			}
+		}
+		visit(0)
+	}
+	for n := 2; n <= 4; n++ {
+		permutations(n, func(proxies []int) {
+			permutations(n, func(messages []int) {
+				rows := make([]rawRequest, n*2)
+				for i, k := range proxies {
+					rows[i] = requestTestRaw("p"+strconv.Itoa(k), "proxy", int64(1800000100+550*k))
+				}
+				for i, k := range messages {
+					rows[n+i] = requestTestRaw("session:"+strconv.Itoa(k), "session_log", int64(1800000000+550*k))
+					rows[n+i].SessionID = requestTestPtr("s")
+				}
+				index := testProxyIndex(t, rows)
+				for i, k := range proxies {
+					got := index.inherited[i]
+					if !index.isDuplicateSessionRow(n+i) || len(got) != 1 || got[0].Value != "s|"+strconv.Itoa(k) {
+						t.Fatalf("proxies=%v messages=%v inherited=%v", proxies, messages, index.inherited)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestCCSUniqueProxyComponent(t *testing.T) {
+	// Exhaust every connected graph of three messages and up to four
+	// candidate proxies. Count all distinct assignments independently.
+	donors, proxies := []int{0, 1, 2}, []int{0, 1, 2, 3}
+	for mask := 0; mask < 1<<12; mask++ {
+		a, b, c := mask&15, (mask>>4)&15, (mask>>8)&15
+		if a&(b|c) == 0 || b&(a|c) == 0 || c&(a|b) == 0 {
+			continue
+		}
+		matches := func(i, p int) bool { return mask&(1<<(4*i+p)) != 0 }
+		count := 0
+		var want map[int]int
+		for _, x := range proxies {
+			for _, y := range proxies {
+				for _, z := range proxies {
+					if x != y && y != z && x != z && matches(0, x) && matches(1, y) && matches(2, z) {
+						count++
+						want = map[int]int{0: x, 1: y, 2: z}
+					}
+				}
+			}
+		}
+		if count != 1 {
+			want = nil
+		}
+		got, err := uniqueProxyComponent(t.Context(), 0, donors, proxies, make(map[int]bool), matches)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("edges=%04b/%04b/%04b solutions=%d want=%v got=%v err=%v", a, b, c, count, want, got, err)
+		}
+	}
+	// A tied pair in another session/time window cannot veto a unique pair.
+	edges := []int{1, 3, 12, 12}
+	seen := make(map[int]bool)
+	got, err := uniqueProxyComponent(t.Context(), 0, []int{0, 1, 2, 3}, proxies, seen, func(i, p int) bool { return edges[i]&(1<<p) != 0 })
+	if err != nil || !reflect.DeepEqual(got, map[int]int{0: 0, 1: 1}) || seen[2] || seen[3] {
+		t.Fatalf("unrelated tie: assignment=%v seen=%v err=%v", got, seen, err)
 	}
 }
 

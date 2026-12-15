@@ -20,6 +20,7 @@ func CCSImport(c *ui.Context, p theme.Tokens, m locales.Messages, preview ccsimp
 		ui.Text(c, m.CcsPreviewCounts(n(preview.RequestsImportable), n(preview.RequestsSkippedOtherApp), n(preview.RequestsSkippedDuplicateOfProxy), n(preview.RequestsRejected)))
 		ui.Text(c, m.CcsChanges(n(preview.WouldInsert), n(preview.WouldUpdate), n(preview.WouldUnchanged), n(preview.WouldConflict)))
 		ui.Text(c, m.CcsNewTokens()+": "+preview.NetNewTokens.Total().String())
+		ui.Text(c, m.CcsMergePreview(n(preview.WouldMerge), preview.WouldRemoveTokens.Total().String())).FillWidth()
 		ui.Text(c, m.CcsRollups(n(preview.RollupsNew), n(preview.RollupsUnchanged), n(preview.RollupsConflicting), n(preview.RollupsRejected)))
 		if preview.WouldConflict > 0 || preview.RollupsConflicting > 0 {
 			ui.Checkbox(c.Key("use-source"), useSource, m.CcsSourceWins()).Disabled(busy)

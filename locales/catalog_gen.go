@@ -738,6 +738,18 @@ func (msgs Messages) CcsNewTokens() string {
 	return Catalog.Format(msgs.locale, "ccsNewTokens", nil)
 }
 
+// CcsMergePreview says "预计合并 {count} 条重复历史记录，减少 {tokens} token"
+// in the language the app shows.
+func CcsMergePreview(count string, tokens string) string {
+	return In(i18n.Locale()).CcsMergePreview(count, tokens)
+}
+
+// CcsMergePreview says "预计合并 {count} 条重复历史记录，减少 {tokens} token"
+// in the language of msgs.
+func (msgs Messages) CcsMergePreview(count string, tokens string) string {
+	return Catalog.Format(msgs.locale, "ccsMergePreview", map[string]any{"count": count, "tokens": tokens})
+}
+
 // CcsRollups says "日汇总新增 {added} · 已存在 {same} · 冲突 {conflicts} · 不合法 {bad}"
 // in the language the app shows.
 func CcsRollups(added string, same string, conflicts string, bad string) string {
@@ -810,6 +822,18 @@ func CcsDone(added string, updated string, daily string) string {
 // in the language of msgs.
 func (msgs Messages) CcsDone(added string, updated string, daily string) string {
 	return Catalog.Format(msgs.locale, "ccsDone", map[string]any{"added": added, "updated": updated, "daily": daily})
+}
+
+// CcsMergeDone says "已合并 {count} 条重复历史记录，减少 {tokens} token"
+// in the language the app shows.
+func CcsMergeDone(count string, tokens string) string {
+	return In(i18n.Locale()).CcsMergeDone(count, tokens)
+}
+
+// CcsMergeDone says "已合并 {count} 条重复历史记录，减少 {tokens} token"
+// in the language of msgs.
+func (msgs Messages) CcsMergeDone(count string, tokens string) string {
+	return Catalog.Format(msgs.locale, "ccsMergeDone", map[string]any{"count": count, "tokens": tokens})
 }
 
 // AutoPricing says "自动同步价格"

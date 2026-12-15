@@ -7,14 +7,17 @@ import (
 	"fmt"
 
 	"github.com/ywltby/tokenscope/internal/core/history/sqlcgen"
+	"github.com/ywltby/tokenscope/internal/core/model"
 )
 
 // ImportClasses describes one read-only history snapshot. The generation
 // token belongs to exactly the data used for both event and rollup decisions.
 type ImportClasses struct {
-	Generation uint64
-	Events     []WriteClass
-	Rollups    []RollupClass
+	Generation    uint64
+	Events        []WriteClass
+	Rollups       []RollupClass
+	Merged        uint64
+	RemovedTokens model.BigTokenCounts
 }
 
 func (h *DB) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []DailyRollupWrite) (ImportClasses, error) {
@@ -37,24 +40,40 @@ func (s *ReadSnapshot) ClassifyImport(ctx context.Context, writes []EventWrite, 
 	keys := make(map[string]int64)
 	origins := make(map[[2]string]int64)
 	aliases := make(map[EventAlias]int64)
+	moves, err := nativeMoves(writes)
+	if err != nil {
+		return ImportClasses{}, err
+	}
 	var next int64 = -1
 	for _, w := range writes {
 		if err := validateWrite(w); err != nil {
 			return ImportClasses{}, err
 		}
-		rows, byCopy, err := readHits(ctx, s.q, w)
+		rows, byCopy, err := moves.readImportHits(ctx, s.q, w)
 		if err != nil {
 			return ImportClasses{}, err
 		}
 		if proxyReimportCandidate(w) {
-			u, err := reimportProxy(ctx, s.q, w, rows)
+			u, err := moves.reimportProxy(ctx, s.q, w, rows)
 			if err != nil {
 				return ImportClasses{}, err
 			}
 			if u.revoke {
-				rows = rows[:1]
-			} else if u.proxyID != 0 {
-				rows = rows[1:]
+				rows = rows[:len(rows)-1]
+			} else if u.mergeFrom != 0 {
+				loser := rows[1]
+				if rows[0].ID == u.mergeFrom {
+					loser = rows[0]
+					rows = rows[1:]
+				} else {
+					rows = rows[:1]
+				}
+				tokens, err := loser.TokensParsed()
+				if err != nil {
+					return ImportClasses{}, err
+				}
+				out.Merged++
+				out.RemovedTokens = out.RemovedTokens.AddCounts(tokens)
 				keys[w.EventKey] = u.alias.EventID
 			}
 		}
@@ -188,11 +207,6 @@ func previewPrimaryOriginConflict(ctx context.Context, q *sqlcgen.Queries, w Eve
 }
 
 func simulateImportRow(id int64, key string, w EventWrite) Row {
-	p := eventParams(id, w, ParserRevision)
-	return Row{ID: id, EventKey: key, App: p.App, TsSeconds: p.TsSeconds, TsNanos: p.TsNanos, ModelRaw: p.ModelRaw,
-		ModelIdentity: p.ModelIdentity, IdentityRevision: p.IdentityRevision, SessionID: p.SessionID, RecordID: p.RecordID,
-		ProjectKey: p.ProjectKey, SessionInitialCwd: p.SessionInitialCwd, EventCwd: p.EventCwd, InputTokens: p.InputTokens,
-		OutputTokens: p.OutputTokens, CacheWriteTokens: p.CacheWriteTokens, CacheReadTokens: p.CacheReadTokens, OriginRank: p.OriginRank,
-		ObservedAtUtc: p.ObservedAtUtc, ObservedAtSeconds: p.ObservedAtSeconds, ObservedAtNanos: p.ObservedAtNanos,
-		ParserRevision: p.ParserRevision, CacheWrite5m: p.CacheWrite5m, CacheWrite1h: p.CacheWrite1h}
+	w.EventKey = key
+	return Row(eventParams(id, w, ParserRevision))
 }

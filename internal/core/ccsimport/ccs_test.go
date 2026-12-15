@@ -3,6 +3,7 @@ package ccsimport
 import (
 	"bytes"
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,6 +42,42 @@ func TestInvalidProxyCannotClaimSession(t *testing.T) {
 				t.Errorf("preview=%+v writes=%+v", preview, writes)
 			}
 		}
+	}
+}
+
+func TestCCSRejectsInvalidEventsBeforeMatching(t *testing.T) {
+	p := requestTestRaw("good", "proxy", 1800000100)
+	p.Model = "unknown"
+	d := requestTestRaw("session:one", "session_log", p.CreatedAt)
+	d.SessionID = requestTestPtr("s")
+	badProxy, badDonor := p, d
+	badProxy.RequestID, badProxy.Model = requestTestPtr("bad"), "-_."
+	badDonor.Model = "-"
+	overflow, large := p, d
+	overflow.InputTokens, overflow.OutputTokens = math.MaxInt64, math.MaxInt64
+	large.InputTokens, large.OutputTokens, large.CacheReadTokens = math.MaxInt64, math.MaxInt64, 0
+	overflow.CacheReadTokens, overflow.CacheCreationTokens = 0, 2
+	for _, tc := range []struct {
+		name        string
+		rows        []rawRequest
+		skipped     uint64
+		wantAliases int
+	}{
+		{"donor", []rawRequest{p, badDonor}, 0, 0},
+		{"proxy", []rawRequest{badProxy, d}, 0, 1},
+		{"fallback", []rawRequest{badProxy, p, d}, 1, 1},
+		{"overflow", []rawRequest{overflow, large}, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var preview ImportPreview
+			writes := testRequestWrites(t, &preview, tc.rows)
+			if preview.RequestsRejected != 1 || len(preview.RejectedReasons) != 1 ||
+				preview.RequestsSkippedDuplicateOfProxy != tc.skipped || len(writes) != 1 ||
+				len(writes[0].Aliases) != tc.wantAliases || history.ValidateEventWrite(writes[0]) != nil {
+				t.Fatalf("rejected=%d skipped=%d reasons=%v writes=%+v", preview.RequestsRejected,
+					preview.RequestsSkippedDuplicateOfProxy, preview.RejectedReasons, writes)
+			}
+		})
 	}
 }
 

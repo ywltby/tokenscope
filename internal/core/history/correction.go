@@ -138,7 +138,11 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 	if policy != KeepExisting && policy != TakeSource {
 		return ImportOutcome{}, errors.New("unknown CCS rollup conflict policy")
 	}
-	plan, err := h.planProxyReimports(ctx, writes)
+	moves, err := nativeMoves(writes)
+	if err != nil {
+		return ImportOutcome{}, err
+	}
+	plan, err := h.planProxyReimports(ctx, writes, moves)
 	if err != nil {
 		return ImportOutcome{}, err
 	}
@@ -161,6 +165,11 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 		return ImportOutcome{}, fmt.Errorf("历史库在本次预览之后发生了变化（generation %d → %d），请重新预览后再提交", *expectedGeneration, generation)
 	}
 
+	if len(plan) > 0 {
+		if err := verifyProxyClaims(ctx, q, writes); err != nil {
+			return ImportOutcome{}, err
+		}
+	}
 	committed := h.utcNow()
 	runID, err := q.InsertImportRun(ctx, sqlcgen.InsertImportRunParams{
 		LogicalSource: run.LogicalSource,
@@ -174,13 +183,26 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 
 	var events WriteSummary
 	var eventsChanged bool
+	if err := moves.release(ctx, q); err != nil {
+		return ImportOutcome{}, err
+	}
+	for i := range plan {
+		w := writes[i]
+		if split := w.ProxySplit; split != nil && w.EventKey == split.first.EventKey {
+			if err := split.apply(ctx, q, &events); err != nil {
+				return ImportOutcome{}, err
+			}
+			eventsChanged = true
+		}
+	}
 	for i, w := range writes {
+		w.ProxySplit = nil // The transaction already has the projected rows.
 		if proxyReimportCandidate(w) {
 			hits, _, err := readHits(ctx, q, w)
 			if err != nil {
 				return ImportOutcome{}, err
 			}
-			u, err := reimportProxy(ctx, q, w, hits)
+			u, err := moves.reimportProxy(ctx, q, w, hits)
 			if err != nil {
 				return ImportOutcome{}, err
 			}
@@ -207,6 +229,9 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 			return ImportOutcome{}, err
 		}
 		eventsChanged = eventsChanged || changed
+	}
+	if err := moves.restore(ctx, q); err != nil {
+		return ImportOutcome{}, err
 	}
 	summary, changed, err := writeRollupsInTx(ctx, q, rows, policy, runID)
 	if err != nil {

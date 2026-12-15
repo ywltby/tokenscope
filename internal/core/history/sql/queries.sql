@@ -173,6 +173,13 @@ SELECT u.session_id, u.record_id,
 FROM event_origins o JOIN usage_events u ON u.id=o.event_id
 WHERE o.origin_kind='ccs_request' AND o.origin_key=sqlc.arg(origin_key) AND u.app='claude-code';
 
+-- name: ClaudeProxyAliasGeneration :one
+SELECT a.event_id, a.created_generation
+FROM event_aliases a JOIN event_origins o ON o.event_id = a.event_id
+WHERE a.app='claude-code' AND a.identity_scheme='claude-message' AND a.identity_value=sqlc.arg(value)
+  AND o.app='claude-code' AND o.origin_kind='ccs_request' AND o.origin_key=sqlc.arg(origin_key)
+  AND o.source_model_raw=sqlc.arg(model);
+
 -- name: ListEncodedClaudeMessages :many
 SELECT identity_value FROM event_aliases
 WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code' AND identity_scheme = 'claude-message'

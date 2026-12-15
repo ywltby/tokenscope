@@ -85,6 +85,7 @@ func (v *SettingsView) ccs(c *ui.Context, p theme.Tokens, m locales.Messages, a 
 		if done.Known && done.Err == nil {
 			out := done.Value
 			ui.Text(c, m.CcsDone(count(out.RequestsInserted), count(out.RequestsUpdated), count(out.RollupsSnapshotted))).Role(ui.RoleStatus)
+			ui.Text(c, m.CcsMergeDone(count(out.RequestsMerged), out.RemovedTokens.Total().String())).FillWidth().Role(ui.RoleStatus)
 		}
 		inlineError(c.Key("preview-error"), p, m, pre.Err, nil)
 		inlineError(c.Key("commit-error"), p, m, done.Err, nil)

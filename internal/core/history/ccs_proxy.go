@@ -1,5 +1,15 @@
 package history
 
+// CCSSessionSource lists sources eligible for the CCS proxy duplicate filter.
+func CCSSessionSource(source string) bool {
+	switch source {
+	case "session_log", "codex_session", "gemini_session", "opencode_session":
+		return true
+	default:
+		return false
+	}
+}
+
 // CCSProxyCompatible keeps native replay and CCS import on the same
 // second-resolution time window and raw model matching rules.
 func CCSProxyCompatible(proxyTime, sessionTime int64, proxy, session string) bool {

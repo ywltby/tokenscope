@@ -13,10 +13,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/sqliteengine"
 )
 
-func writeCCSFixture(root string) (string, error) {
-	path := filepath.Join(root, "sources", "cc-switch", "cc-switch.db")
-	return path, writeBusinessSQLite(path, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`
+const ccsFixtureSchema = `
 PRAGMA user_version = 20;
 CREATE TABLE proxy_request_logs (
     request_id TEXT PRIMARY KEY, provider_id TEXT NOT NULL, app_type TEXT NOT NULL,
@@ -34,6 +31,15 @@ CREATE TABLE usage_daily_rollups (
     total_cost_usd TEXT NOT NULL, input_token_semantics INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model)
 );
+`
+
+const ccsFixtureInsert = `INSERT INTO proxy_request_logs
+	VALUES (?,'synthetic','claude','claude-opus-5-5','claude-opus-5-5',?,?,?,?,'0.25',200,?,?,?,'claude-opus-5-5',0)`
+
+func writeCCSFixture(root string) (string, error) {
+	path := filepath.Join(root, "sources", "cc-switch", "cc-switch.db")
+	return path, writeBusinessSQLite(path, func(tx *sql.Tx) error {
+		_, err := tx.Exec(ccsFixtureSchema + `
 INSERT INTO usage_daily_rollups
     (date,app_type,provider_id,model,request_count,success_count,input_tokens,output_tokens,
      cache_read_tokens,cache_creation_tokens,total_cost_usd)
@@ -43,14 +49,39 @@ INSERT INTO usage_daily_rollups
 			return err
 		}
 		ts := time.Date(2026, 10, 6, 1, 0, 0, 0, time.UTC).Unix()
-		const insert = `INSERT INTO proxy_request_logs
-	VALUES (?,'synthetic','claude','claude-opus-5-5','claude-opus-5-5',?,?,?,?,'0.25',200,?,?,?,'claude-opus-5-5',0)`
-		if _, err := tx.Exec(insert, "session:msg-acceptance-1", 1200, 640, 3000, 100, businessClaSession, ts, "claude_session"); err != nil {
+		if _, err := tx.Exec(ccsFixtureInsert, "session:msg-acceptance-1", 1200, 640, 3000, 100, businessClaSession, ts, "claude_session"); err != nil {
 			return err
 		}
-		_, err = tx.Exec(insert, "ccs-only-request", 700, 90, 30, 10, "ccs-only-session", ts+3600, "proxy")
+		_, err = tx.Exec(ccsFixtureInsert, "ccs-only-request", 700, 90, 30, 10, "ccs-only-session", ts+3600, "proxy")
 		return err
 	})
+}
+
+func writeCCSMergeFixture(root string) (string, error) {
+	if err := writeBusinessRows(filepath.Join(businessClaudeDir(root), "merge.jsonl"),
+		businessClaude("merge", "claude-opus-5-5", "2026-10-06T01:00:00Z", businessProjectC, 100, 30, 0, 0, nil),
+		businessClaude("merge", "claude-opus-5-5", "2026-10-06T01:00:02Z", businessProjectC, 120, 30, 0, 0, nil)); err != nil {
+		return "", err
+	}
+	path := filepath.Join(root, "sources", "cc-switch", "cc-switch.db")
+	return path, writeBusinessSQLite(path, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(ccsFixtureSchema); err != nil {
+			return err
+		}
+		ts := time.Date(2026, 10, 6, 1, 0, 0, 0, time.UTC).Unix()
+		_, err := tx.Exec(ccsFixtureInsert, "merge-proxy", 100, 30, 0, 0, businessClaSession, ts, "proxy")
+		return err
+	})
+}
+
+// Simulate CCS finishing the session after the isolated proxy-only import.
+func addCCSMergeDonor(ctx context.Context, path string) error {
+	db, err := sqliteengine.OpenReadWrite(path, time.Second)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, ccsFixtureInsert, "session:merge", 100, 30, 0, 0, businessClaSession, time.Date(2026, 10, 6, 1, 0, 0, 0, time.UTC).Unix(), "session_log")
+	return errors.Join(err, db.Close())
 }
 
 func writeCCSCoverageFixture(ctx context.Context, root string) (string, error) {

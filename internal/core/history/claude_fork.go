@@ -32,7 +32,7 @@ func sameForkMember(a, b claudeForkMember) bool {
 type claudeAliasUpgrade struct {
 	alias        sqlcgen.UpgradeClaudeMessageAliasParams
 	revoke       bool
-	proxyID      int64
+	mergeFrom    int64
 	uncertainKey string
 }
 
@@ -55,7 +55,7 @@ func verifyStandaloneProxy(ctx context.Context, q *sqlcgen.Queries, row Row) err
 	if err != nil {
 		return err
 	}
-	owned, err := ownsProxyOrigin(ctx, q, row)
+	owned, err := ownsCCSOrigin(ctx, q, row)
 	if err != nil {
 		return err
 	}
@@ -192,7 +192,7 @@ func (p *proxyReview) legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries,
 	if err != nil || source != owner {
 		return claudeAliasUpgrade{}, err
 	}
-	u.proxyID, u.alias.EventID = id, owner
+	u.mergeFrom, u.alias.EventID = id, owner
 	return u, nil
 }
 
@@ -313,18 +313,23 @@ func (p claudeForkPlan) upgradeMessages(ctx context.Context, q *sqlcgen.Queries,
 
 func (u claudeAliasUpgrade) apply(ctx context.Context, q *sqlcgen.Queries, summary *WriteSummary) error {
 	owner := u.alias.EventID
-	if u.proxyID != 0 {
-		owner = u.proxyID
-		proxy, err := q.GetEvent(ctx, u.proxyID)
+	if u.mergeFrom != 0 {
+		owner = u.mergeFrom
+		loser, err := q.GetEvent(ctx, u.mergeFrom)
 		if err != nil {
 			return err
 		}
-		if err := mergeFacts(ctx, q, u.alias.EventID, []Row{Row(proxy)}); err != nil {
+		removed, err := Row(loser).TokensParsed()
+		if err != nil {
+			return err
+		}
+		if err := mergeFacts(ctx, q, u.alias.EventID, []Row{Row(loser)}); err != nil {
 			return err
 		}
 		summary.Merged++
+		summary.RemovedTokens = summary.RemovedTokens.AddCounts(removed)
 		if u.alias.OldValue == "" {
-			// The native row already owns the canonical spelling.
+			// The keeper already owns the canonical spelling.
 			return q.DeleteMeta(ctx, pendingProxyKey(owner))
 		}
 	}
