@@ -146,6 +146,7 @@ func requestWrite(app model.AgentKind, raw *rawRequest, logicalSource string) (h
 			Kind: "ccs_request", Key: key, App: app, ParserRevision: history.ParserRevision,
 			SourceModelRaw: cloneRequestString(&raw.Model), PricingModel: cloneRequestString(raw.PricingModel),
 			SourceCostUSD: parseSourceCost(raw.TotalCostUSD), TSPrecisionSeconds: true,
+			CCSSuccessfulProxy: successfulProxy(raw),
 		}},
 	}, nil
 }
@@ -197,10 +198,11 @@ type proxyFingerprint struct {
 }
 
 type proxyIndex struct {
-	duplicates []bool
-	inherited  map[int][]history.EventAlias
-	session    map[int]proxySession
-	splits     map[int]*history.ClaudeProxySplit
+	duplicates   []bool
+	inherited    map[int][]history.EventAlias
+	session      map[int]proxySession
+	splits       map[int]*history.ClaudeProxySplit
+	legacyGroups map[int]bool // old multi-message owners still requiring proof
 }
 
 type proxySession struct {
@@ -246,6 +248,7 @@ type proxyMatcher struct {
 	snap     *history.ReadSnapshot
 	rows     []rawRequest
 	proxies  map[proxyFingerprint][]int
+	declared map[history.EventAlias]int
 	bindings map[int]history.ClaudeProxyBinding
 }
 
@@ -289,7 +292,18 @@ func (m proxyMatcher) selectProxy(ctx context.Context, row *rawRequest, aliases 
 			return -1, false, false, err
 		}
 	}
-	fallback := -1
+	// A successful proxy can already supply this exact message alias.
+	// Donating it to a peer would collapse two distinct proxy requests.
+	if owner == "" && len(aliases) == 1 {
+		if p, ok := m.declared[aliases[0]]; ok {
+			proxy := &m.rows[p]
+			if proxyKey(proxy) != proxyKey(row) || !proxyUsageMatches(proxy, row) {
+				return -1, false, false, nil
+			}
+			return p, true, true, nil
+		}
+	}
+	fallback, occupied := -1, -1
 	for _, p := range m.proxies[proxyKey(row)] {
 		proxy := &m.rows[p]
 		if !proxyUsageMatches(proxy, row) {
@@ -318,9 +332,17 @@ func (m proxyMatcher) selectProxy(ctx context.Context, row *rawRequest, aliases 
 		if ok {
 			return p, true, false, nil
 		}
+		if occupied < 0 && !proxyDonationConflict(proxy, row) {
+			occupied = p
+		}
 	}
 	if duplicate {
 		return -1, true, true, nil
+	}
+	if occupied >= 0 {
+		// Only the promoted row conflicts, not the original CCS proxy.
+		// The incoming donor is new. It does not prove an old claim.
+		return occupied, true, false, nil
 	}
 	return fallback, fallback != -1, true, nil
 }
@@ -433,13 +455,25 @@ func (m proxyMatcher) augment(ctx context.Context, donations []proxyDonation, ow
 	return nil
 }
 
+func successfulProxy(row *rawRequest) bool {
+	return row.DataSource == "proxy" && row.StatusCode != nil && *row.StatusCode >= 200 && *row.StatusCode < 300
+}
+
 func matchProxyRows(ctx context.Context, snap *history.ReadSnapshot, rows []rawRequest, valid []int) (proxyIndex, error) {
-	m := proxyMatcher{snap: snap, rows: rows, proxies: make(map[proxyFingerprint][]int), bindings: make(map[int]history.ClaudeProxyBinding)}
+	m := proxyMatcher{
+		snap: snap, rows: rows, proxies: make(map[proxyFingerprint][]int),
+		declared: make(map[history.EventAlias]int), bindings: make(map[int]history.ClaudeProxyBinding),
+	}
 	for _, i := range valid {
 		row := &rows[i]
-		if row.DataSource == "proxy" && row.StatusCode != nil && *row.StatusCode >= 200 && *row.StatusCode < 300 {
+		if successfulProxy(row) {
 			key := proxyKey(row)
 			m.proxies[key] = append(m.proxies[key], i)
+			if row.AppType == "claude" {
+				for _, a := range sessionRowAliases(model.ClaudeCode, row) {
+					m.declared[a] = i
+				}
+			}
 		}
 	}
 	index := proxyIndex{duplicates: make([]bool, len(rows)), inherited: make(map[int][]history.EventAlias), session: make(map[int]proxySession)}
@@ -476,10 +510,10 @@ func matchProxyRows(ctx context.Context, snap *history.ReadSnapshot, rows []rawR
 			}
 		}
 	}
-	if err := m.reconcile(ctx, donations); err != nil {
+	if err := m.distribute(ctx, donations); err != nil {
 		return proxyIndex{}, err
 	}
-	if err := m.distribute(ctx, donations); err != nil {
+	if err := m.reconcile(ctx, donations, index.legacyGroups); err != nil {
 		return proxyIndex{}, err
 	}
 	for _, d := range donations {

@@ -13,6 +13,7 @@ import (
 // ImportClasses describes one read-only history snapshot. The generation
 // token belongs to exactly the data used for both event and rollup decisions.
 type ImportClasses struct {
+	ImportCorrections
 	Generation    uint64
 	Events        []WriteClass
 	Rollups       []RollupClass
@@ -30,6 +31,8 @@ func (h *DB) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []
 }
 
 // ClassifyImport pins classification to the snapshot used to select donors.
+// A successful CCS preview binds any verified cache repair to the staged
+// write. ApplyImportBatch will verify it again before changing history.
 func (s *ReadSnapshot) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []DailyRollupWrite) (ImportClasses, error) {
 	generation, err := s.Generation(ctx)
 	if err != nil {
@@ -40,12 +43,13 @@ func (s *ReadSnapshot) ClassifyImport(ctx context.Context, writes []EventWrite, 
 	keys := make(map[string]int64)
 	origins := make(map[[2]string]int64)
 	aliases := make(map[EventAlias]int64)
-	moves, err := nativeMoves(writes)
+	moves, err := collectProxyMoves(writes)
 	if err != nil {
 		return ImportClasses{}, err
 	}
 	var next int64 = -1
-	for _, w := range writes {
+	var repairs map[int]*priorProxyTransfer
+	for i, w := range writes {
 		if err := validateWrite(w); err != nil {
 			return ImportClasses{}, err
 		}
@@ -121,7 +125,20 @@ func (s *ReadSnapshot) ClassifyImport(ctx context.Context, writes []EventWrite, 
 
 		class := Insert
 		if hit != 0 {
-			class, err = classifyRow(states[hit], w, byCopy)
+			class, err = classifyImportRow(ctx, s.q, states[hit], w, byCopy)
+			if err == nil && class == Stale && w.successfulProxy() {
+				repair, err := s.releasedProxyCache(ctx, states[hit], w, writes)
+				if err != nil {
+					return ImportClasses{}, err
+				}
+				if repair != nil {
+					if repairs == nil {
+						repairs = make(map[int]*priorProxyTransfer)
+					}
+					repairs[i] = repair
+					class = Update
+				}
+			}
 		} else if len(w.Aliases) == 0 {
 			var overlap bool
 			overlap, err = hasOverlap(ctx, s.q, w)
@@ -158,6 +175,18 @@ func (s *ReadSnapshot) ClassifyImport(ctx context.Context, writes []EventWrite, 
 			return ImportClasses{}, err
 		}
 		out.Rollups = append(out.Rollups, class)
+	}
+	// Leave staged writes untouched if any classification failed.
+	for i := range writes {
+		if writes[i].cacheRepair != nil || repairs[i] != nil {
+			writes[i].cacheRepair = repairs[i]
+		}
+	}
+	out.ImportCorrections = moves.corrections(writes)
+	if len(out.affected) > 0 {
+		for i := range writes {
+			out.Events[i] = out.report(writes[i].EventKey, out.Events[i])
+		}
 	}
 	return out, nil
 }

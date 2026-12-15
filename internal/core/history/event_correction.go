@@ -327,9 +327,14 @@ func plansWeakTransfer(ctx context.Context, q *sqlcgen.Queries, w EventWrite, up
 	return need, nil
 }
 
+const correctionStamp = "20060102T150405Z"
+
+func correctionPrefix(path string) string {
+	return path[:len(path)-len(filepath.Ext(path))] + ".db.correction-backup-"
+}
+
 func (d *DB) backupBeforeCorrection(ctx context.Context) error {
-	stamp := time.Now().UTC().Format("20060102T150405Z")
-	base := d.path[:len(d.path)-len(filepath.Ext(d.path))] + ".db.correction-backup-" + stamp
+	base := correctionPrefix(d.path) + time.Now().UTC().Format(correctionStamp)
 	for attempt := 0; attempt < 100; attempt++ {
 		path := base
 		if attempt != 0 {
@@ -441,6 +446,7 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 					return false, err
 				}
 			}
+			summary.report(w.EventKey, Insert)
 			summary.Inserted++
 			summary.InsertedTokens = summary.InsertedTokens.AddCounts(payload.Tokens)
 			changed = true
@@ -474,6 +480,9 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				summary.rejectClaude(w)
 				continue
 			}
+			if err := rememberIncomingProxy(ctx, q, old, w); err != nil {
+				return false, err
+			}
 			if len(rows) > 1 {
 				if err := mergeFacts(ctx, q, rows[0].ID, rows[1:]); err != nil {
 					return false, err
@@ -481,9 +490,24 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				summary.Merged += uint64(len(rows) - 1)
 				changed = true
 			}
+			switch summary.report(w.EventKey, decision.class) {
+			case Update:
+				summary.Updated++
+			case Unchanged:
+				summary.Unchanged++
+			case Conflict:
+				summary.Conflicts++
+			case Stale:
+				summary.Stale++
+			}
 			switch decision.class {
 			case Update:
 				payload := decision.payload
+				if nativeClaude(w) && old.OriginRank == int64(CcsImport) {
+					if err := rememberProxy(ctx, q, old); err != nil {
+						return false, err
+					}
+				}
 				if nativeClaude(w) && old.OriginRank == int64(NativeLog) && !allowCorrection {
 					return false, errNeedsCorrectionBackup
 				}
@@ -504,12 +528,8 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 					// First native observation of a non-native historical row.
 					decision.meta = &codeBuddyMetaUpdate{after: decision.payload.EventKey}
 				}
-				summary.Updated++
 				changed = true
-			case Unchanged:
-				summary.Unchanged++
 			case Conflict:
-				summary.Conflicts++
 				if w.App == model.ZCode {
 					if summary.ZCodeConflicts == nil {
 						summary.ZCodeConflicts = make(map[string]uint64)
@@ -524,7 +544,6 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 					continue
 				}
 			case Stale:
-				summary.Stale++
 				if nativeClaude(w) && copyProof(w) {
 					evidence.Aliases = slices.DeleteFunc(slices.Clone(evidence.Aliases), func(a EventAlias) bool { return a.Scheme == "claude-copy" })
 				}
@@ -612,6 +631,11 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				changed = true
 			}
 		}
+		attested, err := rememberDeclaredProxy(ctx, q, id, w)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || attested
 	}
 	return changed, nil
 }
@@ -687,6 +711,9 @@ func mergeFacts(ctx context.Context, q *sqlcgen.Queries, keeper int64, losers []
 			}
 		}
 		if r.App == model.ClaudeCode.String() {
+			if err := q.DeleteMeta(ctx, proxyProofKey(r.ID)); err != nil {
+				return err
+			}
 			if err := q.DeleteMeta(ctx, claudeWinnerKey(r.ID)); err != nil {
 				return err
 			}

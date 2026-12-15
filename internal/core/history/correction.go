@@ -138,7 +138,7 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 	if policy != KeepExisting && policy != TakeSource {
 		return ImportOutcome{}, errors.New("unknown CCS rollup conflict policy")
 	}
-	moves, err := nativeMoves(writes)
+	moves, err := collectProxyMoves(writes)
 	if err != nil {
 		return ImportOutcome{}, err
 	}
@@ -181,13 +181,19 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 		return ImportOutcome{}, err
 	}
 
-	var events WriteSummary
+	events := WriteSummary{ImportCorrections: moves.corrections(writes)}
 	var eventsChanged bool
 	if err := moves.release(ctx, q); err != nil {
 		return ImportOutcome{}, err
 	}
 	for i := range plan {
 		w := writes[i]
+		if p := w.cacheRepair; p != nil {
+			if err := updateEventRow(ctx, q, simulateImportRow(p.sender.ID, w.EventKey, w)); err != nil {
+				return ImportOutcome{}, err
+			}
+			eventsChanged = true
+		}
 		if split := w.ProxySplit; split != nil && w.EventKey == split.first.EventKey {
 			if err := split.apply(ctx, q, &events); err != nil {
 				return ImportOutcome{}, err
@@ -195,23 +201,24 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 			eventsChanged = true
 		}
 	}
-	for i, w := range writes {
+	applyRequest := func(i int) error {
+		w := writes[i]
 		w.ProxySplit = nil // The transaction already has the projected rows.
 		if proxyReimportCandidate(w) {
 			hits, _, err := readHits(ctx, q, w)
 			if err != nil {
-				return ImportOutcome{}, err
+				return err
 			}
 			u, err := moves.reimportProxy(ctx, q, w, hits)
 			if err != nil {
-				return ImportOutcome{}, err
+				return err
 			}
 			if u != plan[i] {
-				return ImportOutcome{}, errNeedsCorrectionBackup
+				return errNeedsCorrectionBackup
 			}
 			if u.alias.EventID != 0 {
 				if err := u.apply(ctx, q, &events); err != nil {
-					return ImportOutcome{}, err
+					return err
 				}
 				eventsChanged = true
 			}
@@ -225,13 +232,32 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 			}
 		}
 		changed, err := writeEventsInTx(ctx, q, []EventWrite{w}, generation, false, &events)
-		if err != nil {
+		eventsChanged = eventsChanged || changed
+		if err == nil && w.PreviousProxy != nil && len(w.PreviousProxy.sessionKeys) != 0 {
+			return w.PreviousProxy.transferSession(ctx, q, w)
+		}
+		return err
+	}
+	// A vacated proxy may be merged with an independently collected
+	// terminal. Move its outgoing alias and native positions first.
+	var deferred []int
+	for i := range writes {
+		u := plan[i]
+		if u.mergeFrom != 0 && (moves[u.mergeFrom] != nil || moves[u.alias.EventID] != nil) {
+			deferred = append(deferred, i)
+			continue
+		}
+		if err := applyRequest(i); err != nil {
 			return ImportOutcome{}, err
 		}
-		eventsChanged = eventsChanged || changed
 	}
 	if err := moves.restore(ctx, q); err != nil {
 		return ImportOutcome{}, err
+	}
+	for _, i := range deferred {
+		if err := applyRequest(i); err != nil {
+			return ImportOutcome{}, err
+		}
 	}
 	summary, changed, err := writeRollupsInTx(ctx, q, rows, policy, runID)
 	if err != nil {

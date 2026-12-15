@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/ywltby/tokenscope/internal/core/ccsimport"
+	"github.com/ywltby/tokenscope/internal/core/history"
 	"github.com/ywltby/tokenscope/internal/core/sqliteengine"
 )
 
@@ -82,6 +84,60 @@ func addCCSMergeDonor(ctx context.Context, path string) error {
 	}
 	_, err = db.ExecContext(ctx, ccsFixtureInsert, "session:merge", 100, 30, 0, 0, businessClaSession, time.Date(2026, 10, 6, 1, 0, 0, 0, time.UTC).Unix(), "session_log")
 	return errors.Join(err, db.Close())
+}
+
+// Two real imports into the isolated history leave x and y on A, z on B
+// and C unclaimed. Startup collects z's terminal. The full source then
+// forces y onto B and z onto C, covering C's 50 cache-write tokens.
+func writeCCSCorrectionFixture(ctx context.Context, root, historyPath string) (path string, err error) {
+	base := time.Date(2026, 10, 6, 1, 0, 0, 0, time.UTC)
+	type entry struct {
+		id, kind         string
+		offset, creation int
+	}
+	first := []entry{{"a", "proxy", 100, 0}, {"b", "proxy", 650, 0},
+		{"session:x", "session_log", 0, 0}, {"session:y", "session_log", 550, 0}, {"session:z", "session_log", 1100, 0}}
+	last := []entry{{"c", "proxy", 1200, 50}}
+	db, err := history.Open(ctx, historyPath)
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	im := ccsimport.NewImporter(db)
+	for _, batch := range []struct {
+		name string
+		rows []entry
+	}{{"first.db", first}, {"last.db", last}, {"cc-switch.db", append(first, last...)}} {
+		path = filepath.Join(root, "sources", "cc-switch", batch.name)
+		err = writeBusinessSQLite(path, func(tx *sql.Tx) error {
+			if _, err := tx.Exec(ccsFixtureSchema); err != nil {
+				return err
+			}
+			for _, row := range batch.rows {
+				if _, err := tx.Exec(ccsFixtureInsert, row.id, 100, 30, 0, row.creation, businessClaSession, base.Unix()+int64(row.offset), row.kind); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+		if batch.name == "cc-switch.db" {
+			break
+		}
+		p, err := im.Preview(ctx, path, ccsimport.PreviewOptions{SourceDayTimezone: "UTC", MaxSourceBytes: 1 << 20, AcceptanceRoot: root})
+		if err != nil {
+			return "", err
+		}
+		if _, err = im.Commit(ctx, p.PlanID, history.KeepExisting, false); err != nil {
+			return "", err
+		}
+	}
+	z := base.Add(1100 * time.Second)
+	return path, writeBusinessRows(filepath.Join(businessClaudeDir(root), "transfer.jsonl"),
+		businessClaude("z", "claude-opus-5-5", z.Format(time.RFC3339), businessProjectC, 100, 30, 0, 0, nil),
+		businessClaude("z", "claude-opus-5-5", z.Add(2*time.Second).Format(time.RFC3339), businessProjectC, 130, 30, 0, 0, nil))
 }
 
 func writeCCSCoverageFixture(ctx context.Context, root string) (string, error) {

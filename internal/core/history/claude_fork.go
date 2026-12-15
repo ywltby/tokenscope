@@ -152,9 +152,17 @@ func (p *proxyReview) legacyClaudeOwner(ctx context.Context, q *sqlcgen.Queries,
 		if ok, err := legacyProxyHit(ctx, q, Row(row), v); err != nil || !ok {
 			return claudeAliasUpgrade{}, err
 		}
-		if !nonempty(row.SessionID) && strings.Contains(*v.SessionID, "|") {
-			u.uncertainKey = v.EventKey
-			return u, nil
+		if !nonempty(row.SessionID) {
+			// A canonical message already tied to another CCS proxy is
+			// not a second candidate for this ambiguous old spelling.
+			owner, err := claudeMessageProxy(ctx, q, next.Value)
+			if err != nil || owner != "" && owner != row.EventKey {
+				return claudeAliasUpgrade{}, err
+			}
+			if strings.Contains(*v.SessionID, "|") {
+				u.uncertainKey = v.EventKey
+				return u, nil
+			}
 		}
 	default:
 		return claudeAliasUpgrade{}, nil
@@ -325,6 +333,15 @@ func (u claudeAliasUpgrade) apply(ctx context.Context, q *sqlcgen.Queries, summa
 		}
 		if err := mergeFacts(ctx, q, u.alias.EventID, []Row{Row(loser)}); err != nil {
 			return err
+		}
+		// A separate terminal can win the merge before the normal writer
+		// sees this proxy. Retain its verified original under the keeper.
+		if loser.OriginRank == int64(CcsImport) && strings.HasPrefix(loser.EventKey, "ccs|claude|proxy|") {
+			raw := Row(loser)
+			raw.ID = u.alias.EventID
+			if err := rememberProxy(ctx, q, raw); err != nil {
+				return err
+			}
 		}
 		summary.Merged++
 		summary.RemovedTokens = summary.RemovedTokens.AddCounts(removed)

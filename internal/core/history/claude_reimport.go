@@ -81,7 +81,11 @@ func (s *ReadSnapshot) ClaudeProxyBinding(ctx context.Context, key string) (Clau
 // ClaudeMessageProxy returns the verified source even when that proxy
 // was purged from the current CCS snapshot. Never pin a bad legacy link.
 func (s *ReadSnapshot) ClaudeMessageProxy(ctx context.Context, value string) (string, error) {
-	row, err := s.q.ClaudeMessageProxy(ctx, value)
+	return claudeMessageProxy(ctx, s.q, value)
+}
+
+func claudeMessageProxy(ctx context.Context, q *sqlcgen.Queries, value string) (string, error) {
+	row, err := q.ClaudeMessageProxy(ctx, value)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -99,40 +103,38 @@ func (s *ReadSnapshot) ClaudeMessageProxy(ctx context.Context, value string) (st
 // A pre-v2 donor has no canonical alias yet. The concatenated spelling
 // alone cannot identify it: prove the tuple against the proxy's own
 // origin and the donor's CCS observation before reserving that proxy.
-func (s *ReadSnapshot) LegacyClaudeMessageProxy(ctx context.Context, donor EventWrite) (Row, error) {
+func (s *ReadSnapshot) LegacyClaudeMessageProxy(ctx context.Context, donor EventWrite) (Row, bool, error) {
 	a, old, ok := legacyPair(donor)
 	if !ok || a.App != model.ClaudeCode {
-		return Row{}, nil
+		return Row{}, false, nil
 	}
 	id, err := s.q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: a.App.String(), Scheme: a.Scheme, Value: old})
 	if errors.Is(err, sql.ErrNoRows) {
-		return Row{}, nil
+		return Row{}, false, nil
 	}
 	if err != nil {
-		return Row{}, err
+		return Row{}, false, err
 	}
 	row, err := s.q.GetEvent(ctx, id)
 	if err != nil {
-		return Row{}, err
+		return Row{}, false, err
 	}
 	if hit, err := legacyProxyMatches(Row(row), donor); err != nil || !hit {
-		return Row{}, err
+		return Row{}, false, err
 	}
 	if err := verifyStandaloneProxy(ctx, s.q, Row(row)); err != nil {
-		return Row{}, err
+		return Row{}, false, err
 	}
 	messages, err := s.q.ListClaudeProxyMessages(ctx, id)
 	if err != nil {
-		return Row{}, err
+		return Row{}, false, err
 	}
-	if len(messages) != 1 {
+	if slices.Contains(messages, a.Value) {
 		// A partial upgrade on the same proxy already has a usable owner.
-		if slices.Contains(messages, a.Value) {
-			return Row{}, nil
-		}
-		return Row{}, errors.New("身份冲突：旧代理的多个消息别名无法唯一核实")
+		return Row{}, false, nil
 	}
-	return Row(row), nil
+	// Multiple aliases require a complete allocation proof from the matcher.
+	return Row(row), len(messages) > 1, nil
 }
 
 // MatchesCCSSource checks the unmodified event at its original key.
@@ -140,7 +142,7 @@ func (r Row) MatchesCCSSource(w EventWrite) bool {
 	return r.EventKey == w.EventKey && r.OriginRank == int64(CcsImport) && rowContentEqual(r, w)
 }
 
-func (moves nativeProxyMoves) readImportHits(ctx context.Context, q *sqlcgen.Queries, w EventWrite) ([]Row, bool, error) {
+func (moves proxyMoves) readImportHits(ctx context.Context, q *sqlcgen.Queries, w EventWrite) ([]Row, bool, error) {
 	rows, byCopy, err := readHits(ctx, q, w)
 	if len(moves) != 0 {
 		for i, row := range rows {
@@ -155,9 +157,15 @@ func (moves nativeProxyMoves) readImportHits(ctx context.Context, q *sqlcgen.Que
 	return rows, byCopy, err
 }
 
+// A projected release keeps one raw CCS origin and no donated messages.
+// Both spellings of an incoming session must see this same state.
+func (moves proxyMoves) vacates(w EventWrite, id int64) bool {
+	return moves[id] != nil || w.ProxySplit != nil && w.EventKey == w.ProxySplit.second.EventKey && id == w.ProxySplit.released.ID
+}
+
 // Only a complete donor alias from the same CCS proxy can reconcile a
 // previously separate native row. The native terminal can exceed the proxy.
-func (moves nativeProxyMoves) reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows []Row) (claudeAliasUpgrade, error) {
+func (moves proxyMoves) reimportProxy(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows []Row) (claudeAliasUpgrade, error) {
 	var none claudeAliasUpgrade
 	// Ordinary writes also add aliases. Validate every donation before
 	// deciding whether this import needs a legacy alias upgrade.
@@ -201,7 +209,18 @@ func (moves nativeProxyMoves) reimportProxy(ctx context.Context, q *sqlcgen.Quer
 	if w.ProxySplit != nil && w.EventKey == w.ProxySplit.first.EventKey {
 		return none, nil
 	}
-	if proxy.EventKey != w.EventKey || proxy.OriginRank != int64(CcsImport) || nonempty(proxy.RecordID) {
+	if w.CCSSession != nil && len(rows) != 0 && rows[len(rows)-1].EventKey == w.CCSSession.EventKey {
+		if u, err := moves.upgradeOldSession(ctx, q, w, rows); err != nil || u.alias.EventID != 0 {
+			return u, err
+		}
+	}
+	if proxy.EventKey != w.EventKey || proxy.OriginRank != int64(CcsImport) {
+		return none, nil
+	}
+	// A proxy with a declared ID but no session can have been imported
+	// without an alias. Only a complete, validated donor can join it.
+	if nonempty(proxy.RecordID) && (len(rows) != 2 || len(w.Aliases) != 1 ||
+		!w.successfulProxy() || !validCCSSession(w.CCSSession, w.Aliases[0])) {
 		return none, nil
 	}
 	// Several messages may still share one proxy until another arrives.
@@ -225,13 +244,16 @@ func (moves nativeProxyMoves) reimportProxy(ctx context.Context, q *sqlcgen.Quer
 		return none, nil
 	}
 	links, err := q.CountClaudeLinks(ctx, proxy.ID)
-	if w.ProxySplit != nil && w.EventKey == w.ProxySplit.second.EventKey {
+	if moves.vacates(w, proxy.ID) {
 		links = sqlcgen.CountClaudeLinksRow{Origins: 1}
 	}
 	if err != nil || links.Origins != 1 {
 		return none, err
 	}
-	if ok, err := legacyProxyHit(ctx, q, proxy, w); err != nil || !ok {
+	if ok, err := sessionProxyMatches(proxy, w); err != nil || !ok {
+		return none, err
+	}
+	if ok, err := ownsCCSOrigin(ctx, q, proxy); err != nil || !ok {
 		return none, err
 	}
 	// A prior importer gave the donor to the first fingerprint match.
@@ -250,7 +272,7 @@ func (moves nativeProxyMoves) reimportProxy(ctx context.Context, q *sqlcgen.Quer
 		}
 		return mergeReimportMember(ctx, q, proxy.ID, other, donor, message, "", w.CCSSession)
 	}
-	if links.Aliases != 1 || strings.Contains(a.Value, "|") {
+	if links.Aliases == 0 || strings.Contains(a.Value, "|") || links.Aliases > 1 && (len(rows) != 1 || !validCCSSession(w.CCSSession, a)) {
 		return none, nil
 	}
 	old := donor + "|" + message
@@ -296,7 +318,7 @@ func mergeCCSSession(ctx context.Context, q *sqlcgen.Queries, proxy, other Row, 
 	if owned, err := ownsCCSOrigin(ctx, q, other); err != nil || !owned {
 		return none, err
 	}
-	if hit, err := legacyProxyHit(ctx, q, proxy, donor); err != nil || !hit {
+	if hit, err := sessionProxyMatches(proxy, donor); err != nil || !hit {
 		return none, err
 	}
 	return claudeAliasUpgrade{mergeFrom: other.ID, alias: sqlcgen.UpgradeClaudeMessageAliasParams{
@@ -389,10 +411,16 @@ func verifyReimportMember(ctx context.Context, q *sqlcgen.Queries, row Row, e mo
 	return representative && matched, err
 }
 
-func (h *DB) planProxyReimports(ctx context.Context, writes []EventWrite, moves nativeProxyMoves) (map[int]claudeAliasUpgrade, error) {
+func (h *DB) planProxyReimports(ctx context.Context, writes []EventWrite, moves proxyMoves) (map[int]claudeAliasUpgrade, error) {
 	var plan map[int]claudeAliasUpgrade
 	var snap *ReadSnapshot
 	for i, w := range writes {
+		if w.cacheRepair != nil {
+			if plan == nil {
+				plan = make(map[int]claudeAliasUpgrade)
+			}
+			plan[i] = claudeAliasUpgrade{}
+		}
 		if !proxyReimportCandidate(w) {
 			continue
 		}

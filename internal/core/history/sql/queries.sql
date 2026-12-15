@@ -147,13 +147,15 @@ JOIN event_aliases AS a ON a.app='claude-code' AND a.identity_scheme='claude-mes
   AND a.identity_value=p.value AND p.key='claude_pending_proxy:' || a.event_id
 WHERE p.key GLOB 'claude_pending_proxy:*';
 
+-- These event-local probes run for each message. Without the event index,
+-- ORDER BY or GLOB can cause a scan of every Claude alias or proxy instead.
 -- name: ListClaudeProxyMessages :many
-SELECT identity_value FROM event_aliases
+SELECT identity_value FROM event_aliases INDEXED BY idx_alias_event
 WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code' AND identity_scheme = 'claude-message'
 ORDER BY identity_value;
 
 -- name: FindClaudeProxyOrigin :one
-SELECT origin_key FROM event_origins
+SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
 WHERE event_id = sqlc.arg(event_id) AND origin_kind = 'ccs_request'
   AND origin_key GLOB 'ccs|claude|proxy|*'
 ORDER BY id LIMIT 1;
@@ -162,7 +164,7 @@ ORDER BY id LIMIT 1;
 SELECT o.origin_key, u.origin_rank, u.session_id, u.record_id
 FROM event_aliases a
 JOIN usage_events u ON u.id=a.event_id
-JOIN event_origins o ON o.event_id=u.id
+JOIN event_origins o INDEXED BY idx_origin_event ON o.event_id=u.id
 WHERE a.app='claude-code' AND a.identity_scheme='claude-message' AND a.identity_value=sqlc.arg(value)
   AND o.origin_kind='ccs_request' AND o.origin_key GLOB 'ccs|claude|proxy|*'
 ORDER BY o.id LIMIT 1;
@@ -180,14 +182,35 @@ WHERE a.app='claude-code' AND a.identity_scheme='claude-message' AND a.identity_
   AND o.app='claude-code' AND o.origin_kind='ccs_request' AND o.origin_key=sqlc.arg(origin_key)
   AND o.source_model_raw=sqlc.arg(model);
 
+-- name: ClaudeProxyBatchWithoutCacheWrites :one
+SELECT EXISTS (
+  SELECT 1 FROM event_origins o JOIN import_runs r ON r.id=o.import_run_id
+  WHERE o.event_id=sqlc.arg(event_id) AND o.app='claude-code'
+    AND o.origin_kind='ccs_request' AND o.origin_key=sqlc.arg(origin_key)
+    AND r.logical_source='ccs' AND r.status='committed' AND r.requests_inserted>0
+    AND r.requests_updated=0 AND r.requests_unchanged=0 AND r.requests_stale=0
+    AND r.requests_conflicted=0 AND r.net_cache_write_tokens='0'
+    AND NOT EXISTS (SELECT 1 FROM import_runs later WHERE later.id>r.id AND later.requests_updated>0)
+) AS verified;
+
+-- name: ClaudeProxyTransferAudit :one
+SELECT o.id AS origin_id, r.id AS run_id, r.started_utc, r.source_path,
+  (SELECT value FROM history_meta WHERE key='created_utc') AS created,
+  CAST(coalesce((SELECT max(id) FROM import_runs WHERE requests_updated>0),0) AS INTEGER) AS last_update
+FROM event_origins o JOIN import_runs r ON r.id=o.import_run_id
+WHERE o.event_id=sqlc.arg(event_id) AND o.app='claude-code'
+  AND o.origin_kind='ccs_request' AND o.origin_key=sqlc.arg(origin_key)
+  AND o.source_model_raw=sqlc.arg(model)
+  AND r.logical_source='ccs' AND r.status='committed';
+
 -- name: ListEncodedClaudeMessages :many
-SELECT identity_value FROM event_aliases
+SELECT identity_value FROM event_aliases INDEXED BY idx_alias_event
 WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code' AND identity_scheme = 'claude-message'
   AND identity_value GLOB 'v2:*' AND instr(identity_value, '|') = 0
 ORDER BY identity_value;
 
 -- name: ListClaudeCopyAliases :many
-SELECT identity_value FROM event_aliases
+SELECT identity_value FROM event_aliases INDEXED BY idx_alias_event
 WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code' AND identity_scheme = 'claude-copy'
 ORDER BY identity_value;
 

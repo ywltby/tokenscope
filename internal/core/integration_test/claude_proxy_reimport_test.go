@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +61,7 @@ func (c *proxyImportCase) submit(path string) (ccsimport.ImportPreview, ccsimpor
 		c.t.Fatal(err)
 	}
 	if p.WouldMerge != r.RequestsMerged || p.WouldRemoveTokens.Total().Cmp(r.RemovedTokens.Total()) != 0 ||
+		p.WouldCorrect != r.RequestsCorrected || !reflect.DeepEqual(p.WouldIncreaseTokens, r.IncreasedTokens) || !reflect.DeepEqual(p.WouldDecreaseTokens, r.DecreasedTokens) ||
 		p.WouldInsert != r.RequestsInserted || p.WouldUpdate != r.RequestsUpdated || p.WouldUnchanged != r.RequestsUnchanged ||
 		p.WouldStale != r.RequestsStale || p.WouldConflict != r.RequestsConflicted || p.NetNewTokens.Total().Cmp(r.NetNewTokens.Total()) != 0 {
 		c.t.Fatalf("preview and receipt differ: %+v %+v", p, r)

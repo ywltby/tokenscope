@@ -750,6 +750,30 @@ func (msgs Messages) CcsMergePreview(count string, tokens string) string {
 	return Catalog.Format(msgs.locale, "ccsMergePreview", map[string]any{"count": count, "tokens": tokens})
 }
 
+// CcsCorrectionPreview says "预计更正 {count} 条代理请求，用量变化 {delta} token"
+// in the language the app shows.
+func CcsCorrectionPreview(count string, delta string) string {
+	return In(i18n.Locale()).CcsCorrectionPreview(count, delta)
+}
+
+// CcsCorrectionPreview says "预计更正 {count} 条代理请求，用量变化 {delta} token"
+// in the language of msgs.
+func (msgs Messages) CcsCorrectionPreview(count string, delta string) string {
+	return Catalog.Format(msgs.locale, "ccsCorrectionPreview", map[string]any{"count": count, "delta": delta})
+}
+
+// CcsCorrectionBuckets says "非缓存输入 {input} · 输出 {output} · 缓存写 {write} · 缓存命中 {read}"
+// in the language the app shows.
+func CcsCorrectionBuckets(input string, output string, write string, read string) string {
+	return In(i18n.Locale()).CcsCorrectionBuckets(input, output, write, read)
+}
+
+// CcsCorrectionBuckets says "非缓存输入 {input} · 输出 {output} · 缓存写 {write} · 缓存命中 {read}"
+// in the language of msgs.
+func (msgs Messages) CcsCorrectionBuckets(input string, output string, write string, read string) string {
+	return Catalog.Format(msgs.locale, "ccsCorrectionBuckets", map[string]any{"input": input, "output": output, "write": write, "read": read})
+}
+
 // CcsRollups says "日汇总新增 {added} · 已存在 {same} · 冲突 {conflicts} · 不合法 {bad}"
 // in the language the app shows.
 func CcsRollups(added string, same string, conflicts string, bad string) string {
@@ -834,6 +858,18 @@ func CcsMergeDone(count string, tokens string) string {
 // in the language of msgs.
 func (msgs Messages) CcsMergeDone(count string, tokens string) string {
 	return Catalog.Format(msgs.locale, "ccsMergeDone", map[string]any{"count": count, "tokens": tokens})
+}
+
+// CcsCorrectionDone says "已更正 {count} 条代理请求，用量变化 {delta} token"
+// in the language the app shows.
+func CcsCorrectionDone(count string, delta string) string {
+	return In(i18n.Locale()).CcsCorrectionDone(count, delta)
+}
+
+// CcsCorrectionDone says "已更正 {count} 条代理请求，用量变化 {delta} token"
+// in the language of msgs.
+func (msgs Messages) CcsCorrectionDone(count string, delta string) string {
+	return Catalog.Format(msgs.locale, "ccsCorrectionDone", map[string]any{"count": count, "delta": delta})
 }
 
 // AutoPricing says "自动同步价格"

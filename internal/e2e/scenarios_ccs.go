@@ -22,6 +22,9 @@ func businessCCS(c *Case) error {
 	if err := c.Subcase("history-merge", businessCCSMerge); err != nil {
 		return err
 	}
+	if err := c.Subcase("proxy-correction", businessCCSCorrection); err != nil {
+		return err
+	}
 	return c.Subcase("covered-requests", businessCCSCoverage)
 }
 
@@ -446,6 +449,77 @@ func businessCCSMerge(c *Case) (err error) {
 		return err
 	}
 	if err = businessCheck(c, "merge_fixture_unchanged", hash == fingerprint, hash); err != nil {
+		return err
+	}
+	return uiClose(s)
+}
+
+func businessCCSCorrection(c *Case) (err error) {
+	defer businessFailureEvidence(c, &err)
+	if err := uiSeed(c, nil); err != nil {
+		return err
+	}
+	source, err := writeCCSCorrectionFixture(c.Ctx, c.Root, businessHistory(c))
+	if err != nil {
+		return err
+	}
+	hash, err := businessFileHash(source)
+	if err != nil {
+		return err
+	}
+	s, err := c.Start()
+	if err != nil {
+		return err
+	}
+	if err = uiWaitRequests(s, 3, 15*time.Second); err != nil {
+		return err
+	}
+	if err = businessGoSettings(s, "Usage data"); err != nil {
+		return err
+	}
+	if err = businessCCSPreview(s); err != nil {
+		return err
+	}
+	const breakdown = "Non-cached input 0 · Output 0 · Cache write −50 · Cache read 0"
+	for _, label := range []string{"New 0 · Updated 2 · Existing 1 · Conflicts 0", "Estimated net new tokens: 0",
+		"Duplicate records to merge 0 · Tokens to remove 0", "Proxy corrections planned 2 · Token change −50", breakdown} {
+		if _, err = businessReveal(s, label, nil); err != nil {
+			return err
+		}
+	}
+	if err = s.Capture("ccs-correction-preview"); err != nil {
+		return err
+	}
+	before, err := inspectCCSHistory(c.Ctx, businessHistory(c))
+	if err != nil {
+		return err
+	}
+	if err = businessCheck(c, "correction_preview_read_only", before.Batches == 2 && before.Requests == 3 && before.RequestTokens == [4]int{330, 90, 50, 0}, fmt.Sprintf("%+v", before)); err != nil {
+		return err
+	}
+	if err = businessCCSCommit(s, "Import complete: 0 new · 2 updated · 0 daily totals"); err != nil {
+		return err
+	}
+	for _, label := range []string{"Proxy corrections applied 2 · Token change −50", breakdown} {
+		if _, err = businessReveal(s, label, nil); err != nil {
+			return err
+		}
+	}
+	if err = s.Capture("ccs-correction-receipt"); err != nil {
+		return err
+	}
+	after, err := inspectCCSHistory(c.Ctx, businessHistory(c))
+	if err != nil {
+		return err
+	}
+	if err = businessCheck(c, "correction_receipt_matches_history", after.Batches == 3 && after.Requests == 3 && after.RequestTokens == [4]int{330, 90, 0, 0}, fmt.Sprintf("%+v", after)); err != nil {
+		return err
+	}
+	final, err := businessFileHash(source)
+	if err != nil {
+		return err
+	}
+	if err = businessCheck(c, "correction_source_unchanged", final == hash, final); err != nil {
 		return err
 	}
 	return uiClose(s)

@@ -2,31 +2,52 @@ package ccsimport
 
 import (
 	"context"
+	"errors"
 
 	"github.com/ywltby/tokenscope/internal/core/history"
 	"github.com/ywltby/tokenscope/internal/core/model"
 )
 
 // Older imports could give several different messages to the first proxy.
-// Start only from a fully reproduced CCS-only set of multiple claims.
+// Include new donations still sharing an owner after ordinary distribution.
+// Reopen only a fully reproduced set of historical claims.
 // Another proxy may be part of that same allocation, even when it got
 // just one message. Never reopen an independent, later assignment.
-func (m proxyMatcher) reconcile(ctx context.Context, donations []proxyDonation) error {
+func (m proxyMatcher) reconcile(ctx context.Context, donations []proxyDonation, legacyGroups map[int]bool) error {
 	if m.snap == nil {
 		return nil
 	}
 	fixed := make(map[int][]int)
+	assigned := make(map[int]int)
 	for i, d := range donations {
+		assigned[d.proxy]++
 		if d.fixed && len(m.proxies[proxyKey(&m.rows[d.donor])]) > 1 {
 			fixed[d.proxy] = append(fixed[d.proxy], i)
 		}
 	}
-	claims := make(map[int]*history.ClaudeProxyClaims)
+	if len(fixed) == 0 && len(legacyGroups) == 0 {
+		return nil
+	}
 	type group struct {
 		batches map[int64]bool
+		fresh   bool
+		review  bool
 		donors  []int
 	}
 	groups := make(map[proxyFingerprint]*group)
+	for p, n := range assigned {
+		if n < 2 {
+			continue
+		}
+		key := proxyKey(&m.rows[p])
+		if groups[key] == nil {
+			groups[key] = &group{batches: make(map[int64]bool)}
+		}
+		if n > len(fixed[p]) {
+			groups[key].fresh = true
+		}
+	}
+	claims := make(map[int]*history.ClaudeProxyClaims)
 	for p, indices := range fixed {
 		if len(indices) < 2 {
 			continue
@@ -37,36 +58,38 @@ func (m proxyMatcher) reconcile(ctx context.Context, donations []proxyDonation) 
 		}
 		if claim != nil {
 			claims[p] = claim
-			key := proxyKey(&m.rows[p])
-			if groups[key] == nil {
-				groups[key] = &group{batches: make(map[int64]bool)}
-			}
-			groups[key].batches[claim.Generation()] = true
+			g := groups[proxyKey(&m.rows[p])]
+			g.batches[claim.Generation()] = true
+			g.review = true
 		}
-	}
-	if len(claims) == 0 {
-		return nil
 	}
 	for p, indices := range fixed {
 		g := groups[proxyKey(&m.rows[p])]
-		if g == nil || len(indices) != 1 {
+		if g == nil || len(indices) != 1 || !g.fresh && len(g.batches) == 0 {
 			continue
 		}
 		claim, err := m.proxyClaims(ctx, p, indices, donations)
 		if err != nil {
 			return err
 		}
-		if claim != nil && g.batches[claim.Generation()] {
+		if claim != nil && (g.batches[claim.Generation()] || g.fresh && claim.CanReassign()) {
 			claims[p] = claim
+			g.review = true
 		}
 	}
+	// An unmatched new message can be several edges away from the
+	// historical singleton it needs to displace. Start at the contested
+	// proxy and include all reproducible claims in that component.
 	for i, d := range donations {
 		key := proxyKey(&m.rows[d.donor])
-		if g := groups[key]; g != nil && (!d.fixed || claims[d.proxy] != nil) {
+		if g := groups[key]; g != nil && g.review && (!d.fixed || claims[d.proxy] != nil) {
 			g.donors = append(g.donors, i)
 		}
 	}
 	for key, g := range groups {
+		if !g.review {
+			continue
+		}
 		// Load each durable binding once, before traversing the implicit graph.
 		var available []int
 		for _, p := range m.proxies[key] {
@@ -91,7 +114,7 @@ func (m proxyMatcher) reconcile(ctx context.Context, donations []proxyDonation) 
 		}
 		seen := make(map[int]bool)
 		for _, start := range g.donors {
-			if seen[start] || !donations[start].fixed || len(fixed[donations[start].proxy]) < 2 {
+			if seen[start] || assigned[donations[start].proxy] < 2 {
 				continue
 			}
 			assignment, err := uniqueProxyComponent(ctx, start, g.donors, available, seen, matches)
@@ -100,17 +123,23 @@ func (m proxyMatcher) reconcile(ctx context.Context, donations []proxyDonation) 
 			}
 			// A connected component can include older or later donations
 			// with the same usage. Such an owner must stay where it is.
-			if !sameAllocation(assignment, donations, claims) {
+			if !sameAllocation(assignment, donations, claims, assigned) {
 				continue
 			}
 			for i, p := range assignment {
 				d := &donations[i]
+				if d.fixed {
+					delete(legacyGroups, d.proxy)
+				}
 				if d.fixed && d.proxy != p {
 					d.previous = claims[d.proxy]
 				}
 				d.proxy, d.fixed = p, true
 			}
 		}
+	}
+	if len(legacyGroups) > 0 {
+		return errors.New("身份冲突：旧代理的多个消息别名无法唯一核实")
 	}
 	return nil
 }
@@ -120,32 +149,35 @@ func (m proxyMatcher) proxyClaims(ctx context.Context, p int, indices []int, don
 	if err != nil {
 		return nil, err
 	}
-	values := make([]string, len(indices))
+	donors := make([]history.EventWrite, len(indices))
 	for n, i := range indices {
-		values[n] = donations[i].alias.Value
-	}
-	var donor history.EventWrite
-	if len(indices) == 1 {
-		donor, err = requestWrite(model.ClaudeCode, &m.rows[donations[indices[0]].donor], LogicalSource)
+		donors[n], err = requestWrite(model.ClaudeCode, &m.rows[donations[i].donor], LogicalSource)
 		if err != nil {
 			return nil, err
 		}
 	}
-	return m.snap.ClaudeProxyClaims(ctx, w, values, donor)
+	return m.snap.ClaudeProxyClaims(ctx, w, donors)
 }
 
-func sameAllocation(assignment map[int]int, donations []proxyDonation, claims map[int]*history.ClaudeProxyClaims) bool {
+func sameAllocation(assignment map[int]int, donations []proxyDonation, claims map[int]*history.ClaudeProxyClaims, assigned map[int]int) bool {
 	batches := make(map[int64]bool)
+	fresh := false
 	for i, p := range assignment {
 		d := donations[i]
+		if !d.fixed && assigned[d.proxy] > 1 {
+			fresh = true
+		}
 		if d.fixed && d.proxy != p && claims[d.proxy].Multiple() {
 			batches[claims[d.proxy].Generation()] = true
 		}
 	}
 	for i, p := range assignment {
 		d := donations[i]
-		if d.fixed && d.proxy != p && !claims[d.proxy].Multiple() && !batches[claims[d.proxy].Generation()] {
-			return false
+		if d.fixed && d.proxy != p {
+			c := claims[d.proxy]
+			if !batches[c.Generation()] && (!fresh || !c.CanReassign() || len(batches) != 0) {
+				return false
+			}
 		}
 	}
 	return true

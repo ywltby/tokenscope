@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/ywltby/tokenscope/internal/core/history/sqlcgen"
 )
@@ -16,26 +17,42 @@ type ClaudeProxyClaims struct {
 	id, generation int64
 	proxy          EventWrite
 	values         []string
+	legacy         map[string]string
 	native         *Row
+	restorable     bool
+	sessionKeys    map[string]string // message alias -> separately imported CCS session
+	donors         []EventWrite
+	reanchor       bool
 	ccsNativeLinks
 }
 
 func (c *ClaudeProxyClaims) Multiple() bool { return len(c.values) > 1 }
 
+// A new donor alone cannot move an unverified native winner.
+func (c *ClaudeProxyClaims) CanReassign() bool { return c.native == nil || c.restorable }
+
 // Generation is negative when the aliases came from different batches.
 func (c *ClaudeProxyClaims) Generation() int64 { return c.generation }
 
-func (s *ReadSnapshot) ClaudeProxyClaims(ctx context.Context, proxy EventWrite, values []string, donor EventWrite) (*ClaudeProxyClaims, error) {
-	values = slices.Clone(values)
+func (s *ReadSnapshot) ClaudeProxyClaims(ctx context.Context, proxy EventWrite, donors []EventWrite) (*ClaudeProxyClaims, error) {
+	values := make([]string, len(donors))
+	for i := range donors {
+		if len(donors[i].Aliases) != 1 || !validCCSSession(&donors[i], donors[i].Aliases[0]) {
+			return nil, nil
+		}
+		values[i] = donors[i].Aliases[0].Value
+	}
 	slices.Sort(values)
-	return readProxyClaims(ctx, s.q, proxy, slices.Compact(values), donor)
+	return readProxyClaims(ctx, s.q, proxy, slices.Compact(values), donors)
 }
 
-func readProxyClaims(ctx context.Context, q *sqlcgen.Queries, proxy EventWrite, values []string, donor EventWrite) (*ClaudeProxyClaims, error) {
-	if len(values) == 0 || nonempty(proxy.RecordID) {
+func readProxyClaims(ctx context.Context, q *sqlcgen.Queries, proxy EventWrite, values []string, donors []EventWrite) (*ClaudeProxyClaims, error) {
+	if len(values) == 0 || len(donors) != len(values) || nonempty(proxy.RecordID) {
 		return nil, nil
 	}
-	id, err := q.FindEventByKey(ctx, proxy.EventKey)
+	// The first observation keeps its event key. The proxy can arrive
+	// later and be represented only by its independently owned origin.
+	id, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "ccs_request", OriginKey: proxy.EventKey})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -47,14 +64,32 @@ func readProxyClaims(ctx context.Context, q *sqlcgen.Queries, proxy EventWrite, 
 		return nil, err
 	}
 	c := &ClaudeProxyClaims{id: id, proxy: proxy, values: values}
+	if c.Multiple() {
+		c.donors = donors // Verify the whole set again before moving its first alias.
+	}
+	seen := make(map[string]bool, len(values))
 	for i, value := range values {
-		a, err := q.ClaudeProxyAliasGeneration(ctx, sqlcgen.ClaudeProxyAliasGenerationParams{Value: value, OriginKey: proxy.EventKey, Model: &proxy.ModelRaw})
+		params := sqlcgen.ClaudeProxyAliasGenerationParams{Value: value, OriginKey: proxy.EventKey, Model: &proxy.ModelRaw}
+		a, err := q.ClaudeProxyAliasGeneration(ctx, params)
+		if errors.Is(err, sql.ErrNoRows) && !strings.Contains(value, "|") {
+			session, message, ok := decodeClaudeMessage(value)
+			if !ok || conflictingDonor(proxy.SessionID, session) {
+				return nil, nil
+			}
+			params.Value = session + "|" + message
+			a, err = q.ClaudeProxyAliasGeneration(ctx, params)
+			if c.legacy == nil {
+				c.legacy = make(map[string]string)
+			}
+			c.legacy[value] = params.Value
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
-		if err != nil || a.EventID != id || a.CreatedGeneration < 0 {
+		if err != nil || a.EventID != id || a.CreatedGeneration < 0 || seen[params.Value] {
 			return nil, err
 		}
+		seen[params.Value] = true
 		if i == 0 {
 			c.generation = a.CreatedGeneration
 		} else if a.CreatedGeneration != c.generation {
@@ -65,13 +100,34 @@ func readProxyClaims(ctx context.Context, q *sqlcgen.Queries, proxy EventWrite, 
 	if err != nil {
 		return nil, err
 	}
-	if links.Origins == 1 && Row(r).MatchesCCSSource(proxy) {
+	donor := donors[0]
+	single := !c.Multiple() && len(donor.Aliases) == 1 && donor.Aliases[0].Value == values[0] &&
+		validCCSSession(&donor, donor.Aliases[0])
+	// An independently imported session follows its verified message.
+	// Count every other origin against the usual strict proxy proof.
+	primarySession := false
+	if links.Origins > 1 {
+		if err := c.findSessionOrigins(ctx, q, donors); err != nil {
+			return nil, err
+		}
+		for _, key := range c.sessionKeys {
+			primarySession = primarySession || key == r.EventKey
+		}
+		links.Origins -= int64(len(c.sessionKeys))
+	}
+	c.reanchor = r.EventKey != proxy.EventKey
+	if c.reanchor {
+		// Never take a primary key held by a different fact.
+		if _, err := q.FindEventByKey(ctx, proxy.EventKey); !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+	if links.Origins == 1 && r.OriginRank == int64(CcsImport) && (!c.reanchor || primarySession) && rowContentEqual(Row(r), proxy) {
 		return c, nil
 	}
 	// Only the sole message of a related proxy can bring a native
 	// payload. Never split a multi-message native representative.
-	if c.Multiple() || r.OriginRank != int64(NativeLog) || len(donor.Aliases) != 1 ||
-		donor.Aliases[0].Value != values[0] || !validCCSSession(&donor, donor.Aliases[0]) {
+	if !single || r.OriginRank != int64(NativeLog) {
 		return nil, nil
 	}
 	if ok, err := legacyProxyMatches(c.raw(), donor); err != nil || !ok {
@@ -81,8 +137,12 @@ func readProxyClaims(ctx context.Context, q *sqlcgen.Queries, proxy EventWrite, 
 	if ok, err := c.verify(ctx, q, row, donor, links.Origins); err != nil || !ok {
 		return nil, err
 	}
+	if c.reanchor && !primarySession && !slices.Contains(c.nativeKeys, r.EventKey) {
+		return nil, nil
+	}
 	c.native = &row
-	return c, nil
+	c.restorable, err = c.canRestore(ctx, q, c.raw(), donor)
+	return c, err
 }
 
 func (c *ClaudeProxyClaims) raw() Row { return simulateImportRow(c.id, c.proxy.EventKey, c.proxy) }
@@ -90,31 +150,42 @@ func (c *ClaudeProxyClaims) raw() Row { return simulateImportRow(c.id, c.proxy.E
 // A chain can hand B's message to C and C's to D. Restore all vacated
 // proxies before processing any of the donations, and attach the original
 // native readings after every target (possibly new) has an event ID.
-type nativeProxyMoves map[int64]*EventWrite
+// A single-message owner is vacated even when its payload is still raw.
+// Track it so a separate observation can merge after the alias is gone.
+type proxyMoves map[int64]*EventWrite
 
-func nativeMoves(writes []EventWrite) (nativeProxyMoves, error) {
-	var moves nativeProxyMoves
+func collectProxyMoves(writes []EventWrite) (proxyMoves, error) {
+	var moves proxyMoves
 	for i := range writes {
 		w := &writes[i]
 		c := w.PreviousProxy
-		if c == nil || c.native == nil {
+		if c == nil || c.Multiple() {
 			continue
+		}
+		if !c.CanReassign() {
+			return nil, errProxyPayload
 		}
 		if !proxyReimportCandidate(*w) || len(w.Aliases) != 1 || w.ProxySplit != nil || moves[c.id] != nil ||
 			!validCCSSession(w.CCSSession, w.Aliases[0]) {
 			return nil, errors.New("身份冲突：无法核实被重新分配的原生消息")
 		}
 		if moves == nil {
-			moves = make(nativeProxyMoves)
+			moves = make(proxyMoves)
 		}
 		moves[c.id] = w
 	}
 	return moves, nil
 }
 
-func (moves nativeProxyMoves) release(ctx context.Context, q *sqlcgen.Queries) error {
+func (moves proxyMoves) release(ctx context.Context, q *sqlcgen.Queries) error {
 	for id, w := range moves {
+		if w.PreviousProxy.native == nil && !w.PreviousProxy.reanchor {
+			continue
+		}
 		if err := updateEventRow(ctx, q, w.PreviousProxy.raw()); err != nil {
+			return err
+		}
+		if err := q.DeleteMeta(ctx, proxyProofKey(id)); err != nil {
 			return err
 		}
 		if err := q.DeleteMeta(ctx, claudeWinnerKey(id)); err != nil {
@@ -124,9 +195,12 @@ func (moves nativeProxyMoves) release(ctx context.Context, q *sqlcgen.Queries) e
 	return nil
 }
 
-func (moves nativeProxyMoves) restore(ctx context.Context, q *sqlcgen.Queries) error {
+func (moves proxyMoves) restore(ctx context.Context, q *sqlcgen.Queries) error {
 	for from, w := range moves {
 		c := w.PreviousProxy
+		if c.native == nil {
+			continue
+		}
 		a := w.Aliases[0]
 		to, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: a.App.String(), Scheme: a.Scheme, Value: a.Value})
 		if err != nil {
@@ -138,6 +212,9 @@ func (moves nativeProxyMoves) restore(ctx context.Context, q *sqlcgen.Queries) e
 		}
 		if from == to || !Row(target).MatchesCCSSource(*w) {
 			return errNeedsCorrectionBackup
+		}
+		if err := rememberProxy(ctx, q, Row(target)); err != nil {
+			return err
 		}
 		if err := c.transfer(ctx, q, from, to); err != nil {
 			return err
@@ -156,15 +233,20 @@ func (moves nativeProxyMoves) restore(ctx context.Context, q *sqlcgen.Queries) e
 func verifyProxyClaims(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite) error {
 	checked := make(map[*ClaudeProxyClaims]bool)
 	for _, w := range writes {
+		if w.cacheRepair != nil {
+			if err := w.cacheRepair.check(ctx, q, w, false); err != nil {
+				return err
+			}
+		}
 		c := w.PreviousProxy
 		if c == nil || checked[c] {
 			continue
 		}
-		var donor EventWrite
-		if w.CCSSession != nil {
-			donor = *w.CCSSession
+		donors := c.donors
+		if !c.Multiple() && w.CCSSession != nil {
+			donors = []EventWrite{*w.CCSSession}
 		}
-		current, err := readProxyClaims(ctx, q, c.proxy, c.values, donor)
+		current, err := readProxyClaims(ctx, q, c.proxy, c.values, donors)
 		if err != nil {
 			return err
 		}
@@ -178,7 +260,7 @@ func verifyProxyClaims(ctx context.Context, q *sqlcgen.Queries, writes []EventWr
 
 // readHits visits the target key and origin first, then the single donor
 // alias. A new target therefore has just one hit, the previous owner.
-func (c *ClaudeProxyClaims) reassign(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows []Row, moves nativeProxyMoves) (claudeAliasUpgrade, error) {
+func (c *ClaudeProxyClaims) reassign(ctx context.Context, q *sqlcgen.Queries, w EventWrite, rows []Row, moves proxyMoves) (claudeAliasUpgrade, error) {
 	var none claudeAliasUpgrade
 	conflict := errors.New("身份冲突：无法核实原代理与新代理的消息归属")
 	if len(rows) == 0 || len(rows) > 2 || rows[len(rows)-1].ID != c.id || len(w.Aliases) != 1 ||
@@ -190,7 +272,11 @@ func (c *ClaudeProxyClaims) reassign(ctx context.Context, q *sqlcgen.Queries, w 
 	if _, found := slices.BinarySearch(c.values, a.Value); !found {
 		return none, conflict
 	}
-	if ok, err := legacyProxyHit(ctx, q, rows[len(rows)-1], *w.CCSSession); err != nil {
+	previous := rows[len(rows)-1]
+	if c.reanchor && c.Multiple() {
+		previous.EventKey = c.proxy.EventKey
+	}
+	if ok, err := legacyProxyHit(ctx, q, previous, *w.CCSSession); err != nil {
 		return none, err
 	} else if !ok {
 		return none, conflict
@@ -216,6 +302,9 @@ func (c *ClaudeProxyClaims) reassign(ctx context.Context, q *sqlcgen.Queries, w 
 				return none, err
 			}
 		}
+	}
+	if old := c.legacy[a.Value]; old != "" {
+		return revokeProxyAlias(c.id, old), nil
 	}
 	return revokeProxyAlias(c.id, a.Value), nil
 }

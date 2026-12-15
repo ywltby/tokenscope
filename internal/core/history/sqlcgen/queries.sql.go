@@ -153,7 +153,7 @@ const claudeMessageProxy = `-- name: ClaudeMessageProxy :one
 SELECT o.origin_key, u.origin_rank, u.session_id, u.record_id
 FROM event_aliases a
 JOIN usage_events u ON u.id=a.event_id
-JOIN event_origins o ON o.event_id=u.id
+JOIN event_origins o INDEXED BY idx_origin_event ON o.event_id=u.id
 WHERE a.app='claude-code' AND a.identity_scheme='claude-message' AND a.identity_value=?1
   AND o.origin_kind='ccs_request' AND o.origin_key GLOB 'ccs|claude|proxy|*'
 ORDER BY o.id LIMIT 1
@@ -204,6 +204,30 @@ func (q *Queries) ClaudeProxyAliasGeneration(ctx context.Context, arg ClaudeProx
 	return i, err
 }
 
+const claudeProxyBatchWithoutCacheWrites = `-- name: ClaudeProxyBatchWithoutCacheWrites :one
+SELECT EXISTS (
+  SELECT 1 FROM event_origins o JOIN import_runs r ON r.id=o.import_run_id
+  WHERE o.event_id=?1 AND o.app='claude-code'
+    AND o.origin_kind='ccs_request' AND o.origin_key=?2
+    AND r.logical_source='ccs' AND r.status='committed' AND r.requests_inserted>0
+    AND r.requests_updated=0 AND r.requests_unchanged=0 AND r.requests_stale=0
+    AND r.requests_conflicted=0 AND r.net_cache_write_tokens='0'
+    AND NOT EXISTS (SELECT 1 FROM import_runs later WHERE later.id>r.id AND later.requests_updated>0)
+) AS verified
+`
+
+type ClaudeProxyBatchWithoutCacheWritesParams struct {
+	EventID   int64
+	OriginKey string
+}
+
+func (q *Queries) ClaudeProxyBatchWithoutCacheWrites(ctx context.Context, arg ClaudeProxyBatchWithoutCacheWritesParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, claudeProxyBatchWithoutCacheWrites, arg.EventID, arg.OriginKey)
+	var verified bool
+	err := row.Scan(&verified)
+	return verified, err
+}
+
 const claudeProxyBinding = `-- name: ClaudeProxyBinding :one
 SELECT u.session_id, u.record_id,
   EXISTS (SELECT 1 FROM event_aliases a WHERE a.event_id=u.id AND a.identity_scheme='claude-message') AS claimed
@@ -221,6 +245,46 @@ func (q *Queries) ClaudeProxyBinding(ctx context.Context, originKey string) (Cla
 	row := q.db.QueryRowContext(ctx, claudeProxyBinding, originKey)
 	var i ClaudeProxyBindingRow
 	err := row.Scan(&i.SessionID, &i.RecordID, &i.Claimed)
+	return i, err
+}
+
+const claudeProxyTransferAudit = `-- name: ClaudeProxyTransferAudit :one
+SELECT o.id AS origin_id, r.id AS run_id, r.started_utc, r.source_path,
+  (SELECT value FROM history_meta WHERE key='created_utc') AS created,
+  CAST(coalesce((SELECT max(id) FROM import_runs WHERE requests_updated>0),0) AS INTEGER) AS last_update
+FROM event_origins o JOIN import_runs r ON r.id=o.import_run_id
+WHERE o.event_id=?1 AND o.app='claude-code'
+  AND o.origin_kind='ccs_request' AND o.origin_key=?2
+  AND o.source_model_raw=?3
+  AND r.logical_source='ccs' AND r.status='committed'
+`
+
+type ClaudeProxyTransferAuditParams struct {
+	EventID   int64
+	OriginKey string
+	Model     *string
+}
+
+type ClaudeProxyTransferAuditRow struct {
+	OriginID   int64
+	RunID      int64
+	StartedUtc string
+	SourcePath string
+	Created    string
+	LastUpdate int64
+}
+
+func (q *Queries) ClaudeProxyTransferAudit(ctx context.Context, arg ClaudeProxyTransferAuditParams) (ClaudeProxyTransferAuditRow, error) {
+	row := q.db.QueryRowContext(ctx, claudeProxyTransferAudit, arg.EventID, arg.OriginKey, arg.Model)
+	var i ClaudeProxyTransferAuditRow
+	err := row.Scan(
+		&i.OriginID,
+		&i.RunID,
+		&i.StartedUtc,
+		&i.SourcePath,
+		&i.Created,
+		&i.LastUpdate,
+	)
 	return i, err
 }
 
@@ -500,7 +564,7 @@ func (q *Queries) FetchQuerySummary(ctx context.Context, ids []int64) ([]FetchQu
 }
 
 const findClaudeProxyOrigin = `-- name: FindClaudeProxyOrigin :one
-SELECT origin_key FROM event_origins
+SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
 WHERE event_id = ?1 AND origin_kind = 'ccs_request'
   AND origin_key GLOB 'ccs|claude|proxy|*'
 ORDER BY id LIMIT 1
@@ -923,7 +987,7 @@ func (q *Queries) InvalidateSourceContext(ctx context.Context, arg InvalidateSou
 }
 
 const listClaudeCopyAliases = `-- name: ListClaudeCopyAliases :many
-SELECT identity_value FROM event_aliases
+SELECT identity_value FROM event_aliases INDEXED BY idx_alias_event
 WHERE event_id = ?1 AND app = 'claude-code' AND identity_scheme = 'claude-copy'
 ORDER BY identity_value
 `
@@ -952,11 +1016,13 @@ func (q *Queries) ListClaudeCopyAliases(ctx context.Context, eventID int64) ([]s
 }
 
 const listClaudeProxyMessages = `-- name: ListClaudeProxyMessages :many
-SELECT identity_value FROM event_aliases
+SELECT identity_value FROM event_aliases INDEXED BY idx_alias_event
 WHERE event_id = ?1 AND app = 'claude-code' AND identity_scheme = 'claude-message'
 ORDER BY identity_value
 `
 
+// These event-local probes run for each message. Without the event index,
+// ORDER BY or GLOB can cause a scan of every Claude alias or proxy instead.
 func (q *Queries) ListClaudeProxyMessages(ctx context.Context, eventID int64) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listClaudeProxyMessages, eventID)
 	if err != nil {
@@ -1018,7 +1084,7 @@ func (q *Queries) ListCodeBuddyOriginKeysBefore(ctx context.Context, arg ListCod
 }
 
 const listEncodedClaudeMessages = `-- name: ListEncodedClaudeMessages :many
-SELECT identity_value FROM event_aliases
+SELECT identity_value FROM event_aliases INDEXED BY idx_alias_event
 WHERE event_id = ?1 AND app = 'claude-code' AND identity_scheme = 'claude-message'
   AND identity_value GLOB 'v2:*' AND instr(identity_value, '|') = 0
 ORDER BY identity_value

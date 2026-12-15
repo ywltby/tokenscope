@@ -36,6 +36,8 @@ type EventOrigin struct {
 	SourceModelRaw, PricingModel *string
 	SourceCostUSD                *decimal.Decimal
 	TSPrecisionSeconds           bool
+	// Transient evidence from the validated source snapshot.
+	CCSSuccessfulProxy bool
 }
 
 type EventWrite struct {
@@ -61,6 +63,8 @@ type EventWrite struct {
 	// A single validated CCS donor can prove a previously imported
 	// session row. Never count this observation as a new origin.
 	CCSSession *EventWrite
+	// Verified during preview and rechecked before commit.
+	cacheRepair *priorProxyTransfer
 	// Set only for a unique redistribution of a complete CCS snapshot.
 	PreviousProxy *ClaudeProxyClaims
 	// Set on both proxies when different generations wrote the two
@@ -73,6 +77,7 @@ type EventRetraction struct {
 }
 
 type WriteSummary struct {
+	ImportCorrections
 	Inserted, Updated, Deleted, Unchanged, Conflicts, Stale, AliasesAdded, OriginsAdded, Merged, OverlapCandidates uint64
 	ModelsCorrected, AmbiguousModels, AmbiguousQuotaPairs                                                          uint64
 	InsertedTokens, RemovedTokens                                                                                  model.BigTokenCounts
@@ -242,6 +247,16 @@ func readHits(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (rows []Row
 			return nil, false, err
 		}
 		byCopy = byCopy || (hit && a.Scheme == "claude-copy")
+		if c := w.PreviousProxy; c != nil && c.legacy[a.Value] != "" {
+			if _, err := add(q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: a.App.String(), Scheme: a.Scheme, Value: c.legacy[a.Value]})); err != nil {
+				return nil, false, err
+			}
+		}
+	}
+	if row, ok, err := oldSessionHit(ctx, q, w); err != nil {
+		return nil, false, err
+	} else if ok && !seen[row.ID] {
+		rows = append(rows, row)
 	}
 	if len(rows) == 0 {
 		if row, ok, err := legacyPairHit(ctx, q, w); err != nil {
@@ -345,7 +360,7 @@ func classifyStoredRow(ctx context.Context, q *sqlcgen.Queries, row Row, w Event
 		return d, err
 	}
 	w = bestCodeBuddyObservation(w)
-	class, err := classifyRow(row, w, byCopy)
+	class, err := classifyImportRow(ctx, q, row, w, byCopy)
 	d := storedWriteDecision{class: class, payload: w}
 	// Promotion keeps the original CCS event key. Persist the actual
 	// native terminal before the other streaming origins become ambiguous.
