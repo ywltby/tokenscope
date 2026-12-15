@@ -18,7 +18,9 @@ def test_command(*, race, acceptance, packages, environment):
     env = {**environment, "CGO_ENABLED": "1" if race else "0", "GOWORK": "off",
            "GOFLAGS": "-tags=mygo_nowebview" + (",acceptance" if acceptance else "")}
     env.pop("CODEBUDDY_CONFIG_DIR", None)
-    return ["go", "test", *(["-race"] if race else []), *packages], env
+    # 重型竞态包并跑会在同卷回收锁和磁盘上排队。只限制包调度，
+    # 保留包内并发、竞态检测与每个包原有的超时。
+    return ["go", "test", *(["-race", "-p", "1"] if race else []), *packages], env
 
 
 def real_user_profile():

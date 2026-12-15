@@ -62,7 +62,8 @@ class GoTestRunnerCase(unittest.TestCase):
                                                    packages=["./internal/example"],
                                                    environment={"GOFLAGS": "-modfile=wrong", "CGO_ENABLED": "9", "CODEBUDDY_CONFIG_DIR": "foreign"})
                     self.assertNotIn("CODEBUDDY_CONFIG_DIR", env)
-                    self.assertEqual(cmd, ["go", "test", *(["-race"] if race else []), "./internal/example"])
+                    self.assertEqual(cmd, ["go", "test", *(["-race", "-p", "1"] if race else []),
+                                           "./internal/example"])
                     self.assertEqual(env["CGO_ENABLED"], "1" if race else "0")
                     self.assertEqual(env["GOFLAGS"], "-tags=mygo_nowebview" + (",acceptance" if acceptance else ""))
 
