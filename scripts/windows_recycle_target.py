@@ -55,9 +55,10 @@ _S_FALSE = 0x00000001  # PerformOperations 未执行任何操作（HRESULT，非
 _ACCESS_DENIED_SRC = 0x80270021  # COPYENGINE_E_ACCESS_DENIED_SRC，不是共享冲突。
 _AUDIT_SOURCE_DIAGNOSTICS = "--diagnose-audit-source-denial"
 _AUDIT_ROOT_NAME = re.compile(r"tokenscope-audit-contract-[0-9a-f]{32}")
-# sherrors.h 的 COPYENGINE_E_SHARING_VIOLATION_SRC / _DEST。
-_SHARING_VIOLATIONS = frozenset({0x80270027, 0x80270028})
-_SHARING_RETRY_DELAYS = (0.2, 0.4, 0.8, 1.6, 3.2)
+# PerformOperations 的共享冲突（COPYENGINE_E_SHARING_VIOLATION_SRC / _DEST）
+# 或文件重名（HRESULT_FROM_WIN32(ERROR_FILE_EXISTS)）。不重试取消或权限错误。
+_RETRYABLE_RECYCLE_ERRORS = frozenset({0x80270027, 0x80270028, 0x80070050})
+_RECYCLE_RETRY_DELAYS = (0.2, 0.4, 0.8, 1.6, 3.2)
 _RECEIPT_RETRY_DELAYS = (0.04, 0.08, 0.16, 0.32, 0.64)
 _VOLUME_LOCK_TIMEOUT_MS = 15_000
 _WAIT_OBJECT_0 = 0
@@ -431,7 +432,7 @@ def _send_to_recycle_bin(path, *, _file_operation=None, expected_identity=None, 
         identity = directory_identity(path) if expected_identity is None else tuple(expected_identity)
         parent = Path(path).parent
         parent_identity = directory_identity(parent) if parent_identity is None else tuple(parent_identity)
-        for delay in (*_SHARING_RETRY_DELAYS, None):
+        for delay in (*_RECYCLE_RETRY_DELAYS, None):
             _check_target(Path(path), parent)
             _require_identity(parent, parent_identity)
             _require_identity(path, identity)
@@ -448,13 +449,13 @@ def _send_to_recycle_bin(path, *, _file_operation=None, expected_identity=None, 
                     # Injected two-argument backends have no separate enqueue phase.
                     handoff()
                     perform_hr, aborted = backend(path, _RECYCLE_FLAGS)
-            if aborted or _hr(perform_hr) not in _SHARING_VIOLATIONS or delay is None:
+            if aborted or _hr(perform_hr) not in _RETRYABLE_RECYCLE_ERRORS or delay is None:
                 break
-            # 子进程退出后，可执行文件可能仍被系统短暂占用。
-            # 只重试同一项的显式回收，目标丢失或被替换立即停止。
+            # 每次重新创建 IFileOperation，只允许再次显式回收同一目录。
+            # 目标丢失或被替换立即停止，成功后仍须核对原路径的回执。
             time.sleep(delay)
             if not os.path.samestat(original, os.lstat(path)):
-                return "等待共享释放时回收目标已变化"
+                return "等待重试时回收目标已变化"
     except OSError as error:
         return str(error)
     if aborted:

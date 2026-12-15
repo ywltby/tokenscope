@@ -292,7 +292,7 @@ class RecycleIntentCase(unittest.TestCase):
         self.assertEqual(self.marker.read_text(encoding="utf-8"), "synthetic")
 
     def test_refused_cancelled_or_noop_recycle_preserves_source(self):
-        for response in ((0x80070005, False), (0, True), (recycle._S_FALSE, False),
+        for response in ((0x80070005, False), (0, True), (0x80070050, True), (recycle._S_FALSE, False),
                          OSError("synthetic CoCreateInstance failure")):
             with self.subTest(response=response):
                 backend = mock.Mock()
@@ -313,6 +313,23 @@ class RecycleIntentCase(unittest.TestCase):
                 self.assertEqual(backend.call_args_list,
                                  [mock.call(str(self.root), recycle._RECYCLE_FLAGS)] * 2)
                 wait.assert_called_once()
+
+    def test_file_exists_retries_with_fresh_shell_and_requires_real_receipt(self):
+        shell = recycle._default_file_operation
+        attempts = []
+
+        def collide_once(path, flags, *, _before_perform):
+            attempts.append((path, flags))
+            if len(attempts) == 1:
+                _before_perform()
+                return 0x80070050, False
+            return shell(path, flags, _before_perform=_before_perform)
+
+        with mock.patch.object(recycle, "_default_file_operation", side_effect=collide_once):
+            recycle.recycle_directory(self.root, self.parent)
+        self.assertEqual(attempts, [(str(self.root), recycle._RECYCLE_FLAGS)] * 2)
+        self.assertFalse(self.root.exists())
+        self.assertTrue(recycle._recycle_bin_holds(str(self.root)))
 
     def test_audit_access_denied_collects_bounded_source_probes_and_remains_failure(self):
         root = self.parent / ("tokenscope-audit-contract-" + "1" * 32)
@@ -397,21 +414,21 @@ class RecycleIntentCase(unittest.TestCase):
                     self.assertNotIn("[recycle-source-denial]", stderr.getvalue())
                 self.assertTrue(root.is_dir())
 
-    def test_persistent_sharing_conflict_never_falls_back_to_deletion(self):
-        backend = mock.Mock(return_value=(0x80270028, False))
-        with mock.patch.object(recycle.time, "sleep") as wait:
-            with self.assertRaisesRegex(OSError, "0x80270028.*保留现场"):
-                recycle.recycle_directory(self.root, self.parent, _file_operation=backend)
-        self.assertGreater(wait.call_count, 0)
-        self.assertLessEqual(backend.call_count, 7)
-        self.assertTrue(all(call == mock.call(str(self.root), recycle._RECYCLE_FLAGS)
-                            for call in backend.call_args_list))
-        self.assertEqual(self.marker.read_text(encoding="utf-8"), "synthetic")
+    def test_persistent_shell_conflict_never_falls_back_to_deletion(self):
+        for code in (0x80270028, 0x80070050):
+            with self.subTest(code=code), mock.patch.object(recycle.time, "sleep") as wait:
+                backend = mock.Mock(return_value=(code, False))
+                with self.assertRaisesRegex(OSError, f"0x{code:08x}.*保留现场"):
+                    recycle.recycle_directory(self.root, self.parent, _file_operation=backend)
+                self.assertGreater(wait.call_count, 0)
+                self.assertLessEqual(backend.call_count, 7)
+                self.assertTrue(all(call == mock.call(str(self.root), recycle._RECYCLE_FLAGS)
+                                    for call in backend.call_args_list))
+                self.assertEqual(self.marker.read_text(encoding="utf-8"), "synthetic")
 
     def test_retry_will_not_recycle_a_replacement_directory(self):
         original = self.root.stat()
         replacement = self.parent.stat()
-        backend = mock.Mock(return_value=(0x80270028, False))
         actual = os.lstat
         waited = False
 
@@ -424,12 +441,15 @@ class RecycleIntentCase(unittest.TestCase):
                 return replacement if waited else original
             return actual(path, *args, **kwargs)
 
-        with (mock.patch.object(recycle.time, "sleep", side_effect=wait),
-              mock.patch.object(recycle.os, "lstat", side_effect=info)):
-            error = recycle._send_to_recycle_bin(str(self.root), _file_operation=backend)
-        self.assertIn("目标已变化", error)
-        backend.assert_called_once()
-        self.assertTrue(self.marker.is_file())
+        for code in (0x80270028, 0x80070050):
+            waited = False
+            backend = mock.Mock(return_value=(code, False))
+            with (self.subTest(code=code), mock.patch.object(recycle.time, "sleep", side_effect=wait),
+                  mock.patch.object(recycle.os, "lstat", side_effect=info)):
+                error = recycle._send_to_recycle_bin(str(self.root), _file_operation=backend)
+                self.assertIn("目标已变化", error)
+                backend.assert_called_once()
+                self.assertTrue(self.marker.is_file())
 
     def test_missing_or_unreadable_receipt_cannot_report_success(self):
         for receipt in (None, False):
