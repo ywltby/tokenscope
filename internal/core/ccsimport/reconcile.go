@@ -2,7 +2,6 @@ package ccsimport
 
 import (
 	"context"
-	"errors"
 
 	"github.com/ywltby/tokenscope/internal/core/history"
 	"github.com/ywltby/tokenscope/internal/core/model"
@@ -138,9 +137,8 @@ func (m proxyMatcher) reconcile(ctx context.Context, donations []proxyDonation, 
 			}
 		}
 	}
-	if len(legacyGroups) > 0 {
-		return errors.New("身份冲突：旧代理的多个消息别名无法唯一核实")
-	}
+	// A missing session row may be represented by another proxy's own
+	// declaration. History must prove every unresolved group as a unit.
 	return nil
 }
 

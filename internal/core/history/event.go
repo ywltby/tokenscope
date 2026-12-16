@@ -70,6 +70,9 @@ type EventWrite struct {
 	// Set on both proxies when different generations wrote the two
 	// spellings of a single verified CCS donor to separate rows.
 	ProxySplit *ClaudeProxySplit
+	// A legacy group unresolved by session matching must be fully
+	// accounted for by the declaring proxies in this snapshot.
+	RequireProxyDeclaration bool
 	// The declared proxy arrived after its message had been donated.
 	declaration *claudeDeclaration
 }

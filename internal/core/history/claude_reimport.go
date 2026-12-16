@@ -207,7 +207,7 @@ func (moves proxyMoves) reviewImport(ctx context.Context, q *sqlcgen.Queries, w 
 // Both spellings of an incoming session must see this same state.
 func (moves proxyMoves) vacates(w EventWrite, id int64) bool {
 	if d := w.declaration; d != nil && d.before.ID == id {
-		return d.vacated
+		return d.remaining.Messages == 0
 	}
 	return moves[id] != nil && !moves[id].PreviousProxy.Multiple() || w.ProxySplit != nil && w.EventKey == w.ProxySplit.second.EventKey && id == w.ProxySplit.released.ID
 }
@@ -304,7 +304,9 @@ func (moves proxyMoves) reimportProxy(ctx context.Context, q *sqlcgen.Queries, w
 		return none, nil
 	}
 	links, err := q.CountClaudeLinks(ctx, proxy.ID)
-	if moves.vacates(w, proxy.ID) {
+	if d := w.declaration; d != nil && d.before.ID == proxy.ID {
+		links = d.remaining
+	} else if moves.vacates(w, proxy.ID) {
 		links = sqlcgen.CountClaudeLinksRow{Origins: 1}
 	}
 	if err != nil || links.Origins != 1 {
@@ -493,7 +495,7 @@ func (h *DB) planProxyReimports(ctx context.Context, writes []EventWrite, moves 
 			}
 			plan[i] = claudeAliasUpgrade{}
 		}
-		if !needsAliasReview(w) {
+		if !needsAliasReview(w) && w.declaration == nil {
 			continue
 		}
 		if snap == nil {

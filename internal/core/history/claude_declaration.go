@@ -15,15 +15,26 @@ import (
 
 var errDeclaration = errors.New("身份冲突：无法核实声明消息的成功代理与原代理，请重导完整的原始 CCS 数据")
 
-// A self-declared message can be present without a session row. Reserve it
-// before classifying either proxy, even if the old proxy occurs last.
+// Each original proxy has one plan. A complete snapshot can release several
+// messages to different proxies and keep the remaining messages in place.
 type claudeDeclaration struct {
-	plain, declared EventWrite
-	before, raw     Row
-	alias           string
-	joined, vacated bool
-	sessionKeys     []string
+	plain       EventWrite
+	declared    []EventWrite
+	before, raw Row
+	targets     map[string]*declarationTarget
+	messages    []string
+	receipts    []sqlcgen.ClaudeCCSReceiptsRow
+	remaining   sqlcgen.CountClaudeLinksRow
+	covered     *EventWrite
+	upgrades    []claudeAliasUpgrade
 	ccsNativeLinks
+}
+
+type declarationTarget struct {
+	alias, stored string
+	existing      *Row
+	joined        bool
+	sessionKeys   []string
 }
 
 func declaredMessage(w EventWrite) bool {
@@ -32,25 +43,53 @@ func declaredMessage(w EventWrite) bool {
 		w.Aliases[0] == (EventAlias{App: w.App, Scheme: "claude-message", Value: model.IdentityPair(*w.SessionID, *w.RecordID)})
 }
 
+// The old concatenation is only a lookup hint. A saved session fixes its
+// split. An explicit different session means an unrelated tuple, even if
+// the two spellings were identical before encoding.
+func declarationOwner(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (string, error) {
+	current, err := q.ClaudeMessageProxy(ctx, w.Aliases[0].Value)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if _, wire, ok := legacyPair(w); ok {
+		old, err := q.ClaudeMessageProxy(ctx, wire)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+		if err == nil && old.OriginKey != w.EventKey {
+			if !nonempty(old.SessionID) {
+				return "", errDeclaration
+			}
+			if sameText(old.SessionID, w.SessionID) {
+				if current.OriginKey != "" && current.OriginKey != w.EventKey && current.OriginKey != old.OriginKey {
+					return "", errDeclaration
+				}
+				return old.OriginKey, nil
+			}
+		}
+	}
+	if current.OriginKey == w.EventKey {
+		return "", nil
+	}
+	return current.OriginKey, nil
+}
+
 func prepareDeclarations(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite) (map[int]*claudeDeclaration, error) {
 	var sources map[string]int
-	var plans map[int]*claudeDeclaration
-	for i := range writes {
-		w := writes[i]
+	groups := make(map[int][]int)
+	for i, w := range writes {
 		if !declaredMessage(w) {
 			continue
 		}
-		a := w.Aliases[0]
-		owner, err := q.ClaudeMessageProxy(ctx, a.Value)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && owner.OriginKey == w.EventKey {
-			continue
-		}
+		owner, err := declarationOwner(ctx, q, w)
 		if err != nil {
 			return nil, err
 		}
+		if owner == "" {
+			continue
+		}
 		if sources == nil {
 			sources = make(map[string]int)
-			plans = make(map[int]*claudeDeclaration)
 			for j := range writes {
 				v := &writes[j]
 				if v.successfulProxy() {
@@ -61,76 +100,58 @@ func prepareDeclarations(ctx context.Context, q *sqlcgen.Queries, writes []Event
 				}
 			}
 		}
-		j, found := sources[owner.OriginKey]
-		if !found || plans[j] != nil || plans[i] != nil {
+		j, found := sources[owner]
+		if !found {
 			return nil, errDeclaration
 		}
-		previous := writes[j]
-		previous.declaration, w.declaration = nil, nil
-		d, err := readDeclaration(ctx, q, previous, w)
+		groups[j] = append(groups[j], i)
+	}
+	plans := make(map[int]*claudeDeclaration)
+	for j, indices := range groups {
+		plain := writes[j]
+		plain.declaration = nil
+		declared := make([]EventWrite, len(indices))
+		for n, i := range indices {
+			declared[n] = writes[i]
+			declared[n].declaration = nil
+		}
+		d, err := readDeclaration(ctx, q, plain, declared)
 		if err != nil {
 			return nil, err
 		}
-		plans[j], plans[i] = d, d
+		plans[j] = d
+		for _, i := range indices {
+			if d.targets[writes[i].EventKey].existing == nil {
+				plans[i] = d
+			}
+		}
 	}
 	return plans, nil
 }
 
-func readDeclaration(ctx context.Context, q *sqlcgen.Queries, plain, declared EventWrite) (*claudeDeclaration, error) {
-	if !declaredMessage(declared) || !plain.successfulProxy() || nonempty(plain.RecordID) ||
-		plain.ProxySplit != nil || declared.ProxySplit != nil || plain.PreviousProxy != nil || declared.PreviousProxy != nil {
+func readDeclaration(ctx context.Context, q *sqlcgen.Queries, plain EventWrite, declared []EventWrite) (*claudeDeclaration, error) {
+	if !plain.successfulProxy() || nonempty(plain.RecordID) || plain.ProxySplit != nil || plain.PreviousProxy != nil {
 		return nil, errDeclaration
 	}
-	a := declared.Aliases[0]
-	if slices.Contains(plain.Aliases, a) {
-		return nil, errDeclaration
-	}
-	binding, err := q.ClaudeProxyAliasGeneration(ctx, sqlcgen.ClaudeProxyAliasGenerationParams{
-		Value: a.Value, OriginKey: plain.EventKey, Model: &plain.ModelRaw,
-	})
+	id, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "ccs_request", OriginKey: plain.EventKey})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errDeclaration
 	}
 	if err != nil {
 		return nil, err
 	}
-	id := binding.EventID
 	r, err := q.GetEvent(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	d := &claudeDeclaration{plain: plain, declared: declared, before: Row(r), raw: simulateImportRow(id, plain.EventKey, plain), alias: a.Value}
-	// Both proxies could have matched an observation with missing cache
-	// creation. Never substitute one proxy's cache bucket for the other's.
-	evidence := declared
-	evidence.Tokens.CacheWrite = 0
-	if declared.CCSSession != nil {
-		if !validCCSSession(declared.CCSSession, a) {
-			return nil, errDeclaration
-		}
-		evidence = *declared.CCSSession
-	}
-	if ok, err := legacyProxyMatches(d.raw, evidence); err != nil {
-		return nil, err
-	} else if !ok {
+	d := &claudeDeclaration{plain: plain, declared: declared, before: Row(r), raw: simulateImportRow(id, plain.EventKey, plain),
+		targets: make(map[string]*declarationTarget)}
+	if hit, err := q.FindEventByKey(ctx, plain.EventKey); err == nil && hit != id {
 		return nil, errDeclaration
-	}
-	for _, key := range []string{plain.EventKey, declared.EventKey} {
-		if hit, err := q.FindEventByKey(ctx, key); err == nil && hit != id {
-			return nil, errDeclaration
-		} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-	}
-	if hit, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "ccs_request", OriginKey: declared.EventKey}); err == nil {
-		if hit != id {
-			return nil, errDeclaration
-		}
-		d.joined = true
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	messages, err := q.ListClaudeProxyMessages(ctx, id)
+	d.messages, err = q.ListClaudeProxyMessages(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -138,20 +159,21 @@ func readDeclaration(ctx context.Context, q *sqlcgen.Queries, plain, declared Ev
 	if err != nil {
 		return nil, err
 	}
-	if links.Aliases != int64(len(messages)) || !slices.Contains(messages, a.Value) {
+	if links.Aliases != int64(len(d.messages)) {
 		return nil, errDeclaration
 	}
-	d.vacated = len(messages) == 1
-	for _, value := range messages {
-		if value != a.Value && !slices.Contains(plain.Aliases, EventAlias{App: a.App, Scheme: a.Scheme, Value: value}) {
-			return nil, errDeclaration
-		}
-	}
-	receipts, err := q.ClaudeCCSReceipts(ctx, id)
+	owners, err := d.partition(ctx, q)
 	if err != nil {
 		return nil, err
 	}
-	if err := d.verifyReceipts(ctx, q, receipts); err != nil {
+	d.remaining = links
+	d.remaining.Aliases -= int64(len(d.targets))
+	d.remaining.Messages = d.remaining.Aliases
+	d.receipts, err = q.ClaudeCCSReceipts(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.verifyReceipts(ctx, q, owners); err != nil {
 		return nil, err
 	}
 	if r.OriginRank == int64(NativeLog) {
@@ -159,40 +181,203 @@ func readDeclaration(ctx context.Context, q *sqlcgen.Queries, plain, declared Ev
 			return nil, err
 		}
 	}
-	if links.Origins != int64(len(receipts)+len(d.nativeKeys)) {
+	if links.Origins != int64(len(d.receipts)+len(d.nativeKeys)) {
 		return nil, errDeclaration
+	}
+	d.remaining.Origins -= int64(len(d.nativeKeys))
+	for _, target := range d.targets {
+		d.remaining.Origins -= int64(len(target.sessionKeys))
+		if target.joined {
+			d.remaining.Origins--
+		}
 	}
 	return d, nil
 }
 
-func (d *claudeDeclaration) verifyReceipts(ctx context.Context, q *sqlcgen.Queries, receipts []sqlcgen.ClaudeCCSReceiptsRow) error {
-	var original, later sqlcgen.ClaudeCCSReceiptsRow
+// Match the complete old set against the messages kept and released by
+// this snapshot. One spelling can prove only one tuple. An independent
+// session receipt contains just the message ID, so it too must be unique.
+func (d *claudeDeclaration) partition(ctx context.Context, q *sqlcgen.Queries) (map[string]*declarationTarget, error) {
+	remaining := make(map[string]bool)
+	for _, a := range d.plain.Aliases {
+		if a.App == model.ClaudeCode && a.Scheme == "claude-message" {
+			remaining[a.Value] = true
+		}
+	}
+	for _, w := range d.declared {
+		if !declaredMessage(w) || w.ProxySplit != nil || w.PreviousProxy != nil ||
+			remaining[w.Aliases[0].Value] || d.targets[w.EventKey] != nil {
+			return nil, errDeclaration
+		}
+		if err := d.verifyDonation(w); err != nil {
+			return nil, err
+		}
+		target, err := d.destination(ctx, q, w)
+		if err != nil {
+			return nil, err
+		}
+		d.targets[w.EventKey] = target
+	}
+	owners := make(map[string]*declarationTarget)
+	for _, stored := range d.messages {
+		value := stored
+		session, message, ok := decodeClaudeMessage(stored)
+		if !ok {
+			if !nonempty(d.before.SessionID) || !sameText(d.before.SessionID, d.plain.SessionID) {
+				return nil, errDeclaration
+			}
+			session = *d.before.SessionID
+			message, ok = strings.CutPrefix(stored, session+"|")
+			if !ok || message == "" {
+				return nil, errDeclaration
+			}
+			value = model.IdentityPair(session, message)
+		}
+		if _, seen := owners[message]; seen || conflictingDonor(d.plain.SessionID, session) {
+			return nil, errDeclaration
+		}
+		target := d.targets["ccs|claude|proxy|session:"+message]
+		if target == nil {
+			if !remaining[value] {
+				return nil, errDeclaration
+			}
+		} else {
+			if target.alias != value {
+				return nil, errDeclaration
+			}
+			target.stored = stored
+		}
+		if stored != value && target != nil {
+			u := claudeAliasUpgrade{alias: sqlcgen.UpgradeClaudeMessageAliasParams{EventID: d.before.ID, OldValue: stored, NewValue: value}}
+			if target.existing != nil {
+				u = revokeProxyAlias(d.before.ID, stored)
+			}
+			d.upgrades = append(d.upgrades, u)
+		}
+		owners[message] = target
+	}
+	for _, target := range d.targets {
+		if target.stored == "" {
+			return nil, errDeclaration
+		}
+	}
+	return owners, nil
+}
+
+// Before old spellings were checked, the declared proxy could already
+// have been inserted separately. Reuse it only with its own CCS origin,
+// canonical alias and verified original payload.
+func (d *claudeDeclaration) destination(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (*declarationTarget, error) {
+	target := &declarationTarget{alias: w.Aliases[0].Value}
+	key, err := q.FindEventByKey(ctx, w.EventKey)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	id, err := q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: "ccs_request", OriginKey: w.EventKey})
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if key != 0 && key != id {
+		return nil, errDeclaration
+	}
+	if id == 0 || id == d.before.ID {
+		target.joined = id != 0
+		return target, nil
+	}
+	if id != key || d.before.OriginRank != int64(CcsImport) {
+		return nil, errDeclaration
+	}
+	binding, err := q.ClaudeProxyAliasGeneration(ctx, sqlcgen.ClaudeProxyAliasGenerationParams{
+		Value: target.alias, OriginKey: w.EventKey, Model: &w.ModelRaw,
+	})
+	if errors.Is(err, sql.ErrNoRows) || err == nil && binding.EventID != id {
+		return nil, errDeclaration
+	}
+	if err != nil {
+		return nil, err
+	}
+	r, err := q.GetEvent(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	row := Row(r)
+	if row.OriginRank == int64(NativeLog) && sameText(row.SessionID, w.SessionID) && sameText(row.RecordID, w.RecordID) {
+		digest, err := q.GetMeta(ctx, proxyProofKey(id))
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if digest != proxyDigest(simulateImportRow(id, w.EventKey, w)) {
+			return nil, errDeclaration
+		}
+	} else if !row.MatchesCCSSource(w) {
+		return nil, errDeclaration
+	}
+	target.existing = &row
+	return target, nil
+}
+
+func (d *claudeDeclaration) verifyDonation(w EventWrite) error {
+	// Both proxies could have matched an observation with missing cache
+	// creation. Never substitute one proxy's cache bucket for the other's.
+	evidence := w
+	evidence.Tokens.CacheWrite = 0
+	if w.CCSSession != nil {
+		if !validCCSSession(w.CCSSession, w.Aliases[0]) {
+			return errDeclaration
+		}
+		evidence = *w.CCSSession
+	}
+	if ok, err := legacyProxyMatches(d.raw, evidence); err != nil {
+		return err
+	} else if !ok {
+		return errDeclaration
+	}
+	return nil
+}
+
+func (d *claudeDeclaration) verifyReceipts(ctx context.Context, q *sqlcgen.Queries, owners map[string]*declarationTarget) error {
+	var original sqlcgen.ClaudeCCSReceiptsRow
+	joined := make(map[string]sqlcgen.ClaudeCCSReceiptsRow)
 	anchor := d.before.EventKey == d.plain.EventKey
-	for _, o := range receipts {
-		switch o.OriginKey {
-		case d.plain.EventKey:
+	for _, o := range d.receipts {
+		switch {
+		case o.OriginKey == d.plain.EventKey:
 			original = o
-		case d.declared.EventKey:
-			later = o
+		case d.targets[o.OriginKey] != nil:
+			joined[o.OriginKey] = o
 		default:
 			rest, ok := strings.CutPrefix(o.OriginKey, "ccs|claude|")
 			source, message, split := strings.Cut(rest, "|session:")
-			if !ok || !split || !CCSSessionSource(source) || message != *d.declared.RecordID {
+			target, known := owners[message]
+			if !ok || !split || !CCSSessionSource(source) || !known {
 				return errDeclaration
 			}
-			d.sessionKeys = append(d.sessionKeys, o.OriginKey)
+			if target != nil {
+				target.sessionKeys = append(target.sessionKeys, o.OriginKey)
+			}
 			anchor = anchor || d.before.EventKey == o.OriginKey
 		}
 	}
-	if !anchor && d.before.OriginRank != int64(NativeLog) || original.BatchID == 0 ||
-		d.joined && (later.BatchID <= original.BatchID || !sameText(later.SourceModelRaw, &d.declared.ModelRaw)) {
+	if !anchor && d.before.OriginRank != int64(NativeLog) || original.BatchID == 0 || !sameText(original.SourceModelRaw, &d.plain.ModelRaw) {
 		return errDeclaration
+	}
+	for i := range d.declared {
+		w := &d.declared[i]
+		if d.targets[w.EventKey].joined {
+			later := joined[w.EventKey]
+			if later.BatchID <= original.BatchID || !sameText(later.SourceModelRaw, &w.ModelRaw) {
+				return errDeclaration
+			}
+			if rowContentEqual(d.before, *w) {
+				d.covered = w
+			}
+		}
 	}
 	if d.before.OriginRank == int64(CcsImport) {
 		if rowContentEqual(d.before, d.plain) {
 			return nil
 		}
-		if !d.joined || !rowContentEqual(d.before, d.declared) {
+		if d.covered == nil {
 			return errDeclaration
 		}
 	}
@@ -207,7 +392,7 @@ func (d *claudeDeclaration) verifyReceipts(ctx context.Context, q *sqlcgen.Queri
 	}
 	// Only an already joined pair can use this fallback. All four sums
 	// must describe exactly one original insertion, before the second link.
-	if !d.joined || original.RequestsInserted != 1 || original.RequestsUpdated != 0 ||
+	if len(joined) == 0 || original.RequestsInserted != 1 || original.RequestsUpdated != 0 ||
 		original.NetInputTokens != d.raw.InputTokens || original.NetOutputTokens != d.raw.OutputTokens ||
 		original.NetCacheWriteTokens != d.raw.CacheWriteTokens || original.NetCacheReadTokens != d.raw.CacheReadTokens {
 		return errProxyPayload
@@ -217,7 +402,7 @@ func (d *claudeDeclaration) verifyReceipts(ctx context.Context, q *sqlcgen.Queri
 
 func (d *claudeDeclaration) verifyTerminal(ctx context.Context, q *sqlcgen.Queries) error {
 	r := d.before
-	if !d.vacated || !sameText(r.SessionID, d.declared.SessionID) || !sameText(r.RecordID, d.declared.RecordID) {
+	if d.remaining.Messages != 0 || len(d.declared) != 1 || !sameText(r.SessionID, d.declared[0].SessionID) || !sameText(r.RecordID, d.declared[0].RecordID) {
 		return errDeclaration
 	}
 	t, err := r.TokensParsed()
@@ -232,6 +417,7 @@ func (d *claudeDeclaration) verifyTerminal(ctx context.Context, q *sqlcgen.Queri
 	if winner == "" {
 		return errDeclaration
 	}
+	d.covered = &d.declared[0]
 	d.winner = winner
 	return visitNativeOrigins(ctx, q, r.ID, model.ClaudeCode, func(k string) bool {
 		d.nativeKeys = append(d.nativeKeys, k)
@@ -240,10 +426,14 @@ func (d *claudeDeclaration) verifyTerminal(ctx context.Context, q *sqlcgen.Queri
 }
 
 func (d *claudeDeclaration) project(w EventWrite, rows []Row) ([]Row, error) {
+	if target := d.targets[w.EventKey]; target != nil && target.stored != target.alias && len(rows) == 0 {
+		// A new declaration has no canonical hit until the old alias is upgraded.
+		return nil, nil
+	}
 	if len(rows) == 0 || rows[0].ID != d.before.ID {
 		return nil, errDeclaration
 	}
-	if w.EventKey == d.declared.EventKey {
+	if w.EventKey != d.plain.EventKey {
 		if len(rows) != 1 {
 			return nil, errDeclaration
 		}
@@ -263,22 +453,43 @@ func (d *claudeDeclaration) apply(ctx context.Context, q *sqlcgen.Queries, runID
 	if !reflect.DeepEqual(check, d) {
 		return errDeclaration
 	}
-	from := d.before.ID
+	for _, u := range d.upgrades {
+		if err := u.apply(ctx, q, s); err != nil {
+			return err
+		}
+	}
 	if err := updateEventRow(ctx, q, d.raw); err != nil {
 		return err
 	}
-	to, err := insertEvent(ctx, q, d.declared)
+	if err := q.DeleteMeta(ctx, proxyProofKey(d.before.ID)); err != nil {
+		return err
+	}
+	for _, w := range d.declared {
+		if err := d.applyTarget(ctx, q, runID, s, w); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *claudeDeclaration) applyTarget(ctx context.Context, q *sqlcgen.Queries, runID int64, s *WriteSummary, w EventWrite) error {
+	from := d.before.ID
+	target := d.targets[w.EventKey]
+	if target.existing != nil {
+		return transferDeclarationOrigins(ctx, q, from, target.existing.ID, target.sessionKeys)
+	}
+	to, err := insertEvent(ctx, q, w)
 	if err != nil {
 		return err
 	}
-	if err := q.TransferAlias(ctx, sqlcgen.TransferAliasParams{Keeper: to, PreviousOwner: from, App: d.before.App, Scheme: "claude-message", Value: d.alias}); err != nil {
+	if err := q.TransferAlias(ctx, sqlcgen.TransferAliasParams{Keeper: to, PreviousOwner: from, App: d.before.App, Scheme: "claude-message", Value: target.alias}); err != nil {
 		return err
 	}
-	keys := d.sessionKeys
-	if d.joined {
-		keys = append(slices.Clone(keys), d.declared.EventKey)
+	keys := target.sessionKeys
+	if target.joined {
+		keys = append(slices.Clone(keys), w.EventKey)
 	} else {
-		o := d.declared.Origins[0]
+		o := w.Origins[0]
 		o.ImportRunID = &runID
 		n, err := addOrigin(ctx, q, to, o)
 		if err != nil {
@@ -289,15 +500,10 @@ func (d *claudeDeclaration) apply(ctx context.Context, q *sqlcgen.Queries, runID
 		}
 		s.OriginsAdded++
 	}
-	for _, key := range keys {
-		if err := q.TransferOrigin(ctx, sqlcgen.TransferOriginParams{Keeper: to, PreviousOwner: from, Kind: "ccs_request", OriginKey: key}); err != nil {
-			return err
-		}
-	}
-	if _, err := rememberDeclaredProxy(ctx, q, to, d.declared); err != nil {
+	if err := transferDeclarationOrigins(ctx, q, from, to, keys); err != nil {
 		return err
 	}
-	if err := q.DeleteMeta(ctx, proxyProofKey(from)); err != nil {
+	if _, err := rememberDeclaredProxy(ctx, q, to, w); err != nil {
 		return err
 	}
 	if len(d.nativeKeys) != 0 {
@@ -308,12 +514,21 @@ func (d *claudeDeclaration) apply(ctx context.Context, q *sqlcgen.Queries, runID
 			return err
 		}
 		terminal := d.before
-		terminal.ID, terminal.EventKey = to, d.declared.EventKey
+		terminal.ID, terminal.EventKey = to, w.EventKey
 		if err := updateEventRow(ctx, q, terminal); err != nil {
 			return err
 		}
 	}
 	s.Inserted++
-	s.InsertedTokens = s.InsertedTokens.AddCounts(d.declared.Tokens)
+	s.InsertedTokens = s.InsertedTokens.AddCounts(w.Tokens)
+	return nil
+}
+
+func transferDeclarationOrigins(ctx context.Context, q *sqlcgen.Queries, from, to int64, keys []string) error {
+	for _, key := range keys {
+		if err := q.TransferOrigin(ctx, sqlcgen.TransferOriginParams{Keeper: to, PreviousOwner: from, Kind: "ccs_request", OriginKey: key}); err != nil {
+			return err
+		}
+	}
 	return nil
 }

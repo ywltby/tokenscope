@@ -55,6 +55,9 @@ func (s *ReadSnapshot) ClassifyImport(ctx context.Context, writes []EventWrite, 
 	var repairs map[int]*priorProxyTransfer
 	for i, w := range writes {
 		w.declaration = declarations[i]
+		if w.RequireProxyDeclaration && (w.declaration == nil || w.declaration.plain.EventKey != w.EventKey) {
+			return ImportClasses{}, errors.New("身份冲突：旧代理的多个消息别名无法唯一核实")
+		}
 		if err := validateWrite(w); err != nil {
 			return ImportClasses{}, err
 		}

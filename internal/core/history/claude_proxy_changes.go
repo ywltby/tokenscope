@@ -36,8 +36,8 @@ func (moves proxyMoves) corrections(writes []EventWrite) ImportCorrections {
 		}
 	}
 	for i := range writes {
-		if d := writes[i].declaration; d != nil && writes[i].EventKey == d.declared.EventKey && !rowContentEqual(d.before, d.plain) {
-			move(d.plain, d.declared)
+		if d := writes[i].declaration; d != nil && writes[i].EventKey == d.plain.EventKey && d.covered != nil {
+			move(d.plain, *d.covered)
 		}
 		if p := writes[i].cacheRepair; p != nil {
 			old, _ := p.sender.TokensParsed() // Verified while preparing the repair.

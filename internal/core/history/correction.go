@@ -188,7 +188,7 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 	}
 	for i := range plan {
 		w := writes[i]
-		if d := w.declaration; d != nil && w.EventKey == d.declared.EventKey {
+		if d := w.declaration; d != nil && w.EventKey == d.plain.EventKey {
 			if err := d.apply(ctx, q, runID, &events); err != nil {
 				return ImportOutcome{}, err
 			}
@@ -209,7 +209,7 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 	}
 	applyRequest := func(i int) error {
 		w := writes[i]
-		if d := w.declaration; d != nil && w.EventKey == d.declared.EventKey {
+		if d := w.declaration; d != nil && w.EventKey != d.plain.EventKey {
 			return nil
 		}
 		w.declaration = nil
