@@ -112,6 +112,46 @@ try {
         Assert-AuditContract ($defects.Count -eq 0) ($defects -join '；')
     }
 
+    Test-AuditContract '目录候选枚举遇重解析项异常或管道提前停止后立即释放目录句柄，不阻塞同树回收' {
+        $recycler = Join-Path $PSScriptRoot 'windows_recycle_target.py'
+
+        # 场景 1：递归枚举子目录遇到重解析点抛错，未触发 GC 时立即回收整棵目录树必须成功。
+        $throwRoot = Join-Path $contractRoot ('enum-throw-' + [Guid]::NewGuid().ToString('N'))
+        $throwSource = Join-Path $throwRoot 'source'
+        $throwNested = Join-Path $throwSource 'claude'
+        $throwOutside = Join-Path $throwRoot 'outside'
+        [void](New-Item -ItemType Directory -Path $throwNested,$throwOutside -Force)
+        [void](New-Item -ItemType Junction -Path (Join-Path $throwNested 'redirect') -Target $throwOutside)
+        $caught = ''
+        try { [void](Get-UpgradeAuditDirectoryCandidates -Path $throwSource -Recurse) }
+        catch { $caught = $_.Exception.Message }
+        Assert-AuditContract ($caught -match '重解析') "未按预期拒绝嵌套重解析点：$caught"
+        python -B $recycler $throwRoot $contractRoot | Out-Null
+        $throwRecycleExit = $LASTEXITCODE
+        if ($throwRecycleExit -ne 0) {
+            [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
+            python -B $recycler $throwRoot $contractRoot | Out-Null
+        }
+        Assert-AuditContract ($throwRecycleExit -eq 0) '枚举遇重解析项异常后残留目录句柄，阻塞未经 GC 的立即回收'
+
+        # 场景 2：下游管道提前截断枚举，未触发 GC 时立即回收整棵目录树必须成功。
+        $pipeRoot = Join-Path $contractRoot ('enum-pipe-' + [Guid]::NewGuid().ToString('N'))
+        $pipeSource = Join-Path $pipeRoot 'source'
+        [void](New-Item -ItemType Directory -Path $pipeSource -Force)
+        foreach ($name in @('first.txt','second.txt')) {
+            [IO.File]::WriteAllText((Join-Path $pipeSource $name), 'synthetic', [Text.UTF8Encoding]::new($false))
+        }
+        $first = @(Get-UpgradeAuditDirectoryCandidates -Path $pipeSource -Recurse | Select-Object -First 1)
+        Assert-AuditContract ($first.Count -eq 1) "管道截断未返回首条候选：$($first.Count)"
+        python -B $recycler $pipeRoot $contractRoot | Out-Null
+        $pipeRecycleExit = $LASTEXITCODE
+        if ($pipeRecycleExit -ne 0) {
+            [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
+            python -B $recycler $pipeRoot $contractRoot | Out-Null
+        }
+        Assert-AuditContract ($pipeRecycleExit -eq 0) '枚举管道提前停止后残留目录句柄，阻塞未经 GC 的立即回收'
+    }
+
     Test-AuditContract '同 PID 和真实设备等价路径命中，拒绝相邻卷、文件后缀和同名不同进程' {
         $now = [DateTime]::UtcNow
         $exe = 'C:\installed\tokenscope.exe'
