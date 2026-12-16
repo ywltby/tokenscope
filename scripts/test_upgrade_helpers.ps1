@@ -1,4 +1,4 @@
-#Requires -Version 7
+﻿#Requires -Version 7
 # 升级编排契约：外部安装/应用动作均替换；文件边界只用命名临时目录。
 # 编排本身（登记表条目、按场景切换期望清单、备份规则、链路顺序）用真实实现。
 $ErrorActionPreference = "Stop"
@@ -791,9 +791,12 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         $appVersion = (Get-Content -LiteralPath (Join-Path $repoRoot 'mygo.json') -Raw -Encoding utf8 | ConvertFrom-Json).version
         function Get-ConsentRevision { param([string]$RepoRoot) return $target.Revision }
         $goTargets = @(
-            @{ Version='0.12.1'; Prior='0.12.0'; Revision=7; Format=4 },
-            @{ Version=$appVersion; Prior='0.12.1'; Revision=$currentRevision; Format=5 }
+            @{ Version='0.12.1'; Prior='0.12.0'; PriorFrom=3; PriorRev=7; Revision=7; Format=4 },
+            @{ Version='0.13.0'; Prior='0.12.1'; PriorFrom=3; PriorRev=7; Revision=8; Format=5 }
         )
+        if ($appVersion -ne '0.13.0') {
+            $goTargets += @{ Version=$appVersion; Prior='0.13.0'; PriorFrom=7; PriorRev=8; Revision=$currentRevision; Format=5 }
+        }
         foreach ($state in @('present','deleted')) { foreach ($target in $goTargets) {
             $path = Join-Path $contractRoot ("go-chain-" + $target.Version + "-" + $state)
             New-Item -ItemType Directory -Path $path | Out-Null
@@ -805,12 +808,12 @@ sys.exit(37 if "--fail" in sys.argv else 0)
             Invoke-UpgradeChain -Case $case
             $prior = $target.Prior
             $version = $target.Version
-            Check-GoUpgrade ($script:Trace.Contains('grant:0.9.10') -and $script:Trace.Contains("uia:${prior}:3->7") -and
+            Check-GoUpgrade ($script:Trace.Contains('grant:0.9.10') -and $script:Trace.Contains("uia:${prior}:$($target.PriorFrom)->$($target.PriorRev)") -and
                 $script:Trace.Contains("native:${prior}:3") -and $script:Trace.Contains("closed:$prior") -and
                 -not $script:Trace.Contains("legacy:$prior") -and -not $script:Trace.Contains("grant:$prior")) `
-                "$state：历史包 $prior 的 UIA 依照该版本的修订 7 运行"
+                "$state：历史包 $prior 的 UIA 依照该版本的修订 $($target.PriorRev) 运行"
             $clicks = @($script:Trace | Where-Object { $_ -like "uia:${version}:*" })
-            $want = if ($target.Revision -ne 7) { "uia:${version}:7->$($target.Revision)" } else { '' }
+            $want = if ($target.Revision -ne $target.PriorRev) { "uia:${version}:$($target.PriorRev)->$($target.Revision)" } else { '' }
             Check-GoUpgrade ($script:Trace.Contains('installer-identity') -and $script:Trace.Contains("ran:${version}:restart") -and
                 @($script:Trace | Where-Object { $_ -ceq "native:${version}:3" }).Count -eq 2 -and
                 ($clicks -join ',') -ceq $want -and -not $script:Trace.Contains("grant:$version") -and

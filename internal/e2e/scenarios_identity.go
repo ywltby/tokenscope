@@ -324,6 +324,16 @@ func businessSeek(s *Session, want, table string, match func([]Node, Window) (No
 			if hit.Supports("scrollIntoView") && !revealed[hit.ID] {
 				before := businessScrollSnapshot(nodes, table, w)
 				if err := s.Client.Act(s.Case.Ctx, s.Window, hit.ID, "scrollIntoView", nil); err != nil {
+					var perr *ProtocolError
+					if errors.As(err, &perr) && perr.Code == "no_element" {
+						// A virtual row can unmount between Tree and Act when an
+						// asynchronous frame updates the list; re-read and continue.
+						nodes, err = s.Tree()
+						if err != nil {
+							return Node{}, err
+						}
+						continue
+					}
 					return Node{}, err
 				}
 				revealed[hit.ID] = true

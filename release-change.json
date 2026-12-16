@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
-  "kind": "minor",
-  "summary": "新增 CodeBuddy CLI 本地会话与 ZCode 请求账本用量统计，统一设置和隐私同意升级。"
+  "kind": "patch",
+  "summary": "修复分页表格滚动触底展开时跳过新页的问题，补充升级与原生滚动回归保障。"
 }

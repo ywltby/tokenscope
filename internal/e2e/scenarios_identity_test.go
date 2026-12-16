@@ -425,6 +425,10 @@ func startSeekTestServer(t *testing.T, handler func(method string, params map[st
 			}
 			res, err := handler(req.Method, req.Params)
 			if err != nil {
+				var perr *ProtocolError
+				if errors.As(err, &perr) {
+					return json.NewEncoder(conn).Encode(map[string]any{"id": req.ID, "error": perr})
+				}
 				return err
 			}
 			return json.NewEncoder(conn).Encode(map[string]any{"id": req.ID, "result": res})
@@ -741,6 +745,57 @@ func TestBusinessSeekWaitsForScrollIntoViewAndHandlesNestedTopOverscan(t *testin
 		}
 		if !slices.Contains(row.Text, "recovery-model-191") {
 			t.Fatalf("unexpected row: %+v", row)
+		}
+	})
+
+	t.Run("recovers-from-stale-scrollIntoView-element", func(t *testing.T) {
+		var (
+			mu          sync.Mutex
+			listY       = 8020.0
+			staleFailed bool
+		)
+		endpoint := startSeekTestServer(t, func(method string, params map[string]any) (any, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch method {
+			case "windows":
+				return map[string]any{"windows": []Window{win}}, nil
+			case "tree":
+				return Tree{Window: win.ID, Nodes: seekTableNodes(862, listY, 405, true)}, nil
+			case "act":
+				if params["action"] == "scrollIntoView" && params["id"] == "row-212" {
+					if !staleFailed {
+						staleFailed = true
+						return nil, &ProtocolError{Code: "no_element", Message: "window 1 shows no element row-212"}
+					}
+					listY = 8100.0
+				}
+				return struct{}{}, nil
+			case "input":
+				evs, _ := params["events"].([]any)
+				for _, raw := range evs {
+					ev, _ := raw.(map[string]any)
+					if ev["type"] == "wheel" {
+						dy, _ := ev["dy"].(float64)
+						listY = max(0, min(listY+dy, 405*40-420))
+					}
+				}
+				return struct{}{}, nil
+			default:
+				return nil, fmt.Errorf("unexpected method %s", method)
+			}
+		})
+		ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+		defer stop()
+		s := &Session{Client: NewClient(endpoint, time.Second), Case: &Case{Ctx: ctx}, Window: 1}
+		row, err := businessFindRow(s, "Request details", "ZCode request after stale element", func(r businessTableRow) bool {
+			return slices.Contains(r.Text, "recovery-model-191")
+		})
+		if err != nil {
+			t.Fatalf("businessFindRow must recover when a virtual row unmounts before scrollIntoView: %v", err)
+		}
+		if !staleFailed || !slices.Contains(row.Text, "recovery-model-191") {
+			t.Fatalf("expected recovery after no_element, staleFailed=%v row=%+v", staleFailed, row)
 		}
 	})
 }

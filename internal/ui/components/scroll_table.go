@@ -23,6 +23,8 @@ type ScrollTableState struct {
 	position               ui.ScrollState
 	key, revision          string
 	limit, shown, lastRows int
+	holdShown, holdPasses  int
+	holdAt                 time.Time
 	requested, engaged     bool
 	lastPosition           float32
 	lastScroll             time.Time
@@ -89,6 +91,11 @@ func ScrollTable(c *ui.Context, state *ScrollTableState, o ScrollTableOptions) u
 			TrackScroll(&state.position).Focusable().
 			KeepScrollbars(true).Scrollbars(scrollbarActive(c, state.lastScroll)).
 			PaddingRight(12)
+		if state.holdShown > 0 {
+			list.DrawOver(func(*ui.Painter, ui.Rect) {
+				state.holdShown, state.holdPasses = 0, 0
+			})
+		}
 		if o.RemoteMore {
 			list.HandleInput(func(event ui.InputEvent) bool {
 				down := event.Kind == ui.InputScroll && event.DY > 0 && !event.Momentum
@@ -146,7 +153,13 @@ func (s *ScrollTableState) update(c *ui.Context, o ScrollTableOptions) {
 	if s.limit == 0 || s.key != o.Key {
 		*s = ScrollTableState{key: o.Key, limit: tableBatch}
 	}
+	now := c.Now()
+	if s.holdShown > 0 && (now != s.holdAt || s.holdPasses >= 3) {
+		s.holdShown, s.holdPasses = 0, 0
+	}
 	before := s.shown
+	scrolled := s.position.Y != s.lastPosition
+	appended := false
 	s.shown = min(o.Rows, s.limit)
 	rowsChanged := o.Rows != s.lastRows
 	revisionChanged := o.Revision != s.revision
@@ -154,6 +167,7 @@ func (s *ScrollTableState) update(c *ui.Context, o ScrollTableOptions) {
 		if rowsChanged && !revisionChanged && o.Rows > s.lastRows && s.requested {
 			s.limit = max(s.limit, before+tableBatch)
 			s.shown = min(o.Rows, s.limit)
+			appended = s.shown > before
 		}
 		s.requested, s.lastRows = false, o.Rows
 		s.engaged, s.revision = false, o.Revision
@@ -165,9 +179,9 @@ func (s *ScrollTableState) update(c *ui.Context, o ScrollTableOptions) {
 		s.windowWidth = width
 		c.AnimationFrame()
 	}
-	if s.position.Y != s.lastPosition {
+	if scrolled {
 		s.lastPosition = s.position.Y
-		s.lastScroll = c.Now()
+		s.lastScroll = now
 		s.engaged = !rowsChanged && !revisionChanged && s.position.Y > 0
 	}
 	if s.engaged && s.position.MaxY-s.position.Y <= tableNearEnd && !o.RemoteBusy && !o.RemoteBlocked {
@@ -175,10 +189,27 @@ func (s *ScrollTableState) update(c *ui.Context, o ScrollTableOptions) {
 		case s.shown < o.Rows:
 			s.limit += tableBatch
 			s.shown = min(o.Rows, s.limit)
+			appended = s.shown > before
 			s.engaged = false
 		default:
 			s.requestNextPage(o)
 		}
+	}
+	// MyGo's ListState.sync turns a scroll arriving at the previous bottom
+	// (within 0.5 DIP of old MaxY) into an end-jump against the new row count.
+	// Hold the previous row count through this frame's passes so the scroll
+	// settles on the old end, then reveal the new rows on the immediate
+	// animation frame without jumping past them or building extra offscreen rows.
+	switch {
+	case s.holdShown > 0:
+		s.shown = min(s.shown, s.holdShown)
+		s.holdPasses++
+		c.AnimationFrame()
+	case before > 0 && s.shown > before && (scrolled || appended) &&
+		s.position.MaxY > 0 && s.position.Y >= s.position.MaxY-0.75:
+		s.holdShown, s.holdPasses, s.holdAt = before, 1, now
+		s.shown = before
+		c.AnimationFrame()
 	}
 	s.list.Key = nil
 	if o.RowKey != nil {
