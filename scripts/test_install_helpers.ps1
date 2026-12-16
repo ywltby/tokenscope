@@ -1,4 +1,4 @@
-#Requires -Version 7
+﻿#Requires -Version 7
 # M05 生命周期契约测试：用受控进程替身 + 临时目录验证
 # scripts/install_test_helpers.ps1 的等待/观察/关闭判定。
 #
@@ -666,6 +666,68 @@ Write-Host ""
             ExpectedRevision=7; ExpectedPriorRevision=6; SnapshotPaths=@($isolatedPath)
             BeforeSnapshot=@('unchanged synthetic snapshot'); ObserveGateSeconds=0; TimeoutSeconds=1 }
         Test-Throws { Invoke-InstalledNativeConsent @probe } "修订通知匹配后仍从同一按钮请求 InvokePattern（$($locale.Button)）" '原生按钮没有 InvokePattern'
+    }
+
+    # 回归：旧版 0.1.0 同意落盘后程序紧接着迁移旧偏好并原子替换 settings.toml，
+    # Get-FileHash 遇到瞬态共享/锁冲突（0x80070020/0x80070021）须继续轮询，
+    # 而非共享锁异常须立即失败。
+    function Require-ProcessAlive { param($Context) }
+    $lockRoot = Join-Path ([IO.Path]::GetTempPath()) ('consent-hash-lock-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $lockRoot | Out-Null
+    try {
+        $evDir = Join-Path $lockRoot 'ev'
+        New-Item -ItemType Directory -Path $evDir | Out-Null
+        $hashState = @{ Calls=0; Mode='sharing' }
+        function Get-FileHash {
+            param($LiteralPath,$Algorithm,[string]$ErrorAction)
+            $hashState.Calls++
+            if ($hashState.Calls -le 2) { return [pscustomobject]@{ Hash=('a'*64) } }
+            if ($hashState.Calls -eq 3) {
+                if ($hashState.Mode -eq 'sharing') {
+                    throw [IO.IOException]::new('settings.toml is being used by another process', -2147024864)
+                }
+                throw [UnauthorizedAccessException]::new('denied')
+            }
+            return [pscustomobject]@{ Hash=('b'*64) }
+        }
+        $consentCalls = @{ N=0 }
+        function Get-NativeConsentRecord {
+            param($DataDir)
+            $consentCalls.N++
+            $rev = if ($consentCalls.N -eq 1) { 6 } else { 8 }
+            [pscustomobject]@{ state='present'; privacy_policy_accepted=$true; privacy_policy_revision=$rev
+                user_agreement_accepted=$true; user_agreement_revision=$rev }
+        }
+        $invokePattern = [System.Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject([System.Windows.Automation.InvokePattern])
+        $invokePattern | Add-Member -MemberType ScriptMethod -Name Invoke -Value { } -Force
+        function Get-InstalledNativeNodes {
+            param($Context)
+            $element = [pscustomobject]@{}
+            $element | Add-Member -MemberType ScriptMethod -Name TryGetCurrentPattern -Value {
+                param($Pattern,[ref]$Result)
+                $Result.Value = $invokePattern
+                return $true
+            }
+            [pscustomobject]@{ Name='Accept and continue'; ControlType='ControlType.Button'; Enabled=$true; Window=101; Element=$element }
+            [pscustomobject]@{ Name='Read and accept both (revision 8)'; ControlType='ControlType.Text'; Width=200; Height=20 }
+        }
+        $ctx = [pscustomobject]@{ Stage='launched'; Pid=4242; EvidenceDir=$evDir }
+        Invoke-InstalledNativeConsent -Context $ctx -DataDir $lockRoot -ExpectedRevision 8 -ExpectedPriorRevision 6 `
+            -SnapshotPaths @($lockRoot) -BeforeSnapshot @('unchanged synthetic snapshot') -ObserveGateSeconds 0 -TimeoutSeconds 3
+        $receipt = Get-Content -LiteralPath (Join-Path $evDir 'native-consent.json') -Raw -Encoding utf8 | ConvertFrom-Json
+        Test-True ($hashState.Calls -eq 4 -and $receipt.settings_sha256_after -ceq ('b'*64)) '原生同意后 settings.toml 瞬态共享冲突应重试并写出收据'
+
+        $hashState.Calls = 0
+        $hashState.Mode = 'denied'
+        $consentCalls.N = 0
+        Test-Throws {
+            Invoke-InstalledNativeConsent -Context $ctx -DataDir $lockRoot -ExpectedRevision 8 -ExpectedPriorRevision 6 `
+                -SnapshotPaths @($lockRoot) -BeforeSnapshot @('unchanged synthetic snapshot') -ObserveGateSeconds 0 -TimeoutSeconds 3
+        } '非共享锁异常不得被当成瞬态重试' 'denied'
+        Test-True ($hashState.Calls -eq 3) '非共享锁异常应在首次失败时立即抛出'
+    } finally {
+        python -B (Join-Path $PSScriptRoot 'windows_recycle_target.py') $lockRoot ([IO.Path]::GetTempPath())
+        if ($LASTEXITCODE -ne 0) { throw '无法核对同意锁契约临时目录已送入回收站' }
     }
 }
 

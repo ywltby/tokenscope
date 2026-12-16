@@ -1,4 +1,4 @@
-#Requires -Version 7
+﻿#Requires -Version 7
 # 正式安装包的原生 UIA 取证。导入只定义函数，不启动窗口或改动数据。
 
 function Get-InstalledNativeNodes {
@@ -95,6 +95,15 @@ function Test-ExactNativeConsent {
         $Record.user_agreement_revision -eq $Revision
 }
 
+function Test-TransientSettingsLock {
+    param($ErrorRecord)
+    $ex = $ErrorRecord.Exception
+    if ($ex -is [System.Management.Automation.ActionPreferenceStopException] -and $null -ne $ex.ErrorRecord) {
+        $ex = $ex.ErrorRecord.Exception
+    }
+    return $ex -is [IO.IOException] -and ($ex.HResult -eq -2147024864 -or $ex.HResult -eq -2147024863)
+}
+
 function Invoke-InstalledNativeConsent {
     param($Context,[string]$DataDir,[int]$ExpectedRevision,[Nullable[int]]$ExpectedPriorRevision,
         [string[]]$SnapshotPaths,[string[]]$BeforeSnapshot,[switch]$FileReadAudit,
@@ -148,7 +157,15 @@ function Invoke-InstalledNativeConsent {
         Require-ProcessAlive -Context $Context
         $record = Get-NativeConsentRecord -DataDir $DataDir
         if (Test-ExactNativeConsent -Record $record -Revision $ExpectedRevision) {
-            $shaAfter = (Get-FileHash -LiteralPath $settings -Algorithm SHA256).Hash.ToLowerInvariant()
+            try {
+                $shaAfter = (Get-FileHash -LiteralPath $settings -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+            } catch {
+                if (Test-TransientSettingsLock -ErrorRecord $_) {
+                    Start-Sleep -Milliseconds 200
+                    continue
+                }
+                throw
+            }
             if ($shaAfter -ceq $shaBefore) { throw '原生同意后设置文件字节未变化' }
             [ordered]@{ method='UIA.InvokePattern'; pid=$Context.Pid; hwnd=$button.Window;
                 button=$button.Name; invoked_utc=$instant.ToString('o'); invoked_utc_ticks=$instant.Ticks;
