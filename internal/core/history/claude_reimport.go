@@ -266,6 +266,11 @@ func (moves proxyMoves) reimportProxy(ctx context.Context, q *sqlcgen.Queries, w
 	if w.PreviousProxy != nil {
 		return w.PreviousProxy.reassign(ctx, q, w, rows, moves)
 	}
+	// An original proxy with no other hit has already included all
+	// retained spellings in its declaration plan.
+	if w.declaration != nil && len(rows) == 1 {
+		return none, nil
+	}
 	if w.ProxySplit != nil && w.EventKey == w.ProxySplit.first.EventKey {
 		return none, nil
 	}

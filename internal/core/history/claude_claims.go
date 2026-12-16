@@ -35,13 +35,23 @@ func (c *ClaudeProxyClaims) CanReassign() bool { return c.native == nil || c.res
 // Generation is negative when the aliases came from different batches.
 func (c *ClaudeProxyClaims) Generation() int64 { return c.generation }
 
-func (s *ReadSnapshot) ClaudeProxyClaims(ctx context.Context, proxy EventWrite, donors []EventWrite) (*ClaudeProxyClaims, error) {
+func (s *ReadSnapshot) ClaudeProxyClaims(ctx context.Context, proxy EventWrite, donors, declared []EventWrite) (*ClaudeProxyClaims, error) {
 	values := make([]string, len(donors))
 	for i := range donors {
 		if len(donors[i].Aliases) != 1 || !validCCSSession(&donors[i], donors[i].Aliases[0]) {
 			return nil, nil
 		}
 		values[i] = donors[i].Aliases[0].Value
+		if len(declared) != 0 {
+			proxy.Aliases = append(proxy.Aliases, donors[i].Aliases[0])
+		}
+	}
+	if len(declared) != 0 {
+		d, err := readDeclaration(ctx, s.q, proxy, declared)
+		if err != nil {
+			return nil, err
+		}
+		proxy.declaration = d
 	}
 	slices.Sort(values)
 	return readProxyClaims(ctx, s.q, proxy, slices.Compact(values), donors)
@@ -60,7 +70,22 @@ func readProxyClaims(ctx context.Context, q *sqlcgen.Queries, proxy EventWrite, 
 	if err != nil {
 		return nil, err
 	}
-	links, err := q.CountClaudeLinks(ctx, id)
+	var links sqlcgen.CountClaudeLinksRow
+	var r sqlcgen.UsageEvent
+	if d := proxy.declaration; d != nil {
+		// The declaration restores the proxy key and normalizes the
+		// residual aliases before ordinary donations run.
+		if d.before.ID != id {
+			return nil, errDeclaration
+		}
+		links, r = d.remaining, sqlcgen.UsageEvent(d.raw)
+	} else {
+		links, err = q.CountClaudeLinks(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		r, err = q.GetEvent(ctx, id)
+	}
 	if err != nil || links.Aliases != int64(len(values)) {
 		return nil, err
 	}
@@ -96,10 +121,6 @@ func readProxyClaims(ctx context.Context, q *sqlcgen.Queries, proxy EventWrite, 
 		} else if a.CreatedGeneration != c.generation {
 			c.generation = -1
 		}
-	}
-	r, err := q.GetEvent(ctx, id)
-	if err != nil {
-		return nil, err
 	}
 	donor := donors[0]
 	single := !c.Multiple() && len(donor.Aliases) == 1 && donor.Aliases[0].Value == values[0] &&
@@ -318,7 +339,7 @@ func (c *ClaudeProxyClaims) reassign(ctx context.Context, q *sqlcgen.Queries, w 
 			}
 		}
 	}
-	if old := c.legacy[a.Value]; old != "" {
+	if old := c.legacy[a.Value]; old != "" && c.proxy.declaration == nil {
 		return revokeProxyAlias(c.id, old), nil
 	}
 	return revokeProxyAlias(c.id, a.Value), nil

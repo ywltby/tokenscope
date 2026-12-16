@@ -27,6 +27,7 @@ type claudeDeclaration struct {
 	remaining   sqlcgen.CountClaudeLinksRow
 	covered     *EventWrite
 	upgrades    []claudeAliasUpgrade
+	copyAlias   string
 	ccsNativeLinks
 }
 
@@ -43,10 +44,15 @@ func declaredMessage(w EventWrite) bool {
 		w.Aliases[0] == (EventAlias{App: w.App, Scheme: "claude-message", Value: model.IdentityPair(*w.SessionID, *w.RecordID)})
 }
 
+// ClaudeDeclarationOwner identifies the proxy releasing this message.
 // The old concatenation is only a lookup hint. A saved session fixes its
 // split. An explicit different session means an unrelated tuple, even if
 // the two spellings were identical before encoding.
-func declarationOwner(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (string, error) {
+func (s *ReadSnapshot) ClaudeDeclarationOwner(ctx context.Context, w EventWrite) (string, error) {
+	if !declaredMessage(w) {
+		return "", nil
+	}
+	q := s.q
 	current, err := q.ClaudeMessageProxy(ctx, w.Aliases[0].Value)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
@@ -74,14 +80,15 @@ func declarationOwner(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (st
 	return current.OriginKey, nil
 }
 
-func prepareDeclarations(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite) (map[int]*claudeDeclaration, error) {
+func (s *ReadSnapshot) prepareDeclarations(ctx context.Context, writes []EventWrite) (map[int]*claudeDeclaration, error) {
 	var sources map[string]int
+	outgoing := make(map[string][]EventAlias)
 	groups := make(map[int][]int)
 	for i, w := range writes {
-		if !declaredMessage(w) {
-			continue
+		if c := w.PreviousProxy; c != nil && c.proxy.declaration != nil {
+			outgoing[c.proxy.EventKey] = append(outgoing[c.proxy.EventKey], w.Aliases...)
 		}
-		owner, err := declarationOwner(ctx, q, w)
+		owner, err := s.ClaudeDeclarationOwner(ctx, w)
 		if err != nil {
 			return nil, err
 		}
@@ -115,7 +122,10 @@ func prepareDeclarations(ctx context.Context, q *sqlcgen.Queries, writes []Event
 			declared[n] = writes[i]
 			declared[n].declaration = nil
 		}
-		d, err := readDeclaration(ctx, q, plain, declared)
+		// Reproduce the whole pre-allocation set for the transaction.
+		// Only the final aliases on plain are written back to the proxy.
+		plain.Aliases = append(slices.Clip(plain.Aliases), outgoing[plain.EventKey]...)
+		d, err := readDeclaration(ctx, s.q, plain, declared)
 		if err != nil {
 			return nil, err
 		}
@@ -159,16 +169,13 @@ func readDeclaration(ctx context.Context, q *sqlcgen.Queries, plain EventWrite, 
 	if err != nil {
 		return nil, err
 	}
-	if links.Aliases != int64(len(d.messages)) {
-		return nil, errDeclaration
-	}
 	owners, err := d.partition(ctx, q)
 	if err != nil {
 		return nil, err
 	}
 	d.remaining = links
-	d.remaining.Aliases -= int64(len(d.targets))
-	d.remaining.Messages = d.remaining.Aliases
+	d.remaining.Messages = int64(len(owners) - len(d.targets))
+	d.remaining.Aliases = d.remaining.Messages
 	d.receipts, err = q.ClaudeCCSReceipts(ctx, id)
 	if err != nil {
 		return nil, err
@@ -177,11 +184,14 @@ func readDeclaration(ctx context.Context, q *sqlcgen.Queries, plain EventWrite, 
 		return nil, err
 	}
 	if r.OriginRank == int64(NativeLog) {
-		if err := d.verifyTerminal(ctx, q); err != nil {
+		if err := d.verifyTerminal(ctx, q, links.Aliases != links.Messages); err != nil {
 			return nil, err
 		}
 	}
-	if links.Origins != int64(len(d.receipts)+len(d.nativeKeys)) {
+	if d.copyAlias != "" {
+		links.Aliases--
+	}
+	if links.Aliases != links.Messages || links.Origins != int64(len(d.receipts)+len(d.nativeKeys)) {
 		return nil, errDeclaration
 	}
 	d.remaining.Origins -= int64(len(d.nativeKeys))
@@ -233,7 +243,10 @@ func (d *claudeDeclaration) partition(ctx context.Context, q *sqlcgen.Queries) (
 			}
 			value = model.IdentityPair(session, message)
 		}
-		if _, seen := owners[message]; seen || conflictingDonor(d.plain.SessionID, session) {
+		// Only a known session can prove that two different spellings
+		// of this message name the same pair.
+		_, seen := owners[message]
+		if conflictingDonor(d.plain.SessionID, session) || (seen && !nonempty(d.plain.SessionID)) {
 			return nil, errDeclaration
 		}
 		target := d.targets["ccs|claude|proxy|session:"+message]
@@ -247,14 +260,27 @@ func (d *claudeDeclaration) partition(ctx context.Context, q *sqlcgen.Queries) (
 			}
 			target.stored = stored
 		}
-		if stored != value && target != nil {
-			u := claudeAliasUpgrade{alias: sqlcgen.UpgradeClaudeMessageAliasParams{EventID: d.before.ID, OldValue: stored, NewValue: value}}
-			if target.existing != nil {
-				u = revokeProxyAlias(d.before.ID, stored)
-			}
-			d.upgrades = append(d.upgrades, u)
-		}
 		owners[message] = target
+		if stored == value {
+			continue
+		}
+		if target != nil && target.existing != nil {
+			d.upgrades = append(d.upgrades, revokeProxyAlias(d.before.ID, stored))
+			continue
+		}
+		if target == nil {
+			// The ordinary merge of a retained session upgrades its spelling.
+			id, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: d.before.App, Scheme: "claude-message", Value: value})
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			if id != 0 && id != d.before.ID {
+				continue
+			}
+		}
+		d.upgrades = append(d.upgrades, claudeAliasUpgrade{alias: sqlcgen.UpgradeClaudeMessageAliasParams{
+			EventID: d.before.ID, OldValue: stored, NewValue: value,
+		}})
 	}
 	for _, target := range d.targets {
 		if target.stored == "" {
@@ -280,8 +306,34 @@ func (d *claudeDeclaration) destination(ctx context.Context, q *sqlcgen.Queries,
 	if key != 0 && key != id {
 		return nil, errDeclaration
 	}
-	if id == 0 || id == d.before.ID {
-		target.joined = id != 0
+	if id == d.before.ID {
+		target.joined = true
+		return target, nil
+	}
+	if id == 0 {
+		// Only an old spelling could leave the canonical alias on an
+		// independent session. Reuse that fact via the regular writer.
+		if strings.Contains(target.alias, "|") {
+			return target, nil
+		}
+		owner, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: d.before.App, Scheme: "claude-message", Value: target.alias})
+		if errors.Is(err, sql.ErrNoRows) || owner == d.before.ID {
+			return target, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		r, err := q.GetEvent(ctx, owner)
+		if err != nil {
+			return nil, err
+		}
+		row := Row(r)
+		if ok, err := matchesDeclaredSession(ctx, q, row, w, &d.raw); err != nil {
+			return nil, err
+		} else if !ok || d.before.OriginRank != int64(CcsImport) {
+			return nil, errDeclaration
+		}
+		target.existing = &row
 		return target, nil
 	}
 	if id != key || d.before.OriginRank != int64(CcsImport) {
@@ -400,7 +452,7 @@ func (d *claudeDeclaration) verifyReceipts(ctx context.Context, q *sqlcgen.Queri
 	return nil
 }
 
-func (d *claudeDeclaration) verifyTerminal(ctx context.Context, q *sqlcgen.Queries) error {
+func (d *claudeDeclaration) verifyTerminal(ctx context.Context, q *sqlcgen.Queries, hasExtraAlias bool) error {
 	r := d.before
 	if d.remaining.Messages != 0 || len(d.declared) != 1 || !sameText(r.SessionID, d.declared[0].SessionID) || !sameText(r.RecordID, d.declared[0].RecordID) {
 		return errDeclaration
@@ -416,6 +468,16 @@ func (d *claudeDeclaration) verifyTerminal(ctx context.Context, q *sqlcgen.Queri
 	}
 	if winner == "" {
 		return errDeclaration
+	}
+	if hasExtraAlias {
+		proofs, err := q.ListClaudeCopyAliases(ctx, r.ID)
+		if err != nil {
+			return err
+		}
+		if len(proofs) != 1 || !matchesClaudeCopy(e, proofs[0]) {
+			return errDeclaration
+		}
+		d.copyAlias = proofs[0]
 	}
 	d.covered = &d.declared[0]
 	d.winner = winner
@@ -482,8 +544,16 @@ func (d *claudeDeclaration) applyTarget(ctx context.Context, q *sqlcgen.Queries,
 	if err != nil {
 		return err
 	}
-	if err := q.TransferAlias(ctx, sqlcgen.TransferAliasParams{Keeper: to, PreviousOwner: from, App: d.before.App, Scheme: "claude-message", Value: target.alias}); err != nil {
+	transfer := func(scheme, value string) error {
+		return q.TransferAlias(ctx, sqlcgen.TransferAliasParams{Keeper: to, PreviousOwner: from, App: d.before.App, Scheme: scheme, Value: value})
+	}
+	if err := transfer("claude-message", target.alias); err != nil {
 		return err
+	}
+	if d.copyAlias != "" {
+		if err := transfer("claude-copy", d.copyAlias); err != nil {
+			return err
+		}
 	}
 	keys := target.sessionKeys
 	if target.joined {

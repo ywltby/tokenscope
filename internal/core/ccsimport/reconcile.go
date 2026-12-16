@@ -47,11 +47,28 @@ func (m proxyMatcher) reconcile(ctx context.Context, donations []proxyDonation, 
 		}
 	}
 	claims := make(map[int]*history.ClaudeProxyClaims)
+	declared := make(map[string][]history.EventWrite)
+	for _, p := range m.declared {
+		if groups[proxyKey(&m.rows[p])] == nil {
+			continue
+		}
+		w, err := requestWrite(model.ClaudeCode, &m.rows[p], LogicalSource)
+		if err != nil {
+			return err
+		}
+		owner, err := m.snap.ClaudeDeclarationOwner(ctx, w)
+		if err != nil {
+			return err
+		}
+		if owner != "" {
+			declared[owner] = append(declared[owner], w)
+		}
+	}
 	for p, indices := range fixed {
 		if len(indices) < 2 {
 			continue
 		}
-		claim, err := m.proxyClaims(ctx, p, indices, donations)
+		claim, err := m.proxyClaims(ctx, p, indices, donations, declared)
 		if err != nil {
 			return err
 		}
@@ -67,7 +84,7 @@ func (m proxyMatcher) reconcile(ctx context.Context, donations []proxyDonation, 
 		if g == nil || len(indices) != 1 || !g.fresh && len(g.batches) == 0 {
 			continue
 		}
-		claim, err := m.proxyClaims(ctx, p, indices, donations)
+		claim, err := m.proxyClaims(ctx, p, indices, donations, declared)
 		if err != nil {
 			return err
 		}
@@ -142,7 +159,7 @@ func (m proxyMatcher) reconcile(ctx context.Context, donations []proxyDonation, 
 	return nil
 }
 
-func (m proxyMatcher) proxyClaims(ctx context.Context, p int, indices []int, donations []proxyDonation) (*history.ClaudeProxyClaims, error) {
+func (m proxyMatcher) proxyClaims(ctx context.Context, p int, indices []int, donations []proxyDonation, declared map[string][]history.EventWrite) (*history.ClaudeProxyClaims, error) {
 	w, err := requestWrite(model.ClaudeCode, &m.rows[p], LogicalSource)
 	if err != nil {
 		return nil, err
@@ -154,7 +171,7 @@ func (m proxyMatcher) proxyClaims(ctx context.Context, p int, indices []int, don
 			return nil, err
 		}
 	}
-	return m.snap.ClaudeProxyClaims(ctx, w, donors)
+	return m.snap.ClaudeProxyClaims(ctx, w, donors, declared[w.EventKey])
 }
 
 func sameAllocation(assignment map[int]int, donations []proxyDonation, claims map[int]*history.ClaudeProxyClaims, assigned map[int]int) bool {

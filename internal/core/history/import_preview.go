@@ -43,7 +43,7 @@ func (s *ReadSnapshot) ClassifyImport(ctx context.Context, writes []EventWrite, 
 	keys := make(map[string]int64)
 	origins := make(map[[2]string]int64)
 	aliases := make(map[EventAlias]int64)
-	declarations, err := prepareDeclarations(ctx, s.q, writes)
+	declarations, err := s.prepareDeclarations(ctx, writes)
 	if err != nil {
 		return ImportClasses{}, err
 	}

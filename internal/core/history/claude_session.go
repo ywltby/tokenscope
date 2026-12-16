@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ywltby/tokenscope/internal/core/history/sqlcgen"
 	"github.com/ywltby/tokenscope/internal/core/model"
@@ -153,6 +154,40 @@ func ownsSessionKey(ctx context.Context, q *sqlcgen.Queries, row Row, session st
 	return ownsCCSOrigin(ctx, q, row)
 }
 
+// CC Switch may replace session:<id> with a successful proxy between
+// snapshots. Only a sole matching session receipt can stand in for the
+// missing session row. A native terminal must have its own winner proof.
+func matchesDeclaredSession(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWrite, previous *Row) (bool, error) {
+	if !sameText(row.SessionID, w.SessionID) || !sameText(row.RecordID, w.RecordID) ||
+		row.EventKey != "ccs|claude|session_log|session:"+*w.RecordID {
+		return false, nil
+	}
+	receipts, err := q.ClaudeCCSReceipts(ctx, row.ID)
+	if err != nil || len(receipts) != 1 || receipts[0].OriginKey != row.EventKey || !sameText(receipts[0].SourceModelRaw, &row.ModelRaw) {
+		return false, err
+	}
+	tokens, err := row.TokensParsed()
+	if err != nil {
+		return false, err
+	}
+	ts := time.Unix(row.TsSeconds, row.TsNanos)
+	if row.OriginRank == int64(NativeLog) {
+		e := claudeUsage(ts, row.ModelRaw, row.SessionID, row.RecordID, tokens)
+		return verifyReimportMember(ctx, q, row, e, *w.SessionID, nil)
+	}
+	links, err := q.CountClaudeLinks(ctx, row.ID)
+	if err != nil || links.Origins != 1 || links.Messages != 1 || links.Aliases != 1 || row.OriginRank != int64(CcsImport) || row.TsNanos != 0 {
+		return false, err
+	}
+	donor := EventWrite{TS: ts, ModelRaw: row.ModelRaw, SessionID: row.SessionID, RecordID: row.RecordID, Tokens: tokens}
+	if previous != nil {
+		if ok, err := legacyProxyMatches(*previous, donor); err != nil || !ok {
+			return false, err
+		}
+	}
+	return sessionProxyMatches(simulateImportRow(row.ID, w.EventKey, w), donor)
+}
+
 // A successful proxy and a filtered session are different representations
 // of one request. The session may omit cache creation even if it is newer.
 // Keep the original event key, whichever representation arrived first.
@@ -170,6 +205,10 @@ func classifyImportRow(ctx context.Context, q *sqlcgen.Queries, row Row, w Event
 				if ok, err := sessionProxyMatches(simulateImportRow(row.ID, w.EventKey, w), *w.CCSSession); err != nil || ok {
 					return Update, err
 				}
+			}
+		case declaredMessage(w) && !rowContentEqual(row, w):
+			if ok, err := matchesDeclaredSession(ctx, q, row, w, nil); err != nil || ok {
+				return Update, err
 			}
 		case validCCSSession(&w, a) && !rowContentEqual(row, w):
 			if ok, err := storedSessionProxy(ctx, q, row, w); err != nil || ok {

@@ -334,14 +334,14 @@ func TestClaudeProxySessionPriority(t *testing.T) {
 // response can protect its cache write when the session is replayed.
 func TestClaudeProxyDeclaredMessagePriority(t *testing.T) {
 	base := testutil.RecycledTempDir(t)
-	for _, mode := range []string{"together", "session-first", "separate", "missing-session", "legacy", "failed", "equal"} {
+	for _, mode := range []string{"together", "session-first", "replaced", "separate", "missing-session", "legacy", "failed", "equal"} {
 		t.Run(mode, func(t *testing.T) {
 			c := newProxyImportCase(t, filepath.Join(base, mode))
 			a := c.row("session:x", "proxy", "s|m", 100)
 			x := c.row("session:x", "session_log", "s|m", 120)
 			a.args[8] = 50
 			switch mode {
-			case "session-first", "legacy":
+			case "session-first", "replaced", "legacy":
 				c.submit(c.source(x))
 				if mode == "legacy" {
 					c.changeFixture("UPDATE event_aliases SET identity_value='s|m|x'")
@@ -362,6 +362,10 @@ func TestClaudeProxyDeclaredMessagePriority(t *testing.T) {
 				a.args[8], a.args[12] = 0, x.args[12]
 			}
 			full := c.source(x, a)
+			if mode == "replaced" {
+				// CC Switch replaces the session row with the same request ID.
+				full = c.source(a)
+			}
 			if mode != "separate" {
 				c.submit(full)
 			}
