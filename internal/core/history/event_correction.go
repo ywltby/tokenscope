@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -28,7 +29,7 @@ func (d *DB) WriteCollected(ctx context.Context, writes []EventWrite, retraction
 }
 
 // WriteCollectedWithRegistrations also commits the associated source file fingerprints.
-func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []EventWrite, retractions []EventRetraction, files []SourceFileRecord) (WriteSummary, error) {
+func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []EventWrite, retractions []EventRetraction, files []SourceFileRecord, pairs ...CodexQuotaPair) (WriteSummary, error) {
 	if len(writes) == 0 && len(retractions) == 0 && len(files) == 0 {
 		return WriteSummary{}, nil
 	}
@@ -41,21 +42,42 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	defer collectedWrites.lock(key)()
 	regular := make([]EventWrite, 0, len(writes))
 	var observations []EventWrite
+	var zcode []EventWrite
 	for _, w := range writes {
 		if err := validateWrite(w); err != nil {
 			return WriteSummary{}, err
 		}
 		if w.App == model.AntigravityCLI {
 			observations = append(observations, w)
+		} else if w.App == model.ZCode {
+			zcode = append(zcode, w)
 		} else {
 			regular = append(regular, w)
 		}
 	}
-	allowed, err := d.collectedCorrectionPlan(ctx, regular)
+	var summary WriteSummary
+	regular, allowed, claude, err := d.collectedCorrectionPlan(ctx, regular, &summary)
 	if err != nil {
 		return WriteSummary{}, err
 	}
-	if len(allowed) != 0 {
+	var quota quotaPlan
+	if len(pairs) > 0 {
+		snap, err := d.ReadSnapshot(ctx)
+		if err != nil {
+			return WriteSummary{}, err
+		}
+		quota, err = planQuotaCorrections(ctx, snap.q, regular, files, pairs)
+		if err = errors.Join(err, snap.Close()); err != nil {
+			return WriteSummary{}, err
+		}
+	}
+	sessionRepairs, err := d.zcodeSessionRepairs(ctx, zcode)
+	if err != nil {
+		return WriteSummary{}, err
+	}
+	upgradeMessages := len(claude.upgrades) != 0
+	pending := claude.pending
+	if upgradeMessages || len(allowed) != 0 || len(quota.moves) != 0 || len(sessionRepairs) != 0 || len(claude.obsolete) != 0 || len(claude.members) != 0 {
 		if err := d.backupBeforeCorrection(ctx); err != nil {
 			return WriteSummary{}, err
 		}
@@ -81,19 +103,70 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 			break
 		}
 	}
-	var summary WriteSummary
-	wrote, err := writeCollectedEventsInTx(ctx, q, regular, gen, allowed, persistedMax, &summary)
+	if upgradeMessages {
+		if err := claude.upgradeMessages(ctx, q, regular, &summary); err != nil {
+			return WriteSummary{}, err
+		}
+		// Only the canonical aliases give exact member counts and owners.
+		// Reuse the regular proof checks inside the backed-up transaction.
+		allowed, claude, err = planCollectedEvents(ctx, q, regular)
+		if err != nil {
+			return WriteSummary{}, err
+		}
+	}
+	if len(pairs) > 0 {
+		current, err := planQuotaCorrections(ctx, q, regular, files, pairs)
+		if err != nil {
+			return WriteSummary{}, err
+		}
+		if err := applyQuotaCorrections(ctx, q, quota, current, &summary); err != nil {
+			return WriteSummary{}, err
+		}
+		files = current.completedFiles(files)
+	}
+	if err := claude.commit(ctx, q, regular, &summary); err != nil {
+		return WriteSummary{}, err
+	}
+	wrote, err := writeCollectedEventsInTx(ctx, q, regular, gen, allowed, persistedMax, &summary, claude.hold)
 	if err != nil {
 		return WriteSummary{}, err
+	}
+	for _, u := range pending {
+		added, err := markPendingProxy(ctx, q, u)
+		if err != nil {
+			return WriteSummary{}, err
+		}
+		wrote = wrote || added
 	}
 	observed, err := applyObservations(ctx, q, observations, retractions, gen, &summary)
 	if err != nil {
 		return WriteSummary{}, err
 	}
-	if err := touchCollectedFilesInTx(ctx, q, files, d.utcNow); err != nil {
+	zcodeChanged, err := writeZCodeEvents(ctx, q, zcode, gen, &summary, sessionRepairs)
+	if err != nil {
 		return WriteSummary{}, err
 	}
-	if wrote || observed {
+	if len(summary.retryFiles) > 0 {
+		for i, rec := range files {
+			key := SourceFileKey{App: rec.Key.App, Path: rec.Key.Path}
+			if summary.retryFiles[key] {
+				files[i].Fingerprint = ""
+				delete(summary.retryFiles, key)
+			}
+		}
+		// Cached companions have no registration in this transaction.
+		for key := range summary.retryFiles {
+			if key.App == model.WorkBuddy || key.App == model.WorkBuddyAI {
+				if err := q.RetrySourcePath(ctx, sqlcgen.RetrySourcePathParams{App: key.App.String(), Path: key.Path}); err != nil {
+					return WriteSummary{}, err
+				}
+			}
+		}
+	}
+	if err := touchCollectedFilesInTx(ctx, q, files, summary.ZCodeConflicts, d.utcNow); err != nil {
+		return WriteSummary{}, err
+	}
+	if wrote || observed || zcodeChanged || summary.Deleted != 0 || upgradeMessages || len(claude.members) != 0 {
 		if err := bumpGeneration(ctx, q); err != nil {
 			return WriteSummary{}, err
 		}
@@ -113,38 +186,93 @@ func copyProof(w EventWrite) bool {
 	return false
 }
 
-func (d *DB) collectedCorrectionPlan(ctx context.Context, writes []EventWrite) (map[int]bool, error) {
+func (d *DB) collectedCorrectionPlan(ctx context.Context, writes []EventWrite, summary *WriteSummary) ([]EventWrite, map[int]bool, claudeForkPlan, error) {
 	for _, w := range writes {
-		if w.App == model.Codex || copyProof(w) {
+		if _, _, pair := legacyPair(w); pair || w.App == model.Codex || copyProof(w) || nativeClaude(w) || mayHaveMergedAliases(w) {
 			snap, err := d.ReadSnapshot(ctx)
 			if err != nil {
-				return nil, err
+				return nil, nil, claudeForkPlan{}, err
 			}
-			allowed, err := pendingCollectedCorrections(ctx, snap.q, writes)
-			return allowed, errors.Join(err, snap.Close())
+			upgrades, ambiguous, err := legacyClaudeMembers(ctx, snap.q, writes)
+			var pending []claudeAliasUpgrade
+			upgrades = slices.DeleteFunc(upgrades, func(u claudeAliasUpgrade) bool {
+				if u.uncertainKey != "" {
+					pending = append(pending, u)
+					summary.AmbiguousClaudeProxies++
+					summary.retryPosition(model.ClaudeCode, u.uncertainKey)
+				}
+				return u.uncertainKey != ""
+			})
+			if len(ambiguous) != 0 {
+				kept := writes[:0]
+				for i, w := range writes {
+					if ambiguous[i] {
+						summary.rejectClaude(w)
+					} else {
+						kept = append(kept, w)
+					}
+				}
+				writes = kept
+			}
+			if err != nil || len(upgrades) > 0 {
+				return writes, nil, claudeForkPlan{upgrades: upgrades, pending: pending}, errors.Join(err, snap.Close())
+			}
+			allowed, claude, err := planCollectedEvents(ctx, snap.q, writes)
+			claude.pending = pending
+			return writes, allowed, claude, errors.Join(err, snap.Close())
 		}
 	}
-	return nil, nil
+	return writes, nil, claudeForkPlan{}, nil
 }
 
-// The Rust preflight recognizes old Codex identities and multi-row Claude
-// copy evidence. First collect all old rows that may be upgraded so a later
+func planCollectedEvents(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite) (map[int]bool, claudeForkPlan, error) {
+	claude, err := planClaudeChanges(ctx, q, writes)
+	if err != nil {
+		return nil, claude, err
+	}
+	allowed, err := pendingCollectedCorrections(ctx, q, writes, claude.hold)
+	return allowed, claude, err
+}
+
+// Plan native terminal replacements, copy merges and Codex upgrades.
+// First collect all old rows that may be upgraded so a later
 // count-only write in the same batch cannot accidentally inherit a strong fact.
-func pendingCollectedCorrections(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite) (map[int]bool, error) {
+func pendingCollectedCorrections(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite, hold map[int]bool) (map[int]bool, error) {
 	allowed := make(map[int]bool)
 	upgraded := make(map[int64]bool)
+	batch := workBuddyReadings(writes)
 	for i, w := range writes {
-		codexStrong := w.App == model.Codex && w.RecordID != nil
-		copy := copyProof(w)
-		if !codexStrong && !copy {
+		if hold[i] {
 			continue
 		}
-		rows, _, err := readHits(ctx, q, w)
+		if conflict, err := collidedPair(ctx, q, w, batch); err != nil {
+			return nil, err
+		} else if conflict.owner != 0 {
+			if conflict.winner != "" {
+				allowed[i] = true
+			}
+			continue
+		}
+		codexStrong := w.App == model.Codex && w.RecordID != nil
+		copy := copyProof(w)
+		if !codexStrong && !copy && !nativeClaude(w) {
+			continue
+		}
+		rows, byCopy, err := readHits(ctx, q, w)
 		if err != nil {
 			return nil, err
 		}
 		if copy && len(rows) > 1 {
 			allowed[i] = true
+		}
+		if nativeClaude(w) && len(rows) == 1 && rows[0].OriginRank == int64(NativeLog) {
+			d, err := selectClaudeWinner(ctx, q, rows[0], w, byCopy)
+			if err != nil {
+				return nil, err
+			}
+			if d.class == Update {
+				allowed[i] = true
+			}
 		}
 		if codexStrong {
 			for _, r := range rows {
@@ -199,9 +327,14 @@ func plansWeakTransfer(ctx context.Context, q *sqlcgen.Queries, w EventWrite, up
 	return need, nil
 }
 
+const correctionStamp = "20060102T150405Z"
+
+func correctionPrefix(path string) string {
+	return path[:len(path)-len(filepath.Ext(path))] + ".db.correction-backup-"
+}
+
 func (d *DB) backupBeforeCorrection(ctx context.Context) error {
-	stamp := time.Now().UTC().Format("20060102T150405Z")
-	base := d.path[:len(d.path)-len(filepath.Ext(d.path))] + ".db.correction-backup-" + stamp
+	base := correctionPrefix(d.path) + time.Now().UTC().Format(correctionStamp)
 	for attempt := 0; attempt < 100; attempt++ {
 		path := base
 		if attempt != 0 {
@@ -250,7 +383,8 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 		if err := validateWrite(w); err != nil {
 			return false, err
 		}
-		rows, byCopy, err := readHits(ctx, q, w)
+		evidence := withClaudeOrigins(withCodeBuddyEvidence(w))
+		rows, byCopy, err := readHits(ctx, q, evidence)
 		if err != nil {
 			return false, err
 		}
@@ -297,47 +431,137 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 					summary.OverlapCandidates++
 				}
 			}
-			id, err = insertEvent(ctx, q, w)
+			payload := bestCodeBuddyObservation(w)
+			id, err = insertEvent(ctx, q, payload)
 			if err != nil {
 				return false, err
 			}
+			if w.App == model.ZCode && w.SessionID == nil {
+				if err := q.UpsertMeta(ctx, sqlcgen.UpsertMetaParams{Key: zcodeNullSessionKey(id), Value: w.EventKey}); err != nil {
+					return false, err
+				}
+			}
+			if nativeClaude(w) && len(evidence.Origins) > len(w.Origins) {
+				if err := saveClaudeWinner(ctx, q, id, w.EventKey); err != nil {
+					return false, err
+				}
+			}
+			summary.report(w.EventKey, Insert)
 			summary.Inserted++
-			summary.InsertedTokens = summary.InsertedTokens.AddCounts(w.Tokens)
+			summary.InsertedTokens = summary.InsertedTokens.AddCounts(payload.Tokens)
 			changed = true
 		} else {
 			if len(rows) > 1 {
 				if err := chooseKeeper(rows); err != nil {
 					return false, err
 				}
+				if nativeClaude(w) {
+					ok, err := mayMergeClaude(ctx, q, rows, w)
+					if err != nil {
+						return false, err
+					}
+					if !ok {
+						summary.rejectClaude(w)
+						continue
+					}
+				}
+			}
+			old := rows[0]
+			id = old.ID
+			decision, err := classifyStoredRow(ctx, q, old, w, byCopy && len(rows) == 1 || nativeClaude(w) && len(rows) > 1)
+			if err != nil {
+				return false, err
+			}
+			if decision.unprovenNative {
+				summary.rejectNative(w)
+				continue
+			}
+			if decision.unprovenClaude || (nativeClaude(w) && decision.class == Stale && copyProof(w) && len(w.Origins) > 1) {
+				summary.rejectClaude(w)
+				continue
+			}
+			if err := rememberIncomingProxy(ctx, q, old, w); err != nil {
+				return false, err
+			}
+			if len(rows) > 1 {
 				if err := mergeFacts(ctx, q, rows[0].ID, rows[1:]); err != nil {
 					return false, err
 				}
 				summary.Merged += uint64(len(rows) - 1)
 				changed = true
 			}
-			old := rows[0]
-			id = old.ID
-			class, err := classifyRow(old, w, byCopy && len(rows) == 1)
-			if err != nil {
-				return false, err
-			}
-			switch class {
+			switch summary.report(w.EventKey, decision.class) {
 			case Update:
-				payload := w
-				if !(w.App == model.Codex && old.RecordID == nil && w.RecordID != nil) {
-					payload.EventKey = old.EventKey
-				}
-				if err := updateEvent(ctx, q, id, payload, ParserRevision); err != nil {
-					return false, err
-				}
 				summary.Updated++
-				changed = true
 			case Unchanged:
 				summary.Unchanged++
 			case Conflict:
 				summary.Conflicts++
 			case Stale:
 				summary.Stale++
+			}
+			switch decision.class {
+			case Update:
+				payload := decision.payload
+				if nativeClaude(w) && old.OriginRank == int64(CcsImport) {
+					if err := rememberProxy(ctx, q, old); err != nil {
+						return false, err
+					}
+				}
+				if nativeClaude(w) && old.OriginRank == int64(NativeLog) && !allowCorrection {
+					return false, errNeedsCorrectionBackup
+				}
+				if w.App == model.ZCode && old.SessionID == nil && payload.SessionID != nil && !allowCorrection {
+					return false, errNeedsCorrectionBackup
+				}
+				if w.App == model.ZCode && old.ProjectKey != nil {
+					// The session's current directory can move between scans.
+					payload.ProjectKey = old.ProjectKey
+				}
+				if !(w.App == model.Codex && old.RecordID == nil && w.RecordID != nil) {
+					payload.EventKey = old.EventKey
+				}
+				if err := updateEvent(ctx, q, id, payload, ParserRevision); err != nil {
+					return false, err
+				}
+				if nativeCodeBuddy(w) && decision.meta == nil {
+					// First native observation of a non-native historical row.
+					decision.meta = &codeBuddyMetaUpdate{after: decision.payload.EventKey}
+				}
+				changed = true
+			case Conflict:
+				if w.App == model.ZCode {
+					if summary.ZCodeConflicts == nil {
+						summary.ZCodeConflicts = make(map[string]uint64)
+					}
+					summary.ZCodeConflicts[w.SourceFile]++
+					if decision.legacySession {
+						if summary.ZCodeLegacySessions == nil {
+							summary.ZCodeLegacySessions = make(map[string]uint64)
+						}
+						summary.ZCodeLegacySessions[w.SourceFile]++
+					}
+					continue
+				}
+			case Stale:
+				if nativeClaude(w) && copyProof(w) {
+					evidence.Aliases = slices.DeleteFunc(slices.Clone(evidence.Aliases), func(a EventAlias) bool { return a.Scheme == "claude-copy" })
+				}
+			}
+			if decision.nativeWinner != "" {
+				if err := q.UpsertMeta(ctx, sqlcgen.UpsertMetaParams{Key: nativeWinnerKey(id), Value: decision.nativeWinner}); err != nil {
+					return false, err
+				}
+			}
+			if decision.meta != nil {
+				if err := saveCodeBuddyWinner(ctx, q, id, old.EventKey, *decision.meta); err != nil {
+					return false, err
+				}
+			}
+			if decision.claudeWinner != "" && (decision.claudeWinner != old.EventKey || w.EventKey != old.EventKey || len(evidence.Origins) > len(w.Origins)) {
+				if err := saveClaudeWinner(ctx, q, id, decision.claudeWinner); err != nil {
+					return false, err
+				}
 			}
 		}
 		for _, f := range foreign {
@@ -346,11 +570,21 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 			}
 			changed = true
 		}
-		for _, a := range w.Aliases {
+		for _, a := range evidence.Aliases {
 			p := sqlcgen.FindEventByAliasParams{App: a.App.String(), Scheme: a.Scheme, Value: a.Value}
 			owner, err := q.FindEventByAlias(ctx, p)
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
+				if next, old, ok := legacyPair(w); ok && next == a {
+					n, err := q.ReplacePairAlias(ctx, sqlcgen.ReplacePairAliasParams{EventID: id, App: p.App, Scheme: p.Scheme, OldValue: old, NewValue: p.Value})
+					if err != nil {
+						return false, err
+					}
+					if n != 0 {
+						changed = true
+						continue
+					}
+				}
 				n, err := q.AddAlias(ctx, sqlcgen.AddAliasParams{EventID: id, App: p.App, Scheme: p.Scheme, Value: p.Value, CreatedGeneration: int64(gen)})
 				if err != nil {
 					return false, err
@@ -370,7 +604,7 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				changed = true
 			}
 		}
-		for _, o := range w.Origins {
+		for _, o := range evidence.Origins {
 			if mirror != nil && o.Kind == mirror.Kind && o.Key == mirror.Key {
 				continue
 			}
@@ -397,6 +631,11 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				changed = true
 			}
 		}
+		attested, err := rememberDeclaredProxy(ctx, q, id, w)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || attested
 	}
 	return changed, nil
 }
@@ -465,6 +704,19 @@ func mergeFacts(ctx context.Context, q *sqlcgen.Queries, keeper int64, losers []
 		}
 		if err := q.RetargetEventOrigins(ctx, sqlcgen.RetargetEventOriginsParams{Keeper: keeper, Loser: r.ID}); err != nil {
 			return err
+		}
+		if r.App == model.Codex.String() {
+			if err := q.DeleteMeta(ctx, nativeWinnerKey(r.ID)); err != nil {
+				return err
+			}
+		}
+		if r.App == model.ClaudeCode.String() {
+			if err := q.DeleteMeta(ctx, proxyProofKey(r.ID)); err != nil {
+				return err
+			}
+			if err := q.DeleteMeta(ctx, claudeWinnerKey(r.ID)); err != nil {
+				return err
+			}
 		}
 		if err := q.RemoveEvent(ctx, r.ID); err != nil {
 			return err

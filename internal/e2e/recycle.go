@@ -13,11 +13,13 @@ import (
 
 type directoryIdentity [3]string
 
+func fixtureParent(repo string) string { return filepath.Join(repo, ".tmp") }
+
 func recycleCase(ctx context.Context, repo, root string, identity directoryIdentity) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	parent := filepath.Join(repo, "target", "_g")
+	parent := fixtureParent(repo)
 	if !filepath.IsAbs(root) || filepath.Dir(root) != parent || !strings.HasPrefix(filepath.Base(root), "e-") {
 		return fmt.Errorf("refusing to recycle unknown fixture root %q", root)
 	}

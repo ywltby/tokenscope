@@ -199,8 +199,13 @@ func tieBetter(a, b candidate) bool {
 	}
 }
 
-// EstimateForAgent treats only Antigravity's placeholder as a missing model.
+// EstimateForAgent applies source-specific wrappers only at lookup time.
 func (p *Pricing) EstimateForAgent(agent model.AgentKind, raw string, tokens model.TokenCounts, at time.Time) *CostEstimate {
+	if agent == model.CodeBuddyCLI {
+		if id, ok := strings.CutPrefix(raw, "custom-local:"); ok && strings.TrimSpace(id) != "" {
+			raw = strings.TrimSpace(id)
+		}
+	}
 	if agent.IsUnknownModel(raw) {
 		return nil
 	}

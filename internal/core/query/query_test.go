@@ -49,6 +49,63 @@ func TestQueryBudgetMessagesMatchPinnedUnitsAndAdvice(t *testing.T) {
 	}
 }
 
+func TestQueryCostRequiresAnActuallyPricedBucket(t *testing.T) {
+	db := queryTestDB(t)
+	ts := time.Date(2026, 7, 17, 15, 2, 0, 0, time.UTC)
+	output := pricing.FixedRate(decimal.FromUint64(2))
+	zero := pricing.FixedRate(decimal.FromUint64(0))
+	for _, tc := range []struct {
+		key     string
+		out     uint64
+		rates   pricing.PriceRates
+		cost    string
+		unknown uint64
+	}{
+		{"unpriced", 0, pricing.PriceRates{Output: output}, "", 7},
+		{"partial", 3, pricing.PriceRates{Output: output}, "0.000006", 7},
+		{"free", 0, pricing.PriceRates{Input: zero}, "0", 0},
+	} {
+		w := history.EventWrite{EventKey: tc.key, RecordID: &tc.key, App: model.ClaudeCode, ModelRaw: tc.key, ModelIdentity: tc.key,
+			TS: ts, ObservedAt: ts, Tokens: model.TokenCounts{Input: 7, Output: tc.out}, Precedence: history.NativeLog}
+		if _, err := db.WriteCollected(t.Context(), []history.EventWrite{w}, nil); err != nil {
+			t.Fatal(err)
+		}
+		m := NewManager(Config{})
+		handle, err := m.Begin(t.Context(), func(ctx context.Context) (Prepared, error) {
+			p, err := queryTestPrepare(db, "usage", 1, 0)(ctx)
+			if err == nil {
+				p.Pricing.AddEntry(pricing.Entry{Display: tc.key, Plan: pricing.PricePlan{Base: tc.rates}})
+			}
+			return p, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := m.Events(t.Context(), handle.QueryID, EventFilter{Model: &tc.key})
+		if err != nil || len(page.Rows) != 1 {
+			t.Fatalf("%s: %+v, %v", tc.key, page, err)
+		}
+		r := page.Rows[0]
+		got := ""
+		if r.CostUSD != nil {
+			got = r.CostUSD.String()
+		}
+		if got != tc.cost || r.CostBreakdown == nil || r.CostBreakdown.Unknown.Input != tc.unknown ||
+			len(r.CostBreakdown.Lines) == 0 || r.CostBreakdown.Matched == nil || r.Input.String() != "7" {
+			t.Errorf("%s: quoted amount %q, want %q, breakdown %+v", tc.key, got, tc.cost, r.CostBreakdown)
+		}
+		if tc.cost == "" {
+			raw, err := json.Marshal(r)
+			if err != nil || !bytes.Contains(raw, []byte(`"cost_usd":null`)) {
+				t.Errorf("unpriced amount must stay nullable: %s / %v", raw, err)
+			}
+		}
+		if err := m.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 func TestQuerySnapshotsFreezeRowsPricesAndRejectForeignCursors(t *testing.T) {
 	db := queryTestDB(t)
 	ts := time.Date(2026, 2, 3, 4, 5, 6, 7, time.UTC)

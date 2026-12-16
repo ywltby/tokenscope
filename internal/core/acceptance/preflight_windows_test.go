@@ -21,6 +21,8 @@ func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
 	}
 	synthetic := testutil.RecycledTempDir(t)
 	t.Setenv("USERPROFILE", synthetic)
+	customDB := filepath.Join(synthetic, "alternate", "renamed.db")
+	t.Setenv("ZCODE_SESSION_DB_PATH", customDB)
 	// Only exercise lexical rejection of the OS-owned paths. Do not stat,
 	// open, or create anything at these paths.
 	for _, raw := range []string{
@@ -30,6 +32,13 @@ func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
 		filepath.Join(profile, ".cc-switch"),
 		filepath.Join(profile, ".workbuddy"),
 		filepath.Join(profile, ".workbuddy-ai"),
+		filepath.Join(synthetic, ".codebuddy", "projects"),
+		filepath.Join(profile, ".zcode"),
+		customDB,
+		customDB + "-wal",
+		customDB + "-shm",
+		customDB + "-journal",
+		filepath.Dir(customDB),
 		filepath.Join(profile, ".gemini"),
 		profile,
 		filepath.Join(synthetic, ".tokenscope"),
@@ -37,6 +46,53 @@ func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
 		if rejected, err := ValidateAcceptanceEnv(raw, "", BeforeSpawn); err == nil ||
 			!strings.Contains(err.Error(), "protected path") || rejected != (Config{}) {
 			t.Fatalf("expected protected-path rejection, got %+v, %v", rejected, err)
+		}
+	}
+}
+
+func TestPaddedZCodeOverridesAreProtectedBeforeAcceptingRoots(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	for _, key := range []string{"ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"} {
+		t.Run(key, func(t *testing.T) {
+			db := filepath.Join(root, "custom database.sqlite")
+			t.Setenv(key, " \t"+db+"\u00a0")
+			for _, path := range []string{root, db, db + "-wal", db + "-shm", db + "-journal"} {
+				if _, err := ValidateAcceptanceEnv(path, "", BeforeSpawn); err == nil || !strings.Contains(err.Error(), "protected path") {
+					t.Errorf("%q: expected protected-path rejection, got %v", path, err)
+				}
+			}
+			if _, err := CheckOutputDirectory(root); err == nil || !strings.Contains(err.Error(), "protected directory") {
+				t.Errorf("%q: expected protected output rejection, got %v", root, err)
+			}
+		})
+	}
+}
+
+func TestValidateCodeBuddyConfigOverrideProtectsRootAndDescendants(t *testing.T) {
+	fixture := testutil.RecycledTempDir(t)
+	app := filepath.Join(fixture, "override")
+	t.Setenv("CODEBUDDY_CONFIG_DIR", app)
+	for _, root := range []string{fixture, app, filepath.Join(app, "projects")} {
+		if _, err := ValidateAcceptanceEnv(root, "", BeforeSpawn); err == nil || !strings.Contains(err.Error(), "protected path") {
+			t.Fatalf("%q: expected CodeBuddy overlap rejection, got %v", root, err)
+		}
+	}
+}
+
+func TestCodeBuddyOverrideProtectsPhysicalPathBelowDirectoryAlias(t *testing.T) {
+	fixture := testutil.RecycledTempDir(t)
+	actual := filepath.Join(fixture, "actual")
+	alias := filepath.Join(fixture, "alias")
+	if err := os.Mkdir(actual, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(actual, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEBUDDY_CONFIG_DIR", filepath.Join(alias, "missing", "profile"))
+	for _, dir := range []string{actual, filepath.Join(actual, "missing", "profile", "projects")} {
+		if _, err := CheckOutputDirectory(dir); err == nil || !strings.Contains(err.Error(), "protected directory") {
+			t.Fatalf("%q: expected physical CodeBuddy overlap rejection, got %v", dir, err)
 		}
 	}
 }

@@ -144,19 +144,7 @@ func TestPortCodexBackupFailurePreservesEntireBatchFactsEvidenceAndGeneration(t 
 		t.Fatal(err)
 	}
 	initial := codexEvidenceCounts(t, ctx, db)
-	now := time.Now().UTC().Truncate(time.Second)
-	for offset := -1; offset < 10; offset++ {
-		stamp := now.Add(time.Duration(offset) * time.Second).Format("20060102T150405Z")
-		for suffix := range 100 {
-			path := db.path + ".correction-backup-" + stamp
-			if suffix != 0 {
-				path += "-" + strconv.Itoa(suffix)
-			}
-			if err := os.Mkdir(path, 0700); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
+	blockCorrectionBackup(t, db)
 	reg := SourceFileRecord{Key: SourceFileKey{App: model.Codex, Root: "synthetic/source", Path: "synthetic/source/next.jsonl"}, Fingerprint: "must-not-commit"}
 	out, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{unrelated, strong}, nil, []SourceFileRecord{reg})
 	if err == nil || !strings.Contains(err.Error(), "同秒备份文件名已用尽") {
@@ -171,6 +159,70 @@ func TestPortCodexBackupFailurePreservesEntireBatchFactsEvidenceAndGeneration(t 
 	}
 	if _, err := db.SourceFile(ctx, reg.Key); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("source fingerprint committed despite refused backup: %v", err)
+	}
+}
+
+func TestClaudeWinnerRefusedBackupLeavesProofAndFactUntouched(t *testing.T) {
+	db, ctx := openFixtureHistory(t)
+	a := claudeProofWrite("dir/a.jsonl", "C:/a", 2)
+	z := claudeProofWrite("dir/z.jsonl", "C:/z", 7)
+	if _, err := db.WriteCollected(ctx, []EventWrite{a}, nil); err != nil {
+		t.Fatal(err)
+	}
+	initial := codexEvidenceCounts(t, ctx, db)
+	q := sqlcgen.New(db.reader)
+	before, err := q.GetEvent(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, metaErr := q.GetMeta(ctx, "claude_winner_key:1")
+	blockCorrectionBackup(t, db)
+	reg := SourceFileRecord{Key: SourceFileKey{App: z.App, Root: "dir", Path: "dir/z.jsonl"}, Fingerprint: "blocked"}
+	if _, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{z}, nil, []SourceFileRecord{reg}); err == nil || !strings.Contains(err.Error(), "同秒备份文件名已用尽") {
+		t.Fatalf("correction without a backup: %v", err)
+	}
+	if after, err := q.GetEvent(ctx, 1); err != nil || !reflect.DeepEqual(after, before) || codexEvidenceCounts(t, ctx, db) != initial {
+		t.Errorf("changed facts or evidence: %+v / %v", after, err)
+	}
+	if value, err := q.GetMeta(ctx, "claude_winner_key:1"); err != metaErr || value != key {
+		t.Errorf("changed winner %q / %v", value, err)
+	}
+	if _, err := db.SourceFile(ctx, reg.Key); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("registered checkpoint %v", err)
+	}
+}
+
+func blockCorrectionBackup(t *testing.T, db *DB) {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Second)
+	for offset := -1; offset < 10; offset++ {
+		stamp := now.Add(time.Duration(offset) * time.Second).Format("20060102T150405Z")
+		for suffix := range 100 {
+			path := db.path + ".correction-backup-" + stamp
+			if suffix != 0 {
+				path += "-" + strconv.Itoa(suffix)
+			}
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestQuotaCorrectionBackupFailurePreservesBothFacts(t *testing.T) {
+	db, ctx := openFixtureHistory(t)
+	pair, reg := seedQuotaCorrection(t, db)
+	before := codexEvidenceCounts(t, ctx, db)
+	blockCorrectionBackup(t, db)
+	_, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{pair.Record}, nil, []SourceFileRecord{reg}, pair)
+	if err == nil || !strings.Contains(err.Error(), "同秒备份文件名已用尽") {
+		t.Fatalf("expected backup refusal, got %v", err)
+	}
+	if got := codexEvidenceCounts(t, ctx, db); got != before {
+		t.Fatalf("changed durable evidence: %v -> %v", before, got)
+	}
+	if old, err := db.SourceFile(ctx, reg.Key); err != nil || old.ContextRevision != "7|" || old.Observations != 1 {
+		t.Fatalf("advanced checkpoint %+v / %v", old, err)
 	}
 }
 

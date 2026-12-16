@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 )
 
 var (
@@ -19,11 +20,25 @@ var (
 	ErrInvalidWAL       = fmt.Errorf("%w: invalid WAL", ErrInvalidSnapshot)
 )
 
+// SnapshotLimitError reports only sizes and never includes source data.
+type SnapshotLimitError struct {
+	Actual, Limit uint64
+}
+
+func (e *SnapshotLimitError) Error() string {
+	return fmt.Sprintf("%v: %d bytes (limit %d)", ErrSnapshotTooLarge, e.Actual, e.Limit)
+}
+
+func (e *SnapshotLimitError) Unwrap() error { return ErrSnapshotTooLarge }
+
 // CaptureStats accounts for the main-file attempt and explicitly owned
 // buffers. It excludes SQLite engine allocations and the OS cache.
 type CaptureStats struct {
 	Attempted, Opened    int
 	BytesRead, PeakBytes int64
+	// GuardDuration covers acquiring, reading and releasing protected files.
+	// It excludes content hashing, WAL replay and subsequent SQLite queries.
+	GuardDuration time.Duration
 }
 
 type FreezeOptions struct {
@@ -32,12 +47,16 @@ type FreezeOptions struct {
 	// A busy native member is not classified via any second handle.
 	NativeParent string
 	Stats        *CaptureStats
+	// ExactPath requires a canonical pathname for the main file so the
+	// captured sidecars belong to that name, including on 8.3 volumes.
+	ExactPath bool
 }
 
 // FrozenSQLite owns one detached main/WAL capture. Open consumes its buffers.
 type FrozenSQLite struct {
 	key, digest string
 	db, wal     []byte
+	sizeBytes   uint64
 	limit       int64
 	stats       *CaptureStats
 	consumed    bool
@@ -53,7 +72,14 @@ func FreezeReadOnly(path string, maxBytes int64, opts FreezeOptions) (*FrozenSQL
 	if err != nil {
 		return nil, err
 	}
+	var since time.Time
+	if opts.Stats != nil {
+		since = time.Now()
+	}
 	key, db, wal, err := captureFrozen(path, uint64(maxBytes), opts)
+	if opts.Stats != nil {
+		opts.Stats.GuardDuration += time.Since(since)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -67,11 +93,13 @@ func FreezeReadOnly(path string, maxBytes int64, opts FreezeOptions) (*FrozenSQL
 		_, _ = h.Write(n[:])
 		_, _ = h.Write(part)
 	}
-	return &FrozenSQLite{key: key, digest: hex.EncodeToString(h.Sum(nil)), db: db, wal: wal, limit: maxBytes, stats: opts.Stats}, nil
+	return &FrozenSQLite{key: key, digest: hex.EncodeToString(h.Sum(nil)), db: db, wal: wal,
+		sizeBytes: uint64(len(db)) + uint64(len(wal)), limit: maxBytes, stats: opts.Stats}, nil
 }
 
-func (f *FrozenSQLite) Key() string    { return f.key }
-func (f *FrozenSQLite) Digest() string { return f.digest }
+func (f *FrozenSQLite) Key() string       { return f.key }
+func (f *FrozenSQLite) Digest() string    { return f.digest }
+func (f *FrozenSQLite) SizeBytes() uint64 { return f.sizeBytes }
 
 // Open replays committed WAL frames and creates a restricted readervfs
 // connection to an immutable image, without exposing an original pathname.

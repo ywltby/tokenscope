@@ -1,9 +1,11 @@
 package e2e
 
 import (
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/draw"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +17,56 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
+
+func TestUISelectionRequiresItsOwnSettingsWriteBeforeReadingDisk(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	c := &Case{Ctx: t.Context(), Root: root, Data: filepath.Join(root, "tokenscope")}
+	trace := filepath.Join(root, "acceptance-trace.jsonl")
+	before := Node{ID: "zone", Role: "popUpButton", Label: "Reporting time zone", Value: "UTC", Bounds: Rect{Width: 200, Height: 35}}
+	target := before
+	target.Value = "Asia/Shanghai"
+	var events []byte
+	appendWrite := func(path, origin string, seq int) {
+		t.Helper()
+		row, err := json.Marshal(map[string]any{"seq": seq, "event": "settings_write", "path": path, "origin": origin})
+		if err != nil {
+			t.Fatal(err)
+		}
+		events = append(append(events, row...), '\n')
+		if err := os.WriteFile(trace, events, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(name string, shown Node, want bool) {
+		t.Helper()
+		ok, err := uiSelectionSaved(c, 1, before, target.Value, []Node{shown})
+		if err != nil || ok != want {
+			t.Errorf("%s: saved=%t want=%t err=%v", name, ok, want, err)
+		}
+	}
+	appendWrite(uiSettingsPath(c), "settings_update", 1)
+	check("optimistic value and previous interval receipt", target, false)
+	appendWrite(filepath.Join(root, "other.toml"), "settings_update", 2)
+	appendWrite(uiSettingsPath(c), "privacy_consent", 3)
+	check("unrelated receipts", target, false)
+	appendWrite(uiSettingsPath(c), "settings_update", 4)
+	check("rollback", before, false)
+	check("committed", target, true)
+	translated := target
+	translated.Label = "translated label"
+	check("same control after translation", translated, true)
+	target.States = []string{"offscreen"}
+	check("offscreen value", target, false)
+	if ok, err := uiSelectionSaved(c, 4, before, before.Value, []Node{before}); err != nil || !ok {
+		t.Fatalf("reselecting an unchanged value should not require a new write: %t, %v", ok, err)
+	}
+	if err := os.WriteFile(trace, []byte("invalid JSON\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uiSelectionSaved(c, 4, before, translated.Value, []Node{translated}); err == nil {
+		t.Fatal("invalid trace silently treated as pending")
+	}
+}
 
 func TestUIGeometrySeparatesClientPixelsFromDeviceDPI(t *testing.T) {
 	g, err := uiDecodeGeometry([]byte(`{"width":1470,"height":930,"dpi":144}`))
@@ -38,6 +90,8 @@ func TestUISourceLayoutRejectsOldControlsAndWrongOrder(t *testing.T) {
 		{Label: "WorkBuddy", Role: "switch", Bounds: Rect{Y: 155, Width: 36, Height: 22}},
 		{Label: "WorkBuddy AI", Role: "switch", Bounds: Rect{Y: 190, Width: 36, Height: 22}},
 		{Label: "Antigravity CLI", Role: "switch", Bounds: Rect{Y: 225, Width: 36, Height: 22}},
+		{Label: "CodeBuddy CLI", Role: "switch", Bounds: Rect{Y: 260, Width: 36, Height: 22}},
+		{Label: "ZCode", Role: "switch", Bounds: Rect{Y: 295, Width: 36, Height: 22}},
 	}
 	if err := uiValidateSources(nodes, false); err != nil {
 		t.Fatalf("valid compact source rows: %v", err)
@@ -48,6 +102,39 @@ func TestUISourceLayoutRejectsOldControlsAndWrongOrder(t *testing.T) {
 	nodes[2].Bounds.Y = 81
 	if err := uiValidateSources(nodes, false); err == nil {
 		t.Fatal("accepted incorrect source row order")
+	}
+}
+
+func TestZCodeRecoveryAnchorMeasuresVisibleRowAgainstInnerViewport(t *testing.T) {
+	w := Window{ContentBounds: Rect{Width: 1280, Height: 820}}
+	const table, model = "Request details", "recovery-model-191"
+	sample := func(tableY, viewportY, rowY, headingY float64) (recoveryAnchorSample, bool) {
+		return uiRecoveryAnchorInTree([]Node{
+			{ID: "page", Role: "scroll", Label: "Usage summary", Bounds: w.ContentBounds},
+			{ID: "heading", Parent: "page", Role: "heading", Label: "Usage summary", Bounds: Rect{Y: headingY}},
+			{ID: "table", Parent: "page", Role: "table", Label: table, Bounds: Rect{X: 50, Y: tableY, Width: 1180, Height: 452}},
+			{ID: "viewport", Parent: "table", Role: "group", Bounds: Rect{X: 50, Y: viewportY, Width: 1180, Height: 420}},
+			{ID: "item", Parent: "viewport", Role: "listItem", Label: "fixture request"},
+			{ID: "row", Parent: "item", Role: "row", Bounds: Rect{X: 50, Y: rowY, Width: 1168, Height: 40}},
+			{ID: "model", Parent: "row", Role: "text", Label: model},
+		}, w, table, "row", model)
+	}
+	before, ok := sample(327, 359, 720, -905)
+	if !ok || before.innerY() != 361 || !before.OuterHeadingAvailable || before.OuterHeadingY != -905 {
+		t.Fatalf("missing same-tree anchor coordinates: %+v", before)
+	}
+	// A different enclosing page and table position does not change the
+	// row's offset inside its own virtual list.
+	reflow, ok := sample(310, 356, 717, -915)
+	if !ok || !before.preserves(reflow) {
+		t.Fatalf("outer reflow was mistaken for a scroll jump: before=%+v after=%+v", before, reflow)
+	}
+	jump, ok := sample(310, 356, 703.23, -915)
+	if !ok || before.preserves(jump) {
+		t.Fatalf("a real 13.77px drift inside the viewport passed: before=%+v after=%+v", before, jump)
+	}
+	if _, ok := sample(327, 359, 755, -905); ok {
+		t.Fatal("partly clipped row was accepted as a retained visible anchor")
 	}
 }
 

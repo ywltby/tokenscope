@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	SettingsFormatRevision       = 4
-	PrivacyPolicyRevision  uint8 = 7
+	SettingsFormatRevision       = 5
+	PrivacyPolicyRevision  uint8 = 8
 )
 
 type AdditionalSourcePath struct {
@@ -44,6 +44,8 @@ type AgentSources struct {
 	WorkBuddy      *SourceConfig
 	WorkBuddyAI    *SourceConfig
 	AntigravityCLI *SourceConfig
+	CodeBuddyCLI   *SourceConfig
+	ZCode          *SourceConfig
 }
 
 var sources = []struct {
@@ -55,6 +57,8 @@ var sources = []struct {
 	{"workbuddy", model.WorkBuddy},
 	{"workbuddy_ai", model.WorkBuddyAI},
 	{"antigravity_cli", model.AntigravityCLI},
+	{"codebuddy_cli", model.CodeBuddyCLI},
+	{"zcode", model.ZCode},
 }
 
 func (s *AgentSources) slot(agent model.AgentKind) **SourceConfig {
@@ -69,6 +73,10 @@ func (s *AgentSources) slot(agent model.AgentKind) **SourceConfig {
 		return &s.WorkBuddyAI
 	case model.AntigravityCLI:
 		return &s.AntigravityCLI
+	case model.CodeBuddyCLI:
+		return &s.CodeBuddyCLI
+	case model.ZCode:
+		return &s.ZCode
 	}
 	return nil
 }
@@ -160,8 +168,15 @@ func ReadConsent(path string) (ConsentState, error) {
 	return s.consentState(), nil
 }
 
+// Windows can reject replacing an open file and opening a file during a
+// replacement. Keep our TOML handles out of the replace window. This lock is
+// separate from writeMu: an update loads settings before calling its mutator.
+var tomlFileMu sync.RWMutex
+
 func loadTOML(path string) (Settings, error) {
+	tomlFileMu.RLock()
 	data, err := os.ReadFile(path)
+	tomlFileMu.RUnlock()
 	if err != nil {
 		return Settings{}, fmt.Errorf("读设置失败: %w", err)
 	}
@@ -301,7 +316,10 @@ func writeSettingsFile(path, origin string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("创建设置目录失败: %w", err)
 	}
-	if err := fsutil.AtomicWrite(path, data); err != nil {
+	tomlFileMu.Lock()
+	err := fsutil.AtomicWrite(path, data)
+	tomlFileMu.Unlock()
+	if err != nil {
 		return fmt.Errorf("写设置失败: %w", err)
 	}
 	return recordSettingsWrite(path, origin)

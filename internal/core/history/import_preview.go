@@ -7,14 +7,18 @@ import (
 	"fmt"
 
 	"github.com/ywltby/tokenscope/internal/core/history/sqlcgen"
+	"github.com/ywltby/tokenscope/internal/core/model"
 )
 
 // ImportClasses describes one read-only history snapshot. The generation
 // token belongs to exactly the data used for both event and rollup decisions.
 type ImportClasses struct {
-	Generation uint64
-	Events     []WriteClass
-	Rollups    []RollupClass
+	ImportCorrections
+	Generation    uint64
+	Events        []WriteClass
+	Rollups       []RollupClass
+	Merged        uint64
+	RemovedTokens model.BigTokenCounts
 }
 
 func (h *DB) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []DailyRollupWrite) (ImportClasses, error) {
@@ -23,6 +27,13 @@ func (h *DB) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []
 		return ImportClasses{}, err
 	}
 	defer s.Close()
+	return s.ClassifyImport(ctx, writes, rollups)
+}
+
+// ClassifyImport pins classification to the snapshot used to select donors.
+// A successful CCS preview binds any verified cache repair to the staged
+// write. ApplyImportBatch will verify it again before changing history.
+func (s *ReadSnapshot) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []DailyRollupWrite) (ImportClasses, error) {
 	generation, err := s.Generation(ctx)
 	if err != nil {
 		return ImportClasses{}, err
@@ -32,14 +43,47 @@ func (h *DB) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []
 	keys := make(map[string]int64)
 	origins := make(map[[2]string]int64)
 	aliases := make(map[EventAlias]int64)
+	declarations, err := s.prepareDeclarations(ctx, writes)
+	if err != nil {
+		return ImportClasses{}, err
+	}
+	moves, err := collectProxyMoves(writes)
+	if err != nil {
+		return ImportClasses{}, err
+	}
 	var next int64 = -1
-	for _, w := range writes {
+	var repairs map[int]*priorProxyTransfer
+	for i, w := range writes {
+		w.declaration = declarations[i]
+		if w.RequireProxyDeclaration && (w.declaration == nil || w.declaration.plain.EventKey != w.EventKey) {
+			return ImportClasses{}, errors.New("身份冲突：旧代理的多个消息别名无法唯一核实")
+		}
 		if err := validateWrite(w); err != nil {
 			return ImportClasses{}, err
 		}
-		rows, byCopy, err := readHits(ctx, s.q, w)
+		rows, byCopy, u, err := moves.reviewImport(ctx, s.q, w, true)
 		if err != nil {
 			return ImportClasses{}, err
+		}
+		if u.alias.EventID != 0 {
+			if u.revoke {
+				rows = rows[:len(rows)-1]
+			} else if u.mergeFrom != 0 {
+				loser := rows[1]
+				if rows[0].ID == u.mergeFrom {
+					loser = rows[0]
+					rows = rows[1:]
+				} else {
+					rows = rows[:1]
+				}
+				tokens, err := loser.TokensParsed()
+				if err != nil {
+					return ImportClasses{}, err
+				}
+				out.Merged++
+				out.RemovedTokens = out.RemovedTokens.AddCounts(tokens)
+				keys[w.EventKey] = u.alias.EventID
+			}
 		}
 		var hit int64
 		add := func(id int64) error {
@@ -85,7 +129,20 @@ func (h *DB) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []
 
 		class := Insert
 		if hit != 0 {
-			class, err = classifyRow(states[hit], w, byCopy)
+			class, err = classifyImportRow(ctx, s.q, states[hit], w, byCopy)
+			if err == nil && class == Stale && w.successfulProxy() {
+				repair, err := s.releasedProxyCache(ctx, states[hit], w, writes)
+				if err != nil {
+					return ImportClasses{}, err
+				}
+				if repair != nil {
+					if repairs == nil {
+						repairs = make(map[int]*priorProxyTransfer)
+					}
+					repairs[i] = repair
+					class = Update
+				}
+			}
 		} else if len(w.Aliases) == 0 {
 			var overlap bool
 			overlap, err = hasOverlap(ctx, s.q, w)
@@ -122,6 +179,21 @@ func (h *DB) ClassifyImport(ctx context.Context, writes []EventWrite, rollups []
 			return ImportClasses{}, err
 		}
 		out.Rollups = append(out.Rollups, class)
+	}
+	// Leave staged writes untouched if any classification failed.
+	for i := range writes {
+		if writes[i].declaration != nil || declarations[i] != nil {
+			writes[i].declaration = declarations[i]
+		}
+		if writes[i].cacheRepair != nil || repairs[i] != nil {
+			writes[i].cacheRepair = repairs[i]
+		}
+	}
+	out.ImportCorrections = moves.corrections(writes)
+	if len(out.affected) > 0 {
+		for i := range writes {
+			out.Events[i] = out.report(writes[i].EventKey, out.Events[i])
+		}
 	}
 	return out, nil
 }
@@ -171,11 +243,6 @@ func previewPrimaryOriginConflict(ctx context.Context, q *sqlcgen.Queries, w Eve
 }
 
 func simulateImportRow(id int64, key string, w EventWrite) Row {
-	p := eventParams(id, w, ParserRevision)
-	return Row{ID: id, EventKey: key, App: p.App, TsSeconds: p.TsSeconds, TsNanos: p.TsNanos, ModelRaw: p.ModelRaw,
-		ModelIdentity: p.ModelIdentity, IdentityRevision: p.IdentityRevision, SessionID: p.SessionID, RecordID: p.RecordID,
-		ProjectKey: p.ProjectKey, SessionInitialCwd: p.SessionInitialCwd, EventCwd: p.EventCwd, InputTokens: p.InputTokens,
-		OutputTokens: p.OutputTokens, CacheWriteTokens: p.CacheWriteTokens, CacheReadTokens: p.CacheReadTokens, OriginRank: p.OriginRank,
-		ObservedAtUtc: p.ObservedAtUtc, ObservedAtSeconds: p.ObservedAtSeconds, ObservedAtNanos: p.ObservedAtNanos,
-		ParserRevision: p.ParserRevision, CacheWrite5m: p.CacheWrite5m, CacheWrite1h: p.CacheWrite1h}
+	w.EventKey = key
+	return Row(eventParams(id, w, ParserRevision))
 }

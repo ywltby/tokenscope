@@ -26,6 +26,7 @@ FULL_TRIGGERS = (
     "scripts/build_inputs.py", "scripts/test_build_inputs.py",
     "scripts/pre_commit_checks.py", "scripts/test_pre_commit_checks.py",
     "scripts/run_go_tests.py", "scripts/test_run_go_tests.py", "scripts/windows_recycle_target.py",
+    "scripts/go_fixture_recycler.py",
     "scripts/check_staged_docs.py", "scripts/test_check_staged_docs.py",
 )
 
@@ -140,7 +141,8 @@ def _blocked_inputs(checks, unstaged, manifest=None):
     go_selected = bool(set(checks).intersection(GO_CHECKS))
     if go_selected:
         scopes.extend((*GO_PATHS, MANIFEST_PATH, "scripts/build_inputs.py",
-                       "scripts/run_go_tests.py", "scripts/windows_recycle_target.py"))
+                       "scripts/run_go_tests.py", "scripts/windows_recycle_target.py",
+                       "scripts/go_fixture_recycler.py"))
         scopes.extend(_manifest_inputs(manifest))
     if SCRIPTS_CHECK in checks:
         scopes.extend(("scripts/", ".github/", ".githooks/", "build/installer.nsh",

@@ -10,7 +10,7 @@ import sqlite3
 import sys
 import tomllib
 
-from inspect_history import (VERIFY_FIELDS, VERIFY_KEY, compare_events, load_expected,
+from inspect_history import (VERIFY_COLUMNS, compare_events, load_expected,
                              open_readonly)
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures/upgrade-0.1.0"
@@ -190,7 +190,7 @@ def verify_legacy(path, expected=EXPECTED):
         if con.in_transaction:
             con.rollback()
         con.close()
-    normalized = [dict(zip(VERIFY_KEY + VERIFY_FIELDS, row)) for row in rows]
+    normalized = [dict(zip(VERIFY_COLUMNS, row)) for row in rows]
     for row in normalized:
         for field in ("input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens"):
             value = row[field]

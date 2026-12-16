@@ -183,7 +183,7 @@ func uiFirstCanvas(c *Case) error {
 	if err != nil {
 		return err
 	}
-	if _, err = s.Wait("Read and accept both revision 7 legal documents to continue."); err != nil {
+	if _, err = s.Wait("Read and accept both revision 8 legal documents to continue."); err != nil {
 		return err
 	}
 	frame, err := uiReadFrameTheme(s)
@@ -322,7 +322,7 @@ func uiDPIProbe(s *Session, name string, requested float64) (uiDPIObservation, e
 	}
 	b := img.Bounds()
 	sx, sy := float64(b.Dx())/win.ContentBounds.Width, float64(b.Dy())/win.ContentBounds.Height
-	zoom := n.Bounds.Height / 28 // fixed content-height of the actual nav segment
+	zoom := n.Bounds.Height / components.SegmentedHitSize
 	scale := float64(dpi) / 96
 	if math.Abs(float64(b.Dx()-geom.Width)) > 2 || math.Abs(float64(b.Dy()-geom.Height)) > 2 ||
 		math.Abs(sx-scale) > .03 || math.Abs(sy-scale) > .03 || math.Abs(zoom-requested) > .04 {
@@ -546,7 +546,7 @@ func uiDashboardResizing(s *Session) error {
 			return err
 		}
 	}
-	c.Prove("ui_adjustment_shapes", "在原生 980×620 与 1280×820 DIP 窗口测到六应用等高单行无溢出；日期与四维度位于独立的第二行。")
+	c.Prove("ui_adjustment_shapes", "在原生 980×620 与 1280×820 DIP 窗口测到「全部＋七应用」等高单行无溢出；日期与四维度位于独立的第二行。")
 
 	window, err := uiWindow(s)
 	if err != nil {
@@ -657,8 +657,8 @@ func uiVerifyAbout(s *Session, chinese bool) error {
 		if err = s.Press(entry.label); err != nil {
 			return err
 		}
-		if _, err = uiWaitNode(s, "embedded revision seven "+entry.file, func(n Node) bool {
-			return strings.Contains(n.Label, "共同同意修订号：7")
+		if _, err = uiWaitNode(s, "embedded revision eight "+entry.file, func(n Node) bool {
+			return strings.Contains(n.Label, "共同同意修订号：8")
 		}); err != nil {
 			return err
 		}

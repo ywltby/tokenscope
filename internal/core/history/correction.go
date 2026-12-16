@@ -138,6 +138,19 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 	if policy != KeepExisting && policy != TakeSource {
 		return ImportOutcome{}, errors.New("unknown CCS rollup conflict policy")
 	}
+	moves, err := collectProxyMoves(writes)
+	if err != nil {
+		return ImportOutcome{}, err
+	}
+	plan, err := h.planProxyReimports(ctx, writes, moves)
+	if err != nil {
+		return ImportOutcome{}, err
+	}
+	if len(plan) > 0 {
+		if err := h.backupBeforeCorrection(ctx); err != nil {
+			return ImportOutcome{}, err
+		}
+	}
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ImportOutcome{}, err
@@ -152,6 +165,11 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 		return ImportOutcome{}, fmt.Errorf("历史库在本次预览之后发生了变化（generation %d → %d），请重新预览后再提交", *expectedGeneration, generation)
 	}
 
+	if len(plan) > 0 {
+		if err := verifyProxyClaims(ctx, q, writes); err != nil {
+			return ImportOutcome{}, err
+		}
+	}
 	committed := h.utcNow()
 	runID, err := q.InsertImportRun(ctx, sqlcgen.InsertImportRunParams{
 		LogicalSource: run.LogicalSource,
@@ -163,9 +181,54 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 		return ImportOutcome{}, err
 	}
 
-	var events WriteSummary
+	events := WriteSummary{ImportCorrections: moves.corrections(writes)}
 	var eventsChanged bool
-	for _, w := range writes {
+	if err := moves.release(ctx, q); err != nil {
+		return ImportOutcome{}, err
+	}
+	for i := range plan {
+		w := writes[i]
+		if d := w.declaration; d != nil && w.EventKey == d.plain.EventKey {
+			if err := d.apply(ctx, q, runID, &events); err != nil {
+				return ImportOutcome{}, err
+			}
+			eventsChanged = true
+		}
+		if p := w.cacheRepair; p != nil {
+			if err := updateEventRow(ctx, q, simulateImportRow(p.sender.ID, w.EventKey, w)); err != nil {
+				return ImportOutcome{}, err
+			}
+			eventsChanged = true
+		}
+		if split := w.ProxySplit; split != nil && w.EventKey == split.first.EventKey {
+			if err := split.apply(ctx, q, &events); err != nil {
+				return ImportOutcome{}, err
+			}
+			eventsChanged = true
+		}
+	}
+	applyRequest := func(i int) error {
+		w := writes[i]
+		if d := w.declaration; d != nil && w.EventKey != d.plain.EventKey {
+			return nil
+		}
+		w.declaration = nil
+		w.ProxySplit = nil // The transaction already has the projected rows.
+		if needsAliasReview(w) {
+			_, _, u, err := moves.reviewImport(ctx, q, w, false)
+			if err != nil {
+				return err
+			}
+			if u != plan[i] {
+				return errNeedsCorrectionBackup
+			}
+			if u.alias.EventID != 0 {
+				if err := u.apply(ctx, q, &events); err != nil {
+					return err
+				}
+				eventsChanged = true
+			}
+		}
 		// Work on a per-row copy so overlapping preview objects cannot have
 		// their origin metadata changed, including on rollback.
 		w.Origins = append([]EventOrigin(nil), w.Origins...)
@@ -175,10 +238,32 @@ func (h *DB) ApplyImportBatch(ctx context.Context, writes []EventWrite, rows []D
 			}
 		}
 		changed, err := writeEventsInTx(ctx, q, []EventWrite{w}, generation, false, &events)
-		if err != nil {
+		eventsChanged = eventsChanged || changed
+		if err == nil && w.PreviousProxy != nil && len(w.PreviousProxy.sessionKeys) != 0 {
+			return w.PreviousProxy.transferSession(ctx, q, w)
+		}
+		return err
+	}
+	// A vacated proxy may be merged with an independently collected
+	// terminal. Move its outgoing alias and native positions first.
+	var deferred []int
+	for i := range writes {
+		u := plan[i]
+		if u.mergeFrom != 0 && (moves[u.mergeFrom] != nil || moves[u.alias.EventID] != nil) {
+			deferred = append(deferred, i)
+			continue
+		}
+		if err := applyRequest(i); err != nil {
 			return ImportOutcome{}, err
 		}
-		eventsChanged = eventsChanged || changed
+	}
+	if err := moves.restore(ctx, q); err != nil {
+		return ImportOutcome{}, err
+	}
+	for _, i := range deferred {
+		if err := applyRequest(i); err != nil {
+			return ImportOutcome{}, err
+		}
 	}
 	summary, changed, err := writeRollupsInTx(ctx, q, rows, policy, runID)
 	if err != nil {

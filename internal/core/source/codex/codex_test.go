@@ -1,6 +1,7 @@
 package codex_test
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,18 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
+
+func TestCodexContentProofUsesOriginalBytes(t *testing.T) {
+	// Distinct bytes can have identical parsed lines after newline and
+	// replacement-character normalization. Hash the complete original stream.
+	for _, body := range []string{"", "{}\n\r\n", "{}\r\n\n", "\xff\n{}", "\ufffd\n{}"} {
+		out, err := codex.Parse(strings.NewReader(body), "rollout-synthetic.jsonl")
+		want := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+		if err != nil || out.ContentSHA256 == nil || *out.ContentSHA256 != want {
+			t.Errorf("proof missing or changed for %q: %v / %v", body, out.ContentSHA256, err)
+		}
+	}
+}
 
 func fixture(t *testing.T, name string) io.Reader {
 	t.Helper()
@@ -128,6 +141,43 @@ func count(timestamp, raw string) string {
 
 func input(rest ...string) io.Reader {
 	return strings.NewReader(strings.Join(append([]string{meta, context}, rest...), "\r\n"))
+}
+
+func TestQuotaNoticeDoesNotConsumeUsagePair(t *testing.T) {
+	const quota = `{"type":"event_msg","timestamp":"2026-07-17T15:02:00Z","payload":{"type":"token_count","info":null,"rate_limits":{"primary":{"used_percent":12}}}}`
+	const noLast = `{"type":"event_msg","timestamp":"2026-07-17T15:02:00Z","payload":{"type":"token_count","info":{},"rate_limits":{}}}`
+	strong, weak := record("stale-child", "r1", usage), record("", "", usage)
+	full, zero := count(countTS, usage), count(countTS, usageZero)
+	for _, tt := range []struct {
+		name  string
+		lines []string
+		want  []uint64
+		bad   uint64
+	}{
+		{"strong", []string{strong, quota, full}, []uint64{2}, 0},
+		{"weak", []string{weak, quota, zero}, []uint64{2}, 0},
+		{"multiple", []string{strong, quota, strings.Replace(quota, `"info":null,`, "", 1), full}, []uint64{2}, 0},
+		{"bad-time", []string{weak, strings.Replace(quota, "2026-07-17T15:02:00Z", "bad", 1), zero}, []uint64{2}, 1},
+		{"ill-typed-time", []string{weak, strings.Replace(quota, `"2026-07-17T15:02:00Z"`, "7", 1), zero}, []uint64{2}, 1},
+		{"no-last", []string{strong, quota, noLast, full}, []uint64{2, 5}, 1},
+		{"invalid-last", []string{weak, quota, count(countTS, `{"input_tokens":null}`), zero}, nil, 1},
+		{"other-count", []string{strong, quota, count(countTS, `{"input_tokens":2,"total_tokens":2}`), full}, []uint64{2, 4, 5}, 0},
+		{"two-responses", []string{strong, quota, full, record("stale-child", "r2", usage), full}, []uint64{2, 5}, 0},
+		{"new-turn", []string{strong, quota, context, full}, []uint64{2, 5}, 0},
+		{"new-session", []string{strong, quota, meta, context, full}, []uint64{2, 6}, 0},
+		{"weak-eof", []string{weak, quota}, nil, 0},
+		{"second-count", []string{strong, quota, full, full}, []uint64{2, 5}, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := codex.Parse(input(tt.lines...), sourcePath)
+			if err != nil || !reflect.DeepEqual(linesOf(got.Events), tt.want) || got.Stats.BadLines != tt.bad {
+				t.Fatalf("lines %v, want %v, stats %+v / %v", linesOf(got.Events), tt.want, got.Stats, err)
+			}
+			if len(got.Events) > 0 && (got.Events[0].CodexLegacyOrigin != nil || got.Events[0].TokenCounts() != (model.TokenCounts{Input: 70, Output: 5, CacheWrite: 10, CacheRead: 20})) {
+				t.Fatalf("incorrect v6 mirror or buckets: %+v", got.Events[0])
+			}
+		})
+	}
 }
 
 func TestStrongObservationNativeThreadLegacyMirrorAndPhysicalLines(t *testing.T) {

@@ -98,7 +98,7 @@ func runDesktop(p appPaths) error {
 	})
 	h.root = views.NewRoot(views.RootOptions{
 		Context: ctx, Gate: h.gate, Version: mygo.App.Version, OnQuit: h.quit,
-		OnTheme:    func(value string) { mygo.Theme.SetSource(mygo.ThemeSource(value)); h.refreshCanvas() },
+		OnTheme:    h.setTheme,
 		OnLanguage: mygo.App.SetLocale, CloseError: func() error { return h.closeError }, OnCloseChoice: func(a controller.CloseAction, remember bool) { h.closeError = nil; h.close.choose(a, remember) },
 	})
 	h.close = closeFlow{
@@ -196,7 +196,8 @@ func canvasHex(dark bool) string {
 }
 
 func (h *desktop) openWindow() {
-	opts := nativeWindowOptions(mygo.Theme.IsDark())
+	dark := mygo.Theme.IsDark()
+	opts := nativeWindowOptions(dark)
 	opts.Content = ui.View(func(c *ui.Context) {
 		h.probe.apply(c)
 		if h.services.Load() == nil {
@@ -209,11 +210,12 @@ func (h *desktop) openWindow() {
 		h.root.Render(c)
 	})
 	h.win = mygo.NewWindow(opts)
+	h.applyAppearance(dark)
 	if h.raisePending {
 		h.raisePending = false
 		h.show()
 	}
-	mygo.Theme.OnUpdated(h.refreshCanvas)
+	mygo.Theme.OnUpdated(func() { h.applyAppearance(mygo.Theme.IsDark()) })
 	h.win.OnClose(func(e *mygo.CloseEvent) {
 		if h.quitting {
 			return
@@ -234,9 +236,28 @@ func (h *desktop) openWindow() {
 	h.root.StartBootstrap()
 }
 
-func (h *desktop) refreshCanvas() {
+func (h *desktop) setTheme(value string) (dark bool) {
+	mygo.RunOnMain(func() {
+		// Root calls this only after the privacy gate has mounted business.
+		// Apply the source on the UI thread before resolving "system".
+		mygo.Theme.SetSource(mygo.ThemeSource(value))
+		switch value {
+		case "dark":
+			dark = true
+		case "light":
+			dark = false
+		default:
+			dark = mygo.Theme.IsDark()
+		}
+		h.applyAppearance(dark)
+	})
+	return dark
+}
+
+func (h *desktop) applyAppearance(dark bool) {
 	if h.win != nil && !h.win.IsDestroyed() {
-		_ = h.win.SetBackgroundColor(canvasHex(mygo.Theme.IsDark()))
+		_ = h.win.SetBackgroundColor(canvasHex(dark))
+		syncNativeFrame(h.win, dark)
 	}
 }
 

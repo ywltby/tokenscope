@@ -14,6 +14,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/app/controller"
 	"github.com/ywltby/tokenscope/internal/core/ccsimport"
 	"github.com/ywltby/tokenscope/internal/core/history"
+	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/modelsdev"
 	"github.com/ywltby/tokenscope/internal/core/openrouter"
 	"github.com/ywltby/tokenscope/internal/core/pricing"
@@ -169,15 +170,26 @@ func TestPriceSectionRetainsScrollAnchorAcrossRefreshAndNavigation(t *testing.T)
 
 func TestCCSExplicitPreviewCancelAndCommit(t *testing.T) {
 	started, discarded, committed := make(chan string, 2), make(chan string, 2), make(chan string, 2)
+	removed := model.BigTokenCounts{}.AddCounts(model.TokenCounts{Input: 100, Output: 30})
+	delta := model.TokenCounts{CacheWrite: 50}.ToBig()
+	var previews atomic.Int32
 	aux := NewAuxiliary(AuxiliaryOptions{Context: t.Context(), CCSPath: "fixture/cc-switch.db",
 		PreviewCCS: func(_ context.Context, tz string) (ccsimport.ImportPreview, error) {
 			started <- tz
-			return ccsimport.ImportPreview{PlanID: "fixture-plan", WouldInsert: 3, RequestsImportable: 3}, nil
+			p := ccsimport.ImportPreview{PlanID: "fixture-plan", WouldInsert: 3, RequestsImportable: 6,
+				WouldUpdate: 2, WouldCorrect: 2, WouldUnchanged: 1, WouldMerge: 1, WouldRemoveTokens: removed}
+			if previews.Add(1) == 1 {
+				p.WouldDecreaseTokens = delta
+			} else {
+				p.WouldIncreaseTokens = delta
+			}
+			return p, nil
 		},
 		DiscardCCS: func(id string) { discarded <- id },
 		CommitCCS: func(_ context.Context, id string, _ history.RollupConflictPolicy, _ bool) (ccsimport.ImportReport, error) {
 			committed <- id
-			return ccsimport.ImportReport{RequestsInserted: 3}, nil
+			return ccsimport.ImportReport{RequestsInserted: 3, RequestsMerged: 1, RemovedTokens: removed,
+				RequestsUpdated: 2, RequestsCorrected: 2, IncreasedTokens: delta}, nil
 		},
 	})
 	tt := newViewTester(readyRoot(t, &Business{Auxiliary: aux}).Render, 1280, 820)
@@ -188,7 +200,17 @@ func TestCCSExplicitPreviewCancelAndCommit(t *testing.T) {
 		t.Fatal("merely displaying CCS path imported anything")
 	}
 	click(t, tt, "Import usage from CCS")
-	eventuallyFrame(t, tt, func() bool { return tt.HasText("Importable 3") })
+	eventuallyFrame(t, tt, func() bool { return tt.HasText("Importable 6") })
+	present(t, tt, "Proxy corrections planned 2 · Token change −50")
+	present(t, tt, "Non-cached input 0 · Output 0 · Cache write −50 · Cache read 0")
+	if !tt.HasText("Duplicate records to merge 1 · Tokens to remove 130") {
+		t.Error("preview omitted the history reduction")
+	}
+	tt.SetLocale("zh-Hans")
+	present(t, tt, "预计合并 1 条重复历史记录，减少 130 token")
+	present(t, tt, "预计更正 2 条代理请求，用量变化 −50 token")
+	present(t, tt, "非缓存输入 0 · 输出 0 · 缓存写 −50 · 缓存命中 0")
+	tt.SetLocale("en")
 	if got := <-started; got != "local" {
 		t.Fatalf("default zone %s", got)
 	}
@@ -197,9 +219,20 @@ func TestCCSExplicitPreviewCancelAndCommit(t *testing.T) {
 		t.Fatalf("cancel committed or discarded wrong plan: %s", got)
 	}
 	click(t, tt, "Import usage from CCS")
-	eventuallyFrame(t, tt, func() bool { return tt.HasText("Importable 3") })
+	eventuallyFrame(t, tt, func() bool { return tt.HasText("Importable 6") })
+	present(t, tt, "Proxy corrections planned 2 · Token change +50")
+	present(t, tt, "Non-cached input 0 · Output 0 · Cache write +50 · Cache read 0")
 	click(t, tt, "Confirm import")
 	eventuallyFrame(t, tt, func() bool { return tt.HasText("Import complete: 3 new") })
+	present(t, tt, "Proxy corrections applied 2 · Token change +50")
+	present(t, tt, "Non-cached input 0 · Output 0 · Cache write +50 · Cache read 0")
+	if !tt.HasText("Duplicate records merged 1 · Tokens removed 130") {
+		t.Error("receipt omitted the history reduction")
+	}
+	tt.SetLocale("zh-Hans")
+	present(t, tt, "已合并 1 条重复历史记录，减少 130 token")
+	present(t, tt, "已更正 2 条代理请求，用量变化 +50 token")
+	present(t, tt, "非缓存输入 0 · 输出 0 · 缓存写 +50 · 缓存命中 0")
 	select {
 	case got := <-committed:
 		if got != "fixture-plan" {

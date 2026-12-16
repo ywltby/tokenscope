@@ -228,6 +228,7 @@ type privacyTraceEntry struct {
 	Path          string `json:"path,omitempty"`
 	Origin        string `json:"origin,omitempty"`
 	Entry         string `json:"entry,omitempty"`
+	Agent         string `json:"agent,omitempty"`
 	Projection    string `json:"projection,omitempty"`
 	Component     string `json:"component,omitempty"`
 	Detail        string `json:"detail,omitempty"`
@@ -525,6 +526,34 @@ func seedPrivacyClaude(c *Case) error {
 	return privacyWrite(filepath.Join(c.Root, "sources", "claude", "projects", "privacy-project", "session.jsonl"), []byte(line))
 }
 
+func privacyCodeBuddyPath(c *Case) string {
+	return filepath.Join(c.Root, "sources", "codebuddy-cli", "projects", "fixture-project", "privacy-session.jsonl")
+}
+
+func seedPrivacyCodeBuddy(c *Case) error {
+	const line = `{"sessionId":"privacy-codebuddy","cwd":"/fixture/codebuddy","timestamp":1791900000000,"type":"message","role":"assistant","providerData":{"messageId":"m1","stepSeq":1,"model":"fixture-model","rawUsage":{"prompt_tokens":50,"prompt_cache_hit_tokens":30,"completion_tokens":5}}}`
+	return privacyWrite(privacyCodeBuddyPath(c), []byte(line+"\n"))
+}
+
+func privacyCheckCodeBuddy(c *Case) (retErr error) {
+	db, err := sqliteengine.OpenReadOnly(filepath.Join(c.Data, "history.db"), time.Second)
+	if err != nil {
+		return err
+	}
+	defer func() { retErr = errors.Join(retErr, db.Close()) }()
+	var requests, input, output, read, write int64
+	err = db.QueryRowContext(c.Ctx, `SELECT count(*), coalesce(sum(input_tokens),0), coalesce(sum(output_tokens),0),
+		coalesce(sum(cache_read_tokens),0), coalesce(sum(cache_write_tokens),0)
+		FROM usage_events WHERE app='codebuddy-cli' AND session_id='privacy-codebuddy'`).Scan(&requests, &input, &output, &read, &write)
+	if err != nil {
+		return err
+	}
+	if requests != 1 || input != 20 || output != 5 || read != 30 || write != 0 {
+		return fmt.Errorf("CodeBuddy after consent: requests=%d input=%d output=%d read=%d write=%d", requests, input, output, read, write)
+	}
+	return nil
+}
+
 func privacyDelay(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -534,6 +563,72 @@ func privacyDelay(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
+}
+
+func privacyZCodePath(c *Case) string {
+	return filepath.Join(c.Root, "sources", "zcode", "cli", "db", "db.sqlite")
+}
+
+func seedPrivacyZCode(c *Case) error {
+	path := privacyZCodePath(c)
+	if err := privacyRequireFreshSQLite(path); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	db, err := sqliteengine.OpenReadWrite(path, time.Second)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(c.Ctx, `CREATE TABLE model_usage (
+    id TEXT PRIMARY KEY, session_id TEXT, model_id TEXT, started_at INTEGER,
+    status TEXT, input_tokens INTEGER, output_tokens INTEGER,
+    cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);
+INSERT INTO model_usage VALUES
+    ('A','z-session','zcode-fixture-model',1796169600000,'completed',1000,100,300,200),
+    ('B','z-session','zcode-fixture-model',1796169600000,'running',1000,100,300,200),
+    ('C','z-session','zcode-fixture-model',1796169600001,'error',40,3,0,0);`)
+	return errors.Join(err, db.Close())
+}
+
+func privacyCheckZCode(s *Session) error {
+	if err := businessAppFilter(s, "ZCode"); err != nil {
+		return err
+	}
+	if err := uiWaitRequests(s, 2, 12*time.Second); err != nil {
+		return err
+	}
+	if err := businessGroupBy(s, "By model", "Usage by model"); err != nil {
+		return err
+	}
+	if _, err := businessGroup(s, "zcode-fixture-model", 2); err != nil {
+		return err
+	}
+	_, err := businessFindRow(s, "Request details", "ZCode request with total input and separate cache subsets", func(r businessTableRow) bool {
+		// The persisted ordinary input is checked separately in privacyZCodeFacts.
+		return slices.Contains(r.Text, "zcode-fixture-model") && len(r.Text) >= 8 &&
+			slices.Equal(r.Text[4:8], []string{"1000", "100", "200", "300"})
+	})
+	return err
+}
+
+func privacyZCodeFacts(c *Case) ([]privacyProjectionRow, error) {
+	rows, err := privacyReadProjection(c, "zcode")
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) != 2 {
+		return nil, fmt.Errorf("expected two ZCode terminal requests, got %+v", rows)
+	}
+	for i, want := range [][5]string{{"A", "500", "100", "200", "300"}, {"C", "40", "3", "0", "0"}} {
+		r := rows[i]
+		if r.ID <= 0 || r.Key == "" || r.Session != "z-session" || r.Model != "zcode-fixture-model" ||
+			[5]string{r.Record, r.Input, r.Output, r.Write, r.Read} != want {
+			return nil, fmt.Errorf("unexpected ZCode request: %+v", r)
+		}
+	}
+	return rows, nil
 }
 
 const privacyAntigravitySession = "agy-fixture-child"
@@ -622,14 +717,14 @@ type privacyProjectionRow struct {
 	Input, Output, Write, Read  string
 }
 
-func privacyProjectionFacts(c *Case) (out []privacyProjectionRow, retErr error) {
+func privacyReadProjection(c *Case, app string) (out []privacyProjectionRow, retErr error) {
 	db, err := sqliteengine.OpenReadOnly(filepath.Join(c.Data, "history.db"), time.Second)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { retErr = errors.Join(retErr, db.Close()) }()
 	rows, err := db.QueryContext(c.Ctx, `SELECT id,event_key,session_id,record_id,model_raw,input_tokens,output_tokens,cache_write_tokens,cache_read_tokens
-	FROM usage_events WHERE app='antigravity-cli' ORDER BY session_id,record_id`)
+	FROM usage_events WHERE app=? ORDER BY session_id,record_id`, app)
 	if err != nil {
 		return nil, err
 	}
@@ -642,6 +737,14 @@ func privacyProjectionFacts(c *Case) (out []privacyProjectionRow, retErr error) 
 		out = append(out, row)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func privacyProjectionFacts(c *Case) ([]privacyProjectionRow, error) {
+	out, err := privacyReadProjection(c, "antigravity-cli")
+	if err != nil {
 		return nil, err
 	}
 	want := []struct {

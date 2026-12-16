@@ -23,7 +23,7 @@ func writePreferenceConsentFixture(t *testing.T, path string, revision uint8, ex
 func TestLegacyPreferencesReadAfterCurrentPairedConsentOnlyAndOnce(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	path := filepath.Join(root, "settings.toml")
-	old := writePreferenceConsentFixture(t, path, 6, "timezone = ''\n")
+	old := writePreferenceConsentFixture(t, path, 7, "timezone = ''\n")
 	sourceCalls, reads := 0, 0
 	source := func() (string, error) {
 		sourceCalls++
@@ -90,7 +90,7 @@ func TestLegacyPreferencesTimezoneAndRetryWithoutWrite(t *testing.T) {
 		{"timezone = 'Not/AZone'", "Not/AZone"},
 	} {
 		path := filepath.Join(root, fmt.Sprintf("case-%d.toml", i))
-		before := writePreferenceConsentFixture(t, path, 7, tc.toml+"\n")
+		before := writePreferenceConsentFixture(t, path, PrivacyPolicyRevision, tc.toml+"\n")
 		fault := errors.New("simulated locked manifest")
 		source := func() (string, error) { return filepath.Join(root, "synthetic"), nil }
 		if applied, err := migrateLegacyPrefs(path, source, func(string) (map[string]string, error) {

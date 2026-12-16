@@ -86,7 +86,7 @@ func writeLegacyDrillFixture(root string) error {
 	return writeBusinessRows(filepath.Join(businessClaudeDir(root), "legacy-drill.jsonl"), rows...)
 }
 
-func writeIdentityFixture(root string, antigravity bool) (string, error) {
+func writeIdentityFixture(root string, allApps bool) (string, error) {
 	if err := os.MkdirAll(filepath.Join(root, "tokenscope"), 0700); err != nil {
 		return "", err
 	}
@@ -129,12 +129,26 @@ func writeIdentityFixture(root string, antigravity bool) (string, error) {
 			return "", err
 		}
 	}
-	if antigravity {
+	if allApps {
 		if err := writeBusinessAntigravity(root); err != nil {
+			return "", err
+		}
+		if err := writeCodeBuddySteps(root, "cli-session"); err != nil {
 			return "", err
 		}
 	}
 	return claude, nil
+}
+
+func writeCodeBuddySteps(root, session string) error {
+	path := filepath.Join(root, "sources", "codebuddy-cli", "projects", "p", session+".jsonl")
+	return writeBusinessRows(path,
+		businessJSON{"type": "function_call", "sessionId": session, "cwd": businessProjectC, "timestamp": 1791900000000,
+			"providerData": businessJSON{"messageId": "m1", "stepSeq": 1, "model": "hy4-preview",
+				"rawUsage": businessJSON{"prompt_tokens": 1200, "prompt_cache_hit_tokens": 1000, "completion_tokens": 40}}},
+		businessJSON{"type": "message", "role": "assistant", "sessionId": session, "cwd": businessProjectC + "/src", "timestamp": 1791900001000,
+			"providerData": businessJSON{"messageId": "m1", "stepSeq": 2, "model": "glm-5.3",
+				"usage": businessJSON{"inputTokens": 500, "outputTokens": 7, "inputTokensDetails": []businessJSON{{"cached_tokens": 400}}}}})
 }
 
 func businessCodex(ts string, in, out, write, read int) businessJSON {

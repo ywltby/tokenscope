@@ -257,8 +257,9 @@ func (d *DB) LegacyMigrated(ctx context.Context) (bool, error) {
 }
 
 type ReadSnapshot struct {
-	tx *sql.Tx
-	q  *sqlcgen.Queries
+	tx   *sql.Tx
+	q    *sqlcgen.Queries
+	path string
 }
 
 func (d *DB) ReadSnapshot(ctx context.Context) (*ReadSnapshot, error) {
@@ -266,7 +267,7 @@ func (d *DB) ReadSnapshot(ctx context.Context) (*ReadSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ReadSnapshot{tx: tx, q: sqlcgen.New(d.reader).WithTx(tx)}, nil
+	return &ReadSnapshot{tx: tx, q: sqlcgen.New(d.reader).WithTx(tx), path: d.path}, nil
 }
 
 func (s *ReadSnapshot) Close() error {

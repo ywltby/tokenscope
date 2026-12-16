@@ -18,6 +18,18 @@ from workflow_test_temp import workflow_directory
 SCRIPT = Path(recycle.__file__).resolve()
 
 
+class PollClock:
+    def __init__(self, case):
+        self.now = 0.0
+        self.intervals = []
+        case.enterContext(mock.patch.object(recycle.time, "monotonic", side_effect=lambda: self.now))
+        case.enterContext(mock.patch.object(recycle.time, "sleep", side_effect=self.wait))
+
+    def wait(self, interval):
+        self.intervals.append(interval)
+        self.now += interval
+
+
 class RecycleCliEncodingCase(unittest.TestCase):
     def command(self, *args):
         return subprocess.run(
@@ -101,12 +113,56 @@ class RecycleReceiptRetryCase(unittest.TestCase):
 
     def test_truncated_body_must_not_count_as_a_complete_receipt(self):
         body = receipt_bytes(self.root)[:-2]  # 留下完全匹配的路径，但丢掉声明长度的一部分
-        retries = len(recycle._RECEIPT_RETRY_DELAYS)
-        with self.read_attempts(*([body] * (retries + 1))) as read, mock.patch.object(recycle.time, "sleep") as wait:
+        clock = PollClock(self)
+        with self.read_attempts(*([body] * 64)) as read:
             self.assertIs(recycle._recycle_bin_holds(str(self.root)), False)
-        self.assertEqual(read.call_count, retries + 1)
-        self.assertEqual(wait.call_count, retries)
-        self.assertLess(sum(call.args[0] for call in wait.call_args_list), 2)
+        self.assertGreater(read.call_count, 1)
+        self.assertAlmostEqual(clock.now, 1.24)
+        self.assertLessEqual(max(clock.intervals), 0.05)
+
+    def test_direct_receipt_uses_the_same_exact_path_and_complete_body_checks(self):
+        volume = SimpleNamespace(receipt_root=str(self.bins))
+        destination = self.receipt.with_name("$Rsynthetic")
+        for body, exact in ((receipt_bytes(self.root), True),
+                            (receipt_bytes(self.root)[:-2], False),
+                            (receipt_bytes(self.parent / "other"), False)):
+            with (self.subTest(exact=exact), self.read_attempts(body) as read,
+                  mock.patch.object(recycle, "_scan_receipts", return_value=True) as scan):
+                held = recycle._recycle_bin_holds(str(self.root), volume=volume, destination=destination)
+                self.assertTrue(held)
+                read.assert_called_once()
+                self.assertEqual(scan.call_count, 0 if exact else 1)
+
+    def test_only_a_recycled_name_on_the_expected_volume_yields_a_candidate(self):
+        volume = recycle._mounted_volume(self.root)
+        destination = Path(volume.receipt_root) / "S-1-synthetic" / "$R012345.tmp"
+        self.assertEqual(recycle._receipt_for_destination(volume, destination),
+                         destination.with_name("$I012345.tmp"))
+        for path in (self.parent / "$R012345.tmp", destination / "$Rnested",
+                     destination.with_name("not-recycled"), Path(volume.receipt_root) / "$R012345.tmp"):
+            with self.subTest(path=path):
+                self.assertIsNone(recycle._receipt_for_destination(volume, path))
+
+    def test_scanning_time_counts_toward_deadline_and_slow_scan_cannot_trigger_another(self):
+        clock = PollClock(self)
+
+        def scan(*_):
+            clock.now += 1.3
+            return None
+
+        with mock.patch.object(recycle, "_scan_receipts", side_effect=scan) as probe:
+            self.assertIsNone(recycle._recycle_bin_holds(str(self.root)))
+        probe.assert_called_once()
+        self.assertEqual(clock.intervals, [])
+
+    def test_exact_receipt_returns_immediately_or_on_first_ready_poll(self):
+        clock = PollClock(self)
+        with mock.patch.object(recycle, "_scan_receipts", side_effect=[True, None, False, True]):
+            self.assertIs(recycle._recycle_bin_holds(str(self.root)), True)
+            self.assertEqual(clock.intervals, [])
+            self.assertIs(recycle._recycle_bin_holds(str(self.root)), True)
+        self.assertLessEqual(clock.now, 0.1)
+        self.assertEqual(len(clock.intervals), 2)
 
     def test_short_header_and_concurrent_io_are_retried_until_exact_receipt(self):
         payload = receipt_bytes(self.root)
@@ -118,16 +174,19 @@ class RecycleReceiptRetryCase(unittest.TestCase):
 
     def test_missing_exact_receipt_reports_scan_anomalies_and_does_not_retry_shell(self):
         payload = receipt_bytes(self.parent / "different-path")
-        attempts = len(recycle._RECEIPT_RETRY_DELAYS) + 1
+        clock = PollClock(self)
         values = (FileNotFoundError(2, "concurrent metadata removal"),
-                  receipt_bytes(self.root)[:-2], *([payload] * (attempts - 2)))
+                  receipt_bytes(self.root)[:-2], *([payload] * 62))
         exists = Path.exists
-        with (self.read_attempts(*values), mock.patch.object(recycle.time, "sleep"),
+        with (self.read_attempts(*values) as read,
               mock.patch.object(recycle, "_send_to_recycle_bin", return_value=None) as send,
               mock.patch.object(Path, "exists", new=lambda path: False if path == self.root else exists(path)),
               self.assertRaises(OSError) as error):
             recycle.recycle_directory(self.root, self.parent)
         message = str(error.exception)
+        attempts = read.call_count
+        self.assertGreater(attempts, 2)
+        self.assertAlmostEqual(clock.now, 1.24)
         for expected in ("回收站中没有该路径的条目", "卷=", f"扫描轮次={attempts}", f"扫描$I={attempts}",
                          "I/O 异常=1", "短读=1", recycle._mounted_volume(self.root).guid):
             self.assertIn(expected, message)
@@ -292,7 +351,7 @@ class RecycleIntentCase(unittest.TestCase):
         self.assertEqual(self.marker.read_text(encoding="utf-8"), "synthetic")
 
     def test_refused_cancelled_or_noop_recycle_preserves_source(self):
-        for response in ((0x80070005, False), (0, True), (recycle._S_FALSE, False),
+        for response in ((0x80070005, False), (0, True), (0x80070050, True), (recycle._S_FALSE, False),
                          OSError("synthetic CoCreateInstance failure")):
             with self.subTest(response=response):
                 backend = mock.Mock()
@@ -313,6 +372,44 @@ class RecycleIntentCase(unittest.TestCase):
                 self.assertEqual(backend.call_args_list,
                                  [mock.call(str(self.root), recycle._RECYCLE_FLAGS)] * 2)
                 wait.assert_called_once()
+
+    def test_file_exists_retries_with_fresh_shell_and_requires_real_receipt(self):
+        shell = recycle._default_file_operation
+        attempts = []
+
+        def collide_once(path, flags, *, _before_perform):
+            attempts.append((path, flags))
+            if len(attempts) == 1:
+                _before_perform()
+                return 0x80070050, False
+            return shell(path, flags, _before_perform=_before_perform)
+
+        with mock.patch.object(recycle, "_default_file_operation", side_effect=collide_once):
+            recycle.recycle_directory(self.root, self.parent)
+        self.assertEqual(attempts, [(str(self.root), recycle._RECYCLE_FLAGS)] * 2)
+        self.assertFalse(self.root.exists())
+        self.assertTrue(recycle._recycle_bin_holds(str(self.root)))
+
+    def test_busy_source_is_polled_without_repeating_shell_until_ready(self):
+        clock = PollClock(self)
+        backend = mock.Mock(side_effect=[(0x80270027, False), (0, False)])
+        probe = mock.Mock(side_effect=[32, 32, 0])
+        with mock.patch.object(recycle, "_source_access_probe", return_value=probe):
+            self.assertIsNone(recycle._send_to_recycle_bin(str(self.root), _file_operation=backend))
+        self.assertEqual(backend.call_count, 2)
+        self.assertEqual(probe.call_count, 3)
+        self.assertLessEqual(clock.now, 0.16)
+
+    def test_source_still_busy_at_deadline_is_retained(self):
+        clock = PollClock(self)
+        backend = mock.Mock(return_value=(0x80270027, False))
+        with mock.patch.object(recycle, "_source_access_probe", return_value=lambda *_: 32):
+            error = recycle._send_to_recycle_bin(str(self.root), _file_operation=backend)
+        self.assertIn("0x80270027", error)
+        backend.assert_called_once()
+        self.assertAlmostEqual(clock.now, 6.2)
+        self.assertLessEqual(max(clock.intervals), 0.05)
+        self.assertTrue(self.marker.is_file())
 
     def test_audit_access_denied_collects_bounded_source_probes_and_remains_failure(self):
         root = self.parent / ("tokenscope-audit-contract-" + "1" * 32)
@@ -397,21 +494,21 @@ class RecycleIntentCase(unittest.TestCase):
                     self.assertNotIn("[recycle-source-denial]", stderr.getvalue())
                 self.assertTrue(root.is_dir())
 
-    def test_persistent_sharing_conflict_never_falls_back_to_deletion(self):
-        backend = mock.Mock(return_value=(0x80270028, False))
-        with mock.patch.object(recycle.time, "sleep") as wait:
-            with self.assertRaisesRegex(OSError, "0x80270028.*保留现场"):
-                recycle.recycle_directory(self.root, self.parent, _file_operation=backend)
-        self.assertGreater(wait.call_count, 0)
-        self.assertLessEqual(backend.call_count, 7)
-        self.assertTrue(all(call == mock.call(str(self.root), recycle._RECYCLE_FLAGS)
-                            for call in backend.call_args_list))
-        self.assertEqual(self.marker.read_text(encoding="utf-8"), "synthetic")
+    def test_persistent_shell_conflict_never_falls_back_to_deletion(self):
+        for code in (0x80270028, 0x80070050):
+            with self.subTest(code=code), mock.patch.object(recycle.time, "sleep") as wait:
+                backend = mock.Mock(return_value=(code, False))
+                with self.assertRaisesRegex(OSError, f"0x{code:08x}.*保留现场"):
+                    recycle.recycle_directory(self.root, self.parent, _file_operation=backend)
+                self.assertGreater(wait.call_count, 0)
+                self.assertLessEqual(backend.call_count, 7)
+                self.assertTrue(all(call == mock.call(str(self.root), recycle._RECYCLE_FLAGS)
+                                    for call in backend.call_args_list))
+                self.assertEqual(self.marker.read_text(encoding="utf-8"), "synthetic")
 
     def test_retry_will_not_recycle_a_replacement_directory(self):
         original = self.root.stat()
         replacement = self.parent.stat()
-        backend = mock.Mock(return_value=(0x80270028, False))
         actual = os.lstat
         waited = False
 
@@ -424,12 +521,15 @@ class RecycleIntentCase(unittest.TestCase):
                 return replacement if waited else original
             return actual(path, *args, **kwargs)
 
-        with (mock.patch.object(recycle.time, "sleep", side_effect=wait),
-              mock.patch.object(recycle.os, "lstat", side_effect=info)):
-            error = recycle._send_to_recycle_bin(str(self.root), _file_operation=backend)
-        self.assertIn("目标已变化", error)
-        backend.assert_called_once()
-        self.assertTrue(self.marker.is_file())
+        for code in (0x80270028, 0x80070050):
+            waited = False
+            backend = mock.Mock(return_value=(code, False))
+            with (self.subTest(code=code), mock.patch.object(recycle.time, "sleep", side_effect=wait),
+                  mock.patch.object(recycle.os, "lstat", side_effect=info)):
+                error = recycle._send_to_recycle_bin(str(self.root), _file_operation=backend)
+                self.assertIn("目标已变化", error)
+                backend.assert_called_once()
+                self.assertTrue(self.marker.is_file())
 
     def test_missing_or_unreadable_receipt_cannot_report_success(self):
         for receipt in (None, False):

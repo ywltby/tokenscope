@@ -29,8 +29,8 @@ func TestSegmentedColdStartAndKeyboard(t *testing.T) {
 				})
 			}, 480, 180, ui.TesterOptions{Dark: dark, Preferences: ui.Preferences{ReduceMotion: true}})
 			group, ok := tt.AccessByRole(ui.RoleRadioGroup, "分组方式")
-			if !ok || group.Bounds.H != 32 {
-				t.Fatalf("缺少 32px 的分段单选组，实际为 %+v", group)
+			if !ok || group.Bounds.H < 38 {
+				t.Fatalf("segment track must leave room for the 32px hit area and frame: %+v", group)
 			}
 			model, ok := tt.AccessByRole(ui.RoleRadio, "按模型")
 			if !ok || !model.Checked || model.Bounds.W <= 0 {
@@ -40,8 +40,15 @@ func TestSegmentedColdStartAndKeyboard(t *testing.T) {
 				t.Fatal("首帧应绘制完整强调色描边且不请求后续帧")
 			}
 			icon, ok := tt.AccessByRole(ui.RoleRadio, "仅图标")
-			if !ok || icon.Bounds.W != 32 || icon.Description != "仅图标" {
+			if !ok || icon.Bounds.W != 32 || icon.Bounds.H != 32 || icon.Description != "仅图标" {
 				t.Fatalf("图标分段应使用 32px 命中区并提供名称和说明，实际为 %+v", icon)
+			}
+			first, _ := tt.AccessByRole(ui.RoleRadio, "按日")
+			inset := first.Bounds.X - group.Bounds.X
+			if inset < 3 || inset != icon.Bounds.Y-group.Bounds.Y ||
+				inset != group.Bounds.X+group.Bounds.W-icon.Bounds.X-icon.Bounds.W ||
+				inset != group.Bounds.Y+group.Bounds.H-icon.Bounds.Y-icon.Bounds.H {
+				t.Fatalf("asymmetric segment track %v around %v through %v", group.Bounds, first.Bounds, icon.Bounds)
 			}
 			pixel := tt.Image().RGBAAt(int(icon.Bounds.X+icon.Bounds.W/2), int(icon.Bounds.Y+icon.Bounds.H/2))
 			if channelDistance(pixel, p.TextSecondary) > 2 {

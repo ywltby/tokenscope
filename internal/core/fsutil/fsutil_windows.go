@@ -1,6 +1,7 @@
 package fsutil
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,4 +75,43 @@ func winPath(path string) (*uint16, error) {
 		}
 	}
 	return windows.UTF16PtrFromString(abs)
+}
+
+// CanonicalPath resolves the target using a read-attributes handle, including junctions.
+func CanonicalPath(path string) (string, error) {
+	name, err := winPath(path)
+	if err != nil {
+		return "", err
+	}
+	handle, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseHandle(handle)
+	return FinalPathByHandle(handle)
+}
+
+// FinalPathByHandle returns the DOS or UNC path of an open handle.
+func FinalPathByHandle(h windows.Handle) (string, error) {
+	buf := make([]uint16, 260)
+	for {
+		count, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
+		if err != nil {
+			return "", err
+		}
+		if int(count) >= len(buf) {
+			buf = make([]uint16, int(count)+1)
+			continue
+		}
+		raw := windows.UTF16ToString(buf[:count])
+		if path, ok := strings.CutPrefix(raw, `\\?\UNC\`); ok {
+			return `\\` + path, nil
+		}
+		if path, ok := strings.CutPrefix(raw, `\\?\`); ok {
+			return path, nil
+		}
+		return "", fmt.Errorf("cannot establish a canonical Windows path: %q", raw)
+	}
 }

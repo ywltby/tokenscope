@@ -13,27 +13,85 @@ import (
 
 const observationSeparator = "\x1f"
 
-// ContentFingerprint preserves the bytes of the v0.11.0 history source key.
-// Split buckets and project context were not part of that historical digest.
-func (e UsageEvent) ContentFingerprint() string {
-	h := fnv.New64a()
-	for i, field := range [...]string{timeutil.FormatTimestampUTC(e.TS), e.Model, e.SessionID, e.RecordID, e.SourcePath} {
-		if i != 0 {
-			_, _ = io.WriteString(h, observationSeparator)
-		}
-		_, _ = io.WriteString(h, field)
-	}
-	var number [8]byte
-	for _, tokens := range [...]uint64{e.InputTokens, e.OutputTokens, e.CacheWriteTokens, e.CacheReadTokens} {
-		binary.LittleEndian.PutUint64(number[:], tokens)
-		_, _ = h.Write(number[:])
-	}
-	return fmt.Sprintf("%016x", h.Sum64())
+// ContentFingerprintSeed holds the path-independent parts of a native content
+// fingerprint. The source key still includes the original path and line.
+type ContentFingerprintSeed struct {
+	prefix  uint64
+	buckets [32]byte
 }
 
-// NativeSourceKey is a stable record position plus its content fingerprint.
+// PrepareContentFingerprint lets one usage observation be checked against
+// multiple historical source paths without formatting its timestamp again.
+func (e UsageEvent) PrepareContentFingerprint() ContentFingerprintSeed {
+	return e.contentFingerprintSeed(e.HasFingerprintSeparator())
+}
+
+// HasFingerprintSeparator reports whether the legacy field boundaries are ambiguous.
+func (e UsageEvent) HasFingerprintSeparator() bool {
+	return strings.Contains(e.Model, observationSeparator) || strings.Contains(e.SessionID, observationSeparator) ||
+		strings.Contains(e.RecordID, observationSeparator)
+}
+
+func (e UsageEvent) contentFingerprintSeed(framed bool) ContentFingerprintSeed {
+	s := ContentFingerprintSeed{prefix: 14695981039346656037} // 64-bit FNV offset basis
+	// Keep the established wire for ordinary observations. A legacy timestamp
+	// cannot begin with the version marker. The path precedes a fixed-size tail.
+	if framed {
+		s.prefix = nativeContentHashText(s.prefix, "v2:")
+	}
+	for _, text := range [...]string{timeutil.FormatTimestampUTC(e.TS), e.Model, e.SessionID, e.RecordID} {
+		if framed {
+			s.prefix = nativeContentHashText(s.prefix, strconv.Itoa(len(text))+":")
+		}
+		s.prefix = nativeContentHashText(s.prefix, text)
+		s.prefix = nativeContentHashText(s.prefix, observationSeparator)
+	}
+	for i, value := range [...]uint64{e.InputTokens, e.OutputTokens, e.CacheWriteTokens, e.CacheReadTokens} {
+		binary.LittleEndian.PutUint64(s.buckets[8*i:8*i+8], value)
+	}
+	return s
+}
+
+const nativeContentHashPrime = 1099511628211 // 64-bit FNV-1a prime
+
+func nativeContentHashText(h uint64, s string) uint64 {
+	for i := 0; i < len(s); i++ {
+		h = (h ^ uint64(s[i])) * nativeContentHashPrime
+	}
+	return h
+}
+
+// ForPath returns the raw 64-bit FNV-1a digest as encoded in the native key.
+func (s ContentFingerprintSeed) ForPath(path string) uint64 {
+	h := nativeContentHashText(s.prefix, path)
+	for _, b := range s.buckets {
+		h = (h ^ uint64(b)) * nativeContentHashPrime
+	}
+	return h
+}
+
+// ContentFingerprint excludes split buckets and project context as in v0.11.0.
+func (e UsageEvent) ContentFingerprint() string {
+	return fmt.Sprintf("%016x", e.PrepareContentFingerprint().ForPath(e.SourcePath))
+}
+
+// NativeSourceKey identifies an observation inside its source. ZCode updates
+// a ledger row in place, so the file and ID alone identify its source owner.
 func (e UsageEvent) NativeSourceKey() string {
-	return "native|" + e.Agent.String() + "|" + e.SourcePath + "|" + strconv.FormatUint(e.Line, 10) + "|" + e.ContentFingerprint()
+	if e.Agent == ZCode {
+		return "native|zcode|" + strconv.Itoa(len(e.SourcePath)) + ":" + e.SourcePath + e.RecordID
+	}
+	return e.nativeSourceKey(e.PrepareContentFingerprint())
+}
+
+// LegacyNativeSourceKey reproduces a pre-framing origin for verification
+// against its stored payload. Never use it to look up an incoming request.
+func (e UsageEvent) LegacyNativeSourceKey() string {
+	return e.nativeSourceKey(e.contentFingerprintSeed(false))
+}
+
+func (e UsageEvent) nativeSourceKey(seed ContentFingerprintSeed) string {
+	return "native|" + e.Agent.String() + "|" + e.SourcePath + "|" + strconv.FormatUint(e.Line, 10) + "|" + fmt.Sprintf("%016x", seed.ForPath(e.SourcePath))
 }
 
 // ObservationDigest is scoped to the observed facts, independent of the

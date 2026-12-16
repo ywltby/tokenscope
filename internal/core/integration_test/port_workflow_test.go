@@ -243,7 +243,7 @@ func TestPortQueryCursorCannotCrossProcessRestart(t *testing.T) {
 }
 
 func portQueryCursorRestartChild(t *testing.T, root string) {
-	// Only the ordinary target/_g/ts-go-* fixture created by the parent may be
+	// Only the ordinary .tmp/ts-go-* fixture created by the parent may be
 	// opened. The child never trusts an injected arbitrary filesystem root.
 	clean, err := filepath.Abs(root)
 	parent := testutil.GoFixtureParent(portCheckoutRoot(t))
@@ -327,6 +327,10 @@ func TestPortReportTimeRangeKeepsSummaryAndPagesInOneFrozenSelection(t *testing.
 	if err := json.Unmarshal(encoded, &roundTrip); err != nil {
 		t.Fatal(err)
 	}
+	if !reflect.DeepEqual(roundTrip.Groups, got.Groups) || !reflect.DeepEqual(roundTrip.DataGroups(), got.DataGroups()) {
+		t.Errorf("summary round trip changed the rows or their role: data=%d/%d", len(roundTrip.DataGroups()), len(got.DataGroups()))
+	}
+
 	if !reflect.DeepEqual(roundTrip.Totals, got.Totals) {
 		t.Fatalf("summary round trip changed exact totals %+v to %+v", got.Totals, roundTrip.Totals)
 	}

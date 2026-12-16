@@ -103,6 +103,20 @@ func TestSameInstantTotalsAndSourceTieBreaksAreDeterministic(t *testing.T) {
 	}
 }
 
+func TestClaudeWinnerComparesLineNumbersNumerically(t *testing.T) {
+	nine := event("nine", model.ClaudeCode, "s", "m", "z", 9, 0, 2)
+	nine.OutputTokens = 8
+	ten := event("ten", model.ClaudeCode, "s", "m", "z", 10, 0, 7)
+	ten.OutputTokens = 3
+	earlierFile := event("earlier", model.ClaudeCode, "s", "m", "a", 100, 0, 10)
+	for _, events := range [][]model.UsageEvent{{nine, ten, earlierFile}, {earlierFile, ten, nine}} {
+		got := dedupe.Events(events)
+		if len(got.Events) != 1 || got.Events[0].Project != "ten" {
+			t.Fatalf("winner %+v", got.Events)
+		}
+	}
+}
+
 func TestClaudeCopyKeepsExactEvidenceAfterWithinSessionTerminalSelection(t *testing.T) {
 	copyOf := func(tag, session, file string, line uint64, second int64) model.UsageEvent {
 		e := event(tag, model.ClaudeCode, session, "copied", file, line, second, 20)

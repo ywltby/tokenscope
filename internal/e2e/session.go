@@ -109,7 +109,7 @@ func (c *Case) spawn(root, endpoint string, overrides ...map[string]string) (*Se
 func (c *Case) childEnv(root, endpoint string, overrides ...map[string]string) ([]string, error) {
 	blocked := func(k string) bool {
 		return strings.HasPrefix(k, "MYGO_") || strings.HasPrefix(k, "TOKENSCOPE_ACCEPTANCE_") ||
-			slices.Contains([]string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}, k)
+			slices.Contains([]string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}, k)
 	}
 	values := map[string]string{}
 	for _, in := range os.Environ() {

@@ -24,11 +24,11 @@ func (cfg Config) checkedRoot() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	homes, err := protectedHomes()
+	locations, err := loadProtectedLocations()
 	if err != nil {
 		return "", err
 	}
-	if denied(identity, homes) {
+	if denied(identity, locations) {
 		return "", errors.New("acceptance root overlaps a protected path")
 	}
 	resolved, err := realDirectory(cfg.Root)

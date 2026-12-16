@@ -74,3 +74,61 @@ func TestClaudeCopyNativeAliasesSurviveMovedReplayWithoutCopyEvidence(t *testing
 		t.Fatalf("got %d facts, %s tokens", facts, tokens.Total())
 	}
 }
+
+func TestWorkBuddyRejectsInvalidTerminalBeforeRanking(t *testing.T) {
+	for _, app := range []model.AgentKind{model.WorkBuddy, model.WorkBuddyAI} {
+		good := model.UsageEvent{Agent: app, TS: time.Unix(123, 0), SessionID: "s", RecordID: "r", Model: "hy3", SourcePath: "A", InputTokens: 10}
+		bad := good
+		bad.TS, bad.Model, bad.SourcePath = time.Unix(124, 0), "-", "B"
+		batch := buildNativeBatch([]model.UsageEvent{good, bad})
+		files := []history.SourceFileRecord{
+			{Key: history.SourceFileKey{App: app, Path: "a"}, Fingerprint: "good"},
+			{Key: history.SourceFileKey{App: app, Path: "b"}, Fingerprint: "bad"},
+		}
+		if len(batch.Writes) != 1 || batch.Writes[0].ModelRaw != "hy3" || batch.Rejected[app] != 1 ||
+			!batch.retryRejected(files) || files[0].Fingerprint != "good" || files[1].Fingerprint != "" {
+			t.Fatalf("%s: batch %+v, files %+v", app, batch, files)
+		}
+	}
+}
+
+func TestCodexInvalidCandidateRejectedBeforeStrongDedup(t *testing.T) {
+	bad := model.UsageEvent{Agent: model.Codex, TS: time.Unix(123, 0), SessionID: "s", RecordID: "r", Model: "-", SourcePath: "A", InputTokens: 100,
+		CodexResponse: &model.CodexResponseIdentity{ThreadID: "s", ResponseID: "r"}}
+	good := bad
+	good.TS, good.Model, good.SourcePath = time.Unix(124, 0), "gpt-5", "B"
+	batch := buildNativeBatch([]model.UsageEvent{bad, good})
+	if len(batch.Writes) != 1 || batch.Writes[0].ModelRaw != "gpt-5" || batch.Rejected[model.Codex] != 1 {
+		t.Fatalf("invalid observation won: %+v", batch)
+	}
+	files := []history.SourceFileRecord{
+		{Key: history.SourceFileKey{App: model.Codex, Path: "a"}, Fingerprint: "bad"},
+		{Key: history.SourceFileKey{App: model.Codex, Path: "b"}, Fingerprint: "good"},
+	}
+	if !batch.retryRejected(files) || files[0].Fingerprint != "" || files[1].Fingerprint != "good" {
+		t.Fatalf("wrong retry registrations: %+v", files)
+	}
+}
+
+func TestCodeBuddyRequestReplayUsesStableKey(t *testing.T) {
+	a := model.UsageEvent{Agent: model.CodeBuddyCLI, TS: time.Unix(100, 0), SessionID: "s", RecordID: `["step","m",1]`, Model: "a", InputTokens: 4, SourcePath: "file"}
+	b := a
+	b.Model, b.Line, a.Line = "b", 10, 2
+	step2 := a
+	step2.RecordID = `["step","m",2]`
+	want := a
+	if b.NativeSourceKey() > a.NativeSourceKey() {
+		want = b
+	}
+	for _, order := range [][]model.UsageEvent{{a, b, step2}, {step2, b, a}} {
+		batch := buildNativeBatch(order)
+		if len(batch.Writes) != 2 || len(batch.Dropped) != 1 || batch.Dropped[0].Count != 1 {
+			t.Fatalf("batch: %+v", batch)
+		}
+		for _, w := range batch.Writes {
+			if *w.RecordID == a.RecordID && w.EventKey != want.NativeSourceKey() {
+				t.Fatalf("tie winner %q, want %q", w.EventKey, want.NativeSourceKey())
+			}
+		}
+	}
+}

@@ -19,11 +19,11 @@ func CheckOutputDirectory(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	homes, err := protectedHomes()
+	locations, err := loadProtectedLocations()
 	if err != nil {
 		return "", err
 	}
-	if denied(identity, homes) {
+	if denied(identity, locations) {
 		return "", fmt.Errorf("output overlaps a protected directory: %s", path)
 	}
 	var parents []string

@@ -2,7 +2,10 @@
 
 package fsutil
 
-import "os"
+import (
+	"os"
+	"path/filepath"
+)
 
 func replaceFile(source, target string) error { return os.Rename(source, target) }
 
@@ -19,3 +22,6 @@ func InspectNoFollow(path string) (PathInfo, error) {
 		Modified: info.ModTime().UTC(),
 	}, nil
 }
+
+// CanonicalPath resolves the physical path of an existing entry.
+func CanonicalPath(path string) (string, error) { return filepath.EvalSymlinks(path) }

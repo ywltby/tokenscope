@@ -7,8 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"strings"
-
-	"github.com/ywltby/tokenscope/internal/core/model"
 )
 
 type CacheInfo struct {
@@ -43,28 +41,24 @@ func (s *Service) CacheStats(ctx context.Context, opts SummaryOptions) (CacheInf
 	if err != nil {
 		return CacheInfo{}, fmt.Errorf("打开用量历史库失败: %w", err)
 	}
-	out.Files, err = db.SourceFileCount(ctx)
+	read, err := db.ReadSnapshot(ctx)
 	if err != nil {
 		return CacheInfo{}, err
 	}
-	for _, app := range statusAgentOrder {
-		count, err := db.EventCountOf(ctx, app)
-		if err != nil {
-			return CacheInfo{}, err
-		}
-		out.Events, err = model.CheckedAddU64(out.Events, count)
-		if err != nil {
-			return CacheInfo{}, err
-		}
-	}
-	return out, nil
+	out.Files, out.Events, err = read.StorageCounts(ctx, statusAgentOrder[:])
+	return out, errors.Join(err, read.Close())
 }
 
-// RebuildCache forces one pass under the already selected source plan.
+// Rescan forces one pass under the already selected source plan.
 // Resetting the source ledger never removes historical use or imported rows.
-func (s *Service) RebuildCache(ctx context.Context, opts SummaryOptions) (CacheInfo, error) {
+func (s *Service) Rescan(ctx context.Context, opts SummaryOptions) error {
 	opts.Refresh, opts.resetFingerprints = true, true
-	if _, _, err := s.CollectOnly(ctx, opts); err != nil {
+	_, _, err := s.CollectOnly(ctx, opts)
+	return err
+}
+
+func (s *Service) RebuildCache(ctx context.Context, opts SummaryOptions) (CacheInfo, error) {
+	if err := s.Rescan(ctx, opts); err != nil {
 		return CacheInfo{}, err
 	}
 	return s.CacheStats(ctx, opts)

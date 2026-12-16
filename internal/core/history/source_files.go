@@ -34,6 +34,7 @@ type SourceFileRecord struct {
 	ContextRevision string
 	LastSuccessUTC  *string
 	Stats           SourceCollectStats
+	Diagnostic      *string
 }
 
 // StoredSourceFile is a source registration. Its state never deletes events.
@@ -42,7 +43,6 @@ type StoredSourceFile struct {
 	State        string
 	LastSeenUTC  *string
 	Observations uint64
-	Diagnostic   *string
 }
 
 func (d *DB) SourceFile(ctx context.Context, key SourceFileKey) (StoredSourceFile, error) {
@@ -101,7 +101,7 @@ func storedSourceFile(row sqlcgen.SourceFile) (StoredSourceFile, error) {
 		SourceFileRecord: SourceFileRecord{
 			Key:         SourceFileKey{App: app, Root: row.Root, Path: row.Path},
 			Fingerprint: row.Fingerprint, SizeBytes: uint64(max(0, row.SizeBytes)),
-			MTimeMS: row.MtimeMs, ContextRevision: row.ContextRevision, LastSuccessUTC: row.LastSuccessUtc,
+			MTimeMS: row.MtimeMs, ContextRevision: row.ContextRevision, LastSuccessUTC: row.LastSuccessUtc, Diagnostic: row.Diagnostic,
 			Stats: SourceCollectStats{
 				LinesSeen: uint64(max(0, row.LinesSeen)), BadLines: uint64(max(0, row.BadLines)),
 				SkippedSidechain: uint64(max(0, row.SkippedSidechain)), SkippedSynthetic: uint64(max(0, row.SkippedSynthetic)),
@@ -109,7 +109,7 @@ func storedSourceFile(row sqlcgen.SourceFile) (StoredSourceFile, error) {
 				IgnoredTokenUsageRecord: uint64(max(0, row.IgnoredTokenUsageRecord)), Events: uint64(max(0, row.ParsedEvents)),
 			},
 		},
-		State: row.State, LastSeenUTC: row.LastSeenUtc, Observations: uint64(max(0, row.Observations)), Diagnostic: row.Diagnostic,
+		State: row.State, LastSeenUTC: row.LastSeenUtc, Observations: uint64(max(0, row.Observations)),
 	}, nil
 }
 
@@ -129,7 +129,7 @@ func touchSourceFile(ctx context.Context, q *sqlcgen.Queries, rec SourceFileReco
 	return q.UpsertSourceFile(ctx, sqlcgen.UpsertSourceFileParams{
 		App: rec.Key.App.String(), Root: rec.Key.Root, Path: rec.Key.Path,
 		Fingerprint: rec.Fingerprint, SizeBytes: int64(rec.SizeBytes), MtimeMs: rec.MTimeMS,
-		ContextRevision: rec.ContextRevision, LastSeenUtc: &now, LastSuccessUtc: rec.LastSuccessUTC,
+		ContextRevision: rec.ContextRevision, LastSeenUtc: &now, LastSuccessUtc: rec.LastSuccessUTC, Diagnostic: rec.Diagnostic,
 		LinesSeen: int64(rec.Stats.LinesSeen), BadLines: int64(rec.Stats.BadLines),
 		SkippedSidechain: int64(rec.Stats.SkippedSidechain), SkippedSynthetic: int64(rec.Stats.SkippedSynthetic),
 		SkippedZeroUsage: int64(rec.Stats.SkippedZeroUsage), SkippedNoModel: int64(rec.Stats.SkippedNoModel),
@@ -141,7 +141,7 @@ func touchSourceFile(ctx context.Context, q *sqlcgen.Queries, rec SourceFileReco
 // retractions. Antigravity's physical file may be observed through more than
 // one context. A stable new observation invalidates another root's cache
 // only when the captured byte fingerprint or context no longer matches.
-func touchCollectedFilesInTx(ctx context.Context, q *sqlcgen.Queries, registrations []SourceFileRecord, clock func() string) error {
+func touchCollectedFilesInTx(ctx context.Context, q *sqlcgen.Queries, registrations []SourceFileRecord, zcodeConflicts map[string]uint64, clock func() string) error {
 	const app = model.AntigravityCLI
 	roots := make(map[string]struct{})
 	for _, rec := range registrations {
@@ -172,6 +172,9 @@ func touchCollectedFilesInTx(ctx context.Context, q *sqlcgen.Queries, registrati
 	}
 	slices.Sort(ordered)
 	for _, rec := range registrations {
+		if rec.Key.App == model.ZCode && zcodeConflicts[rec.Key.Path] != 0 {
+			rec.Fingerprint = ""
+		}
 		if err := touchSourceFile(ctx, q, rec, clock()); err != nil {
 			return err
 		}

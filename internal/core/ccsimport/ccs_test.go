@@ -3,6 +3,7 @@ package ccsimport
 import (
 	"bytes"
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,112 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/sqliteengine"
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
+
+func testRequestWrites(t *testing.T, p *ImportPreview, rows []rawRequest) []history.EventWrite {
+	t.Helper()
+	writes, err := stageRequests(t.Context(), nil, p, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return writes
+}
+
+func TestInvalidProxyCannotClaimSession(t *testing.T) {
+	valid := requestTestRaw("valid", "proxy", 1800000100)
+	donor := requestTestRaw("session:two", "session_log", 1800000100)
+	donor.SessionID = requestTestPtr("s")
+	noID, badSemantics := valid, valid
+	noID.RequestID = requestTestPtr("")
+	badSemantics.RequestID = requestTestPtr("bad")
+	badSemantics.InputTokenSemantics = 3
+	for _, invalid := range []rawRequest{noID, badSemantics} {
+		for _, rows := range [][]rawRequest{{invalid, donor}, {invalid, valid, donor}} {
+			var preview ImportPreview
+			writes := testRequestWrites(t, &preview, rows)
+			if preview.RequestsRejected != 1 || preview.RequestsSkippedDuplicateOfProxy != uint64(len(rows)-2) ||
+				len(writes) != 1 || len(writes[0].Aliases) != 1 || writes[0].Aliases[0].Value != "s|two" {
+				t.Errorf("preview=%+v writes=%+v", preview, writes)
+			}
+		}
+	}
+}
+
+func TestCCSRejectsInvalidEventsBeforeMatching(t *testing.T) {
+	p := requestTestRaw("good", "proxy", 1800000100)
+	p.Model = "unknown"
+	d := requestTestRaw("session:one", "session_log", p.CreatedAt)
+	d.SessionID = requestTestPtr("s")
+	badProxy, badDonor := p, d
+	badProxy.RequestID, badProxy.Model = requestTestPtr("bad"), "-_."
+	badDonor.Model = "-"
+	overflow, large := p, d
+	overflow.InputTokens, overflow.OutputTokens = math.MaxInt64, math.MaxInt64
+	large.InputTokens, large.OutputTokens, large.CacheReadTokens = math.MaxInt64, math.MaxInt64, 0
+	overflow.CacheReadTokens, overflow.CacheCreationTokens = 0, 2
+	for _, tc := range []struct {
+		name        string
+		rows        []rawRequest
+		skipped     uint64
+		wantAliases int
+	}{
+		{"donor", []rawRequest{p, badDonor}, 0, 0},
+		{"proxy", []rawRequest{badProxy, d}, 0, 1},
+		{"fallback", []rawRequest{badProxy, p, d}, 1, 1},
+		{"overflow", []rawRequest{overflow, large}, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var preview ImportPreview
+			writes := testRequestWrites(t, &preview, tc.rows)
+			if preview.RequestsRejected != 1 || len(preview.RejectedReasons) != 1 ||
+				preview.RequestsSkippedDuplicateOfProxy != tc.skipped || len(writes) != 1 ||
+				len(writes[0].Aliases) != tc.wantAliases || history.ValidateEventWrite(writes[0]) != nil {
+				t.Fatalf("rejected=%d skipped=%d reasons=%v writes=%+v", preview.RequestsRejected,
+					preview.RequestsSkippedDuplicateOfProxy, preview.RejectedReasons, writes)
+			}
+		})
+	}
+}
+
+func TestCCSProxyDonationCandidateIdentity(t *testing.T) {
+	ctx := t.Context()
+	db, err := history.Open(ctx, filepath.Join(testutil.RecycledTempDir(t), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, session := range []string{"x", "x|y"} {
+		matching := requestTestRaw("matching", "proxy", 1800000100)
+		matching.SessionID = &session
+		donor := requestTestRaw("session:two", "session_log", 1800000100)
+		donor.SessionID = &session
+		other := requestTestRaw("other", "proxy", 1800000101)
+		other.SessionID = requestTestPtr("z")
+		prefix := requestTestRaw("session:one", "proxy", 1800000101)
+		prefix.SessionID = &session
+		missing := prefix
+		missing.SessionID = nil
+		for _, conflict := range []rawRequest{other, prefix, missing} {
+			writes := testRequestWrites(t, &ImportPreview{}, []rawRequest{conflict, donor})
+			if _, err := db.ClassifyImport(ctx, writes, nil); err == nil || !strings.Contains(err.Error(), "身份冲突") {
+				t.Errorf("expected first import to reject conflicting donation %+v, got %v", writes, err)
+			}
+			for _, rows := range [][]rawRequest{{conflict, matching, donor}, {matching, conflict, donor}} {
+				writes := testRequestWrites(t, &ImportPreview{}, rows)
+				if len(writes) != 2 {
+					t.Fatalf("got %d writes, want 2", len(writes))
+				}
+				for _, write := range writes {
+					if strings.HasSuffix(write.EventKey, "|matching") && (len(write.Aliases) != 1 || write.Aliases[0].Value != model.IdentityPair(session, "two")) {
+						t.Errorf("expected alias on compatible proxy, got %+v", writes)
+					}
+				}
+				if _, err := db.ClassifyImport(ctx, writes, nil); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	}
+}
 
 func TestCCSPreviewCommitDiscardBindsGenerationAndTransfersAlias(t *testing.T) {
 	ctx := context.Background()

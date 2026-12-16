@@ -129,3 +129,52 @@ func TestGoldenGoExportExercisesCursorAndFacts(t *testing.T) {
 		t.Fatalf("history witness not re-rooted: %s %v", raw, err)
 	}
 }
+
+func TestCodeBuddyGoldenExport(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	sourceFile := filepath.Join("projects", "demo", "s1.jsonl")
+	if err := os.Mkdir(filepath.Join(root, "data"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join("..", "..", "..", "testdata", "fixtures", "codebuddy", sourceFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, filepath.Dir(sourceFile)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, sourceFile), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	spec := `{"sources":[{"agent":"codebuddy-cli","path":"projects"}],"queries":[{"name":"cli","agent":"codebuddy-cli","by":"model"}]}`
+	if err := os.WriteFile(filepath.Join(root, "oracle-input.json"), []byte(spec), 0600); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
+	data, err := ExportWorkspace(t.Context(), root, at, "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := data.Queries["cli"]
+	counts := q.Summary.Totals.Tokens
+	if q.Summary.Totals.Requests != 2 || counts.Input.String() != "300" || counts.Output.String() != "47" ||
+		counts.CacheWrite.String() != "0" || counts.CacheRead.String() != "1400" {
+		t.Fatalf("CodeBuddy totals %+v", q.Summary.Totals)
+	}
+	rows := q.Events.Rows
+	if len(rows) != 2 || rows[0].RecordID != `["step","m1",2]` || rows[1].RecordID != `["step","m1",1]` ||
+		rows[0].Model != "glm-5.3" || rows[1].Model != "hy4-preview" || rows[0].RowID == rows[1].RowID {
+		t.Fatalf("CodeBuddy replay rows %+v", rows)
+	}
+	for _, row := range rows {
+		if row.Agent != model.CodeBuddyCLI || row.SessionID != "s1" || row.Project != "C:/work/demo" {
+			t.Errorf("CodeBuddy identity %+v", row)
+		}
+	}
+	for _, s := range data.SourceStatus {
+		if s.Agent == model.CodeBuddyCLI && s.Files == 1 && s.Enabled && s.Exists {
+			return
+		}
+	}
+	t.Fatalf("missing healthy CodeBuddy source: %+v", data.SourceStatus)
+}

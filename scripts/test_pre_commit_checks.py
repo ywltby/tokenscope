@@ -116,7 +116,8 @@ class ClassifyCase(unittest.TestCase):
     def test_config_and_gate_changes_fail_closed_to_full(self):
         for path in ("go.mod", "go.sum", "mygo.json", "sqlc.yaml", "build/installer.nsh",
                      "scripts/build-inputs.json", "scripts/pre_commit_checks.py",
-                     "scripts/run_go_tests.py", ".github/workflows/ci.yml", ".githooks/pre-commit"):
+                     "scripts/run_go_tests.py", "scripts/go_fixture_recycler.py",
+                     ".github/workflows/ci.yml", ".githooks/pre-commit"):
             with self.subTest(path=path):
                 plan = self.plan(change("M", path))
                 self.assertEqual(plan["mode"], "full")
@@ -149,9 +150,9 @@ class ClassifyCase(unittest.TestCase):
     def test_go_working_tree_checks_see_untracked_code_and_manifest_children(self):
         plan = self.plan(change("M", "cmd/tool/main.go"),
                          unstaged=["docs/other.md", "docs/privacy.md", "assets/folder/icon.png",
-                                   "other/debug.go", "scripts/run_go_tests.py"])
+                                   "other/debug.go", "scripts/go_fixture_recycler.py", "scripts/run_go_tests.py"])
         self.assertEqual(plan["blocked"], ["assets/folder/icon.png", "docs/privacy.md",
-                                           "other/debug.go", "scripts/run_go_tests.py"])
+                                           "other/debug.go", "scripts/go_fixture_recycler.py", "scripts/run_go_tests.py"])
 
     def test_forced_full_and_scripts_only_use_relevant_guard(self):
         plan = self.plan(change("M", "docs/notes.md"), force_full=True,

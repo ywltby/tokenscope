@@ -33,11 +33,13 @@ type Business struct {
 }
 
 type RootOptions struct {
-	Context    context.Context
-	Gate       *privacy.Gate[Business]
-	Version    func() string
-	OnQuit     func()
-	OnTheme    func(string)
+	Context context.Context
+	Gate    *privacy.Gate[Business]
+	Version func() string
+	OnQuit  func()
+	// OnTheme applies the source and returns its effective appearance for
+	// this frame, including when the system replaces an explicit source.
+	OnTheme    func(string) bool
 	OnLanguage func(string)
 	// OnCloseChoice is called only for an explicit business close dialog.
 	OnCloseChoice func(controller.CloseAction, bool)
@@ -104,7 +106,7 @@ func (v *RootView) Render(c *ui.Context) {
 		if prefs.Theme.Known && prefs.Theme.Value != v.lastTheme {
 			v.lastTheme = prefs.Theme.Value
 			if v.opt.OnTheme != nil {
-				v.opt.OnTheme(v.lastTheme)
+				dark = v.opt.OnTheme(v.lastTheme)
 			}
 		}
 		if prefs.Language.Known && prefs.Language.Value != v.lastLanguage {
@@ -203,10 +205,9 @@ func (v *RootView) renderBusiness(c *ui.Context, p theme.Tokens, m locales.Messa
 				v.settings.render(c.Key("settings-page"), p, m, lang, dark, prefs, b, v.opt.Version)
 			}
 			ui.Row(c.Key("navigation")).Absolute().Top(0).Left(0).Right(0).Height(52).ZIndex(10).
-				AlignItems(ui.Center).Padding(0, 20).Gap(12).
+				AlignItems(ui.Center).Padding(0, 20).Gap(16).
 				Material(theme.GlassSurface(p.Glass, 20)).Children(func() {
-				ui.Text(c, "TokenScope").FontSize(17).FontWeight(600).Width(142)
-				ui.Box(c).Grow(1)
+				ui.Text(c, "TokenScope").FontSize(17).FontWeight(600).SingleLine().Shrink(0)
 				components.Segmented(c.Key("pages"), p, components.SegmentedOptions{
 					Label: m.NavPages(), Selected: &v.page, Items: []components.Segment{{Label: m.Summary()}, {Label: m.Settings()}},
 					OnChange: v.changePage,
@@ -214,8 +215,6 @@ func (v *RootView) renderBusiness(c *ui.Context, p theme.Tokens, m locales.Messa
 				ui.Box(c).Grow(1)
 				if b.Settings != nil && prefs.Theme.Known {
 					themePicker(c.Key("nav-theme"), p, m, prefs.Theme.Value, true, func(name string) { b.Settings.SetTheme(name) })
-				} else {
-					ui.Box(c).Width(100)
 				}
 				ui.Box(c).Absolute().Bottom(0).Left(0).Right(0).Height(1).Background(p.Separator)
 			})

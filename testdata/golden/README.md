@@ -11,6 +11,8 @@
 | `claude_approved/{alias,delimiter}` | 各自独立核销同事实的两条会话别名，以及分隔符导致的副本键碰撞 |
 | `mixed_zone` | 同日同模型的不同来源时区分别归桶，保留 2 次请求、input 40、output 60 |
 
+CodeBuddy CLI 在冻结 Rust 基准后加入。Go 专项 `TestCodeBuddyGoldenExport` 以 `testdata/fixtures/codebuddy/projects/demo/s1.jsonl` 的五行合成记录走完整导出，核对两个步骤各自的模型、会话、项目和身份。四个用量字段应为输入 300、输出 47、缓存写 0、缓存读 1,400。旧夹具逐项核对新增的 CodeBuddy CLI 来源状态。
+
 ## 历史双边对账与当前离线重放
 
 1. 从 `manifest.json` 的完整 SHA 建立独立的临时 detached worktree。仅在该检出应用 `oracle/clock.patch`，再将 `oracle/export_golden_oracle.rs` 复制到该检出的 `crates/tokenscope-core/examples/`。当前 Go 工作树不包含 Rust 源码。前 3 步仅用于从历史提交重新取证，日常复验直接执行第 4 步。

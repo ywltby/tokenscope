@@ -16,6 +16,26 @@ func (d *DB) EventCountOf(ctx context.Context, app model.AgentKind) (uint64, err
 	return uint64(count), err
 }
 
+// StorageCounts reads the file and event counters at the same commit, even
+// if a collector or a CCS import is writing concurrently.
+func (s *ReadSnapshot) StorageCounts(ctx context.Context, apps []model.AgentKind) (files, events uint64, err error) {
+	n, err := s.q.CountSourceFiles(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, app := range apps {
+		count, err := s.q.CountEventsForApp(ctx, app.String())
+		if err != nil {
+			return 0, 0, err
+		}
+		events, err = model.CheckedAddU64(events, uint64(count))
+		if err != nil {
+			return 0, 0, err
+		}
+	}
+	return uint64(n), events, nil
+}
+
 // DailyRollups returns rollups from the same frozen snapshot as query rows.
 func (s *ReadSnapshot) DailyRollups(ctx context.Context, app *model.AgentKind) ([]StoredRollup, error) {
 	if app != nil && *app != model.ClaudeCode {
@@ -88,6 +108,7 @@ func (s *ReadSnapshot) FetchQueryEvents(ctx context.Context, ids []int64) ([]Que
 		}
 		item.Event.RecordID = queryText(r.RecordID, "")
 		item.Event.SessionID = queryText(r.SessionID, "")
+		item.Event.ZCodeSessionPresent = item.Event.Agent == model.ZCode && r.SessionID != nil
 		item.Event.SessionInitialCWD, item.Event.EventCWD = r.SessionInitialCwd, r.EventCwd
 		return item, nil
 	})

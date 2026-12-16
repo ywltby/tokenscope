@@ -110,7 +110,7 @@ func TestTransactionSourceRegistrationInvalidatesOnlyOtherUnequalAntigravityRoot
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if err := touchCollectedFilesInTx(ctx, sqlcgen.New(db.db).WithTx(tx), []SourceFileRecord{main}, db.utcNow); err != nil {
+	if err := touchCollectedFilesInTx(ctx, sqlcgen.New(db.db).WithTx(tx), []SourceFileRecord{main}, nil, db.utcNow); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {

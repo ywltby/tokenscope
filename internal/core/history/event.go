@@ -36,6 +36,8 @@ type EventOrigin struct {
 	SourceModelRaw, PricingModel *string
 	SourceCostUSD                *decimal.Decimal
 	TSPrecisionSeconds           bool
+	// Transient evidence from the validated source snapshot.
+	CCSSuccessfulProxy bool
 }
 
 type EventWrite struct {
@@ -49,6 +51,30 @@ type EventWrite struct {
 	Aliases                                                      []EventAlias
 	Origins                                                      []EventOrigin
 	SourceFile                                                   string
+	// CodeBuddyObservations are additional distinct, native reads of this request in the same round.
+	CodeBuddyObservations []EventWrite
+	// ClaudeObservations retain complete readings for legacy proof checks.
+	// Only session-terminal observations may supply a cross-session alias.
+	ClaudeObservations []EventWrite
+	// Earlier readings supply position evidence only, never the payload.
+	WorkBuddyObservations []model.UsageEvent
+	// Other files may supply the next terminal but cannot prove a split.
+	WorkBuddyRetryPaths []string
+	// A single validated CCS donor can prove a previously imported
+	// session row. Never count this observation as a new origin.
+	CCSSession *EventWrite
+	// Verified during preview and rechecked before commit.
+	cacheRepair *priorProxyTransfer
+	// Set only for a unique redistribution of a complete CCS snapshot.
+	PreviousProxy *ClaudeProxyClaims
+	// Set on both proxies when different generations wrote the two
+	// spellings of a single verified CCS donor to separate rows.
+	ProxySplit *ClaudeProxySplit
+	// A legacy group unresolved by session matching must be fully
+	// accounted for by the declaring proxies in this snapshot.
+	RequireProxyDeclaration bool
+	// The declared proxy arrived after its message had been donated.
+	declaration *claudeDeclaration
 }
 
 type EventRetraction struct {
@@ -56,9 +82,16 @@ type EventRetraction struct {
 }
 
 type WriteSummary struct {
+	ImportCorrections
 	Inserted, Updated, Deleted, Unchanged, Conflicts, Stale, AliasesAdded, OriginsAdded, Merged, OverlapCandidates uint64
-	ModelsCorrected, AmbiguousModels                                                                               uint64
-	InsertedTokens                                                                                                 model.BigTokenCounts
+	ModelsCorrected, AmbiguousModels, AmbiguousQuotaPairs                                                          uint64
+	InsertedTokens, RemovedTokens                                                                                  model.BigTokenCounts
+	ZCodeConflicts                                                                                                 map[string]uint64
+	ZCodeLegacySessions                                                                                            map[string]uint64
+	UnprovenNative                                                                                                 map[model.AgentKind]uint64
+	UnprovenClaude                                                                                                 uint64
+	AmbiguousClaudeProxies                                                                                         uint64
+	retryFiles                                                                                                     map[SourceFileKey]bool
 }
 
 type WriteClass string
@@ -99,6 +132,12 @@ func validateWrite(w EventWrite) error {
 		if o.App != w.App || o.Kind == "" || o.Key == "" {
 			return fmt.Errorf("无效的事件来源（来源键 %s）", w.EventKey)
 		}
+	}
+	if len(w.CodeBuddyObservations) != 0 {
+		return validateCodeBuddyObservations(w)
+	}
+	if w.App == model.ZCode {
+		return validateZCodeWrite(w)
 	}
 	return nil
 }
@@ -191,6 +230,13 @@ func readHits(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (rows []Row
 	if _, err := add(q.FindEventByKey(ctx, w.EventKey)); err != nil {
 		return nil, false, err
 	}
+	for _, o := range w.CodeBuddyObservations {
+		if o.EventKey != w.EventKey {
+			if _, err := add(q.FindEventByKey(ctx, o.EventKey)); err != nil {
+				return nil, false, err
+			}
+		}
+	}
 	mirror := codexMirror(w)
 	for _, o := range w.Origins {
 		if mirror != nil && o.Kind == mirror.Kind && o.Key == mirror.Key {
@@ -206,6 +252,42 @@ func readHits(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (rows []Row
 			return nil, false, err
 		}
 		byCopy = byCopy || (hit && a.Scheme == "claude-copy")
+		if c := w.PreviousProxy; c != nil && c.legacy[a.Value] != "" {
+			if _, err := add(q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{App: a.App.String(), Scheme: a.Scheme, Value: c.legacy[a.Value]})); err != nil {
+				return nil, false, err
+			}
+		}
+	}
+	if row, ok, err := oldSessionHit(ctx, q, w); err != nil {
+		return nil, false, err
+	} else if ok && !seen[row.ID] {
+		rows = append(rows, row)
+	}
+	if len(rows) == 0 {
+		if row, ok, err := legacyPairHit(ctx, q, w); err != nil {
+			return nil, false, err
+		} else if ok {
+			return []Row{row}, false, nil
+		}
+	}
+	if len(rows) == 0 && w.App == model.Codex && nonempty(w.SessionID) && nonempty(w.RecordID) &&
+		len(w.Aliases) == 1 && w.Aliases[0].Scheme == "codex-response" && strings.HasPrefix(w.Aliases[0].Value, "codex|2|") {
+		// A moved rollout may have only the ambiguous v1 alias in history.
+		// Treat it as a hint, never as proof of the split between IDs.
+		id, err := q.FindEventByAlias(ctx, sqlcgen.FindEventByAliasParams{
+			App: w.App.String(), Scheme: "codex-response", Value: "codex|1|" + *w.SessionID + "|" + *w.RecordID,
+		})
+		if err == nil {
+			old, err := q.GetEvent(ctx, id)
+			if err != nil {
+				return nil, false, err
+			}
+			if old.App == w.App.String() && sameText(old.SessionID, w.SessionID) && sameText(old.RecordID, w.RecordID) {
+				return []Row{Row(old)}, false, nil
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, false, err
+		}
 	}
 	if len(rows) == 0 && mirror != nil {
 		if _, err := add(q.FindEventByOrigin(ctx, sqlcgen.FindEventByOriginParams{Kind: mirror.Kind, OriginKey: mirror.Key})); err != nil {
@@ -224,7 +306,7 @@ func (d *DB) ClassifyWrite(ctx context.Context, w EventWrite) (WriteClass, error
 		return "", err
 	}
 	defer s.Close()
-	rows, byCopy, err := readHits(ctx, s.q, w)
+	rows, byCopy, err := readHits(ctx, s.q, withCodeBuddyEvidence(w))
 	if err != nil {
 		return "", err
 	}
@@ -241,16 +323,67 @@ func (d *DB) ClassifyWrite(ctx context.Context, w EventWrite) (WriteClass, error
 		}
 		return Insert, nil
 	case 1:
-		return classifyRow(rows[0], w, byCopy)
+		decision, err := classifyStoredRow(ctx, s.q, rows[0], w, byCopy)
+		return decision.class, err
 	default:
 		return "", errors.New("身份冲突：多个身份分别指向不同事件")
 	}
+}
+
+type storedWriteDecision struct {
+	class          WriteClass
+	payload        EventWrite
+	meta           *codeBuddyMetaUpdate
+	legacySession  bool
+	nativeWinner   string
+	unprovenNative bool
+	claudeWinner   string
+	unprovenClaude bool
+}
+
+func classifyStoredRow(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWrite, byCopy bool) (storedWriteDecision, error) {
+	if w.App == model.ZCode && row.SessionID == nil && !nonempty(w.SessionID) {
+		return classifyNullableZCodeSession(ctx, q, row, w)
+	}
+	if nativeCodeBuddy(w) && row.OriginRank == int64(NativeLog) {
+		return selectCodeBuddyWinner(ctx, q, row, w)
+	}
+	if nativeClaude(w) && row.OriginRank == int64(NativeLog) {
+		return selectClaudeWinner(ctx, q, row, w, byCopy)
+	}
+	if candidate, ok := rankedObservation(w); ok {
+		if row.OriginRank == int64(NativeLog) && !(codexMirror(w) != nil && !nonempty(row.RecordID)) {
+			return selectNativeWinner(ctx, q, row, w, candidate)
+		}
+		// A first native observation may replace a CCS row or strengthen
+		// a Codex count. Keep the established precedence checks.
+		class, err := classifyRow(row, w, byCopy)
+		d := storedWriteDecision{class: class, payload: w}
+		if class == Update {
+			d.nativeWinner = w.EventKey
+		}
+		return d, err
+	}
+	w = bestCodeBuddyObservation(w)
+	class, err := classifyImportRow(ctx, q, row, w, byCopy)
+	d := storedWriteDecision{class: class, payload: w}
+	// Promotion keeps the original CCS event key. Persist the actual
+	// native terminal before the other streaming origins become ambiguous.
+	if class == Update && nativeClaude(w) {
+		if _, ok := claudeRead(w); ok {
+			d.claudeWinner = w.EventKey
+		}
+	}
+	return d, err
 }
 
 func classifyRow(row Row, w EventWrite, byCopy bool) (WriteClass, error) {
 	old, err := row.TokensParsed()
 	if err != nil {
 		return "", err
+	}
+	if w.App == model.ZCode {
+		return classifyZCodeRow(row, w, old), nil
 	}
 	rowTime := time.Unix(row.TsSeconds, row.TsNanos)
 	if byCopy && rowTime.Equal(w.TS) && row.ModelRaw == w.ModelRaw && old == w.Tokens {
@@ -389,7 +522,10 @@ func insertEvent(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (int64, 
 }
 
 func updateEvent(ctx context.Context, q *sqlcgen.Queries, id int64, w EventWrite, parserRev int64) error {
-	p := eventParams(id, w, parserRev)
+	return updateEventRow(ctx, q, Row(eventParams(id, w, parserRev)))
+}
+
+func updateEventRow(ctx context.Context, q *sqlcgen.Queries, p Row) error {
 	return q.UpdateEvent(ctx, sqlcgen.UpdateEventParams{ID: p.ID, EventKey: p.EventKey, TsSeconds: p.TsSeconds, TsNanos: p.TsNanos,
 		ModelRaw: p.ModelRaw, ModelIdentity: p.ModelIdentity, IdentityRevision: p.IdentityRevision, SessionID: p.SessionID, RecordID: p.RecordID,
 		ProjectKey: p.ProjectKey, SessionInitialCwd: p.SessionInitialCwd, EventCwd: p.EventCwd, InputTokens: p.InputTokens, OutputTokens: p.OutputTokens,

@@ -79,6 +79,14 @@ func TestReportSourceStatusRealJunctionAndHealthySibling(t *testing.T) {
 	agFault, clFault := SourceFault{Kind: FaultFileConflict, Path: agRoot}, SourceFault{Kind: FaultFileConflict, Path: claudeRoot}
 	verify(statusFind(t, conflicting, model.AntigravityCLI), "conflict", agRoot, 0, agFault)
 	verify(statusFind(t, conflicting, model.ClaudeCode), "conflict", claudeRoot, 0, clFault)
+	svc := NewService(ServiceConfig{})
+	defer svc.Close()
+	summary, err := svc.Summary(t.Context(), SummaryOptions{DataDir: filepath.Join(temp, "data"), Settings: cfg, Discovery: &metadata})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Release(summary.QueryID)
+	assertSharedWarningOwners(t, summary, "文件归属冲突", model.ClaudeCode, model.AntigravityCLI)
 
 	healthy := filepath.Join(temp, "healthy")
 	makeTranscript(healthy)

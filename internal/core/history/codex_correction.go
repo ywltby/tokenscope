@@ -13,10 +13,31 @@ import (
 // collection and ordinary identity processing. Import and legacy migrations
 // intentionally continue to use writeEventsInTx without candidate matching.
 func writeCollectedEventsInTx(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite, generation uint64,
-	allowProofCorrection map[int]bool, persistedMax *int64, summary *WriteSummary) (bool, error) {
-	changed := false
+	allowProofCorrection map[int]bool, persistedMax *int64, summary *WriteSummary, holdClaude map[int]bool) (bool, error) {
+	changed, err := splitWorkBuddyBatch(ctx, q, writes, allowProofCorrection, summary)
+	if err != nil {
+		return false, err
+	}
 	for i, w := range writes {
-		if weakCodex(w) && w.Precedence == NativeLog {
+		if holdClaude[i] {
+			summary.rejectClaude(w)
+			continue
+		}
+		if conflict, err := collidedPair(ctx, q, w, nil); err != nil {
+			return false, err
+		} else if conflict.owner != 0 {
+			if conflict.winner == "" {
+				summary.rejectNative(w)
+				continue
+			}
+			if !allowProofCorrection[i] {
+				return false, errNeedsCorrectionBackup
+			}
+			if err := conflict.split(ctx, q, w, summary); err != nil {
+				return false, err
+			}
+			changed = true
+		} else if weakCodex(w) && w.Precedence == NativeLog {
 			next, handled, corrected, err := correctCollectedCodexModel(ctx, q, w, generation, summary)
 			if err != nil {
 				return false, err

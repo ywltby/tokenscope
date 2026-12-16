@@ -5,6 +5,9 @@ SELECT value FROM history_meta WHERE key = ?;
 INSERT INTO history_meta (key, value) VALUES (?, ?)
 ON CONFLICT(key) DO UPDATE SET value = excluded.value;
 
+-- name: DeleteMeta :exec
+DELETE FROM history_meta WHERE key = ?;
+
 -- name: ListMetaAfter :many
 SELECT key, value FROM history_meta
 WHERE key > sqlc.arg(after_key)
@@ -61,6 +64,14 @@ SELECT event_id FROM event_aliases WHERE app = sqlc.arg(app)
 -- name: FindEventByOrigin :one
 SELECT event_id FROM event_origins WHERE origin_kind = sqlc.arg(kind) AND origin_key = sqlc.arg(origin_key);
 
+-- name: CountCodexProofs :one
+SELECT
+  (SELECT COUNT(*) FROM event_aliases a WHERE a.event_id = sqlc.arg(event_id)) AS aliases,
+  (SELECT COUNT(*) FROM event_origins o WHERE o.event_id = sqlc.arg(event_id)) AS origins,
+  (SELECT COUNT(*) FROM event_origins f WHERE f.event_id = sqlc.arg(event_id)
+     AND (app <> 'codex' OR origin_kind <> 'native_file' OR import_run_id IS NOT NULL
+          OR source_cost_usd IS NOT NULL OR pricing_model IS NOT NULL OR source_model_raw IS NOT NULL)) AS foreign_origins;
+
 -- name: FindOldCodexModelCandidates :many
 SELECT id FROM usage_events
 WHERE app = 'codex' AND origin_rank = 1 AND parser_revision < 2
@@ -116,6 +127,129 @@ VALUES (sqlc.arg(event_id), sqlc.arg(kind), sqlc.arg(origin_key), sqlc.arg(app),
   sqlc.arg(parser_revision), sqlc.narg(source_model_raw), sqlc.narg(pricing_model), sqlc.narg(source_cost_usd),
   sqlc.arg(ts_precision_seconds))
 ON CONFLICT(origin_kind, origin_key) DO NOTHING;
+
+-- name: ListCodeBuddyOriginKeysBefore :many
+SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
+WHERE event_id = sqlc.arg(event_id) AND app = 'codebuddy-cli' AND origin_kind = 'native_file'
+  AND origin_key >= 'native|codebuddy-cli|' AND origin_key < sqlc.arg(before_key)
+ORDER BY origin_key DESC
+LIMIT sqlc.arg(page_size);
+
+-- name: ListNativeOriginKeysAfter :many
+SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
+WHERE event_id = sqlc.arg(event_id) AND app = sqlc.arg(app) AND origin_kind = 'native_file'
+  AND origin_key > sqlc.arg(after_key)
+ORDER BY origin_key LIMIT sqlc.arg(page_size);
+
+-- name: CountPendingClaudeProxies :one
+SELECT COUNT(*) FROM history_meta AS p
+JOIN event_aliases AS a ON a.app='claude-code' AND a.identity_scheme='claude-message'
+  AND a.identity_value=p.value AND p.key='claude_pending_proxy:' || a.event_id
+WHERE p.key GLOB 'claude_pending_proxy:*';
+
+-- These event-local probes run for each message. Without the event index,
+-- ORDER BY or GLOB can cause a scan of every Claude alias or proxy instead.
+-- name: ListClaudeProxyMessages :many
+SELECT identity_value FROM event_aliases INDEXED BY idx_alias_event
+WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code' AND identity_scheme = 'claude-message'
+ORDER BY identity_value;
+
+-- name: FindClaudeProxyOrigin :one
+SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
+WHERE event_id = sqlc.arg(event_id) AND origin_kind = 'ccs_request'
+  AND origin_key GLOB 'ccs|claude|proxy|*'
+ORDER BY id LIMIT 1;
+
+-- name: ClaudeCCSReceipts :many
+SELECT o.origin_key, o.source_model_raw, r.id AS batch_id,
+  r.requests_inserted, r.requests_updated, r.net_input_tokens, r.net_output_tokens,
+  r.net_cache_write_tokens, r.net_cache_read_tokens
+FROM event_origins o INDEXED BY idx_origin_event
+JOIN import_runs r ON r.id = o.import_run_id
+WHERE o.event_id = sqlc.arg(event_id) AND o.app='claude-code' AND o.origin_kind='ccs_request'
+  AND r.logical_source='ccs' AND r.status='committed'
+ORDER BY o.id;
+
+-- name: ClaudeMessageProxy :one
+SELECT o.origin_key, u.origin_rank, u.session_id, u.record_id
+FROM event_aliases a
+JOIN usage_events u ON u.id=a.event_id
+JOIN event_origins o INDEXED BY idx_origin_event ON o.event_id=u.id
+WHERE a.app='claude-code' AND a.identity_scheme='claude-message' AND a.identity_value=sqlc.arg(value)
+  AND o.origin_kind='ccs_request' AND o.origin_key GLOB 'ccs|claude|proxy|*'
+ORDER BY o.id LIMIT 1;
+
+-- name: ClaudeProxyBinding :one
+SELECT u.session_id, u.record_id,
+  EXISTS (SELECT 1 FROM event_aliases a WHERE a.event_id=u.id AND a.identity_scheme='claude-message') AS claimed
+FROM event_origins o JOIN usage_events u ON u.id=o.event_id
+WHERE o.origin_kind='ccs_request' AND o.origin_key=sqlc.arg(origin_key) AND u.app='claude-code';
+
+-- name: ClaudeProxyAliasGeneration :one
+SELECT a.event_id, a.created_generation
+FROM event_aliases a JOIN event_origins o ON o.event_id = a.event_id
+WHERE a.app='claude-code' AND a.identity_scheme='claude-message' AND a.identity_value=sqlc.arg(value)
+  AND o.app='claude-code' AND o.origin_kind='ccs_request' AND o.origin_key=sqlc.arg(origin_key)
+  AND o.source_model_raw=sqlc.arg(model);
+
+-- name: ClaudeProxyBatchWithoutCacheWrites :one
+SELECT EXISTS (
+  SELECT 1 FROM event_origins o JOIN import_runs r ON r.id=o.import_run_id
+  WHERE o.event_id=sqlc.arg(event_id) AND o.app='claude-code'
+    AND o.origin_kind='ccs_request' AND o.origin_key=sqlc.arg(origin_key)
+    AND r.logical_source='ccs' AND r.status='committed' AND r.requests_inserted>0
+    AND r.requests_updated=0 AND r.requests_unchanged=0 AND r.requests_stale=0
+    AND r.requests_conflicted=0 AND r.net_cache_write_tokens='0'
+    AND NOT EXISTS (SELECT 1 FROM import_runs later WHERE later.id>r.id AND later.requests_updated>0)
+) AS verified;
+
+-- name: ClaudeProxyTransferAudit :one
+SELECT o.id AS origin_id, r.id AS run_id, r.started_utc, r.source_path,
+  (SELECT value FROM history_meta WHERE key='created_utc') AS created,
+  CAST(coalesce((SELECT max(id) FROM import_runs WHERE requests_updated>0),0) AS INTEGER) AS last_update
+FROM event_origins o JOIN import_runs r ON r.id=o.import_run_id
+WHERE o.event_id=sqlc.arg(event_id) AND o.app='claude-code'
+  AND o.origin_kind='ccs_request' AND o.origin_key=sqlc.arg(origin_key)
+  AND o.source_model_raw=sqlc.arg(model)
+  AND r.logical_source='ccs' AND r.status='committed';
+
+-- name: ListEncodedClaudeMessages :many
+SELECT identity_value FROM event_aliases INDEXED BY idx_alias_event
+WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code' AND identity_scheme = 'claude-message'
+  AND identity_value GLOB 'v2:*' AND instr(identity_value, '|') = 0
+ORDER BY identity_value;
+
+-- name: ListClaudeCopyAliases :many
+SELECT identity_value FROM event_aliases INDEXED BY idx_alias_event
+WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code' AND identity_scheme = 'claude-copy'
+ORDER BY identity_value;
+
+-- name: CountClaudeLinks :one
+SELECT
+  (SELECT COUNT(*) FROM event_aliases a WHERE a.event_id = sqlc.arg(event_id)) AS aliases,
+  (SELECT COUNT(*) FROM event_aliases m WHERE m.event_id = sqlc.arg(event_id)
+    AND m.app='claude-code' AND m.identity_scheme='claude-message') AS messages,
+  (SELECT COUNT(*) FROM event_origins o WHERE o.event_id = sqlc.arg(event_id)) AS origins;
+
+-- name: RemoveClaudeCopyAlias :execrows
+DELETE FROM event_aliases
+WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code'
+  AND identity_scheme = 'claude-copy' AND identity_value = sqlc.arg(identity_value);
+
+-- name: RemoveClaudeMessageAlias :execrows
+DELETE FROM event_aliases
+WHERE event_id = sqlc.arg(event_id) AND app = 'claude-code'
+  AND identity_scheme = 'claude-message' AND identity_value = sqlc.arg(identity_value);
+
+-- name: UpgradeClaudeMessageAlias :execrows
+UPDATE OR REPLACE event_aliases SET identity_value = sqlc.arg(new_value)
+WHERE event_aliases.event_id = sqlc.arg(event_id) AND event_aliases.app = 'claude-code'
+  AND event_aliases.identity_scheme = 'claude-message' AND event_aliases.identity_value = sqlc.arg(old_value)
+  AND NOT EXISTS (
+    SELECT 1 FROM event_aliases other
+    WHERE other.app = 'claude-code' AND other.identity_scheme = 'claude-message'
+      AND other.identity_value = sqlc.arg(new_value) AND other.event_id <> sqlc.arg(event_id)
+  );
 
 -- name: RemoveEventOrigins :exec
 DELETE FROM event_origins WHERE event_id = ?;
@@ -233,6 +367,17 @@ UPDATE event_aliases SET event_id=sqlc.arg(keeper)
 WHERE app=sqlc.arg(app) AND identity_scheme=sqlc.arg(scheme)
   AND identity_value=sqlc.arg(value) AND event_id=sqlc.arg(previous_owner);
 
+-- name: ReanchorNativePair :execrows
+UPDATE usage_events SET event_key=sqlc.arg(winner_key)
+WHERE usage_events.id=sqlc.arg(id) AND event_key=sqlc.arg(previous_key) AND origin_rank=1
+  AND EXISTS (SELECT 1 FROM event_origins WHERE event_id=sqlc.arg(id)
+              AND origin_kind='native_file' AND origin_key=sqlc.arg(winner_key));
+
+-- name: ReplacePairAlias :execrows
+UPDATE event_aliases SET identity_value=sqlc.arg(new_value)
+WHERE event_id=sqlc.arg(event_id) AND app=sqlc.arg(app)
+  AND identity_scheme=sqlc.arg(scheme) AND identity_value=sqlc.arg(old_value);
+
 -- name: TransferOrigin :exec
 UPDATE event_origins SET event_id=sqlc.arg(keeper)
 WHERE origin_kind=sqlc.arg(kind) AND origin_key=sqlc.arg(origin_key)
@@ -258,17 +403,17 @@ SELECT COUNT(*) FROM source_files;
 
 -- name: UpsertSourceFile :exec
 INSERT INTO source_files(app, root, path, fingerprint, size_bytes, mtime_ms, context_revision,
-  state, last_seen_utc, last_success_utc, observations, lines_seen, bad_lines, skipped_sidechain,
+  state, last_seen_utc, last_success_utc, diagnostic, observations, lines_seen, bad_lines, skipped_sidechain,
   skipped_synthetic, skipped_zero_usage, skipped_no_model, ignored_token_usage_record, parsed_events)
 VALUES(sqlc.arg(app), sqlc.arg(root), sqlc.arg(path), sqlc.arg(fingerprint), sqlc.arg(size_bytes),
   sqlc.arg(mtime_ms), sqlc.arg(context_revision), 'present', sqlc.narg(last_seen_utc), sqlc.narg(last_success_utc),
-  1, sqlc.arg(lines_seen), sqlc.arg(bad_lines), sqlc.arg(skipped_sidechain), sqlc.arg(skipped_synthetic),
+  sqlc.narg(diagnostic), 1, sqlc.arg(lines_seen), sqlc.arg(bad_lines), sqlc.arg(skipped_sidechain), sqlc.arg(skipped_synthetic),
   sqlc.arg(skipped_zero_usage), sqlc.arg(skipped_no_model), sqlc.arg(ignored_token_usage_record), sqlc.arg(parsed_events))
 ON CONFLICT(app, root, path) DO UPDATE SET
   fingerprint=excluded.fingerprint, size_bytes=excluded.size_bytes, mtime_ms=excluded.mtime_ms,
   context_revision=excluded.context_revision, state='present', last_seen_utc=excluded.last_seen_utc,
   last_success_utc=COALESCE(excluded.last_success_utc,source_files.last_success_utc),
-  observations=source_files.observations+1, lines_seen=excluded.lines_seen,
+  diagnostic=excluded.diagnostic, observations=source_files.observations+1, lines_seen=excluded.lines_seen,
   bad_lines=excluded.bad_lines, skipped_sidechain=excluded.skipped_sidechain,
   skipped_synthetic=excluded.skipped_synthetic, skipped_zero_usage=excluded.skipped_zero_usage,
   skipped_no_model=excluded.skipped_no_model, ignored_token_usage_record=excluded.ignored_token_usage_record,
@@ -281,6 +426,10 @@ WHERE app=sqlc.arg(app) AND root=sqlc.arg(root) AND path=sqlc.arg(path);
 -- name: SetSourceFileUnreadable :execrows
 UPDATE source_files SET state='unreadable', diagnostic=sqlc.narg(diagnostic)
 WHERE app=sqlc.arg(app) AND root=sqlc.arg(root) AND path=sqlc.arg(path);
+
+-- name: RetrySourcePath :exec
+UPDATE source_files SET fingerprint=''
+WHERE app=sqlc.arg(app) AND path=sqlc.arg(path) AND fingerprint<>'';
 
 -- name: InvalidateSourceContext :exec
 UPDATE source_files SET fingerprint=''

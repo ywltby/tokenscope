@@ -60,6 +60,11 @@ type ImportPreview struct {
 	RejectedReasons                 []string             `json:"rejected_reasons"`
 	WouldInsert                     uint64               `json:"would_insert"`
 	WouldUpdate                     uint64               `json:"would_update"`
+	WouldCorrect                    uint64               `json:"would_correct"`
+	WouldIncreaseTokens             model.BigTokenCounts `json:"would_increase_tokens"`
+	WouldDecreaseTokens             model.BigTokenCounts `json:"would_decrease_tokens"`
+	WouldMerge                      uint64               `json:"would_merge"`
+	WouldRemoveTokens               model.BigTokenCounts `json:"would_remove_tokens"`
 	WouldUnchanged                  uint64               `json:"would_unchanged"`
 	WouldConflict                   uint64               `json:"would_conflict"`
 	WouldStale                      uint64               `json:"would_stale"`
@@ -81,6 +86,11 @@ type ImportReport struct {
 	LogicalSource      string               `json:"logical_source"`
 	RequestsInserted   uint64               `json:"requests_inserted"`
 	RequestsUpdated    uint64               `json:"requests_updated"`
+	RequestsCorrected  uint64               `json:"requests_corrected"`
+	IncreasedTokens    model.BigTokenCounts `json:"increased_tokens"`
+	DecreasedTokens    model.BigTokenCounts `json:"decreased_tokens"`
+	RequestsMerged     uint64               `json:"requests_merged"`
+	RemovedTokens      model.BigTokenCounts `json:"removed_tokens"`
 	RequestsUnchanged  uint64               `json:"requests_unchanged"`
 	RequestsConflicted uint64               `json:"requests_conflicted"`
 	RequestsStale      uint64               `json:"requests_stale"`
@@ -177,9 +187,17 @@ func (i *Importer) Preview(ctx context.Context, path string, opts PreviewOptions
 		RequestsTotal: uint64(len(requests)), RollupsTotal: uint64(len(rollups)),
 		RejectedReasons: []string{}, OverlapExamples: []string{}, UnsupportedApps: []UnsupportedApp{},
 	}
-	writes := collectRequestWrites(&p, requests)
+	snap, err := i.history.ReadSnapshot(ctx)
+	if err != nil {
+		return ImportPreview{}, err
+	}
+	defer snap.Close()
+	writes, err := stageRequests(ctx, snap, &p, requests)
+	if err != nil {
+		return ImportPreview{}, err
+	}
 	rw := collectRollupWrites(&p, rollups)
-	classes, err := i.history.ClassifyImport(ctx, writes, rw)
+	classes, err := snap.ClassifyImport(ctx, writes, rw)
 	if err != nil {
 		return ImportPreview{}, err
 	}
@@ -206,10 +224,12 @@ func (i *Importer) Preview(ctx context.Context, path string, opts PreviewOptions
 	return p, nil
 }
 
-func collectRequestWrites(p *ImportPreview, rows []RawRequest) []history.EventWrite {
-	index := buildProxyIndex(rows)
+func stageRequests(ctx context.Context, snap *history.ReadSnapshot, p *ImportPreview, rows []RawRequest) ([]history.EventWrite, error) {
 	unsupported := make(map[string]uint64)
 	var writes []history.EventWrite
+	// Only validated rows participate in matching. Keep source order for
+	// diagnostics and for otherwise indistinguishable proxy candidates.
+	valid := make([]int, 0, len(rows))
 	for n := range rows {
 		row := &rows[n]
 		app, ok := mapApp(row.AppType)
@@ -218,11 +238,10 @@ func collectRequestWrites(p *ImportPreview, rows []RawRequest) []history.EventWr
 			p.RequestsSkippedOtherApp++
 			continue
 		}
-		if index.isDuplicateSessionRow(n) {
-			p.RequestsSkippedDuplicateOfProxy++
-			continue
-		}
 		w, err := requestWrite(app, row, LogicalSource)
+		if err == nil {
+			err = history.ValidateEventWrite(w)
+		}
 		if err != nil {
 			p.RequestsRejected++
 			if len(p.RejectedReasons) < 20 {
@@ -230,16 +249,42 @@ func collectRequestWrites(p *ImportPreview, rows []RawRequest) []history.EventWr
 			}
 			continue
 		}
-		index.inheritAliases(n, &w)
+		valid = append(valid, n)
 		writes = append(writes, w)
 	}
+	index, err := matchProxyRows(ctx, snap, rows, valid)
+	if err != nil {
+		return nil, err
+	}
+	// Keep the exact skipped observation for a historical merge or spelling upgrade.
+	// Copy it before compacting, even when the donor precedes the proxy.
+	for i, n := range valid {
+		writes[i].ProxySplit = index.splits[n]
+		writes[i].RequireProxyDeclaration = index.legacyGroups[n]
+		if s, ok := index.session[n]; ok && (s.legacy || len(index.inherited[n]) == 1) {
+			donor := writes[s.write]
+			writes[i].CCSSession = &donor
+			writes[i].PreviousProxy = s.previous
+		}
+	}
+	kept := writes[:0]
+	for i, n := range valid {
+		if index.isDuplicateSessionRow(n) {
+			p.RequestsSkippedDuplicateOfProxy++
+			continue
+		}
+		index.inheritAliases(n, &writes[i])
+		kept = append(kept, writes[i])
+	}
+	clear(writes[len(kept):])
+	writes = kept
 	p.RequestsImportable = uint64(len(writes))
 	p.RecordsWithoutProject = p.RequestsImportable
 	for app, n := range unsupported {
 		p.UnsupportedApps = append(p.UnsupportedApps, UnsupportedApp{app, n})
 	}
 	sort.Slice(p.UnsupportedApps, func(a, b int) bool { return p.UnsupportedApps[a].App < p.UnsupportedApps[b].App })
-	return writes
+	return writes, nil
 }
 
 func collectRollupWrites(p *ImportPreview, rows []RawRollup) []history.DailyRollupWrite {
@@ -298,6 +343,8 @@ func rollupWrite(app model.AgentKind, raw RawRollup, zone string) (history.Daily
 
 func classifyPreview(p *ImportPreview, writes []history.EventWrite, classes history.ImportClasses) {
 	p.HistoryGeneration = classes.Generation
+	p.WouldMerge, p.WouldRemoveTokens = classes.Merged, classes.RemovedTokens
+	p.WouldCorrect, p.WouldIncreaseTokens, p.WouldDecreaseTokens = classes.Corrected, classes.IncreasedTokens, classes.DecreasedTokens
 	for n, class := range classes.Events {
 		w := &writes[n]
 		switch class {
@@ -362,6 +409,8 @@ func (i *Importer) Commit(ctx context.Context, planID string, policy history.Rol
 	}
 	return ImportReport{
 		RunID: out.RunID, LogicalSource: LogicalSource, RequestsInserted: out.Events.Inserted, RequestsUpdated: out.Events.Updated,
+		RequestsMerged: out.Events.Merged, RemovedTokens: out.Events.RemovedTokens,
+		RequestsCorrected: out.Events.Corrected, IncreasedTokens: out.Events.IncreasedTokens, DecreasedTokens: out.Events.DecreasedTokens,
 		RequestsUnchanged: out.Events.Unchanged, RequestsConflicted: out.Events.Conflicts, RequestsStale: out.Events.Stale,
 		RequestsOverlap: out.Events.OverlapCandidates, RollupsSnapshotted: out.Rollups.Inserted + out.Rollups.Replaced,
 		RollupsConflicted: out.Rollups.Conflicted, NetNewTokens: out.Events.InsertedTokens, GenerationAfter: out.GenerationAfter,

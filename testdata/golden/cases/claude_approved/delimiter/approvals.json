@@ -1,6 +1,24 @@
 [
   {
     "fixture": "claude_approved/delimiter",
+    "go": "7|disabled-d76b56741d9489c6|claude-terminal-v5",
+    "pointer": "/history/source_files/0/context_revision",
+    "rust": "7|disabled-d76b56741d9489c6"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": "7|disabled-d76b56741d9489c6|claude-terminal-v5",
+    "pointer": "/history/source_files/1/context_revision",
+    "rust": "7|disabled-d76b56741d9489c6"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": "v2:666978747572652d61:6d7c72",
+    "pointer": "/history/event_aliases/0/identity_value",
+    "rust": "fixture-a|m|r"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
     "go": 2,
     "pointer": "/history/event_aliases/1/event_id",
     "rust": 1
@@ -400,5 +418,17 @@
     "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:sha:b9a80c8d0cba1afe|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
     "pointer": "/queries/copies/summary/pricing_revision",
     "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:b9a80c8d0cba1afe|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  },
+  {
+    "fixture": "claude_approved/delimiter",
+    "go": {
+      "agent": "codebuddy-cli",
+      "dir": "<WORKSPACE_ROOT>/fixture-home/.codebuddy/projects",
+      "enabled": true,
+      "exists": false,
+      "files": 0,
+      "state": "disabled"
+    },
+    "pointer": "/source_status/5"
   }
 ]

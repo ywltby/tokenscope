@@ -28,7 +28,7 @@ pwsh -NoProfile -File scripts/verify_go_package.ps1 -InstallerPath build/windows
 
 ## 远端工作流
 
-- `CI` 和 `Native UI E2E` 在 PR 与 main 运行。CI 分开执行无 CGO 和竞态检查；原生端到端验收另跑 19 个场景。
+- `CI` 和 `Native UI E2E` 在 PR 与 main 运行。CI 分开执行无 CGO 和竞态检查。原生端到端验收运行注册表中的全部场景。
 - `Install test` 在涉及产物的 PR 运行，可通过 `workflow_dispatch` 实跑；`Native UI E2E` 也有独立手动入口。两者都不发布。
 - `Release` 监听 main 与版本标签。main 版本不变时只跑发布门禁。版本递增后，同一份生产安装包依次通过包内程序实测、五个安装场景、按登记起点的升级矩阵及两条连续升级链，再创建标签和 GitHub Release；0.x 产物标为预发布。同一 SHA 的重跑互相替换，不取消其他 SHA 的发布。
 - 验证通过后由发布作业创建版本标签，不提前手推标签。已公开的标签和附件不能覆盖或指向另一个提交。

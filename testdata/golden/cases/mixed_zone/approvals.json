@@ -1,6 +1,12 @@
 [
   {
     "fixture": "mixed_zone",
+    "go": "7|disabled-d76b56741d9489c6|claude-terminal-v5",
+    "pointer": "/history/source_files/0/context_revision",
+    "rust": "7|disabled-d76b56741d9489c6"
+  },
+  {
+    "fixture": "mixed_zone",
     "pointer": "/queries/mixed/events/rows/1",
     "go": {
       "agent": "claude-code",
@@ -81,7 +87,7 @@
   {
     "fixture": "mixed_zone",
     "pointer": "/queries/mixed/summary/groups/0/unknown_reason",
-    "go": "rollup_only"
+    "go": "mixed"
   },
   {
     "fixture": "mixed_zone",
@@ -114,7 +120,7 @@
   {
     "fixture": "mixed_zone",
     "pointer": "/queries/mixed/summary/groups/1/unknown_reason",
-    "go": "rollup_only"
+    "go": "mixed"
   },
   {
     "fixture": "mixed_zone",
@@ -182,7 +188,7 @@
   {
     "fixture": "mixed_zone",
     "pointer": "/queries/mixed/summary/totals/unknown_reason",
-    "go": "rollup_only"
+    "go": "mixed"
   },
   {
     "fixture": "mixed_zone",
@@ -213,5 +219,17 @@
     "go": "rules:13|<WORKSPACE_ROOT>/data/pricing.toml:sha:849dc0896eae39f7|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing",
     "pointer": "/queries/mixed/summary/pricing_revision",
     "rust": "rules:12|<WORKSPACE_ROOT>/data/pricing.toml:sha:849dc0896eae39f7|<WORKSPACE_ROOT>/data/pricing-modelsdev.json:missing|<WORKSPACE_ROOT>/data/pricing-openrouter.json:missing"
+  },
+  {
+    "fixture": "mixed_zone",
+    "go": {
+      "agent": "codebuddy-cli",
+      "dir": "<WORKSPACE_ROOT>/fixture-home/.codebuddy/projects",
+      "enabled": true,
+      "exists": false,
+      "files": 0,
+      "state": "disabled"
+    },
+    "pointer": "/source_status/5"
   }
 ]

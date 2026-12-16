@@ -14,30 +14,47 @@ import (
 type SourceFaultKind string
 
 const (
-	FaultMissing      SourceFaultKind = "missing"
-	FaultUnreadable   SourceFaultKind = "unreadable"
-	FaultNotDirectory SourceFaultKind = "not_directory"
-	FaultRootConflict SourceFaultKind = "root_conflict"
-	FaultFileConflict SourceFaultKind = "file_conflict"
+	FaultMissing             SourceFaultKind = "missing"
+	FaultUnreadable          SourceFaultKind = "unreadable"
+	FaultNotDirectory        SourceFaultKind = "not_directory"
+	FaultNotFile             SourceFaultKind = "not_file"
+	FaultCodeBuddyEnvIgnored SourceFaultKind = "codebuddy_env_ignored"
+	FaultZCodeBusy           SourceFaultKind = "zcode_busy"
+	FaultZCodeNoLedger       SourceFaultKind = "zcode_no_ledger"
+	FaultZCodeLimit          SourceFaultKind = "zcode_limit"
+	FaultZCodeInvalid        SourceFaultKind = "zcode_invalid"
+	FaultZCodeConflict       SourceFaultKind = "zcode_conflict"
+	FaultZCodeLegacySession  SourceFaultKind = "zcode_legacy_session"
+	FaultZCodePartial        SourceFaultKind = "zcode_partial"
+	FaultZCodeEnvIgnored     SourceFaultKind = "zcode_env_ignored"
+	FaultZCodeEnvPreference  SourceFaultKind = "zcode_env_preference"
+	FaultRootConflict        SourceFaultKind = "root_conflict"
+	FaultFileConflict        SourceFaultKind = "file_conflict"
 )
 
 // SourceFault contains structured display parameters, not OS error prose.
 // A file conflict identifies each affected configured root, not its linked
 // file. The collection warning retains the individual file's path.
 type SourceFault struct {
-	Kind SourceFaultKind `json:"kind"`
-	Path string          `json:"path"`
-	Peer string          `json:"peer,omitempty"`
+	// WarningText identifies the same diagnostic in the plain-text API warnings.
+	WarningText string          `json:"-"`
+	Kind        SourceFaultKind `json:"kind"`
+	Path        string          `json:"path"`
+	Peer        string          `json:"peer,omitempty"`
+	Actual      uint64          `json:"actual,omitempty"`
+	Limit       uint64          `json:"limit,omitempty"`
+	Unit        string          `json:"unit,omitempty"`
 }
 
 type SourceStatus struct {
-	Agent       model.AgentKind `json:"agent"`
-	Dir         string          `json:"dir"`
-	Enabled     bool            `json:"enabled"`
-	Exists      bool            `json:"exists"`
-	Files       uint64          `json:"files"`
-	State       string          `json:"state"`
-	Diagnostics []SourceFault   `json:"diagnostics,omitempty"`
+	ZCodeRuntimeRevision uint64          `json:"-"`
+	Agent                model.AgentKind `json:"agent"`
+	Dir                  string          `json:"dir"`
+	Enabled              bool            `json:"enabled"`
+	Exists               bool            `json:"exists"`
+	Files                uint64          `json:"files"`
+	State                string          `json:"state"`
+	Diagnostics          []SourceFault   `json:"diagnostics,omitempty"`
 }
 
 // RepresentativeFirstDiagnostics returns the display order for a notice.
@@ -50,7 +67,7 @@ func (s SourceStatus) RepresentativeFirstDiagnostics() []SourceFault {
 			continue
 		}
 		match := (s.State == "conflict" && (f.Kind == FaultRootConflict || f.Kind == FaultFileConflict)) ||
-			(s.State == "inaccessible" && (f.Kind == FaultUnreadable || f.Kind == FaultNotDirectory)) ||
+			(s.State == "inaccessible" && (f.Kind == FaultUnreadable || f.Kind == FaultNotDirectory || f.Kind == FaultNotFile)) ||
 			(s.State == "missing" && f.Kind == FaultMissing)
 		if match {
 			copy(faults[1:i+1], faults[:i])
@@ -71,26 +88,38 @@ type SourceRootObservation struct {
 }
 
 var statusAgentOrder = [...]model.AgentKind{
-	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI,
+	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode,
 }
 
 // BuildSourceStatuses combines resolved metadata and the already arbitrated
 // file claims. Both collection and the settings/overview status query can
 // use this classification without reopening any source file.
 func BuildSourceStatuses(configured settings.Settings, resolved discovery.ResolvedSources, observations []SourceRootObservation) []SourceStatus {
-	byRoot := make(map[int]SourceRootObservation, len(observations))
-	for _, o := range observations {
-		byRoot[o.RootIndex] = o
-	}
+	return sourceStatusesFor(configured, resolved, observations, nil)
+}
+
+func sourceStatusesFor(configured settings.Settings, resolved discovery.ResolvedSources, observations []SourceRootObservation, filter *model.AgentKind) []SourceStatus {
+	byRoot := indexSourceObservations(observations)
 	out := make([]SourceStatus, 0, len(statusAgentOrder))
 	for _, app := range statusAgentOrder {
-		out = append(out, buildSourceStatus(app, configured.SourceConfig(app), resolved.Roots, byRoot))
+		if includeAgent(filter, app) {
+			out = append(out, buildSourceStatus(app, configured.SourceConfig(app), resolved, byRoot))
+		}
 	}
 	return out
 }
 
-func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, rows []discovery.ResolvedRoot, observations map[int]SourceRootObservation) SourceStatus {
+func indexSourceObservations(observations []SourceRootObservation) map[int]SourceRootObservation {
+	byRoot := make(map[int]SourceRootObservation, len(observations))
+	for _, o := range observations {
+		byRoot[o.RootIndex] = o
+	}
+	return byRoot
+}
+
+func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, resolved discovery.ResolvedSources, observations map[int]SourceRootObservation) SourceStatus {
 	out := SourceStatus{Agent: app, Enabled: config.Enabled}
+	rows := resolved.Roots
 	var first, firstActive, ready, withFiles *discovery.ResolvedRoot
 	var fileConflict, rootConflict, inaccessible, explicitMissing *discovery.ResolvedRoot
 	var active []*discovery.ResolvedRoot
@@ -124,7 +153,7 @@ func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, rows [
 		if row.ConflictWith != "" && (rootConflict == nil || (rootConflict.State != discovery.Ready && row.State == discovery.Ready)) {
 			rootConflict = row
 		}
-		if inaccessible == nil && (row.State == discovery.NoPermission || row.State == discovery.NotADirectory) {
+		if inaccessible == nil && (row.State == discovery.NoPermission || row.State == discovery.NotADirectory || row.State == discovery.NotAFile) {
 			inaccessible = row
 		}
 		if row.SelectedForCollection() {
@@ -151,6 +180,8 @@ func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, rows [
 			out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultUnreadable, Path: row.DisplayPath})
 		case discovery.NotADirectory:
 			out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultNotDirectory, Path: row.DisplayPath})
+		case discovery.NotAFile:
+			out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultNotFile, Path: row.DisplayPath})
 		}
 	}
 	for _, row := range active {
@@ -197,7 +228,74 @@ func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, rows [
 	if representative != nil {
 		out.Dir = representative.DisplayPath
 	}
+	if out.Enabled {
+		switch app {
+		case model.CodeBuddyCLI:
+			if name := resolved.CodeBuddyIgnoredEnv; name != "" {
+				out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultCodeBuddyEnvIgnored, Path: name})
+			}
+		case model.ZCode:
+			if name := resolved.ZCodeIgnoredEnv; name != "" {
+				out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultZCodeEnvIgnored, Path: name})
+			}
+			if resolved.ZCodeEnvPreference {
+				out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultZCodeEnvPreference, Path: "ZCODE_SESSION_DB_PATH"})
+			}
+		}
+	}
 	return out
+}
+
+func discoveryCoversRoot(root discovery.ResolvedRoot, rows []SourceStatus) bool {
+	if root.State == discovery.Ready {
+		return false
+	}
+	for _, row := range rows {
+		if row.Agent != root.App {
+			continue
+		}
+		for _, f := range row.Diagnostics {
+			if f.Path == root.DisplayPath {
+				switch f.Kind {
+				case FaultMissing, FaultNotDirectory, FaultNotFile, FaultUnreadable:
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// A discovery warning can describe several apps. Keep that relationship
+// separate from its translated text and the frozen summary JSON.
+type warningOwners [len(statusAgentOrder)]bool
+
+func (o *warningOwners) add(app model.AgentKind) {
+	if i := slices.Index(statusAgentOrder[:], app); i >= 0 {
+		o[i] = true
+	}
+}
+
+func (o warningOwners) has(app model.AgentKind) bool {
+	i := slices.Index(statusAgentOrder[:], app)
+	return i >= 0 && o[i]
+}
+
+// WarningCoveredBySource keeps the query's original diagnostics available
+// to callers. A view with live source rows uses those for root faults, even
+// after a diagnostic-only recovery left its paged query unchanged.
+func (s SummaryReport) WarningCoveredBySource(index int, rows []SourceStatus) bool {
+	if index < 0 || index >= len(s.warningSources) {
+		return false
+	}
+	owners := s.warningSources[index]
+	return owners != (warningOwners{}) && slices.ContainsFunc(rows, func(row SourceStatus) bool { return owners.has(row.Agent) })
+}
+
+// sameDiscovery compares two rows built before runtime diagnostics are added.
+func (s SourceStatus) sameDiscovery(other SourceStatus) bool {
+	return s.Agent == other.Agent && s.Dir == other.Dir && s.Enabled == other.Enabled && s.Exists == other.Exists &&
+		s.Files == other.Files && s.State == other.State && slices.Equal(s.Diagnostics, other.Diagnostics)
 }
 
 func isEnabledCodexEnv(o discovery.RootOrigin) bool {
@@ -213,9 +311,10 @@ type SourceFileClaim struct {
 }
 
 type SourceFileAttribution struct {
-	FilesByRoot  [][]string
-	Observations []SourceRootObservation
-	Warnings     []string
+	FilesByRoot   [][]string
+	Observations  []SourceRootObservation
+	Warnings      []string
+	warningOwners []warningOwners // same order as Warnings
 }
 
 // ArbitrateSourceClaims isolates all owners of a path claimed by multiple
@@ -252,9 +351,12 @@ func ArbitrateSourceClaims(resolved discovery.ResolvedSources, claims []SourceFi
 			}
 		}
 		if len(apps) > 1 {
+			var owners warningOwners
 			for _, c := range group {
 				conflicts[c.RootIndex] = true
+				owners.add(rows[c.RootIndex].App)
 			}
+			out.warningOwners = append(out.warningOwners, owners)
 			out.Warnings = append(out.Warnings, fmt.Sprintf(
 				"文件归属冲突：%s 同时被 %s 认领；本轮隔离该文件（其余来源照常读取）",
 				first.Path, strings.Join(slices.Sorted(maps.Keys(apps)), " 与 "),
@@ -284,9 +386,17 @@ func activeRootConflict(row discovery.ResolvedRoot) (SourceFault, bool) {
 	return SourceFault{Kind: FaultRootConflict, Path: row.DisplayPath, Peer: row.ConflictWith}, true
 }
 
-func rootConflictWarnings(roots []discovery.ResolvedRoot) []string {
+func rootConflictWarnings(roots []discovery.ResolvedRoot) []CollectionWarning {
+	// With three or more conflicting roots, a peer may report a different
+	// first conflict. Index both endpoints before deduplicating path pairs.
+	apps := make(map[string][]model.AgentKind)
+	for _, row := range roots {
+		if _, active := activeRootConflict(row); active {
+			apps[row.DisplayPath] = append(apps[row.DisplayPath], row.App)
+		}
+	}
 	seen := make(map[[2]string]bool)
-	var warnings []string
+	var warnings []CollectionWarning
 	for _, row := range roots {
 		fault, ok := activeRootConflict(row)
 		if !ok {
@@ -300,9 +410,15 @@ func rootConflictWarnings(roots []discovery.ResolvedRoot) []string {
 			continue
 		}
 		seen[key] = true
-		warnings = append(warnings, fmt.Sprintf(
+		var owners warningOwners
+		for _, path := range key {
+			for _, app := range apps[path] {
+				owners.add(app)
+			}
+		}
+		warnings = append(warnings, CollectionWarning{shared: owners, Message: fmt.Sprintf(
 			"跨应用来源根重叠：%s 与 %s 相同或互为父子，本轮双方都不读取", key[0], key[1],
-		))
+		)})
 	}
 	return warnings
 }

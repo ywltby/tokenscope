@@ -21,36 +21,36 @@ func writeSettingsFixture(t *testing.T, path, body string) {
 	}
 }
 
-func TestRevisionSevenRequiresPairedConsentFromTOML(t *testing.T) {
-	if settings.SettingsFormatRevision != 4 || settings.PrivacyPolicyRevision != 7 {
+func TestRevisionEightRequiresPairedConsentFromTOML(t *testing.T) {
+	if settings.SettingsFormatRevision != 5 || settings.PrivacyPolicyRevision != 8 {
 		t.Fatal("persistent configuration format or agreement revision changed")
 	}
 	root := testutil.RecycledTempDir(t)
 	path := filepath.Join(root, "settings.toml")
 	writeSettingsFixture(t, filepath.Join(root, "settings.json"),
-		`{"privacy_policy_accepted":true,"privacy_policy_revision":7,"user_agreement_accepted":true,"user_agreement_revision":7}`)
+		`{"privacy_policy_accepted":true,"privacy_policy_revision":8,"user_agreement_accepted":true,"user_agreement_revision":8}`)
 	if got, err := settings.ReadConsent(path); err != nil || got != settings.ConsentMissing {
 		t.Fatalf("legacy JSON granted authorization: %s %v", got, err)
 	}
-	for _, revision := range []int{1, 2, 3, 4, 5, 6, 8} {
+	for _, revision := range []int{1, 2, 3, 4, 5, 6, 7, 9} {
 		writeSettingsFixture(t, path, fmt.Sprintf("privacy_policy_accepted = true\nprivacy_policy_revision = %d\nuser_agreement_accepted = true\nuser_agreement_revision = %d\n", revision, revision))
 		if got, err := settings.ReadConsent(path); err != nil || got != settings.ConsentStaleRevision {
 			t.Fatalf("rev %d: %s %v", revision, got, err)
 		}
 	}
-	writeSettingsFixture(t, path, "privacy_policy_accepted = true\nprivacy_policy_revision = 7\nuser_agreement_accepted = false\nuser_agreement_revision = 7\n")
+	writeSettingsFixture(t, path, "privacy_policy_accepted = true\nprivacy_policy_revision = 8\nuser_agreement_accepted = false\nuser_agreement_revision = 8\n")
 	if got, err := settings.ReadConsent(path); err != nil || got != settings.ConsentStaleRevision {
 		t.Fatalf("consent without terms: %s %v", got, err)
 	}
-	writeSettingsFixture(t, path, "privacy_policy_accepted = false\nprivacy_policy_revision = 7\n")
+	writeSettingsFixture(t, path, "privacy_policy_accepted = false\nprivacy_policy_revision = 8\n")
 	if got, err := settings.ReadConsent(path); err != nil || got != settings.ConsentNotGranted {
 		t.Fatalf("declined consent: %s %v", got, err)
 	}
-	writeSettingsFixture(t, path, "privacy_policy_accepted = true\nprivacy_policy_revision = 7\nuser_agreement_accepted = true\nuser_agreement_revision = 7\ntimezone='UTC'\n")
+	writeSettingsFixture(t, path, "privacy_policy_accepted = true\nprivacy_policy_revision = 8\nuser_agreement_accepted = true\nuser_agreement_revision = 8\ntimezone='UTC'\n")
 	if got, err := settings.ReadConsent(path); err != nil || got != settings.ConsentGranted {
 		t.Fatalf("paired consent missing: %s %v", got, err)
 	}
-	bad := "timezone=7\nprivacy_policy_accepted = true\nprivacy_policy_revision = 7\nuser_agreement_accepted = true\nuser_agreement_revision = 7\n"
+	bad := "timezone=7\nprivacy_policy_accepted = true\nprivacy_policy_revision = 8\nuser_agreement_accepted = true\nuser_agreement_revision = 8\n"
 	writeSettingsFixture(t, path, bad)
 	if got, err := settings.ReadConsent(path); err == nil || got != settings.ConsentUnreadable {
 		t.Fatalf("malformed TOML granted authorization: %s %v", got, err)
@@ -61,6 +61,52 @@ func TestRevisionSevenRequiresPairedConsentFromTOML(t *testing.T) {
 	after, err := os.ReadFile(path)
 	if err != nil || string(after) != bad {
 		t.Fatalf("malformed settings overwritten: %s %v", after, err)
+	}
+}
+
+func TestConcurrentSettingsReadsSeeOnlyCompleteReplacements(t *testing.T) {
+	path := filepath.Join(testutil.RecycledTempDir(t), "settings.toml")
+	writeSettingsFixture(t, path, "collect_interval_secs = 5\ntimezone = 'UTC'\n")
+	if err := settings.AcceptPrivacyPolicy(path); err != nil {
+		t.Fatal(err)
+	}
+
+	// Keep a reader active during replacements. Both the scheduler and the
+	// consent check must observe complete settings throughout.
+	start := make(chan struct{})
+	var readers sync.WaitGroup
+	for range 2 {
+		readers.Go(func() {
+			<-start
+			for range 128 {
+				s, err := settings.Load(path)
+				if err != nil || s.CollectIntervalSecs == nil || *s.CollectIntervalSecs != 5 ||
+					s.Timezone == nil || (*s.Timezone != "UTC" && *s.Timezone != "Asia/Shanghai") {
+					t.Errorf("incomplete settings: %+v, %v", s, err)
+					return
+				}
+				if state, err := settings.ReadConsent(path); state != settings.ConsentGranted || err != nil {
+					t.Errorf("consent changed: %s, %v", state, err)
+					return
+				}
+			}
+		})
+	}
+	close(start)
+	for i := range 24 {
+		if err := settings.Update(path, func(s *settings.Settings) error {
+			zone := []string{"UTC", "Asia/Shanghai"}[i%2]
+			s.Timezone = &zone
+			return nil
+		}); err != nil {
+			t.Error(err)
+			break
+		}
+	}
+	readers.Wait()
+	s, err := settings.Load(path)
+	if err != nil || s.Timezone == nil || *s.Timezone != "Asia/Shanghai" {
+		t.Fatalf("lost final time zone: %+v, %v", s, err)
 	}
 }
 

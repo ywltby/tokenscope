@@ -7,6 +7,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/app/controller"
 	"github.com/ywltby/tokenscope/internal/app/format"
 	"github.com/ywltby/tokenscope/internal/core/aggregate"
+	"github.com/ywltby/tokenscope/internal/core/bigint"
 	"github.com/ywltby/tokenscope/internal/core/decimal"
 	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/pricing"
@@ -15,6 +16,12 @@ import (
 	"github.com/ywltby/tokenscope/internal/ui/theme"
 	"github.com/ywltby/tokenscope/locales"
 )
+
+// Tables show all prompt tokens. Cache columns remain subsets and prices
+// and charts continue to use the original mutually exclusive buckets.
+func totalInput(input, write, read bigint.BigUint) bigint.BigUint {
+	return input.Add(write).Add(read)
+}
 
 func decimalText(v *decimal.Decimal) string {
 	if v == nil {
@@ -25,7 +32,7 @@ func decimalText(v *decimal.Decimal) string {
 
 func groupCost(g aggregate.Group, m locales.Messages, lang string) components.CostPopoverOptions {
 	opts := components.CostPopoverOptions{Amount: decimalText(g.TotalCostUSD), Partial: g.CostPartiallyUnknown, Locale: displayLocale(lang)}
-	if g.TotalCostUSD == nil && (g.HasEstimatedCost || !g.UnknownPricing) {
+	if g.TotalCostUSD == nil && g.HasEstimatedCost {
 		opts.Amount = g.CostUSD.String()
 	}
 	if g.HasEstimatedCost {
@@ -41,18 +48,40 @@ func groupCost(g aggregate.Group, m locales.Messages, lang string) components.Co
 	if g.SourceCostUSD != nil {
 		opts.Parts = append(opts.Parts, components.CostPart{Label: m.HistoricalCost(), Amount: g.SourceCostUSD.String()})
 	}
-	if g.SourceCostState != "" {
-		opts.Details = append(opts.Details, g.SourceCostState)
+	switch g.SourceCostState {
+	case "full":
+		opts.Details = append(opts.Details, m.DailyCostsFull())
+	case "partial":
+		opts.Details = append(opts.Details, m.DailyCostsPartial())
+	case "absent":
+		opts.Details = append(opts.Details, m.DailyCostsAbsent())
 	}
-	if g.UnknownReason != "" {
-		opts.Details = append(opts.Details, g.UnknownReason)
+	requests, rollups := g.UnpricedSources()
+	if rollups {
+		opts.Details = append(opts.Details, m.UnpricedDailyUsage())
 	}
-	if n := g.UnknownTokens.Total(); !n.IsZero() {
-		opts.Details = append(opts.Details, m.UnpricedTokens()+": "+n.String())
-		b := g.UnknownTokens
-		opts.Details = append(opts.Details, m.Input()+" "+b.Input.String()+" · "+m.Output()+" "+b.Output.String()+" · "+m.CacheWrite()+" "+b.CacheWrite.String()+" · "+m.CacheRead()+" "+b.CacheRead.String())
+	if requests {
+		opts.Details = append(opts.Details, m.UnpricedRequestUsage())
 	}
+	appendPriceAssumptions(&opts, m, g.CacheWriteSplitEstimated, g.CachePriceZeroEstimated)
+	appendUnpricedBuckets(&opts, m, g.UnknownTokens)
 	return opts
+}
+
+func appendPriceAssumptions(o *components.CostPopoverOptions, m locales.Messages, split, assumedZero bool) {
+	if split {
+		o.Details = append(o.Details, m.CacheWriteTierUnknown(), m.CacheWriteTierEstimate())
+	}
+	if assumedZero {
+		o.Details = append(o.Details, m.CachePriceZeroEstimate())
+	}
+}
+
+func appendUnpricedBuckets(o *components.CostPopoverOptions, m locales.Messages, b model.BigTokenCounts) {
+	if n := b.Total(); !n.IsZero() {
+		o.Details = append(o.Details, m.UnpricedTokens()+": "+n.String(),
+			m.UncachedInput()+" "+b.Input.String()+" · "+m.Output()+" "+b.Output.String()+" · "+m.CacheWrite()+" "+b.CacheWrite.String()+" · "+m.CacheRead()+" "+b.CacheRead.String())
+	}
 }
 
 func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, dark bool, d controller.Dashboard, b *Business, height float32) {
@@ -66,7 +95,7 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 	case aggregate.ByAgent:
 		title = m.App()
 	}
-	groups := d.Summary.Groups
+	groups := d.Summary.DataGroups()
 	selectGroup := func(i int) {
 		g := groups[i]
 		v.clearDrill()
@@ -92,9 +121,9 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 	cell := func(g aggregate.Group, col int) string {
 		switch col {
 		case 0:
-			return groupLabel(g, by)
+			return displayGroupLabel(g, by, m)
 		case 1:
-			return g.Tokens.Input.Add(g.Tokens.CacheWrite).Add(g.Tokens.CacheRead).String()
+			return totalInput(g.Tokens.Input, g.Tokens.CacheWrite, g.Tokens.CacheRead).String()
 		case 2:
 			return g.Tokens.Output.String()
 		case 3:
@@ -107,12 +136,19 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			return format.Money(groupCost(g, m, lang).Amount, format.Summary, displayLocale(lang))
 		}
 	}
-	draw := func(g aggregate.Group, col int) {
+	draw := func(g aggregate.Group, col int, footer bool) {
 		if col == 6 {
-			components.CostPopover(c.Key(g.Key), p, groupCost(g, m, lang))
+			costKey := "footer-cost"
+			if !footer {
+				costKey = "data-cost/" + g.Key
+			}
+			components.CostPopover(c.Key(costKey), p, groupCost(g, m, lang))
 			return
 		}
-		ui.Text(c, cell(g, col)).FontFeatures("tnum").TextAlign(ui.Center)
+		text := ui.Text(c, cell(g, col)).FontFeatures("tnum").TextAlign(ui.Center)
+		if col == 1 {
+			text.Selectable()
+		}
 	}
 	components.Card(c, p, components.CardOptions{Heading: func() {
 		helpPopover(c.Key("heading"), p, m.Aggregation(), m.AggregationHelp(), 17, func() {
@@ -127,15 +163,15 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 		components.ScrollTable(c.Key("groups"), &v.groupTable, components.ScrollTableOptions{
 			Key: fmt.Sprintf("groups/%d", v.selection), Label: m.Aggregation(), Revision: d.Query.QueryID, Columns: columns, Rows: len(groups),
 			Dark: dark, MaxHeight: min(420, height*.58), ShowChevron: by != aggregate.ByModel, OnSelect: selectGroup,
-			RowKey: func(i int) string { return groups[i].Key }, RowLabel: func(i int) string { return groupLabel(groups[i], by) },
+			RowKey: func(i int) string { return "data/" + groups[i].Key }, RowLabel: func(i int) string { return cell(groups[i], 0) },
 			CellText: func(row, col int) string { return cell(groups[row], col) },
-			Cell:     func(row, col int) { draw(groups[row], col) },
+			Cell:     func(row, col int) { draw(groups[row], col, false) },
 			Total: func(col int) {
 				if col == 0 {
-					ui.Text(c, m.TotalTokens())
+					ui.Text(c, m.AggregateTotal()).TextAlign(ui.Center)
 					return
 				}
-				draw(d.Summary.Totals, col)
+				draw(d.Summary.Totals, col, true)
 			},
 		})
 	})
@@ -167,7 +203,7 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			}
 			return row.Project
 		case 4:
-			return row.Input.String()
+			return totalInput(row.Input, row.CacheWrite, row.CacheRead).String()
 		case 5:
 			return row.Output.String()
 		case 6:
@@ -180,7 +216,11 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 	}
 	components.Card(c, p, components.CardOptions{Title: m.Detail(), Actions: func() {
 		if v.drillLabel != "" {
-			ui.Text(c, v.drillLabel).MaxWidth(260).SingleLine().Tooltip(v.drillLabel)
+			label := v.drillLabel
+			if key := v.spec.Events.Model; key != nil {
+				label = displayModelLabel(*key, label, m)
+			}
+			ui.Text(c, label).MaxWidth(260).SingleLine().Tooltip(label)
 			components.Button(c, p, components.ButtonOptions{Label: m.ClearFilter(), Kind: components.Text, OnClick: func() { v.clearDrill(); v.updateQuery(b, true) }})
 		}
 	}}, func() {
@@ -204,7 +244,10 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 					components.CostPopover(c.Key(row.RowID), p, eventCost(row, m, lang))
 					return
 				}
-				ui.Text(c, cell(row, col)).FontFeatures("tnum").TextAlign(ui.Center)
+				text := ui.Text(c, cell(row, col)).FontFeatures("tnum").TextAlign(ui.Center)
+				if col == 4 {
+					text.Selectable()
+				}
 			},
 		})
 	})
@@ -214,7 +257,8 @@ func eventCost(row query.EventRow, m locales.Messages, lang string) components.C
 	if r := row.Rollup; r != nil {
 		g := aggregate.Group{CostUSD: r.CostUSD, TotalCostUSD: r.TotalCostUSD, SourceCostUSD: r.SourceCostUSD,
 			HasEstimatedCost: r.HasEstimatedCost, CostPartiallyUnknown: r.CostPartiallyUnknown, UnknownPricing: r.UnknownPricing,
-			UnknownTokens: r.UnknownTokens, CostDetail: r.CostDetail}
+			UnknownTokens: r.UnknownTokens, CostDetail: r.CostDetail,
+			CachePriceZeroEstimated: r.CachePriceZeroEstimated, CacheWriteSplitEstimated: r.CacheWriteSplitEstimated}
 		if r.SourceCostState != nil {
 			g.SourceCostState = *r.SourceCostState
 		}
@@ -226,13 +270,14 @@ func eventCost(row query.EventRow, m locales.Messages, lang string) components.C
 		return o
 	}
 	o := components.CostPopoverOptions{Amount: decimalText(row.CostUSD), Locale: displayLocale(lang)}
+	if row.CostBreakdown == nil && row.CostUSD == nil {
+		appendUnpricedBuckets(&o, m, model.BigTokenCounts{Input: row.Input, Output: row.Output, CacheWrite: row.CacheWrite, CacheRead: row.CacheRead})
+	}
 	if d := row.CostBreakdown; d != nil {
 		o.Partial = !d.Complete && row.CostUSD != nil
-		if d.CacheWriteSplitEstimated {
-			o.Details = append(o.Details, m.CacheWriteTierUnknown(), m.CacheWriteTierEstimate())
-		}
-		if d.CachePriceZeroEstimated {
-			o.Details = append(o.Details, m.CachePriceZeroEstimate())
+		appendPriceAssumptions(&o, m, d.CacheWriteSplitEstimated, d.CachePriceZeroEstimated)
+		if n := d.Unknown.Total(); !n.IsZero() {
+			o.Details = append(o.Details, m.UnpricedTokens()+": "+n.String())
 		}
 		if x := d.Matched; x != nil {
 			selection := m.PricingHighestFallback()
@@ -264,7 +309,7 @@ func eventCost(row query.EventRow, m locales.Messages, lang string) components.C
 				label = m.CacheRead()
 			}
 			if !line.Priced {
-				o.Details = append(o.Details, label+" · "+m.Unknown())
+				o.Details = append(o.Details, label+" "+line.Tokens.String()+" · "+m.Unknown())
 				continue
 			}
 			if line.RateKind == pricing.RateSameAsInput {

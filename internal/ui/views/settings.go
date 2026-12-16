@@ -95,7 +95,7 @@ func (v *SettingsView) render(c *ui.Context, p theme.Tokens, m locales.Messages,
 				components.Segmented(c, p, components.SegmentedOptions{Label: m.NavSettings(), Selected: &v.section, Items: items, OnChange: func(i int) { v.choose(b, i) }})
 			})
 		} else {
-			ui.Row(c).Width(contentW).FillHeight().AlignSelf(ui.Center).Gap(20).Children(func() {
+			ui.Row(c).Width(contentW).FillHeight().AlignSelf(ui.Center).AlignItems(ui.Start).Gap(20).Children(func() {
 				ui.Column(c).Width(168).Shrink(0).Padding(top, 0, 0).Children(func() {
 					ui.Column(c).FillWidth().Padding(8).Gap(4).Role(ui.RoleNavigation).Label(m.NavSettings()).
 						Material(theme.GlassSurface(p.Surface, 20)).Radius(14).Border(1, p.GlassStroke).Children(func() {
@@ -263,6 +263,7 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 			writeFeedback(c.Key("interval-write"), p, m, s.CollectInterval.Saving, s.CollectInterval.Err)
 			for i, id := range agentIDs[1:] {
 				ctx := c.Key(id)
+				key := string(id) + "-"
 				item := s.Sources[id]
 				name := appName(id)
 				settingRow(ctx, p, name, i < len(agentIDs)-2, func() {
@@ -272,10 +273,13 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 						}
 					})
 				})
-				writeFeedback(ctx.Key("write"), p, m, item.Enabled.Saving || item.Resetting, item.Enabled.Err)
-				inlineError(ctx.Key("reset-error"), p, m, item.ResetError, nil)
+				if id == model.ZCode {
+					ui.Text(ctx, m.ZcodeCoverage()).FillWidth().TextColor(p.TextSecondary).FontSize(12)
+				}
+				writeFeedback(ctx.Key(key+"write"), p, m, item.Enabled.Saving || item.Resetting, item.Enabled.Err)
+				inlineError(ctx.Key(key+"reset-error"), p, m, item.ResetError, nil)
 				if item.HasLegacyCustom {
-					components.Button(ctx.Key("reset"), p, components.ButtonOptions{Label: m.ResetSource(), Description: m.ResetSourceTitle(name), Kind: components.Text,
+					components.Button(ctx.Key(key+"reset"), p, components.ButtonOptions{Label: m.ResetSource(), Description: m.ResetSourceTitle(name), Kind: components.Text,
 						Disabled: item.Resetting || item.Enabled.Saving, OnClick: func() { v.resetApp = id; v.resetOpen = true },
 					}).AlignSelf(ui.End)
 				}

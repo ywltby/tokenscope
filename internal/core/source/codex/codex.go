@@ -2,6 +2,8 @@
 package codex
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
@@ -11,10 +13,13 @@ import (
 	"time"
 
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/modelid"
 	"github.com/ywltby/tokenscope/internal/core/source"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/core/source/projectpath"
 )
+
+const ParseRevision = "codex-quota-v4"
 
 // Discover walks explicitly supplied roots, including sessions and archived
 // sessions when configured. Missing ordinary roots are reported by the
@@ -67,7 +72,8 @@ func IsRolloutCandidate(path string) bool {
 // across files. A failed read discards all partial results for this file.
 func Parse(r io.Reader, sourcePath string) (source.FileParse, error) {
 	p := parser{sourcePath: sourcePath}
-	if err := source.ForEachLine(r, func(line string, lineNo uint64) error {
+	digest := sha256.New()
+	if err := source.ForEachLine(io.TeeReader(r, digest), func(line string, lineNo uint64) error {
 		p.ingest(line, lineNo)
 		return nil
 	}); err != nil {
@@ -75,6 +81,8 @@ func Parse(r io.Reader, sourcePath string) (source.FileParse, error) {
 	}
 	p.discardWeak()
 	p.out.Stats.Events = uint64(len(p.out.Events))
+	encoded := hex.EncodeToString(digest.Sum(nil))
+	p.out.ContentSHA256 = &encoded
 	return p.out, nil
 }
 
@@ -84,7 +92,13 @@ type scanState struct {
 	tracker projectpath.ProjectRootTracker
 	initial *string
 	weak    *model.UsageEvent
-	strong  *usage
+	strong  *pendingResponse
+}
+
+type pendingResponse struct {
+	usage
+	index int
+	quota bool
 }
 
 type mirrorState struct {
@@ -112,6 +126,20 @@ func (p *parser) discardWeak() {
 func (p *parser) resetSession() {
 	p.discardWeak()
 	p.state = scanState{}
+}
+
+func (s *scanState) observeModel(raw json.RawMessage) {
+	name, ok := nonemptyString(raw)
+	if !ok {
+		return
+	}
+	if strings.TrimSpace(modelid.IdentityKey(name)) != "" {
+		s.model = name
+	} else if s.model == "" {
+		// An explicit placeholder supplies no priceable identity. Preserve
+		// the usage without replacing a valid model or guessing a price.
+		s.model = model.CodexUnknownModel
+	}
 }
 
 func (s *scanState) observeCWD(raw json.RawMessage) {
@@ -151,7 +179,10 @@ func (p *parser) ingest(line string, lineNo uint64) {
 			p.discardWeak()
 			p.out.Stats.IgnoredTokenUsageRecord++
 		case kind == "event_msg" && hasKind(object(loose["payload"]), "token_count"):
-			p.discardWeak()
+			pl := object(loose["payload"])
+			if !absent(pl["info"]) || !isObject(pl["rate_limits"]) {
+				p.discardWeak()
+			}
 		}
 		return
 	}
@@ -177,18 +208,14 @@ func (p *parser) ingest(line string, lineNo uint64) {
 		p.state.observeCWD(pl.cwd)
 	case "turn_context":
 		p.state.strong = nil
-		if m, ok := nonemptyString(pl.model); ok {
-			p.state.model = m
-		}
+		p.state.observeModel(pl.model)
 		p.state.observeCWD(pl.cwd)
 	case "token_usage_record":
 		p.ingestRecord(record, lineNo)
 	case "event_msg":
 		switch pl.kind {
 		case "thread_settings_applied":
-			if m, ok := nonemptyString(object(pl.threadSettings)["model"]); ok {
-				p.state.model = m
-			}
+			p.state.observeModel(object(pl.threadSettings)["model"])
 		case "token_count":
 			p.ingestCount(record, lineNo)
 		}
@@ -221,16 +248,29 @@ func (p *parser) ingestRecord(record rollout, lineNo uint64) {
 		return
 	}
 	if identity == nil {
+		// A usable record takes over the pairing window even when only a
+		// partial identity is available. Its count cannot attest to the
+		// preceding response, including across a quota notification.
+		p.state.strong = nil
 		p.state.weak = event
 		return
 	}
-	p.state.strong = &u
+	p.state.strong = &pendingResponse{usage: u, index: len(p.out.Events)}
 	p.mirror = &mirrorState{index: len(p.out.Events), usage: u, oldSession: p.state.session}
 	p.out.Events = append(p.out.Events, *event)
 }
 
 func (p *parser) ingestCount(record rollout, lineNo uint64) {
 	pl := record.payload
+	if !pl.hasInfo && isObject(pl.rateLimits) {
+		if _, valid := timestamp(record.timestamp); !valid {
+			p.out.Stats.BadLines++
+		}
+		if strong := p.state.strong; strong != nil {
+			strong.quota = true
+		}
+		return
+	}
 	if p.state.weak != nil {
 		if pl.last != nil && pl.last.zero() {
 			p.out.Events = append(p.out.Events, *p.state.weak)
@@ -245,6 +285,9 @@ func (p *parser) ingestCount(record rollout, lineNo uint64) {
 		// count's total or timestamp differs. A nonmatch consumes the marker
 		// but is parsed as a normal count.
 		if pl.last != nil && strong.matches(*pl.last) {
+			if strong.quota {
+				p.captureQuotaPair(strong, record, lineNo)
+			}
 			return
 		}
 	}
@@ -253,15 +296,25 @@ func (p *parser) ingestCount(record rollout, lineNo uint64) {
 		p.out.Stats.BadLines++
 		return
 	}
-	if !pl.hasInfo && isObject(pl.rateLimits) {
-		return
-	}
 	if pl.last == nil {
 		p.out.Stats.BadLines++
 		return
 	}
 	if event := p.event(ts, lineNo, *pl.last, nil); event != nil {
 		p.out.Events = append(p.out.Events, *event)
+	}
+}
+
+// Only a count that v7 would really have emitted can be used for repair.
+// A malformed suppressed count must not affect live parse statistics.
+func (p *parser) captureQuotaPair(strong *pendingResponse, record rollout, lineNo uint64) {
+	ts, valid := timestamp(record.timestamp)
+	if !valid {
+		return
+	}
+	old := parser{state: p.state, sourcePath: p.sourcePath}
+	if count := old.event(ts, lineNo, *record.payload.last, nil); count != nil {
+		p.out.CodexQuotaPairs = append(p.out.CodexQuotaPairs, source.CodexQuotaPair{Record: p.out.Events[strong.index], Count: *count})
 	}
 }
 

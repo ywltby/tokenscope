@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/sqliteengine"
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
@@ -159,6 +160,36 @@ func TestMigrateRustV1V2V5PreservingFactsAndRecoverableBackup(t *testing.T) {
 				t.Fatalf("reopen overwrote the recovery file: %v", err)
 			}
 		})
+	}
+}
+
+func TestMigrationKeepsAmbiguousCodexPairsSeparate(t *testing.T) {
+	path := filepath.Join(testutil.RecycledTempDir(t), "history.db")
+	db := openMigrationFixture(t, path)
+	defer closeFixture(t, db)
+	seedLegacy(t, db, 2)
+	// One duplicate pair is backfilled in v4, the other only once in v3.
+	execFixture(t, db, `
+UPDATE usage_events SET session_id='会话|b', model_raw='c';
+INSERT INTO usage_events (id,event_key,app,ts_seconds,ts_nanos,model_raw,model_identity,identity_revision,
+    session_id,input_tokens,output_tokens,cache_write_tokens,cache_read_tokens,origin_rank,
+    observed_at_utc,observed_at_seconds,observed_at_nanos,parser_revision)
+SELECT 2,'other',app,ts_seconds,ts_nanos,'b|c','bc',identity_revision,
+    '会话',input_tokens,output_tokens,cache_write_tokens,cache_read_tokens,origin_rank,
+    observed_at_utc,observed_at_seconds,observed_at_nanos,parser_revision FROM usage_events WHERE id=1;`)
+	if err := migrate(t.Context(), db, path); err != nil {
+		t.Fatal(err)
+	}
+	counts := model.TokenCounts{Input: 6, Output: 4, CacheWrite: 3, CacheRead: 2}
+	for id, value := range map[int]string{1: model.CodexUsageAlias("会话|b", "c", counts), 2: model.CodexUsageAlias("会话", "b|c", counts)} {
+		var got int
+		if err := db.QueryRowContext(t.Context(), `SELECT event_id FROM event_aliases WHERE identity_scheme='codex-usage' AND identity_value=?`, value).Scan(&got); err != nil || got != id {
+			t.Fatalf("alias %q: got %d, want %d: %v", value, got, id, err)
+		}
+	}
+	var owner int
+	if err := db.QueryRowContext(t.Context(), `SELECT event_id FROM event_origins WHERE origin_key='loser-origin'`).Scan(&owner); err != nil || owner != 1 {
+		t.Fatalf("wrong origin after migration: %d / %v", owner, err)
 	}
 }
 

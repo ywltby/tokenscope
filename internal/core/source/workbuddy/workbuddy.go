@@ -12,11 +12,15 @@ import (
 	"strings"
 
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/modelid"
 	"github.com/ywltby/tokenscope/internal/core/source"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/core/source/projectpath"
 	"github.com/ywltby/tokenscope/internal/core/timeutil"
 )
+
+// v7 could cache ordinary intermediate files during an unresolved split.
+const ParseRevision = "workbuddy-model-v8"
 
 // Options binds the application identity and the already resolved projects
 // root. Default and manually configured roots are selected by discovery.
@@ -120,9 +124,12 @@ func (p *parser) ingest(line string, lineNo uint64) {
 	if row.rawUsage == nil || row.messageID == "" {
 		return
 	}
-	selectedModel := strings.TrimSpace(row.model)
-	if selectedModel == "" {
-		selectedModel = strings.TrimSpace(row.requestModel)
+	var selectedModel string
+	for _, raw := range [...]string{row.model, row.requestModel} {
+		if strings.TrimSpace(modelid.IdentityKey(raw)) != "" {
+			selectedModel = strings.TrimSpace(raw)
+			break
+		}
 	}
 	if selectedModel == "" {
 		stats.SkippedNoModel++

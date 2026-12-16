@@ -2,8 +2,12 @@
 package aggregate
 
 import (
+	"encoding/json"
+
 	"errors"
 	"fmt"
+	"reflect"
+
 	"slices"
 	"sort"
 	"strings"
@@ -44,6 +48,9 @@ func (b GroupBy) valid() bool {
 }
 
 type Group struct {
+	// The compatibility footer can have the same key as a real model or
+	// project. This in-process marker never appears in exported JSON.
+	isTotal                  bool
 	Key                      string               `json:"key"`
 	Label                    *string              `json:"label,omitempty"`
 	Requests                 uint64               `json:"requests"`
@@ -63,10 +70,76 @@ type Group struct {
 	Agents                   []string             `json:"agents,omitempty"`
 }
 
+// UnpricedSources describes only tokens lacking an amount. A source can
+// contribute to the group without contributing any unpriced usage.
+func (g Group) UnpricedSources() (requests, rollups bool) {
+	if bigTokensZero(g.UnknownTokens) {
+		return false, false
+	}
+	switch g.UnknownReason {
+	case "mixed":
+		return true, true
+	case "rollup_only":
+		return false, true
+	default:
+		return true, false
+	}
+}
+
+func (g *Group) addUnpriced(tokens model.TokenCounts, source string) {
+	g.UnknownTokens = g.UnknownTokens.AddCounts(tokens)
+	if !tokens.Total().IsZero() {
+		g.UnknownPricing = true
+		g.UnknownReason = mergeDetail(g.UnknownReason, source)
+	}
+}
+
+// Keep the detail marker through reduction, then omit the request-only
+// defaults from the public result, including JSON round trips.
+func (g *Group) omitDetailDefaults() {
+	if g.CostDetail == "detail" {
+		g.CostDetail = ""
+	}
+	if g.UnknownReason == "detail" {
+		g.UnknownReason = ""
+	}
+}
+
 type Aggregated struct {
 	By     GroupBy `json:"by"`
 	Groups []Group `json:"groups"`
 	Totals Group   `json:"totals"`
+}
+
+// DataGroups returns the real groups of an in-process report. Limiting
+// capacity prevents an append by a consumer from overwriting the footer.
+func DataGroups(groups []Group) []Group {
+	if n := len(groups); n > 0 && groups[n-1].isTotal {
+		return groups[: n-1 : n-1]
+	}
+	return groups
+}
+
+func (a Aggregated) DataGroups() []Group { return DataGroups(a.Groups) }
+
+// RestoreFooter restores the private row role on decoded reports without
+// changing the JSON shape. Require the entire final row to match the
+// independent totals. A model or project with the same name is still data.
+func RestoreFooter(rows []Group, totals Group) {
+	if n := len(rows); n != 0 && totals.Key != "" && reflect.DeepEqual(rows[n-1], totals) {
+		rows[n-1].isTotal = true
+	}
+}
+
+func (a *Aggregated) UnmarshalJSON(raw []byte) error {
+	type wire Aggregated
+	var decoded wire
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return err
+	}
+	RestoreFooter(decoded.Groups, decoded.Totals)
+	*a = Aggregated(decoded)
+	return nil
 }
 
 // Event is the narrow view needed in the streamed history query path.
@@ -81,7 +154,7 @@ type groupState struct {
 	group              Group
 	representative     string
 	haveRepresentative bool
-	antigravityUnknown bool
+	unknownModel       bool
 }
 
 type coveredKey struct {
@@ -209,8 +282,8 @@ func (s *State) Push(e Event) error {
 	}
 	estimate := s.pricing.EstimateForAgent(e.Agent, e.Model, e.Tokens, e.TS)
 	if estimate == nil {
-		g.UnknownTokens = g.UnknownTokens.AddCounts(e.Tokens)
-		g.UnknownPricing = true
+		g.addUnpriced(e.Tokens, "detail")
+		g.UnknownPricing = true // A missing price applies even to a zero-usage request.
 	} else {
 		cost, err := checkedCostSum(g.CostUSD, estimate.Cost)
 		if err != nil {
@@ -218,19 +291,16 @@ func (s *State) Push(e Event) error {
 		}
 		g.CostUSD = cost
 		if !estimate.Complete {
-			g.UnknownTokens = g.UnknownTokens.AddCounts(estimate.Unknown)
+			g.addUnpriced(estimate.Unknown, "detail")
 		}
-		g.UnknownPricing = g.UnknownPricing || !estimate.Unknown.Total().IsZero()
 		g.HasEstimatedCost = g.HasEstimatedCost || estimate.CoversUsedTokens(e.Tokens)
 		g.CacheWriteSplitEstimated = g.CacheWriteSplitEstimated || estimate.CacheWriteSplitEstimated
 		g.CachePriceZeroEstimated = g.CachePriceZeroEstimated || estimate.CachePriceZeroEstimated
 	}
 	g.Key, g.Requests = key, requests
 	g.Tokens = g.Tokens.AddCounts(e.Tokens)
-	if g.CostDetail == "" {
-		g.CostDetail = "detail"
-	}
-	acc.antigravityUnknown = acc.antigravityUnknown || e.Agent.IsUnknownModel(e.Model)
+	g.CostDetail = mergeDetail(g.CostDetail, "detail")
+	acc.unknownModel = acc.unknownModel || e.Agent.IsUnknownModel(e.Model)
 	s.remember(key, acc, e.Model, e.Agent)
 	return nil
 }
@@ -268,13 +338,7 @@ func (s *State) PushRollup(r RollupContribution) error {
 	g.Key, g.Requests = key, requests
 	g.Tokens = g.Tokens.AddCounts(r.Tokens)
 	g.CostUSD, g.SourceCostUSD = cost, source
-	g.UnknownTokens = g.UnknownTokens.AddCounts(parts.UnknownTokens)
-	if !bigTokensZero(g.UnknownTokens) {
-		g.UnknownPricing = true
-		if g.UnknownReason == "" {
-			g.UnknownReason = "rollup_only"
-		}
-	}
+	g.addUnpriced(parts.UnknownTokens, "rollup_only")
 	g.HasEstimatedCost = g.HasEstimatedCost || parts.HasEstimatedCost
 	g.CacheWriteSplitEstimated = g.CacheWriteSplitEstimated || parts.CacheWriteSplitEstimated
 	g.CachePriceZeroEstimated = g.CachePriceZeroEstimated || parts.CachePriceZeroEstimated
@@ -394,7 +458,7 @@ func (s *State) Finish() (Aggregated, error) {
 		switch s.by {
 		case ByModel:
 			label := model.UnknownModel
-			if !acc.antigravityUnknown {
+			if !acc.unknownModel {
 				label = ModelLabel(g.Key, acc.representative, s.pricing)
 			}
 			g.Label = &label
@@ -417,18 +481,16 @@ func (s *State) Finish() (Aggregated, error) {
 		if err := addGroup(&totals, g); err != nil {
 			return Aggregated{}, err
 		}
-		if g.CostDetail == "detail" {
-			g.CostDetail = ""
-		}
+		g.omitDetailDefaults()
 		rows = append(rows, g)
 	}
-	if totals.CostDetail == "detail" {
-		totals.CostDetail = ""
-	}
+	totals.omitDetailDefaults()
 	if err := finalizeCost(&totals); err != nil {
 		return Aggregated{}, err
 	}
-	return Aggregated{By: s.by, Groups: append(rows, totals), Totals: totals}, nil
+	footer := totals
+	footer.isTotal = true
+	return Aggregated{By: s.by, Groups: append(rows, footer), Totals: totals}, nil
 }
 
 func addGroup(total *Group, g Group) error {
@@ -451,9 +513,7 @@ func addGroup(total *Group, g Group) error {
 	total.HasEstimatedCost = total.HasEstimatedCost || g.HasEstimatedCost
 	total.CacheWriteSplitEstimated = total.CacheWriteSplitEstimated || g.CacheWriteSplitEstimated
 	total.CachePriceZeroEstimated = total.CachePriceZeroEstimated || g.CachePriceZeroEstimated
-	if total.UnknownReason == "" {
-		total.UnknownReason = g.UnknownReason
-	}
+	total.UnknownReason = mergeDetail(total.UnknownReason, g.UnknownReason)
 	total.CostDetail = mergeDetail(total.CostDetail, g.CostDetail)
 	total.SourceCostState = mergeSourceCoverage(total.SourceCostState, g.SourceCostState)
 	for _, app := range g.Agents {

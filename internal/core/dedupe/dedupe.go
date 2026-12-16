@@ -24,12 +24,34 @@ type Result struct {
 	Events                  []model.UsageEvent
 	Dropped                 []DropCount
 	Copies                  []Copy
+	ClaudeObservations      []model.UsageEvent // other reads of a session's terminal message
+	WorkBuddyEarlier        []int              // input indexes of collision evidence or other candidate files
 	AntigravityObservations []model.UsageEvent
+	CodeBuddyObservations   []model.UsageEvent // distinct observations other than the representative
 }
 
 type strongKey struct {
 	agent           model.AgentKind
 	session, record string
+}
+
+type codeBuddyReplayKey struct {
+	event              model.UsageEvent
+	initial, cwd       string
+	hasInitial, hasCWD bool
+}
+
+func codeBuddyReplay(e model.UsageEvent) codeBuddyReplayKey {
+	k := codeBuddyReplayKey{event: e}
+	if e.SessionInitialCWD != nil {
+		k.initial, k.hasInitial = *e.SessionInitialCWD, true
+	}
+	if e.EventCWD != nil {
+		k.cwd, k.hasCWD = *e.EventCWD, true
+	}
+	k.event.SessionInitialCWD, k.event.EventCWD = nil, nil
+	k.event.TS = e.TS.Round(0).UTC()
+	return k
 }
 
 type weakCodexKey struct {
@@ -47,7 +69,7 @@ func fileKey(e model.UsageEvent) agFileKey {
 
 // Events applies the agent-specific identity, then merges independently
 // evidenced Claude copies across sessions. Input is not modified. Retained
-// events and current losing Antigravity observations keep their source order.
+// events and losing observations kept for history remain in source order.
 func Events(input []model.UsageEvent) Result {
 	if len(input) == 0 {
 		return Result{}
@@ -90,7 +112,7 @@ func Events(input []model.UsageEvent) Result {
 			// for an old record's exact weak replay fingerprint.
 			key := weakCodexKey{e.SessionID, e.Model, e.InputTokens, e.OutputTokens, e.CacheWriteTokens, e.CacheReadTokens}
 			if old, exists := weak[key]; exists {
-				if !replayWins(e, input[old]) {
+				if !NativeWins(e, input[old]) {
 					drop(i)
 					continue
 				}
@@ -101,14 +123,16 @@ func Events(input []model.UsageEvent) Result {
 		}
 		var wins func(model.UsageEvent, model.UsageEvent) bool
 		switch e.Agent {
-		case model.ClaudeCode, model.WorkBuddy, model.WorkBuddyAI:
-			wins = latestWins
-		case model.Codex:
-			// Strong records store the original response thread and
-			// response ID in the normalized session and record fields.
-			wins = replayWins
-		case model.AntigravityCLI:
-			wins = antigravityWins
+		case model.ZCode:
+			// The history transaction compares every physical ledger against
+			// the accepted owner, including mirrors seen together this round.
+			continue
+		case model.ClaudeCode:
+			wins = ClaudeWins
+		case model.WorkBuddy, model.WorkBuddyAI, model.Codex:
+			wins = NativeWins
+		case model.AntigravityCLI, model.CodeBuddyCLI:
+			wins = latestSourceKeyWins
 		default:
 			continue
 		}
@@ -141,7 +165,7 @@ func Events(input []model.UsageEvent) Result {
 		g, exists := groups[key]
 		if !exists {
 			g.best = i
-		} else if earlierCopyRepresentative(e, input[g.best]) {
+		} else if EarlierCopyRepresentative(e, input[g.best]) {
 			g.others = append(g.others, g.best)
 			g.best = i
 		} else {
@@ -164,6 +188,7 @@ func Events(input []model.UsageEvent) Result {
 	}
 
 	out := Result{Events: make([]model.UsageEvent, 0, len(input)-deadCount)}
+	var codeBuddySeen map[codeBuddyReplayKey]bool
 	for i, e := range input {
 		if !dead[i] {
 			if _, isRepresentative := newIndex[i]; isRepresentative {
@@ -172,14 +197,34 @@ func Events(input []model.UsageEvent) Result {
 			out.Events = append(out.Events, e)
 		} else if rep, isCopy := copyRep[i]; isCopy {
 			out.Copies = append(out.Copies, Copy{KeptIndex: rep, Event: e})
+		} else if e.Agent == model.ClaudeCode {
+			out.ClaudeObservations = append(out.ClaudeObservations, e)
+		} else if e.Agent == model.WorkBuddy || e.Agent == model.WorkBuddyAI {
+			// Even an ordinary observation may become the terminal if a
+			// different file disappears before a pending split is proved.
+			winner := strong[strongKey{e.Agent, e.SessionID, e.RecordID}]
+			if e.HasFingerprintSeparator() || e.SourcePath != input[winner].SourcePath {
+				out.WorkBuddyEarlier = append(out.WorkBuddyEarlier, i)
+			}
 		} else if e.Agent == model.AntigravityCLI && agLatest[fileKey(e)] == i {
 			out.AntigravityObservations = append(out.AntigravityObservations, e)
+		} else if e.Agent == model.CodeBuddyCLI {
+			rep := input[strong[strongKey{e.Agent, e.SessionID, e.RecordID}]]
+			key := codeBuddyReplay(e)
+			if key == codeBuddyReplay(rep) || codeBuddySeen[key] {
+				continue
+			}
+			if codeBuddySeen == nil {
+				codeBuddySeen = make(map[codeBuddyReplayKey]bool)
+			}
+			codeBuddySeen[key] = true
+			out.CodeBuddyObservations = append(out.CodeBuddyObservations, e)
 		}
 	}
 	for i := range out.Copies {
 		out.Copies[i].KeptIndex = newIndex[out.Copies[i].KeptIndex]
 	}
-	for _, app := range [...]model.AgentKind{model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI} {
+	for _, app := range [...]model.AgentKind{model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI} {
 		if count := dropped[app]; count != 0 {
 			out.Dropped = append(out.Dropped, DropCount{Agent: app, Count: count})
 		}
@@ -187,7 +232,13 @@ func Events(input []model.UsageEvent) Result {
 	return out
 }
 
-func earlierCopyRepresentative(a, b model.UsageEvent) bool {
+// ClaudeWins ranks native observations within one session and message.
+// The source line is a number, even when a historical key encodes it as text.
+func ClaudeWins(a, b model.UsageEvent) bool { return NativeWins(a, b) }
+
+// EarlierCopyRepresentative selects the session and its entire project context
+// only after both terminal observations have proved the same copy identity.
+func EarlierCopyRepresentative(a, b model.UsageEvent) bool {
 	if a.SessionID != b.SessionID {
 		return a.SessionID < b.SessionID
 	}
@@ -230,21 +281,19 @@ func sameInstantWins(a, b model.UsageEvent) bool {
 	return a.Line > b.Line
 }
 
-func latestWins(a, b model.UsageEvent) bool {
+// NativeWins compares two observations of one Claude Code, WorkBuddy or
+// Codex request. Codex keeps its original completion time on replay.
+func NativeWins(a, b model.UsageEvent) bool {
 	if n := a.TS.Round(0).Compare(b.TS.Round(0)); n != 0 {
+		if a.Agent == model.Codex {
+			return n < 0
+		}
 		return n > 0
 	}
 	return sameInstantWins(a, b)
 }
 
-func replayWins(a, b model.UsageEvent) bool {
-	if n := a.TS.Round(0).Compare(b.TS.Round(0)); n != 0 {
-		return n < 0
-	}
-	return sameInstantWins(a, b)
-}
-
-func antigravityWins(a, b model.UsageEvent) bool {
+func latestSourceKeyWins(a, b model.UsageEvent) bool {
 	if n := a.TS.Round(0).Compare(b.TS.Round(0)); n != 0 {
 		return n > 0
 	}

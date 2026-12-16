@@ -177,6 +177,31 @@ func TestWorkBuddyMalformedBucketsAndExactBoundaries(t *testing.T) {
 	}
 }
 
+func TestWorkBuddyModelRequiresUsableIdentity(t *testing.T) {
+	const usage = `{"prompt_tokens":1100,"completion_tokens":200,"prompt_tokens_details":{"cached_tokens":100}}`
+	row := func(id, primary, fallback string) string {
+		return strings.Replace(validRow(1700000000000, id, usage), `"model":"m"`, fmt.Sprintf(`"model":%q,"requestModelId":%q`, primary, fallback), 1)
+	}
+	log := strings.Join([]string{
+		row("backup", "-", " hy3 "),
+		row("route", " .-_ ", "custom-local:hy3"),
+		row("primary", " hy4 ", "hy3"),
+		row("missing", "-", " . -_ "),
+	}, "\n")
+	for _, app := range []model.AgentKind{model.WorkBuddy, model.WorkBuddyAI} {
+		out, err := workbuddy.Parse(strings.NewReader(log), "p/s.jsonl", workbuddy.Options{App: app})
+		if err != nil || out.Stats != (source.CollectStats{LinesSeen: 4, Events: 3, SkippedNoModel: 1}) {
+			t.Fatalf("%s: %+v, %v", app, out.Stats, err)
+		}
+		for i, name := range []string{"hy3", "custom-local:hy3", "hy4"} {
+			e := out.Events[i]
+			if e.Agent != app || e.Model != name || e.TokenCounts() != (model.TokenCounts{Input: 1000, Output: 200, CacheRead: 100}) {
+				t.Errorf("%s line %d: %+v", app, i, e)
+			}
+		}
+	}
+}
+
 func TestWorkBuddyTypedRowsAndCWDContext(t *testing.T) {
 	rows := []string{
 		`{"sessionId":"session","cwd":"c:\\work\\alpha","timestamp":true}`,

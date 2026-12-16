@@ -24,6 +24,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source"
 	"github.com/ywltby/tokenscope/internal/core/source/antigravity"
 	"github.com/ywltby/tokenscope/internal/core/source/claude"
+	"github.com/ywltby/tokenscope/internal/core/source/codebuddy"
 	"github.com/ywltby/tokenscope/internal/core/source/codex"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/core/source/workbuddy"
@@ -44,29 +45,48 @@ type SourceReport struct {
 }
 
 type CollectionWarning struct {
-	Agent   model.AgentKind
-	Message string
+	Agent     model.AgentKind
+	Message   string
+	discovery bool
+	shared    warningOwners
 }
 
 type CollectionSnapshot struct {
-	Generation        uint64
-	RetryRequired     bool
-	Changed           bool
-	Sources           []SourceReport
-	Warnings          []CollectionWarning
-	Pricing           *pricing.Pricing
-	PricingRevision   string
-	SourceFingerprint string
+	discoveryRows        []SourceStatus // transferred to the service before the snapshot is pinned
+	zcodeFaults          []SourceFault
+	zcodeRuntimeRevision uint64
+	Generation           uint64
+	RetryRequired        bool
+	Changed              bool
+	Sources              []SourceReport
+	Warnings             []CollectionWarning
+	Pricing              *pricing.Pricing
+	PricingRevision      string
+	SourceFingerprint    string
 }
 
-func (c *CollectionSnapshot) warningMessages(agent *model.AgentKind) []string {
+func (c *CollectionSnapshot) warningMessages(agent *model.AgentKind) ([]string, []warningOwners) {
 	result := []string{}
+	var sources []warningOwners
 	for _, w := range c.Warnings {
-		if agent == nil || w.Agent == "" || w.Agent == *agent {
-			result = append(result, w.Message)
+		if agent != nil && w.Agent != "" && w.Agent != *agent {
+			continue
 		}
+		owners := w.shared
+		if w.discovery {
+			owners.add(w.Agent)
+		}
+		// Shared conflicts remain global in the query. The view needs
+		// their participants only when live status is available.
+		if owners != (warningOwners{}) {
+			if sources == nil {
+				sources = make([]warningOwners, len(c.Warnings))
+			}
+			sources[len(result)] = owners
+		}
+		result = append(result, w.Message)
 	}
-	return result
+	return result, sources
 }
 
 type sourceClaims struct {
@@ -81,13 +101,32 @@ func resolvedSources(opts SummaryOptions) discovery.ResolvedSources {
 			return discovery.ResolvedSources{}
 		}
 		c := *opts.Discovery
+		c.DataDir = opts.DataDir
 		return discovery.Resolve(c, opts.Settings)
 	}
 	var result discovery.ResolvedSources
 	for _, p := range opts.SourcePlans {
 		state, display := discovery.Missing, p.Root
 		key := p.Root
-		if sourceIsDir(p.Root, opts.AcceptanceRoot) {
+		enabled := true
+		if p.Agent == model.ZCode {
+			enabled = opts.Settings.SourceConfig(model.ZCode).Enabled
+			guard := discovery.Context{DataDir: opts.DataDir}
+			if opts.Discovery != nil {
+				guard.Home = opts.Discovery.Home
+			}
+			switch {
+			case !enabled:
+			case guard.BlocksDatabasePath(p.Root):
+				state = discovery.NoPermission
+			default:
+				probe := discovery.ProbeDatabaseFile(p.Root, opts.AcceptanceRoot)
+				state = probe.State
+				if probe.Canonical != "" {
+					key = probe.Canonical
+				}
+			}
+		} else if sourceIsDir(p.Root, opts.AcceptanceRoot) {
 			state = discovery.Ready
 			if opts.AcceptanceRoot != "" {
 				if scoped, err := discovery.ScopedPath(p.Root, opts.AcceptanceRoot); err == nil {
@@ -99,9 +138,10 @@ func resolvedSources(opts SummaryOptions) discovery.ResolvedSources {
 		}
 		result.Roots = append(result.Roots, discovery.ResolvedRoot{
 			App: p.Agent, DisplayPath: display, IdentityKey: key, IdentityConfirmed: state == discovery.Ready, State: state,
-			EffectiveEnabled: true, MappingPath: p.ClaudeMapping, Origins: []discovery.RootOrigin{{Kind: discovery.ManualOrigin, ConfigPath: p.Root, Enabled: true}},
+			EffectiveEnabled: enabled, MappingPath: p.ClaudeMapping, Origins: []discovery.RootOrigin{{Kind: discovery.ManualOrigin, ConfigPath: p.Root, Enabled: enabled}},
 		})
 	}
+	discovery.MarkDatabaseOwnership(result.Roots)
 	return result
 }
 
@@ -134,6 +174,8 @@ func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, a
 		}
 		var walk discovery.WalkResult
 		switch r.App {
+		case model.ZCode:
+			walk.Files = []string{root}
 		case model.ClaudeCode:
 			walk = claude.Discover(root, ledger, acceptanceRoot)
 		case model.Codex:
@@ -142,11 +184,15 @@ func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, a
 			walk = workbuddy.Discover(workbuddy.Options{App: r.App, ProjectsRoot: root}, ledger, acceptanceRoot)
 		case model.AntigravityCLI:
 			walk = antigravity.NewAdapter(root, acceptanceRoot, nil).Discover(ledger)
+		case model.CodeBuddyCLI:
+			walk = codebuddy.Discover(root, ledger, acceptanceRoot)
 		}
 		stage.Diagnostics[i] = append(stage.Diagnostics[i], walk.Diagnostics...)
 		for _, path := range walk.Files {
 			key := path
-			if acceptanceRoot != "" {
+			if r.App == model.ZCode {
+				key = filepath.Clean(path)
+			} else if acceptanceRoot != "" {
 				scoped, err := discovery.ScopedPath(path, acceptanceRoot)
 				if err != nil {
 					stage.Diagnostics[i] = append(stage.Diagnostics[i], fmt.Sprintf("验收来源隔离检查失败 %s：%v", path, err))
@@ -176,15 +222,23 @@ func SourceStatuses(ctx context.Context, opts SummaryOptions) ([]SourceStatus, e
 }
 
 type fileStamp struct {
-	size  uint64
-	mtime int64
-	valid bool
+	size           uint64
+	mtime          int64
+	subMillisecond int
+	valid          bool
 }
 
-func stampFile(path, acceptanceRoot string) fileStamp {
+func stampFile(path string, row discovery.ResolvedRoot, acceptanceRoot string) fileStamp {
 	var info os.FileInfo
 	var err error
-	if acceptanceRoot != "" {
+	if row.App == model.CodeBuddyCLI {
+		f, openErr := codebuddy.OpenInput(path, row.DiscoveryPath(), acceptanceRoot)
+		if openErr != nil {
+			return fileStamp{}
+		}
+		defer f.Close()
+		info, err = f.Stat()
+	} else if acceptanceRoot != "" {
 		f, openErr := discovery.OpenAcceptanceInput(path, acceptanceRoot)
 		if openErr != nil {
 			return fileStamp{}
@@ -197,7 +251,11 @@ func stampFile(path, acceptanceRoot string) fileStamp {
 	if err != nil || !info.Mode().IsRegular() || info.Size() < 0 || info.ModTime().UnixMilli() < 0 {
 		return fileStamp{}
 	}
-	return fileStamp{size: uint64(info.Size()), mtime: info.ModTime().UnixMilli(), valid: true}
+	stamp := fileStamp{size: uint64(info.Size()), mtime: info.ModTime().UnixMilli(), valid: true}
+	if row.App == model.CodeBuddyCLI || row.App == model.Codex {
+		stamp.subMillisecond = info.ModTime().Nanosecond() % 1_000_000
+	}
+	return stamp
 }
 
 func (s fileStamp) fingerprint(digest string) string {
@@ -205,6 +263,9 @@ func (s fileStamp) fingerprint(digest string) string {
 		return ""
 	}
 	text := strconv.FormatUint(s.size, 10) + ":" + strconv.FormatInt(s.mtime, 10)
+	if s.subMillisecond != 0 {
+		text += "." + strconv.Itoa(s.subMillisecond)
+	}
 	if digest != "" {
 		text += ":" + digest
 	}
@@ -222,6 +283,14 @@ func parseFile(path string, row discovery.ResolvedRoot, root string, mapping *cl
 	}
 	if err := acceptance.RecordPath("source_file_read", path, map[string]any{"agent": row.App.String()}); err != nil {
 		return source.FileParse{Stats: source.CollectStats{IOErrors: 1}}, err
+	}
+	if row.App == model.CodeBuddyCLI {
+		r, err := codebuddy.OpenInput(path, row.DiscoveryPath(), root)
+		if err != nil {
+			return source.FileParse{Stats: source.CollectStats{IOErrors: 1}}, err
+		}
+		defer r.Close()
+		return codebuddy.Parse(r, path, row.DiscoveryPath())
 	}
 	r, err := source.OpenInput(path, root)
 	if err != nil {
@@ -254,6 +323,8 @@ func cachedSourceStats(s history.SourceCollectStats) source.CollectStats {
 
 func sourceDisplayName(a model.AgentKind) string {
 	switch a {
+	case model.ZCode:
+		return "ZCode"
 	case model.ClaudeCode:
 		return "Claude"
 	case model.Codex:
@@ -264,6 +335,8 @@ func sourceDisplayName(a model.AgentKind) string {
 		return "WorkBuddy AI"
 	case model.AntigravityCLI:
 		return "Antigravity CLI"
+	case model.CodeBuddyCLI:
+		return "CodeBuddy CLI"
 	default:
 		return a.String()
 	}
@@ -280,6 +353,12 @@ func hashCollectionPart(h hash.Hash, s string) {
 	_, _ = h.Write([]byte(s))
 }
 
+func hashCollectionFile(h hash.Hash, path, fingerprint, revision string) {
+	hashCollectionPart(h, path)
+	hashCollectionPart(h, fingerprint)
+	hashCollectionPart(h, revision)
+}
+
 func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, prices pricing.LoadOutcome, now time.Time) (*CollectionSnapshot, error) {
 	out := &CollectionSnapshot{Pricing: prices.Pricing, PricingRevision: prices.Signature, Sources: []SourceReport{}, Warnings: []CollectionWarning{}}
 	warn := func(agent model.AgentKind, s string) {
@@ -292,11 +371,10 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	if err != nil {
 		return nil, err
 	}
-	for _, w := range rootConflictWarnings(stage.Resolved.Roots) {
-		warn("", w)
-	}
-	for _, w := range stage.Attribution.Warnings {
-		warn("", w)
+	out.discoveryRows = sourceStatusesFor(opts.Settings, stage.Resolved, stage.Attribution.Observations, opts.Agent)
+	out.Warnings = append(out.Warnings, rootConflictWarnings(stage.Resolved.Roots)...)
+	for i, w := range stage.Attribution.Warnings {
+		out.Warnings = append(out.Warnings, CollectionWarning{Message: w, shared: stage.Attribution.warningOwners[i]})
 	}
 	knownRows, err := db.SourceFiles(ctx)
 	if err != nil {
@@ -313,6 +391,19 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		}
 	}
 	var events []model.UsageEvent
+	type cachedFile struct {
+		path, key string
+		row       discovery.ResolvedRoot
+		mapping   *claude.ProjectMapping
+		stamp     fileStamp
+	}
+	var cachedClaude, cachedWorkBuddy []cachedFile
+	// Revisit old marked files once. Their previous checkpoint could
+	// hide unresolved evidence after the terminal file was disabled.
+	const ambiguousWorkBuddy = "|unit-separator-v2"
+	recheckWorkBuddy := make(map[model.AgentKind]bool)
+	var quotaPairs []history.CodexQuotaPair
+	var unresolvedQuota bool
 	var retractions []history.EventRetraction
 	var registrations []history.SourceFileRecord
 	var missing []history.SourceFileKey
@@ -320,7 +411,16 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	statsByAgent := make(map[model.AgentKind]source.CollectStats)
 	agModels := make(map[string]antigravity.NativeProjection)
 	digest := sha256.New()
-	for i, row := range stage.Resolved.Roots {
+	zround := newZCodeRound(stage)
+	if len(zround.files) != 0 && includeAgent(opts.Agent, model.ZCode) {
+		zround.historyGeneration, err = db.Generation(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// Process replicas in a stable authority order before history adjudication.
+	for _, i := range zround.order {
+		row := stage.Resolved.Roots[i]
 		if !row.SelectedForCollection() || !includeAgent(opts.Agent, row.App) {
 			continue
 		}
@@ -337,20 +437,34 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		contextRev := fmt.Sprintf("%d|", ParseRulesRevision)
 		if row.App == model.ClaudeCode {
 			mapping = claude.LoadProjectMappingScoped(row.MappingPath, opts.AcceptanceRoot)
-			contextRev += mapping.Revision()
+			contextRev += mapping.Revision() + "|claude-terminal-v5"
 		} else if row.App == model.AntigravityCLI {
 			ag = antigravity.NewAdapter(root, opts.AcceptanceRoot, antigravity.LoadWorkspace(root, opts.AcceptanceRoot))
 			contextRev += ag.ContextRevision()
 			if diagnostic := ag.WorkspaceDiagnostic(); diagnostic != "" {
 				warn(row.App, diagnostic)
 			}
+		} else if row.App == model.CodeBuddyCLI {
+			contextRev += codebuddy.ParseRevision
+		} else if row.App == model.Codex {
+			contextRev += codex.ParseRevision
+		} else if row.App == model.WorkBuddy || row.App == model.WorkBuddyAI {
+			contextRev += workbuddy.ParseRevision
 		}
 		hashCollectionPart(digest, contextRev)
+		// Only tag a failed root already explained by a live discovery
+		// fault. Keep walk errors within ready directories and all later
+		// parsing/usage warnings independent of that fault.
+		covered := discoveryCoversRoot(row, out.discoveryRows)
 		for _, w := range stage.Diagnostics[i] {
-			warn(row.App, w)
+			out.Warnings = append(out.Warnings, CollectionWarning{Agent: row.App, Message: w, discovery: covered})
+		}
+		if row.App == model.CodeBuddyCLI && len(stage.Diagnostics[i]) != 0 {
+			out.RetryRequired = true
 		}
 		if len(files) == 0 && row.State != discovery.Ready && !sourceIsDir(root, opts.AcceptanceRoot) {
-			warn(row.App, fmt.Sprintf("%s 目录不存在：%s", sourceDisplayName(row.App), root))
+			out.Warnings = append(out.Warnings, CollectionWarning{Agent: row.App, discovery: covered,
+				Message: fmt.Sprintf("%s 目录不存在：%s", sourceDisplayName(row.App), root)})
 		}
 		stats, seenAgent := statsByAgent[row.App]
 		if !seenAgent {
@@ -363,7 +477,9 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				return nil, err
 			}
 			var keyPath string
-			if opts.AcceptanceRoot != "" {
+			if row.App == model.ZCode {
+				keyPath = strings.ToLower(filepath.Clean(path))
+			} else if opts.AcceptanceRoot != "" {
 				guarded, err := discovery.ScopedPath(path, opts.AcceptanceRoot)
 				if err != nil {
 					warn(row.App, fmt.Sprintf("验收来源隔离检查失败 %s：%v", path, err))
@@ -375,7 +491,29 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 			seen[keyPath] = true
 			key := history.SourceFileKey{App: row.App, Root: rootKey, Path: keyPath}
-			before := stampFile(path, opts.AcceptanceRoot)
+			if row.App == model.ZCode {
+				parsed, rec, parseErr := zround.read(ctx, path, key, known[key], opts, now)
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				stats.AddFile(parsed.FileParse)
+				hashCollectionPart(digest, keyPath)
+				if parseErr != nil {
+					out.addZCodeFault(path, zcodeReadFault(parseErr), parseErr)
+					continue
+				}
+				hashCollectionPart(digest, parsed.digest)
+				if parsed.Stats.BadLines > 0 {
+					out.addZCodeFault(path, FaultZCodePartial, nil)
+				}
+				out.RetryRequired = out.RetryRequired || parsed.Running
+				if rec != nil {
+					registrations = append(registrations, *rec)
+				}
+				events = append(events, parsed.Events...)
+				continue
+			}
+			before := stampFile(path, row, opts.AcceptanceRoot)
 			rev, textHash := contextRev, ""
 			var frozen frozenAGFile
 			if ag != nil {
@@ -389,10 +527,23 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				}
 			}
 			fp := before.fingerprint(textHash)
-			hashCollectionPart(digest, keyPath)
-			hashCollectionPart(digest, fp)
-			hashCollectionPart(digest, rev)
-			if old, ok := known[key]; ok && !opts.Refresh && fp != "" && (ag == nil || textHash != "") && old.State == "present" && old.Fingerprint == fp && old.ContextRevision == rev {
+			old := known[key]
+			cached := old.Fingerprint
+			if row.App == model.Codex {
+				cached = old.CodexContentStamp()
+			}
+			isWorkBuddy := row.App == model.WorkBuddy || row.App == model.WorkBuddyAI
+			ambiguous := isWorkBuddy && old.ContextRevision == rev+ambiguousWorkBuddy
+			if !opts.Refresh && fp != "" && (ag == nil || textHash != "") && old.State == "present" && cached == fp && (old.ContextRevision == rev || ambiguous) {
+				hashCollectionFile(digest, keyPath, old.Fingerprint, old.ContextRevision)
+				if row.App == model.Codex && old.Diagnostic != nil && *old.Diagnostic == history.CodexQuotaDiagnostic {
+					unresolvedQuota = true
+				}
+				if row.App == model.ClaudeCode {
+					cachedClaude = append(cachedClaude, cachedFile{path, keyPath, row, mapping, before})
+				} else if ambiguous {
+					cachedWorkBuddy = append(cachedWorkBuddy, cachedFile{path, keyPath, row, nil, before})
+				}
 				stats.AddFile(source.FileParse{Stats: cachedSourceStats(old.Stats)})
 				continue
 			}
@@ -400,8 +551,24 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			if parseErr != nil && parsed.Stats.IOErrors == 0 {
 				parsed.Stats.IOErrors = 1
 			}
-			after := stampFile(path, opts.AcceptanceRoot)
+			after := stampFile(path, row, opts.AcceptanceRoot)
 			stable := before.valid && after == before
+			if isWorkBuddy && len(parsed.Events) > 0 {
+				recheckWorkBuddy[row.App] = true
+				for _, event := range parsed.Events {
+					if event.HasFingerprintSeparator() {
+						rev += ambiguousWorkBuddy
+						break
+					}
+				}
+			}
+			if row.App == model.Codex && parsed.ContentSHA256 != nil {
+				// Use the bytes just parsed. Reusing the stored hash here could
+				// turn a same-timestamp rewrite into authority to erase a request.
+				textHash = *parsed.ContentSHA256
+				fp = before.fingerprint(textHash)
+			}
+			hashCollectionFile(digest, keyPath, fp, rev)
 			if ag != nil && stable && parsed.Stats.IOErrors == 0 {
 				verified, err := ag.ContentFingerprint(path)
 				stable = err == nil && textHash != "" && parsed.ContentSHA256 != nil && verified == *parsed.ContentSHA256 && verified == textHash
@@ -411,19 +578,29 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 			stats.AddFile(parsed)
 			switch {
-			case ag != nil && parsed.Stats.IOErrors > 0:
-				warn(row.App, "Antigravity CLI 转写读取失败，本轮不采入该文件")
+			case (ag != nil || row.App == model.CodeBuddyCLI) && parsed.Stats.IOErrors > 0:
+				warn(row.App, sourceDisplayName(row.App)+" 转写读取失败，本轮不采入该文件")
 			case !stable:
 				warn(row.App, fmt.Sprintf("采集期间文件变化，本轮不登记指纹: %s", path))
 			case parsed.Stats.IOErrors > 0:
 				warn(row.App, fmt.Sprintf("文件读取失败，本轮不登记指纹（已解析部分不影响统计）: %s", path))
+			case parsed.PendingTail:
+				// Keep complete observations, but do not cache an unfinished file.
+				out.RetryRequired = true
 			default:
 				success := timeutil.FormatTimestampUTC(now)
+				for _, pair := range parsed.CodexQuotaPairs {
+					quotaPairs = append(quotaPairs, history.CodexQuotaPair{
+						Record: nativeWrite(pair.Record), Count: nativeWrite(pair.Count), File: key,
+					})
+				}
 				registrations = append(registrations, history.SourceFileRecord{Key: key, Fingerprint: after.fingerprint(textHash), SizeBytes: after.size,
 					MTimeMS: after.mtime, ContextRevision: rev, LastSuccessUTC: &success, Stats: calcSourceStats(parsed.Stats)})
 			}
-			out.RetryRequired = out.RetryRequired || ag != nil && (!stable || parsed.Stats.IOErrors != 0)
-			if ag == nil || stable && parsed.Stats.IOErrors == 0 {
+			requiresStable := ag != nil || row.App == model.CodeBuddyCLI || row.App == model.ClaudeCode
+			if requiresStable && (!stable || parsed.Stats.IOErrors != 0) {
+				out.RetryRequired = true
+			} else {
 				events = append(events, parsed.Events...)
 				for _, id := range parsed.Retractions {
 					retractions = append(retractions, history.EventRetraction{StrongID: id, SourceFile: keyPath})
@@ -439,6 +616,47 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 		}
 	}
+	// A newly discovered copy may contain only an old streaming value.
+	// Recheck related messages in enabled, unchanged files before grouping.
+	// Their file statistics and checkpoint have already been counted.
+	if len(cachedClaude) > 0 && len(events) > 0 {
+		companions, err := db.ClaudeCompanions(ctx, events)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range cachedClaude {
+			ids := companions[f.key]
+			if len(ids) == 0 {
+				continue
+			}
+			parsed, err := parseFile(f.path, f.row, opts.AcceptanceRoot, f.mapping, nil)
+			if err != nil || parsed.Stats.IOErrors != 0 || stampFile(f.path, f.row, opts.AcceptanceRoot) != f.stamp {
+				warn(model.ClaudeCode, "Claude Code 的相关来源无法稳定复核："+f.path)
+				out.RetryRequired = true
+				continue
+			}
+			for _, e := range parsed.Events {
+				if ids[e.RecordID] {
+					events = append(events, e)
+				}
+			}
+		}
+	}
+	for _, file := range cachedWorkBuddy {
+		if !recheckWorkBuddy[file.row.App] {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		parsed, err := parseFile(file.path, file.row, opts.AcceptanceRoot, nil, nil)
+		if err != nil || parsed.Stats.IOErrors != 0 || parsed.PendingTail || stampFile(file.path, file.row, opts.AcceptanceRoot) != file.stamp {
+			warn(file.row.App, sourceDisplayName(file.row.App)+" 的相关来源无法稳定复核："+file.path)
+			out.RetryRequired = true
+			continue
+		}
+		events = append(events, parsed.Events...)
+	}
 	batch := buildNativeBatchWithModels(events, func(e model.UsageEvent) (string, bool) {
 		row, ok := agModels[e.SourcePath]
 		step, err := strconv.ParseUint(e.RecordID, 10, 64)
@@ -452,12 +670,41 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			warn(app, fmt.Sprintf("%d 条事件字段不合法，未写入历史库（其余照常入账）", n))
 		}
 	}
-	written, err := db.WriteCollectedWithRegistrations(ctx, batch.Writes, retractions, registrations)
+	if batch.retryRejected(registrations) {
+		out.RetryRequired = true
+	}
+	written, err := db.WriteCollectedWithRegistrations(ctx, batch.Writes, retractions, registrations, quotaPairs...)
 	if err != nil {
 		return nil, err
 	}
+	for _, path := range zround.files {
+		key := strings.ToLower(filepath.Clean(path))
+		legacy := written.ZCodeLegacySessions[key]
+		if legacy != 0 {
+			out.recordZCodeFault(SourceFault{Kind: FaultZCodeLegacySession, Path: path, Actual: legacy}, fmt.Sprintf("%d 条旧请求的会话无法还原，保留已采信的用量", legacy))
+		}
+		if written.ZCodeConflicts[key] > legacy {
+			out.addZCodeFault(path, FaultZCodeConflict, nil)
+		}
+	}
 	if written.AmbiguousModels != 0 {
 		warn(model.Codex, fmt.Sprintf("Codex 模型归属纠正候选不唯一：跳过 %d 条", written.AmbiguousModels))
+	}
+	for _, app := range sourceOrder {
+		if n := written.UnprovenNative[app]; n > 0 {
+			warn(app, fmt.Sprintf("%s 有 %d 条旧请求缺少完整的胜出来源证据，已保留原用量和项目", sourceDisplayName(app), n))
+			out.RetryRequired = true
+		}
+	}
+	if written.UnprovenClaude != 0 {
+		warn(model.ClaudeCode, fmt.Sprintf("Claude Code 有 %d 条旧请求缺少完整的胜出来源证据，已保留原用量和项目", written.UnprovenClaude))
+		out.RetryRequired = true
+	}
+	if written.AmbiguousClaudeProxies != 0 {
+		out.RetryRequired = true
+	}
+	if unresolvedQuota || written.AmbiguousQuotaPairs != 0 {
+		warn(model.Codex, "Codex 额度通知后的部分计数缺少完整配对证据，保留原历史")
 	}
 	if len(missing) != 0 {
 		if _, err := db.MarkSourcesMissing(ctx, missing); err != nil {

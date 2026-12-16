@@ -1,7 +1,7 @@
 package report
 
 import (
-	"fmt"
+	"cmp"
 	"slices"
 	"strings"
 
@@ -12,9 +12,70 @@ import (
 )
 
 type nativeBatch struct {
-	Writes   []history.EventWrite
-	Dropped  []dedupe.DropCount
-	Rejected map[model.AgentKind]uint64
+	Writes        []history.EventWrite
+	Dropped       []dedupe.DropCount
+	Rejected      map[model.AgentKind]uint64
+	rejectedFiles map[rejectedFile]bool
+}
+
+type rejectedFile struct {
+	app  model.AgentKind
+	path string
+}
+
+func validateBeforeDedupe(app model.AgentKind) bool {
+	switch app {
+	case model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.CodeBuddyCLI:
+		return true
+	}
+	return false
+}
+
+func (b *nativeBatch) reject(e model.UsageEvent) {
+	b.Rejected[e.Agent]++
+	if e.Agent != model.ZCode && !validateBeforeDedupe(e.Agent) {
+		return
+	}
+	if b.rejectedFiles == nil {
+		b.rejectedFiles = make(map[rejectedFile]bool)
+	}
+	b.rejectedFiles[rejectedFile{e.Agent, strings.ToLower(e.SourcePath)}] = true
+}
+
+// Rejecting an observation must not make its diagnostics disappear on
+// the next scan. Preserve the registration but never cache it as complete.
+func (b nativeBatch) retryRejected(files []history.SourceFileRecord) bool {
+	if len(b.rejectedFiles) == 0 {
+		return false
+	}
+	for i, rec := range files {
+		if b.rejectedFiles[rejectedFile{rec.Key.App, rec.Key.Path}] {
+			files[i].Fingerprint = ""
+		}
+	}
+	return true
+}
+
+// A bad candidate must not suppress a valid observation of the same request.
+// Copy the slice only on the exceptional path. Neither input nor the ranking
+// for valid events changes.
+func (b *nativeBatch) writableCandidates(input []model.UsageEvent) []model.UsageEvent {
+	var valid []model.UsageEvent
+	for i, e := range input {
+		if validateBeforeDedupe(e.Agent) && history.ValidateEventWrite(nativeWrite(e)) != nil {
+			if valid == nil {
+				valid = make([]model.UsageEvent, i, len(input)-1)
+				copy(valid, input[:i])
+			}
+			b.reject(e)
+		} else if valid != nil {
+			valid = append(valid, e)
+		}
+	}
+	if valid == nil {
+		return input
+	}
+	return valid
 }
 
 func buildNativeBatch(input []model.UsageEvent) nativeBatch {
@@ -22,14 +83,21 @@ func buildNativeBatch(input []model.UsageEvent) nativeBatch {
 }
 
 func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.UsageEvent) (string, bool)) nativeBatch {
-	result := dedupe.Events(input)
+	out := nativeBatch{Rejected: make(map[model.AgentKind]uint64)}
+	valid := out.writableCandidates(input)
+	result := dedupe.Events(valid)
 	type eventAndCopies struct {
-		event  model.UsageEvent
-		copies []model.UsageEvent
+		event      model.UsageEvent
+		copies     []model.UsageEvent
+		zcodeOrder int
 	}
 	pending := make([]eventAndCopies, len(result.Events), len(result.Events)+len(result.AntigravityObservations))
 	for i, e := range result.Events {
 		pending[i].event = e
+		if e.Agent == model.ZCode {
+			// Discovery supplies ZCode observations in source preference order.
+			pending[i].zcodeOrder = i + 1
+		}
 	}
 	for _, c := range result.Copies {
 		pending[c.KeptIndex].copies = append(pending[c.KeptIndex].copies, c.Event)
@@ -37,7 +105,46 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 	for _, e := range result.AntigravityObservations {
 		pending = append(pending, eventAndCopies{event: e})
 	}
+	var claudeReads map[[2]string][]model.UsageEvent
+	if len(result.ClaudeObservations) > 0 {
+		claudeReads = make(map[[2]string][]model.UsageEvent)
+		for _, e := range result.ClaudeObservations {
+			key := [2]string{e.SessionID, e.RecordID}
+			claudeReads[key] = append(claudeReads[key], e)
+		}
+	}
+	var codeBuddyObservations map[[2]string][]model.UsageEvent
+	type workBuddyKey struct {
+		app             model.AgentKind
+		session, record string
+	}
+	type workBuddyHistory struct {
+		proof []model.UsageEvent
+		paths []string
+	}
+	workBuddyReads := make(map[workBuddyKey]workBuddyHistory)
+	for _, i := range result.WorkBuddyEarlier {
+		e := valid[i]
+		k := workBuddyKey{e.Agent, e.SessionID, e.RecordID}
+		earlier := workBuddyReads[k]
+		if e.HasFingerprintSeparator() {
+			earlier.proof = append(earlier.proof, e)
+		} else if n := len(earlier.paths); n == 0 || earlier.paths[n-1] != e.SourcePath {
+			earlier.paths = append(earlier.paths, e.SourcePath)
+		}
+		workBuddyReads[k] = earlier
+	}
+	if len(result.CodeBuddyObservations) > 0 {
+		codeBuddyObservations = make(map[[2]string][]model.UsageEvent)
+		for _, e := range result.CodeBuddyObservations {
+			k := [2]string{e.SessionID, e.RecordID}
+			codeBuddyObservations[k] = append(codeBuddyObservations[k], e)
+		}
+	}
 	slices.SortStableFunc(pending, func(a, b eventAndCopies) int {
+		if order := cmp.Compare(a.zcodeOrder, b.zcodeOrder); order != 0 {
+			return order
+		}
 		if order := a.event.TS.Compare(b.event.TS); order != 0 {
 			return order
 		}
@@ -55,16 +162,30 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 		}
 		return 0
 	})
-	out := nativeBatch{Dropped: result.Dropped, Writes: make([]history.EventWrite, 0, len(pending)), Rejected: make(map[model.AgentKind]uint64)}
+	out.Dropped = result.Dropped
+	out.Writes = make([]history.EventWrite, 0, len(pending))
 	for _, item := range pending {
 		w := nativeWrite(item.event)
-		if projection != nil && item.event.Agent.IsUnknownModel(item.event.Model) {
+		if w.App == model.WorkBuddy || w.App == model.WorkBuddyAI {
+			earlier := workBuddyReads[workBuddyKey{w.App, item.event.SessionID, item.event.RecordID}]
+			w.WorkBuddyObservations, w.WorkBuddyRetryPaths = earlier.proof, earlier.paths
+		}
+		if projection != nil && item.event.Agent == model.AntigravityCLI && item.event.Agent.IsUnknownModel(item.event.Model) {
 			if name, ok := projection(item.event); ok {
 				// Source identity and ties came from the original transcript.
 				w.ModelRaw, w.ModelIdentity = name, modelid.IdentityKey(name)
 			}
 		}
+		if w.App == model.ClaudeCode {
+			for _, e := range claudeReads[[2]string{item.event.SessionID, item.event.RecordID}] {
+				w.ClaudeObservations = append(w.ClaudeObservations, nativeWrite(e))
+			}
+		}
 		for _, copy := range item.copies {
+			w.ClaudeObservations = append(w.ClaudeObservations, nativeWrite(copy))
+			for _, e := range claudeReads[[2]string{copy.SessionID, copy.RecordID}] {
+				w.ClaudeObservations = append(w.ClaudeObservations, nativeWrite(e))
+			}
 			addNativeIdentity(&w, copy)
 			addCopyIdentity(&w, copy)
 			key := copy.NativeSourceKey()
@@ -72,8 +193,13 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 				w.Origins = append(w.Origins, nativeOrigin(copy.Agent, key))
 			}
 		}
+		if w.App == model.CodeBuddyCLI {
+			for _, e := range codeBuddyObservations[[2]string{item.event.SessionID, item.event.RecordID}] {
+				w.CodeBuddyObservations = append(w.CodeBuddyObservations, nativeWrite(e))
+			}
+		}
 		if err := history.ValidateEventWrite(w); err != nil {
-			out.Rejected[w.App]++
+			out.reject(item.event)
 			continue
 		}
 		out.Writes = append(out.Writes, w)
@@ -82,6 +208,11 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 }
 
 func nativeWrite(e model.UsageEvent) history.EventWrite {
+	if e.Agent == model.ZCode {
+		// The adapter already froze the canonical path. Never probe it again
+		// while preparing a row from that immutable snapshot.
+		e.SourcePath = strings.ToLower(e.SourcePath)
+	}
 	key := e.NativeSourceKey()
 	w := history.EventWrite{
 		EventKey: key, App: e.Agent, TS: e.TS, ObservedAt: e.TS, ModelRaw: e.Model, ModelIdentity: modelid.IdentityKey(e.Model),
@@ -91,13 +222,19 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 	}
 	if e.Agent == model.AntigravityCLI {
 		w.SourceFile = normalizePathKey(e.SourcePath)
-		if e.Project == model.UnknownProject {
-			w.ProjectKey = nil
+	} else if e.Agent == model.ZCode {
+		w.SourceFile = e.SourcePath
+		if e.ZCodeSessionPresent && e.SessionID == "" {
+			empty := ""
+			w.SessionID = &empty
 		}
+	}
+	if (e.Agent == model.AntigravityCLI || e.Agent == model.ZCode) && e.Project == model.UnknownProject {
+		w.ProjectKey = nil
 	}
 	strong := addNativeIdentity(&w, e)
 	if e.Agent == model.Codex && !strong && e.SessionID != "" && e.Model != "" {
-		weak := fmt.Sprintf("%s|%s|%d|%d|%d|%d", e.SessionID, e.Model, e.InputTokens, e.OutputTokens, e.CacheWriteTokens, e.CacheReadTokens)
+		weak := model.CodexUsageAlias(e.SessionID, e.Model, w.Tokens)
 		addAlias(&w, e.Agent, "codex-usage", weak)
 	}
 	addCopyIdentity(&w, e)

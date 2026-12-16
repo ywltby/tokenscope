@@ -39,15 +39,20 @@ func (r *businessRuntime) collectLoop() {
 		case <-timer.C:
 		}
 		first = false
-		o, err := r.options(r.base)
-		if err != nil {
-			r.logger.Logger.Warn("跳过定时采集", "error", err)
-			continue
-		}
-		o.Trigger = report.Auto
-		if _, _, err := r.service.CollectOnly(r.ctx, o); err != nil && r.ctx.Err() == nil {
-			r.logger.Logger.Warn("定时采集失败", "error", err)
-		}
+		r.collectScheduled()
+	}
+}
+
+// collectScheduled performs a timer tick regardless of the visible page.
+func (r *businessRuntime) collectScheduled() {
+	o, err := r.options(r.base)
+	if err != nil {
+		r.logger.Logger.Warn("跳过定时采集", "error", err)
+		return
+	}
+	o.Trigger = report.Auto
+	if _, _, err := r.service.CollectOnly(r.ctx, o); err != nil && r.ctx.Err() == nil {
+		r.logger.Logger.Warn("定时采集失败", "error", err)
 	}
 }
 

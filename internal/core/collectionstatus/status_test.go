@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -121,5 +122,45 @@ func TestObserverIsolationReentrantSnapshotAndUnsubscribe(t *testing.T) {
 	*last.Trigger, *last.LatestGeneration = "caller mutation", 101
 	if got := tracker.Snapshot(); *got.Trigger != Auto || *got.LatestGeneration != 12 {
 		t.Fatalf("mutable snapshot escaped tracker: %+v", got)
+	}
+}
+
+func TestSourceDiagnosticChangeIsTransientPrivateAndCopied(t *testing.T) {
+	tracker := New()
+	tracker.RegisterObserver(func(s Status) {
+		if s.SourceDiagnosticsChange != nil {
+			s.SourceDiagnosticsChange.Revision = 99
+		}
+	})
+	want := SourceDiagnosticsChange{DataDir: "isolated fixture path", Revision: 7}
+	in := want
+	tracker.BeginRun(Auto).FinishSuccessWithSourceDiagnostics(23, false, false, &in)
+	in.Revision = 99
+	got := tracker.Snapshot()
+	if got.Changed || got.LatestGeneration == nil || *got.LatestGeneration != 23 ||
+		got.SourceDiagnosticsChange == nil || *got.SourceDiagnosticsChange != want {
+		t.Fatalf("diagnostic-only success lost or aliased: %+v", got)
+	}
+	got.SourceDiagnosticsChange.Revision = 99
+	if current := tracker.Snapshot(); *current.SourceDiagnosticsChange != want {
+		t.Fatalf("snapshot changed its retained diagnostic revision: %+v", current)
+	}
+	raw, err := json.Marshal(got)
+	got.SourceDiagnosticsChange = nil
+	public, publicErr := json.Marshal(got)
+	if err != nil || publicErr != nil || string(raw) != string(public) || strings.Contains(string(raw), want.DataDir) {
+		t.Fatalf("process-only diagnostic change affected wire status: %s, %v/%v", raw, err, publicErr)
+	}
+	run := tracker.BeginRun(Manual)
+	if s := tracker.Snapshot(); s.SourceDiagnosticsChange != nil {
+		t.Fatalf("running notification carried previous diagnostic change: %+v", s)
+	}
+	run.Close()
+	if s := tracker.Snapshot(); s.Phase != Failed || s.SourceDiagnosticsChange != nil {
+		t.Fatalf("failed/cancelled run carried previous diagnostic change: %+v", s)
+	}
+	tracker.BeginRun(Manual).FinishSuccess(24, true, false)
+	if s := tracker.Snapshot(); !s.Changed || s.SourceDiagnosticsChange != nil {
+		t.Fatalf("unrelated successful run carried previous diagnostic change: %+v", s)
 	}
 }

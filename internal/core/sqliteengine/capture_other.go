@@ -4,6 +4,7 @@ package sqliteengine
 
 import (
 	"fmt"
+	"io"
 	"os"
 )
 
@@ -19,4 +20,9 @@ func captureFrozen(path string, _ uint64, _ FreezeOptions) (key string, db, wal 
 func frozenUserVersion(path string) (int64, error) {
 	_, _, _, err := captureFrozen(path, 0, FreezeOptions{})
 	return 0, err
+}
+
+func withProtectedPages(path string, opts FreezeOptions, _ func(ProtectedSnapshotInfo, io.ReaderAt, io.ReaderAt, int64, int64) error) error {
+	_, _, _, err := captureFrozen(path, 0, opts)
+	return err
 }

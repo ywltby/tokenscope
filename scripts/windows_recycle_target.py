@@ -55,10 +55,13 @@ _S_FALSE = 0x00000001  # PerformOperations 未执行任何操作（HRESULT，非
 _ACCESS_DENIED_SRC = 0x80270021  # COPYENGINE_E_ACCESS_DENIED_SRC，不是共享冲突。
 _AUDIT_SOURCE_DIAGNOSTICS = "--diagnose-audit-source-denial"
 _AUDIT_ROOT_NAME = re.compile(r"tokenscope-audit-contract-[0-9a-f]{32}")
-# sherrors.h 的 COPYENGINE_E_SHARING_VIOLATION_SRC / _DEST。
-_SHARING_VIOLATIONS = frozenset({0x80270027, 0x80270028})
-_SHARING_RETRY_DELAYS = (0.2, 0.4, 0.8, 1.6, 3.2)
-_RECEIPT_RETRY_DELAYS = (0.04, 0.08, 0.16, 0.32, 0.64)
+# PerformOperations 的共享冲突（COPYENGINE_E_SHARING_VIOLATION_SRC / _DEST）
+# 或文件重名（HRESULT_FROM_WIN32(ERROR_FILE_EXISTS)）。不重试取消或权限错误。
+_RETRYABLE_RECYCLE_ERRORS = frozenset({0x80270027, 0x80270028, 0x80070050})
+_RECYCLE_ATTEMPTS = 6
+_RECYCLE_TIMEOUT = 6.2
+_RECEIPT_TIMEOUT = 1.24
+_POLL_INTERVAL = 0.05
 _VOLUME_LOCK_TIMEOUT_MS = 15_000
 _WAIT_OBJECT_0 = 0
 _WAIT_ABANDONED = 0x80
@@ -416,6 +419,28 @@ def _report_audit_source_denial(root, parent, identity, parent_identity):
     print("[recycle-source-denial] " + json.dumps(report, sort_keys=True), file=sys.stderr)
 
 
+def _next_poll(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return False
+    time.sleep(min(_POLL_INTERVAL, remaining))
+    return time.monotonic() < deadline
+
+
+def _retry_ready(path, original, parent, parent_identity, identity, code, deadline):
+    # 共享冲突时只探测句柄，避免窗口尚未释放就反复提交 Shell 操作。
+    # 目标卷重名没有可单独查询的源句柄，只允许有上限的同目录重试。
+    probe = _source_access_probe() if code == 0x80270027 else None
+    while _next_poll(deadline):
+        if not os.path.samestat(original, os.lstat(path)):
+            raise OSError("等待重试时回收目标已变化")
+        _require_identity(parent, parent_identity)
+        _require_identity(path, identity)
+        if probe is None or probe(path, 0x10000) != 32:  # DELETE, ERROR_SHARING_VIOLATION
+            return time.monotonic() < deadline
+    return False
+
+
 def _send_to_recycle_bin(path, *, _file_operation=None, expected_identity=None, parent_identity=None,
                          _diagnose_source_denial=False):
     """把整个路径显式送入回收站。返回 None 表示成功，否则返回错误说明。
@@ -431,7 +456,8 @@ def _send_to_recycle_bin(path, *, _file_operation=None, expected_identity=None, 
         identity = directory_identity(path) if expected_identity is None else tuple(expected_identity)
         parent = Path(path).parent
         parent_identity = directory_identity(parent) if parent_identity is None else tuple(parent_identity)
-        for delay in (*_SHARING_RETRY_DELAYS, None):
+        deadline = time.monotonic() + _RECYCLE_TIMEOUT
+        for attempt in range(_RECYCLE_ATTEMPTS):
             _check_target(Path(path), parent)
             _require_identity(parent, parent_identity)
             _require_identity(path, identity)
@@ -448,13 +474,12 @@ def _send_to_recycle_bin(path, *, _file_operation=None, expected_identity=None, 
                     # Injected two-argument backends have no separate enqueue phase.
                     handoff()
                     perform_hr, aborted = backend(path, _RECYCLE_FLAGS)
-            if aborted or _hr(perform_hr) not in _SHARING_VIOLATIONS or delay is None:
+            if aborted or _hr(perform_hr) not in _RETRYABLE_RECYCLE_ERRORS or attempt + 1 == _RECYCLE_ATTEMPTS:
                 break
-            # 子进程退出后，可执行文件可能仍被系统短暂占用。
-            # 只重试同一项的显式回收，目标丢失或被替换立即停止。
-            time.sleep(delay)
-            if not os.path.samestat(original, os.lstat(path)):
-                return "等待共享释放时回收目标已变化"
+            # 每次重新创建 IFileOperation，只允许再次显式回收同一目录。
+            # 目标丢失或被替换立即停止，成功后仍须核对原路径的回执。
+            if not _retry_ready(path, original, parent, parent_identity, identity, _hr(perform_hr), deadline):
+                break
     except OSError as error:
         return str(error)
     if aborted:
@@ -468,11 +493,50 @@ def _send_to_recycle_bin(path, *, _file_operation=None, expected_identity=None, 
     return None
 
 
+@contextmanager
+def _track_destination(root, identity):
+    # 只读属性并共享 DELETE。Shell 放行后仍可通过原目录句柄查询新路径。
+    # 这个句柄仅为加速定位，不能替代排队时的独占固定或回收站收据。
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = _win_function(kernel, "CreateFileW", wintypes.HANDLE,
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    close = _win_function(kernel, "CloseHandle", wintypes.BOOL, wintypes.HANDLE)
+    final = _win_function(kernel, "GetFinalPathNameByHandleW", wintypes.DWORD,
+                          wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+    handle = create(str(root), 0x80, 7, None, 3, 0x02200000, None)
+    if handle == ctypes.c_void_p(-1).value:
+        yield lambda: None
+        return
+
+    def locate():
+        buffer = ctypes.create_unicode_buffer(32768)
+        size = final(handle, buffer, len(buffer), 1)  # VOLUME_NAME_GUID
+        return Path(buffer.value) if 0 < size < len(buffer) else None
+
+    try:
+        if _handle_identity(kernel, handle) != identity:
+            raise OSError(f"回收目录身份已变化：{root}")
+        yield locate
+    finally:
+        if not close(handle):
+            raise _api_error("无法关闭回收目标定位句柄")
+
+
+def _receipt_for_destination(volume, destination):
+    if (destination is not None and destination.parent.parent == Path(volume.receipt_root)
+            and destination.name.startswith("$R") and len(destination.name) > 2):
+        return destination.with_name("$I" + destination.name[2:])
+    return None
+
+
 def _read_receipt(entry, cutoff, counts):
     try:
-        if not entry.is_file(follow_symlinks=False) or entry.stat(follow_symlinks=False).st_mtime < cutoff:
+        info = entry.stat(follow_symlinks=False)
+        if (not stat.S_ISREG(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or info.st_mtime < cutoff):
             return None
-        with open(entry.path, "rb") as handle:
+        with open(entry, "rb") as handle:
             header = handle.read(28)
             if len(header) != 28:
                 counts.short_reads += 1
@@ -526,21 +590,28 @@ def _scan_receipts(volume, target, cutoff, counts):
     return False if readable else None
 
 
-def _recycle_bin_holds(path, *, volume=None, counts=None):
+def _recycle_bin_holds(path, *, volume=None, counts=None, destination=None):
     """短时复扫同一真实卷。只认可完整且原路径精确匹配的回收站元数据。"""
     volume = _mounted_volume(path) if volume is None else volume
     counts = _ReceiptCounts() if counts is None else counts
     target = os.path.normcase(os.path.abspath(path))
     cutoff = time.time() - 600
     readable = False
-    for delay in (*_RECEIPT_RETRY_DELAYS, None):
+    deadline = time.monotonic() + _RECEIPT_TIMEOUT
+    candidate = _receipt_for_destination(volume, destination)
+    if candidate is not None:
+        counts.candidates += 1
+        original = _read_receipt(candidate, cutoff, counts)
+        if original is not None and os.path.normcase(original) == target:
+            return True
+    # 句柄路径不可用、命名规则变化或候选不匹配时仍扫描原卷。
+    while True:
         held = _scan_receipts(volume, target, cutoff, counts)
         if held is True:
             return True
         readable = readable or held is False
-        if delay is not None:
-            time.sleep(delay)
-    return False if readable else None
+        if not _next_poll(deadline):
+            return False if readable else None
 
 
 def _has_overlong_entry(root, limit=240):
@@ -604,16 +675,18 @@ def recycle_directory(root, parent, *, _file_operation=None, expected_identity=N
         _check_target(root, parent)
         _require_identity(root, identity)
         _require_identity(parent, parent_identity)
-        problem = _send_to_recycle_bin(str(root), _file_operation=_file_operation,
-                                      expected_identity=identity, parent_identity=parent_identity,
-                                      _diagnose_source_denial=_diagnose_source_denial)
-        if problem is not None:
-            raise OSError(f"送入回收站失败（{problem}），保留现场：{root}")
+        with _track_destination(root, identity) as locate:
+            problem = _send_to_recycle_bin(str(root), _file_operation=_file_operation,
+                                          expected_identity=identity, parent_identity=parent_identity,
+                                          _diagnose_source_denial=_diagnose_source_denial)
+            if problem is not None:
+                raise OSError(f"送入回收站失败（{problem}），保留现场：{root}")
+            destination = locate()
         if root.exists() and directory_identity(root) == identity:
             raise OSError(f"回收后原临时根仍存在，保留现场：{root}")
         # 从 Shell 到回执均持同卷锁，原路径消失不能代替 $I 收据。
         counts = _ReceiptCounts()
-        held = _recycle_bin_holds(str(root), volume=volume, counts=counts)
+        held = _recycle_bin_holds(str(root), volume=volume, counts=counts, destination=destination)
         if held is None:
             raise OSError(f"无法核对回收站条目，不能确认已回收：{root}（{counts.describe(volume)}）")
         if not held:

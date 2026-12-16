@@ -191,11 +191,11 @@ python -B scripts/run_go_tests.py ./internal/app/controller ./internal/e2e ./int
 - 本轮场景退出码 `0`，耗时 `72.075` 秒，收据 `recycled`（夹具已回收）。严格收据裁决（`adjudication.json`）返回 `allowed=true`、`verdict=partial`、`ac10_conclusion=none`（`failed=[]`、`pending=[]`、`primary_icon_positive_observation=true`、`verification_complete=false`），**不代表完整 AC10 通过**。
 - 同窗口 USN 完整覆盖北京时间 `2026-12-07 11:05:29`–`11:06:41`（`[0x79bd29918, 0x79bd4b438)`，Journal ID `0x1dca7fb81cbdf29`，未卷绕，无损坏行），共 `1,114` 条记录，保护目录（125 项）匹配 `0` 条；`real_data_before` 与 `real_data_after` 均为 `797a6079b874de9a3f28c16774b79e35ed83037ca11ce45285e1e5842f01abae`（`real_data_untouched=true`）。P1 仍未归因。
 - **暂不修改产品代码，也不添加重试或额外等待。** 若后续再次出现“第二实例未启动即恢复”，优先捕获恢复消息来源；若证实助手命中不同同名 `HWND`，再补双同名窗口红灯回归修正脚本并保留真实最小化失败断言。
-- 关键证据：`state-transitions.jsonl`、`timing-check.json`、`relevant-process-lifetimes.json`、`adjudication.json`、`usn.log`、`summary.json`、`preservation.log`。原留存夹具 `target/_g/e-2370345909`、首次三份 P1 证据与原 `.git/index` 均保持原样；未改业务或测试代码，未提交或推送。
+- 关键证据：`state-transitions.jsonl`、`timing-check.json`、`relevant-process-lifetimes.json`、`adjudication.json`、`usn.log`、`summary.json`、`preservation.log`。原留存夹具（原路径 `target/_g/e-2370345909`，2026-12-09 已同盘归档至 `qa-artifacts/retained/e-2370345909`，NTFS 身份不变、原始 `cleanup.json` 与日志未改写）、首次三份 P1 证据与原 `.git/index` 均保持原样；未改业务或测试代码，未提交或推送。
 
 ## 12. 2026-12-07 用户裁决与分支交付授权
 
 - 用户确认将 **2026-12-06 P1 首次指纹不一致**与 **2026-12-07 §10 的 `ui-single-instance` 首次提前恢复失败**作为历史未归因记录永久保留。此裁决只解除本地提交推送的阻断，授权按问题类别串行提交并推送 `fix/integrate-preserved-work`，不授权自动合并 `main`、打标签或发布。
 - 两次历史失败都不改判为通过或已解释。后续未复现只代表对应观测窗口的结果，不替代远端 CI 的 `gate` 和 `native-ui` 必需检查，也不宣布完整 AC10 已通过。
 - §10 的静默来源、并发来源、身份和单实例四次调用，加上 §11 的单实例定向观测，共五次受控 USN 夹心抓包。五次请求区间均完整覆盖、未卷绕，保护目录匹配均为 0。每次前后整树指纹都为 `797a6079b874de9a3f28c16774b79e35ed83037ca11ce45285e1e5842f01abae`，等于 P1 首次失败的后摘要。§10 的单实例仍保留失败，§11 的严格裁决仍为 `partial`、`ac10_conclusion=none`。
-- 两处本地受控取证目录为 `qa-artifacts/p1-capture-20261207-101047/` 与 `qa-artifacts/single-instance-diag-20261207-110416/`。P1 首次证据仍在 `qa-artifacts/preserved-work-20261206/native-sources/`，单实例首次失败的隔离夹具仍在 `target/_g/e-2370345909`。证据和夹具不纳入 Git 提交。
+- 两处本地受控取证目录为 `qa-artifacts/p1-capture-20261207-101047/` 与 `qa-artifacts/single-instance-diag-20261207-110416/`。P1 首次证据仍在 `qa-artifacts/preserved-work-20261206/native-sources/`，单实例首次失败的隔离夹具现位于 `qa-artifacts/retained/e-2370345909`（原路径 `target/_g/e-2370345909`，2026-12-09 同盘归档，原始 `cleanup.json` 未改写）。证据和夹具不纳入 Git 提交。

@@ -2,12 +2,15 @@
 package model
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/bits"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ywltby/tokenscope/internal/core/bigint"
 )
@@ -15,6 +18,8 @@ import (
 const (
 	UnknownProject = "(未知)"
 	UnknownModel   = "unknown"
+	// Codex permits a real model named "unknown" with its own rates.
+	CodexUnknownModel = "(unknown)"
 )
 
 // AgentKind is the persistent identifier of a supported source.
@@ -26,6 +31,8 @@ const (
 	WorkBuddy      AgentKind = "workbuddy"
 	WorkBuddyAI    AgentKind = "workbuddy-ai"
 	AntigravityCLI AgentKind = "antigravity-cli"
+	CodeBuddyCLI   AgentKind = "codebuddy-cli"
+	ZCode          AgentKind = "zcode"
 
 	// DefaultAgentKind is only for callers requesting the historical default.
 	// Invalid stored identifiers must never be interpreted as Claude Code.
@@ -34,10 +41,12 @@ const (
 
 func (a AgentKind) String() string { return string(a) }
 
-// IsUnknownModel reports the Antigravity placeholder only. An incidental
-// spelling of that model by another agent does not opt out of its catalog.
+// IsUnknownModel identifies sources that explicitly preserve unlabelled usage.
 func (a AgentKind) IsUnknownModel(raw string) bool {
-	if a != AntigravityCLI {
+	if a == Codex {
+		return raw == CodexUnknownModel
+	}
+	if a != AntigravityCLI && a != CodeBuddyCLI && a != ZCode {
 		return false
 	}
 	raw = strings.TrimSpace(raw)
@@ -55,7 +64,7 @@ func (a AgentKind) IsUnknownModel(raw string) bool {
 func ParseAgentKind(text string) (AgentKind, error) {
 	a := AgentKind(text)
 	switch a {
-	case ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI:
+	case ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, CodeBuddyCLI, ZCode:
 		return a, nil
 	default:
 		return "", fmt.Errorf("未知应用标识: %q", text)
@@ -97,6 +106,8 @@ type UsageEvent struct {
 	CacheWrite5m         uint64
 	CacheWrite1h         uint64
 	CacheWriteSplitKnown bool
+	// ZCodeSessionPresent distinguishes a text session (including "") from SQL NULL.
+	ZCodeSessionPresent bool
 }
 
 var errTokenOverflow = errors.New("token count exceeds uint64")
@@ -144,15 +155,36 @@ func (e UsageEvent) ValidateBuckets() error {
 	return nil
 }
 
+// IdentityPair keeps existing aliases for ordinary identifiers. The escaped
+// pair contains no pipes, so it cannot collide with ANY legacy pair, including
+// a pair that already contained a pipe in one of its fields.
+func IdentityPair(first, second string) string {
+	if !strings.Contains(first, "|") && !strings.Contains(second, "|") {
+		return first + "|" + second
+	}
+	return "v2:" + hex.EncodeToString([]byte(first)) + ":" + hex.EncodeToString([]byte(second))
+}
+
+// CodexUsageAlias is the weak identity shared by native logs, cache and CCS.
+func CodexUsageAlias(session, rawModel string, t TokenCounts) string {
+	return fmt.Sprintf("%s|%d|%d|%d|%d", IdentityPair(session, rawModel), t.Input, t.Output, t.CacheWrite, t.CacheRead)
+}
+
 // NativeIdentity returns only a proven cross-source identity. Codex weak
 // observations can participate in same-source replay, but have no alias here.
 func (e UsageEvent) NativeIdentity() (scheme, value string, ok bool) {
+	if e.Agent == ZCode {
+		if strings.TrimSpace(e.RecordID) == "" || strings.IndexByte(e.RecordID, 0) >= 0 || !utf8.ValidString(e.RecordID) {
+			return "", "", false
+		}
+		return "zcode-usage", e.RecordID, true
+	}
 	if e.SessionID == "" || e.RecordID == "" {
 		return "", "", false
 	}
 	switch e.Agent {
 	case ClaudeCode:
-		return "claude-message", e.SessionID + "|" + e.RecordID, true
+		return "claude-message", IdentityPair(e.SessionID, e.RecordID), true
 	case Codex:
 		thread := e.SessionID
 		if e.CodexResponse != nil {
@@ -161,14 +193,42 @@ func (e UsageEvent) NativeIdentity() (scheme, value string, ok bool) {
 		if thread == "" {
 			return "", "", false
 		}
+		// Preserve existing keys when the separator is unambiguous. In v2
+		// the thread byte length fixes the split even for UTF-8 or pipes.
+		if strings.Contains(thread, "|") || strings.Contains(e.RecordID, "|") {
+			return "codex-response", "codex|2|" + strconv.Itoa(len(thread)) + ":" + thread + e.RecordID, true
+		}
 		return "codex-response", "codex|1|" + thread + "|" + e.RecordID, true
 	case WorkBuddy, WorkBuddyAI:
-		return "workbuddy-message", e.SessionID + "|" + e.RecordID, true
+		return "workbuddy-message", IdentityPair(e.SessionID, e.RecordID), true
 	case AntigravityCLI:
 		return "antigravity-cli-step", e.SessionID + "|" + e.RecordID, true
+	case CodeBuddyCLI:
+		return e.codeBuddyIdentity()
 	default:
 		return "", "", false
 	}
+}
+
+func (e UsageEvent) codeBuddyIdentity() (string, string, bool) {
+	var fields []json.RawMessage
+	var id string
+	if json.Unmarshal([]byte(e.RecordID), &fields) != nil || len(fields) < 2 ||
+		json.Unmarshal(fields[1], &id) != nil || strings.TrimSpace(id) == "" {
+		return "", "", false
+	}
+	switch {
+	case len(fields) == 3 && string(fields[0]) == `"step"`:
+		step, err := strconv.ParseInt(string(fields[2]), 10, 64)
+		if err == nil {
+			value, _ := json.Marshal([3]any{e.SessionID, id, step})
+			return "codebuddy-step", string(value), true
+		}
+	case len(fields) == 2 && string(fields[0]) == `"record"`:
+		value, _ := json.Marshal([2]string{e.SessionID, id})
+		return "codebuddy-record", string(value), true
+	}
+	return "", "", false
 }
 
 // TokenCounts holds the individually bounded buckets of a request or daily row.

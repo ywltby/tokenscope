@@ -12,6 +12,32 @@ import (
 	"github.com/ywltby/tokenscope/internal/ui/theme"
 )
 
+func TestTrendChartReadsOnlyRealGroupsInEveryDimension(t *testing.T) {
+	for _, by := range []aggregate.GroupBy{aggregate.ByDay, aggregate.ByModel, aggregate.ByProject, aggregate.ByAgent} {
+		t.Run(string(by), func(t *testing.T) {
+			rows := []model.UsageEvent{
+				{Agent: model.ClaudeCode, Model: "合计", Project: "合计", TS: time.Unix(1234567, 0).UTC(), InputTokens: 2, CacheReadTokens: 3},
+				{Agent: model.Codex, Model: "other", Project: "project", TS: time.Unix(1234567+86400, 0).UTC(), OutputTokens: 7},
+			}
+			var state State
+			for _, n := range []int{0, 1, 2, 0} {
+				a, err := aggregate.Aggregate(rows[:n], by, time.UTC, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				o := Options{By: by, Groups: a.Groups, Revision: fmt.Sprint(n), Locale: "en"}
+				state.read(o, time.Now())
+				if len(state.data) != n || state.groupCount != n {
+					t.Errorf("for %d real groups, prepared %d categories and counted %d", n, len(state.data), state.groupCount)
+				}
+				if n == 1 && len(state.data) == 1 && (state.data[0].key != a.Groups[0].Key || state.data[0].total.String() != "5") {
+					t.Errorf("category is not the real group: %+v", state.data)
+				}
+			}
+		})
+	}
+}
+
 func TestTrendChartMeasuresAllVisibleLabelsInEveryCategoryDimension(t *testing.T) {
 	for _, by := range []aggregate.GroupBy{aggregate.ByModel, aggregate.ByProject, aggregate.ByAgent} {
 		t.Run(string(by), func(t *testing.T) {
@@ -149,6 +175,14 @@ func TestTrendChartZoomSurvivesRefreshThemeResizeAndHiddenRebuild(t *testing.T) 
 	tt.Frame()
 	if low, high := state.Zoom(); low != start || high != end {
 		t.Fatalf("refreshed chart zoom %v–%v, want %v–%v", low, high, start, end)
+	}
+	for _, locale := range []string{"zh-Hans", "en"} {
+		o.Locale = locale
+		tt.SetLocale(locale)
+		tt.Frame()
+		if low, high := state.Zoom(); low != start || high != end {
+			t.Fatalf("localized chart %s zoom %v–%v, want %v–%v", locale, low, high, start, end)
+		}
 	}
 	o.By = aggregate.ByProject
 	tt.Frame()

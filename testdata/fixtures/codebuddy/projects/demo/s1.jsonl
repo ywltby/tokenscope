@@ -1,0 +1,5 @@
+{"type":"reasoning","sessionId":"s1","cwd":"C:/work/demo","providerData":{"messageId":"m1","stepSeq":1}}
+{"type":"function_call_result","sessionId":"s1","status":"completed"}
+{"type":"function_call","sessionId":"s1","id":"c0","providerData":{"messageId":"m1","stepSeq":1}}
+{"type":"function_call","sessionId":"s1","id":"c1","timestamp":1791900000000,"providerData":{"messageId":"m1","stepSeq":1,"model":"hy4-preview","rawUsage":{"prompt_tokens":1200,"completion_tokens":40,"prompt_cache_hit_tokens":1000,"completion_thinking_tokens":3}}}
+{"type":"message","role":"assistant","sessionId":"s1","id":"a1","timestamp":1791900001000,"cwd":"C:/work/demo/sub","providerData":{"messageId":"m1","stepSeq":2,"model":"glm-5.3","usage":{"inputTokens":500,"outputTokens":7,"inputTokensDetails":[{"cached_tokens":100},{"cached_tokens":300}]}}}

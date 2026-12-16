@@ -12,6 +12,8 @@ const (
 	walFormatVersion    = 3_007_000
 )
 
+var errWALFrameChecksum = fmt.Errorf("%w: checksum of complete current-generation WAL frame", ErrInvalidWAL)
+
 func snapshotHeaderPageSize(header []byte) int {
 	if len(header) < 100 || !bytes.HasPrefix(header, []byte("SQLite format 3\x00")) {
 		return 0
@@ -57,7 +59,7 @@ func (sum walChecksum) matches(expected []byte) bool {
 // selected by WAL magic, but writes stored checksums and frame metadata as BE.
 func replaySnapshotWAL(db, wal []byte, maxBytes int64) ([]byte, error) {
 	if int64(len(db)) > maxBytes {
-		return nil, fmt.Errorf("%w: %d-byte main image", ErrSnapshotTooLarge, len(db))
+		return nil, &SnapshotLimitError{Actual: uint64(len(db)), Limit: uint64(maxBytes)}
 	}
 	pageSize := snapshotPageSize(db)
 	if pageSize == 0 {
@@ -87,7 +89,7 @@ func replaySnapshotWAL(db, wal []byte, maxBytes int64) ([]byte, error) {
 		if pages != 0 {
 			size := int64(pages) * int64(pageSize)
 			if size > maxBytes {
-				return nil, fmt.Errorf("%w: WAL commit expands to %d bytes (limit %d)", ErrSnapshotTooLarge, size, maxBytes)
+				return nil, &SnapshotLimitError{Actual: uint64(size), Limit: uint64(maxBytes)}
 			}
 			commitOffset, commitSize = offset+frameSize, int(size)
 		}
@@ -148,7 +150,7 @@ func validateWALFrame(sum *walChecksum, salt, frame []byte, offset int64) (page,
 	sum.add(frame[:8])
 	sum.add(frame[walFrameHeaderBytes:])
 	if !sum.matches(frame[16:24]) {
-		return 0, 0, true, fmt.Errorf("%w: checksum of complete current-generation WAL frame at %d", ErrInvalidWAL, offset)
+		return 0, 0, true, fmt.Errorf("%w at %d", errWALFrameChecksum, offset)
 	}
 	return page, binary.BigEndian.Uint32(frame[4:]), true, nil
 }

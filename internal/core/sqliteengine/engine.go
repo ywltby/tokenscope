@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -172,8 +173,16 @@ func openSnapshotReadOnly(
 	}
 	img := bytes.Clone(raw)
 	img[18], img[19] = 1, 1
+	return openSnapshotReader(bytes.NewReader(img), int64(len(img)), open, configure)
+}
+
+func openSnapshotReader(
+	reader io.ReaderAt, size int64,
+	open func(string, sqlite3.OpenFlag) (*sqlite3.Conn, error),
+	configure func(*sqlite3.Conn) error,
+) (result *Snapshot, err error) {
 	name := "tokenscope-snapshot-" + strconv.FormatUint(snapshotCounter.Add(1), 10)
-	readervfs.Create(name, sqliteioutil.NewSizeReaderAt(bytes.NewReader(img)))
+	readervfs.Create(name, sqliteioutil.NewSizeReaderAt(io.NewSectionReader(reader, 0, size)))
 	var conn *sqlite3.Conn
 	defer func() {
 		if result == nil {

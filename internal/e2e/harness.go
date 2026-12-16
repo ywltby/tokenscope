@@ -75,7 +75,7 @@ func newCase(ctx context.Context, opt Options, name, out, externalRoot, endpoint
 	if err = os.MkdirAll(out, 0700); err != nil {
 		return nil, err
 	}
-	parent, err := acceptance.CheckOutputDirectory(filepath.Join(opt.Repo, "target", "_g"))
+	parent, err := acceptance.CheckOutputDirectory(fixtureParent(opt.Repo))
 	if err != nil {
 		return nil, err
 	}
@@ -255,8 +255,9 @@ func (c *Case) run(fn scenarioFunc) (err error) {
 }
 
 func Scenarios() []string {
-	names := make([]string, 0, 19)
-	for k := range scenarios() {
+	all := scenarios()
+	names := make([]string, 0, len(all))
+	for k := range all {
 		names = append(names, k)
 	}
 	slices.Sort(names)
@@ -264,7 +265,7 @@ func Scenarios() []string {
 }
 
 func scenarios() map[string]scenarioFunc {
-	all := map[string]scenarioFunc{"ui-single-instance": singleInstance}
+	all := map[string]scenarioFunc{"ui-single-instance": singleInstance, desktopVisualScenario: uiVisual}
 	for _, group := range []map[string]scenarioFunc{privacyScenarios(), uiScenarios(), businessScenarios()} {
 		for n, fn := range group {
 			if _, dup := all[n]; dup {
@@ -313,8 +314,11 @@ func Run(ctx context.Context, opt Options) (result Result, err error) {
 	}
 	selection := Scenarios()
 	if opt.Name == "all" {
-		if len(selection) != 19 {
-			return result, fmt.Errorf("expected 19 native scenarios, got %d", len(selection))
+		// Desktop capture needs an interactive Windows session. Keep the
+		// independent pixel matrix out of the twenty ordinary scenarios.
+		selection = slices.DeleteFunc(selection, func(scene string) bool { return scene == desktopVisualScenario })
+		if len(selection) != 20 {
+			return result, fmt.Errorf("expected 20 native scenarios, got %d", len(selection))
 		}
 	} else {
 		if !slices.Contains(selection, opt.Name) {

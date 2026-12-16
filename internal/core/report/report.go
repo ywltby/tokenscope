@@ -4,6 +4,8 @@ package report
 
 import (
 	"context"
+	"encoding/json"
+
 	"errors"
 	"fmt"
 	"os"
@@ -57,21 +59,42 @@ type SummaryOptions struct {
 	AsOf                                                                    time.Time
 	Trigger                                                                 Trigger
 	Refresh                                                                 bool
-	resetFingerprints                                                       bool
+	// RequireNewRound waits for the collection gate without joining an older
+	// flight. Unlike Refresh, it still reuses unchanged file checkpoints.
+	RequireNewRound   bool
+	resetFingerprints bool
 }
 
 type SummaryReport struct {
-	QueryID         string                   `json:"query_id"`
-	PricingRevision string                   `json:"pricing_revision"`
-	Timezone        string                   `json:"timezone"`
-	By              aggregate.GroupBy        `json:"by"`
-	Groups          []aggregate.Group        `json:"groups"`
-	Totals          aggregate.Group          `json:"totals"`
-	Sources         []SourceReport           `json:"sources"`
-	Warnings        []string                 `json:"warnings"`
-	RollupCoverage  aggregate.RollupCoverage `json:"rollup_coverage"`
-	GeneratedAt     string                   `json:"generated_at"`
-	Range           *query.RangeView         `json:"range"`
+	QueryID                string                   `json:"query_id"`
+	PricingRevision        string                   `json:"pricing_revision"`
+	Timezone               string                   `json:"timezone"`
+	By                     aggregate.GroupBy        `json:"by"`
+	Groups                 []aggregate.Group        `json:"groups"`
+	Totals                 aggregate.Group          `json:"totals"`
+	Sources                []SourceReport           `json:"sources"`
+	Warnings               []string                 `json:"warnings"`
+	AmbiguousClaudeProxies uint64                   `json:"ambiguous_claude_proxies,omitempty"`
+	warningSources         []warningOwners          // indices in Warnings owned by live source discovery
+	ZCodeDiagnostics       []SourceFault            `json:"-"`
+	ZCodeRuntimeRevision   uint64                   `json:"-"`
+	RollupCoverage         aggregate.RollupCoverage `json:"rollup_coverage"`
+	GeneratedAt            string                   `json:"generated_at"`
+	Range                  *query.RangeView         `json:"range"`
+}
+
+// DataGroups excludes the compatibility footer shared with Totals.
+func (r SummaryReport) DataGroups() []aggregate.Group { return aggregate.DataGroups(r.Groups) }
+
+func (r *SummaryReport) UnmarshalJSON(raw []byte) error {
+	type wire SummaryReport
+	var decoded wire
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return err
+	}
+	aggregate.RestoreFooter(decoded.Groups, decoded.Totals)
+	*r = SummaryReport(decoded)
+	return nil
 }
 
 type ServiceConfig struct {
@@ -81,9 +104,11 @@ type ServiceConfig struct {
 }
 
 type preparedSummary struct {
-	by         aggregate.GroupBy
-	agent      model.AgentKind
-	collection *CollectionSnapshot
+	pendingProxies uint64
+	by             aggregate.GroupBy
+	agent          model.AgentKind
+	collection     *CollectionSnapshot
+	warningSources []warningOwners
 }
 
 type recentCollection struct {
@@ -112,6 +137,9 @@ type Service struct {
 	flightMu sync.Mutex
 	flights  map[string]*collectionFlight
 	recent   recentCollection // guarded by collectionGate
+
+	// Guarded by mu. Only the runtime ZCode revision enters a query.
+	sourceStates map[string]*sourceDiagnostics
 }
 
 // Serializes source state and the Antigravity projection-to-pin interval.
@@ -126,7 +154,7 @@ func NewService(cfg ServiceConfig) *Service {
 		cfg.Tracker = collectionstatus.Global()
 	}
 	return &Service{queries: query.NewManager(cfg.Queries), tracker: cfg.Tracker, now: cfg.Clock, resolve: timeutil.ResolveTZ,
-		history: make(map[string]*history.DB), flights: make(map[string]*collectionFlight)}
+		history: make(map[string]*history.DB), sourceStates: make(map[string]*sourceDiagnostics), flights: make(map[string]*collectionFlight)}
 }
 
 func (s *Service) Tracker() *collectionstatus.Tracker { return s.tracker }
@@ -250,10 +278,21 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 			_ = p.read.Close()
 			return query.Prepared{}, err
 		}
+		var pending uint64
+		if includeAgent(opts.Agent, model.ClaudeCode) {
+			pending, err = p.read.PendingClaudeProxies(call)
+			if err != nil {
+				_ = p.read.Close()
+				return query.Prepared{}, err
+			}
+		}
+		warnings, sources := p.collection.warningMessages(opts.Agent)
+		retained := collectionBytes(p.collection) + cap(sources)*int(unsafe.Sizeof(warningOwners{}))
 		return query.Prepared{Read: p.read, Pricing: p.collection.Pricing, PricingRevision: p.collection.PricingRevision,
 			MainFingerprint: p.collection.SourceFingerprint, AsOf: opts.AsOf, Timezone: loc, TZLabel: label, Range: rng, Agent: opts.Agent,
-			Auto: opts.Trigger == Auto, Warnings: p.collection.warningMessages(opts.Agent), RollupSelection: selection,
-			Collection: preparedSummary{by: opts.By, agent: collectionAgent(opts.Agent), collection: p.collection}, CollectionRetainedBytes: collectionBytes(p.collection)}, nil
+			Auto: opts.Trigger == Auto, Warnings: warnings, RollupSelection: selection,
+			Collection:              preparedSummary{by: opts.By, agent: collectionAgent(opts.Agent), collection: p.collection, warningSources: sources, pendingProxies: pending},
+			CollectionRetainedBytes: retained}, nil
 	})
 }
 
@@ -263,7 +302,7 @@ type pinnedCollection struct {
 }
 
 func (s *Service) pinCollection(ctx context.Context, opts SummaryOptions, collect bool) (pinnedCollection, error) {
-	if !collect || opts.Refresh {
+	if !collect || opts.Refresh || opts.RequireNewRound {
 		return s.pinCollectionAlone(ctx, opts, collect)
 	}
 	key, _ := collectionKey(opts, fmt.Sprintf("%q|%q|%q|%q|%q|%d", opts.PricingPaths.External,
@@ -342,7 +381,7 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 	var run *collectionstatus.Run
 	start := func() *collectionstatus.Run {
 		if run == nil {
-			run = s.tracker.BeginRun(opts.Trigger)
+			run = s.tracker.BeginRunFor(opts.Trigger, opts.DataDir)
 		}
 		return run
 	}
@@ -366,7 +405,7 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 		}
 	}
 	prices := s.prices.LoadCached(opts.PricingPaths, opts.PricingIndexPath)
-	key, antigravitySelected := collectionKey(opts, prices.Signature)
+	key, needsSourceCheck := collectionKey(opts, prices.Signature)
 	gen, err := db.Generation(ctx)
 	if err != nil {
 		start().FinishError(err.Error())
@@ -375,7 +414,7 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 	current := s.recent.value
 	requestedAgent := collectionAgent(opts.Agent)
 	covered := s.recent.agent == "" || s.recent.agent == requestedAgent
-	if collect || opts.Refresh || current == nil || key != s.recent.key || !covered || gen != current.Generation || current.RetryRequired || antigravitySelected || !prices.Cacheable {
+	if collect || opts.Refresh || current == nil || key != s.recent.key || !covered || gen != current.Generation || current.RetryRequired || needsSourceCheck || !prices.Cacheable {
 		tracker := start()
 		if err := acceptance.Record("collect_round_start", nil); err != nil {
 			tracker.FinishError(err.Error())
@@ -391,10 +430,11 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 			tracker.FinishError(err.Error())
 			return pinnedCollection{}, err
 		}
+		diagnosticChange := s.updateSourceDiagnostics(opts.DataDir, current)
 		if legacy != "" {
 			current.Warnings = append(current.Warnings, CollectionWarning{Message: legacy})
 		}
-		tracker.FinishSuccess(current.Generation, current.Changed, len(current.Warnings) != 0)
+		tracker.FinishSuccessWithSourceDiagnostics(current.Generation, current.Changed, len(current.Warnings) != 0, diagnosticChange)
 		if prices.Cacheable {
 			s.recent = recentCollection{key: key, agent: requestedAgent, value: current}
 		}
@@ -413,7 +453,7 @@ func collectionKey(opts SummaryOptions, priceSignature string) (string, bool) {
 	part(opts.HistoryPath)
 	part(priceSignature)
 	part(opts.AcceptanceRoot)
-	var ag bool
+	var needsSourceCheck bool
 	resolved := resolvedSources(opts)
 	for _, row := range resolved.Roots {
 		part(row.App.String())
@@ -425,11 +465,11 @@ func collectionKey(opts SummaryOptions, priceSignature string) (string, bool) {
 		fault, _ := activeRootConflict(row)
 		part(fault.Path)
 		part(fault.Peer)
-		if row.App == model.AntigravityCLI && row.SelectedForCollection() && includeAgent(opts.Agent, row.App) {
-			ag = true
+		if (row.App == model.AntigravityCLI || row.App == model.ZCode) && row.SelectedForCollection() && includeAgent(opts.Agent, row.App) {
+			needsSourceCheck = true
 		}
 	}
-	return key.String(), ag
+	return key.String(), needsSourceCheck
 }
 
 func collectionAgent(agent *model.AgentKind) model.AgentKind {
@@ -443,6 +483,10 @@ func collectionBytes(c *CollectionSnapshot) int {
 	n := int(unsafe.Sizeof(*c)) + len(c.PricingRevision) + len(c.SourceFingerprint) + 64
 	n += cap(c.Sources) * int(unsafe.Sizeof(SourceReport{}))
 	n += cap(c.Warnings) * int(unsafe.Sizeof(CollectionWarning{}))
+	n += cap(c.zcodeFaults) * int(unsafe.Sizeof(SourceFault{}))
+	for _, fault := range c.zcodeFaults {
+		n += len(fault.Path) + len(fault.Peer) + len(fault.Unit)
+	}
 	for _, s := range c.Sources {
 		n += len(s.Agent)
 	}
@@ -497,9 +541,16 @@ func (s *Service) QuerySummary(ctx context.Context, id string) (result SummaryRe
 				sources = append(sources, source)
 			}
 		}
-		result = SummaryReport{QueryID: id, PricingRevision: state.collection.PricingRevision, Timezone: snapshot.TZLabel(), By: finished.By,
-			Groups: finished.Groups, Totals: finished.Totals, Sources: sources, Warnings: snapshot.Warnings(),
+		var zcodeDiagnostics []SourceFault
+		var zcodeRuntimeRevision uint64
+		if state.agent == "" || state.agent == model.ZCode {
+			zcodeDiagnostics = slices.Clone(state.collection.zcodeFaults)
+			zcodeRuntimeRevision = state.collection.zcodeRuntimeRevision
+		}
+		result = SummaryReport{ZCodeDiagnostics: zcodeDiagnostics, ZCodeRuntimeRevision: zcodeRuntimeRevision, QueryID: id, PricingRevision: state.collection.PricingRevision, Timezone: snapshot.TZLabel(), By: finished.By,
+			Groups: finished.Groups, Totals: finished.Totals, Sources: sources, Warnings: snapshot.Warnings(), warningSources: state.warningSources,
 			RollupCoverage: copyRollupCoverage(rollups.Coverage), GeneratedAt: snapshot.AsOfText(), Range: snapshot.RangeView()}
+		result.AmbiguousClaudeProxies = state.pendingProxies
 		return nil
 	})
 	return result, err

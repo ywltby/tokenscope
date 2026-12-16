@@ -149,12 +149,264 @@ func (q *Queries) AddOrigin(ctx context.Context, arg AddOriginParams) (int64, er
 	return result.RowsAffected()
 }
 
+const claudeCCSReceipts = `-- name: ClaudeCCSReceipts :many
+SELECT o.origin_key, o.source_model_raw, r.id AS batch_id,
+  r.requests_inserted, r.requests_updated, r.net_input_tokens, r.net_output_tokens,
+  r.net_cache_write_tokens, r.net_cache_read_tokens
+FROM event_origins o INDEXED BY idx_origin_event
+JOIN import_runs r ON r.id = o.import_run_id
+WHERE o.event_id = ?1 AND o.app='claude-code' AND o.origin_kind='ccs_request'
+  AND r.logical_source='ccs' AND r.status='committed'
+ORDER BY o.id
+`
+
+type ClaudeCCSReceiptsRow struct {
+	OriginKey           string
+	SourceModelRaw      *string
+	BatchID             int64
+	RequestsInserted    int64
+	RequestsUpdated     int64
+	NetInputTokens      string
+	NetOutputTokens     string
+	NetCacheWriteTokens string
+	NetCacheReadTokens  string
+}
+
+func (q *Queries) ClaudeCCSReceipts(ctx context.Context, eventID int64) ([]ClaudeCCSReceiptsRow, error) {
+	rows, err := q.db.QueryContext(ctx, claudeCCSReceipts, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaudeCCSReceiptsRow{}
+	for rows.Next() {
+		var i ClaudeCCSReceiptsRow
+		if err := rows.Scan(
+			&i.OriginKey,
+			&i.SourceModelRaw,
+			&i.BatchID,
+			&i.RequestsInserted,
+			&i.RequestsUpdated,
+			&i.NetInputTokens,
+			&i.NetOutputTokens,
+			&i.NetCacheWriteTokens,
+			&i.NetCacheReadTokens,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claudeMessageProxy = `-- name: ClaudeMessageProxy :one
+SELECT o.origin_key, u.origin_rank, u.session_id, u.record_id
+FROM event_aliases a
+JOIN usage_events u ON u.id=a.event_id
+JOIN event_origins o INDEXED BY idx_origin_event ON o.event_id=u.id
+WHERE a.app='claude-code' AND a.identity_scheme='claude-message' AND a.identity_value=?1
+  AND o.origin_kind='ccs_request' AND o.origin_key GLOB 'ccs|claude|proxy|*'
+ORDER BY o.id LIMIT 1
+`
+
+type ClaudeMessageProxyRow struct {
+	OriginKey  string
+	OriginRank int64
+	SessionID  *string
+	RecordID   *string
+}
+
+func (q *Queries) ClaudeMessageProxy(ctx context.Context, value string) (ClaudeMessageProxyRow, error) {
+	row := q.db.QueryRowContext(ctx, claudeMessageProxy, value)
+	var i ClaudeMessageProxyRow
+	err := row.Scan(
+		&i.OriginKey,
+		&i.OriginRank,
+		&i.SessionID,
+		&i.RecordID,
+	)
+	return i, err
+}
+
+const claudeProxyAliasGeneration = `-- name: ClaudeProxyAliasGeneration :one
+SELECT a.event_id, a.created_generation
+FROM event_aliases a JOIN event_origins o ON o.event_id = a.event_id
+WHERE a.app='claude-code' AND a.identity_scheme='claude-message' AND a.identity_value=?1
+  AND o.app='claude-code' AND o.origin_kind='ccs_request' AND o.origin_key=?2
+  AND o.source_model_raw=?3
+`
+
+type ClaudeProxyAliasGenerationParams struct {
+	Value     string
+	OriginKey string
+	Model     *string
+}
+
+type ClaudeProxyAliasGenerationRow struct {
+	EventID           int64
+	CreatedGeneration int64
+}
+
+func (q *Queries) ClaudeProxyAliasGeneration(ctx context.Context, arg ClaudeProxyAliasGenerationParams) (ClaudeProxyAliasGenerationRow, error) {
+	row := q.db.QueryRowContext(ctx, claudeProxyAliasGeneration, arg.Value, arg.OriginKey, arg.Model)
+	var i ClaudeProxyAliasGenerationRow
+	err := row.Scan(&i.EventID, &i.CreatedGeneration)
+	return i, err
+}
+
+const claudeProxyBatchWithoutCacheWrites = `-- name: ClaudeProxyBatchWithoutCacheWrites :one
+SELECT EXISTS (
+  SELECT 1 FROM event_origins o JOIN import_runs r ON r.id=o.import_run_id
+  WHERE o.event_id=?1 AND o.app='claude-code'
+    AND o.origin_kind='ccs_request' AND o.origin_key=?2
+    AND r.logical_source='ccs' AND r.status='committed' AND r.requests_inserted>0
+    AND r.requests_updated=0 AND r.requests_unchanged=0 AND r.requests_stale=0
+    AND r.requests_conflicted=0 AND r.net_cache_write_tokens='0'
+    AND NOT EXISTS (SELECT 1 FROM import_runs later WHERE later.id>r.id AND later.requests_updated>0)
+) AS verified
+`
+
+type ClaudeProxyBatchWithoutCacheWritesParams struct {
+	EventID   int64
+	OriginKey string
+}
+
+func (q *Queries) ClaudeProxyBatchWithoutCacheWrites(ctx context.Context, arg ClaudeProxyBatchWithoutCacheWritesParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, claudeProxyBatchWithoutCacheWrites, arg.EventID, arg.OriginKey)
+	var verified bool
+	err := row.Scan(&verified)
+	return verified, err
+}
+
+const claudeProxyBinding = `-- name: ClaudeProxyBinding :one
+SELECT u.session_id, u.record_id,
+  EXISTS (SELECT 1 FROM event_aliases a WHERE a.event_id=u.id AND a.identity_scheme='claude-message') AS claimed
+FROM event_origins o JOIN usage_events u ON u.id=o.event_id
+WHERE o.origin_kind='ccs_request' AND o.origin_key=?1 AND u.app='claude-code'
+`
+
+type ClaudeProxyBindingRow struct {
+	SessionID *string
+	RecordID  *string
+	Claimed   bool
+}
+
+func (q *Queries) ClaudeProxyBinding(ctx context.Context, originKey string) (ClaudeProxyBindingRow, error) {
+	row := q.db.QueryRowContext(ctx, claudeProxyBinding, originKey)
+	var i ClaudeProxyBindingRow
+	err := row.Scan(&i.SessionID, &i.RecordID, &i.Claimed)
+	return i, err
+}
+
+const claudeProxyTransferAudit = `-- name: ClaudeProxyTransferAudit :one
+SELECT o.id AS origin_id, r.id AS run_id, r.started_utc, r.source_path,
+  (SELECT value FROM history_meta WHERE key='created_utc') AS created,
+  CAST(coalesce((SELECT max(id) FROM import_runs WHERE requests_updated>0),0) AS INTEGER) AS last_update
+FROM event_origins o JOIN import_runs r ON r.id=o.import_run_id
+WHERE o.event_id=?1 AND o.app='claude-code'
+  AND o.origin_kind='ccs_request' AND o.origin_key=?2
+  AND o.source_model_raw=?3
+  AND r.logical_source='ccs' AND r.status='committed'
+`
+
+type ClaudeProxyTransferAuditParams struct {
+	EventID   int64
+	OriginKey string
+	Model     *string
+}
+
+type ClaudeProxyTransferAuditRow struct {
+	OriginID   int64
+	RunID      int64
+	StartedUtc string
+	SourcePath string
+	Created    string
+	LastUpdate int64
+}
+
+func (q *Queries) ClaudeProxyTransferAudit(ctx context.Context, arg ClaudeProxyTransferAuditParams) (ClaudeProxyTransferAuditRow, error) {
+	row := q.db.QueryRowContext(ctx, claudeProxyTransferAudit, arg.EventID, arg.OriginKey, arg.Model)
+	var i ClaudeProxyTransferAuditRow
+	err := row.Scan(
+		&i.OriginID,
+		&i.RunID,
+		&i.StartedUtc,
+		&i.SourcePath,
+		&i.Created,
+		&i.LastUpdate,
+	)
+	return i, err
+}
+
+const countClaudeLinks = `-- name: CountClaudeLinks :one
+SELECT
+  (SELECT COUNT(*) FROM event_aliases a WHERE a.event_id = ?1) AS aliases,
+  (SELECT COUNT(*) FROM event_aliases m WHERE m.event_id = ?1
+    AND m.app='claude-code' AND m.identity_scheme='claude-message') AS messages,
+  (SELECT COUNT(*) FROM event_origins o WHERE o.event_id = ?1) AS origins
+`
+
+type CountClaudeLinksRow struct {
+	Aliases  int64
+	Messages int64
+	Origins  int64
+}
+
+func (q *Queries) CountClaudeLinks(ctx context.Context, eventID int64) (CountClaudeLinksRow, error) {
+	row := q.db.QueryRowContext(ctx, countClaudeLinks, eventID)
+	var i CountClaudeLinksRow
+	err := row.Scan(&i.Aliases, &i.Messages, &i.Origins)
+	return i, err
+}
+
+const countCodexProofs = `-- name: CountCodexProofs :one
+SELECT
+  (SELECT COUNT(*) FROM event_aliases a WHERE a.event_id = ?1) AS aliases,
+  (SELECT COUNT(*) FROM event_origins o WHERE o.event_id = ?1) AS origins,
+  (SELECT COUNT(*) FROM event_origins f WHERE f.event_id = ?1
+     AND (app <> 'codex' OR origin_kind <> 'native_file' OR import_run_id IS NOT NULL
+          OR source_cost_usd IS NOT NULL OR pricing_model IS NOT NULL OR source_model_raw IS NOT NULL)) AS foreign_origins
+`
+
+type CountCodexProofsRow struct {
+	Aliases        int64
+	Origins        int64
+	ForeignOrigins int64
+}
+
+func (q *Queries) CountCodexProofs(ctx context.Context, eventID int64) (CountCodexProofsRow, error) {
+	row := q.db.QueryRowContext(ctx, countCodexProofs, eventID)
+	var i CountCodexProofsRow
+	err := row.Scan(&i.Aliases, &i.Origins, &i.ForeignOrigins)
+	return i, err
+}
+
 const countEventsForApp = `-- name: CountEventsForApp :one
 SELECT COUNT(*) FROM usage_events WHERE app = ?
 `
 
 func (q *Queries) CountEventsForApp(ctx context.Context, app string) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countEventsForApp, app)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countPendingClaudeProxies = `-- name: CountPendingClaudeProxies :one
+SELECT COUNT(*) FROM history_meta AS p
+JOIN event_aliases AS a ON a.app='claude-code' AND a.identity_scheme='claude-message'
+  AND a.identity_value=p.value AND p.key='claude_pending_proxy:' || a.event_id
+WHERE p.key GLOB 'claude_pending_proxy:*'
+`
+
+func (q *Queries) CountPendingClaudeProxies(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countPendingClaudeProxies)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -169,6 +421,15 @@ func (q *Queries) CountSourceFiles(ctx context.Context) (int64, error) {
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const deleteMeta = `-- name: DeleteMeta :exec
+DELETE FROM history_meta WHERE key = ?
+`
+
+func (q *Queries) DeleteMeta(ctx context.Context, key string) error {
+	_, err := q.db.ExecContext(ctx, deleteMeta, key)
+	return err
 }
 
 const deleteRollupPrecisionMarker = `-- name: DeleteRollupPrecisionMarker :exec
@@ -356,6 +617,20 @@ func (q *Queries) FetchQuerySummary(ctx context.Context, ids []int64) ([]FetchQu
 		return nil, err
 	}
 	return items, nil
+}
+
+const findClaudeProxyOrigin = `-- name: FindClaudeProxyOrigin :one
+SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
+WHERE event_id = ?1 AND origin_kind = 'ccs_request'
+  AND origin_key GLOB 'ccs|claude|proxy|*'
+ORDER BY id LIMIT 1
+`
+
+func (q *Queries) FindClaudeProxyOrigin(ctx context.Context, eventID int64) (string, error) {
+	row := q.db.QueryRowContext(ctx, findClaudeProxyOrigin, eventID)
+	var origin_key string
+	err := row.Scan(&origin_key)
+	return origin_key, err
 }
 
 const findEventByAlias = `-- name: FindEventByAlias :one
@@ -767,6 +1042,133 @@ func (q *Queries) InvalidateSourceContext(ctx context.Context, arg InvalidateSou
 	return err
 }
 
+const listClaudeCopyAliases = `-- name: ListClaudeCopyAliases :many
+SELECT identity_value FROM event_aliases INDEXED BY idx_alias_event
+WHERE event_id = ?1 AND app = 'claude-code' AND identity_scheme = 'claude-copy'
+ORDER BY identity_value
+`
+
+func (q *Queries) ListClaudeCopyAliases(ctx context.Context, eventID int64) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listClaudeCopyAliases, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var identity_value string
+		if err := rows.Scan(&identity_value); err != nil {
+			return nil, err
+		}
+		items = append(items, identity_value)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listClaudeProxyMessages = `-- name: ListClaudeProxyMessages :many
+SELECT identity_value FROM event_aliases INDEXED BY idx_alias_event
+WHERE event_id = ?1 AND app = 'claude-code' AND identity_scheme = 'claude-message'
+ORDER BY identity_value
+`
+
+// These event-local probes run for each message. Without the event index,
+// ORDER BY or GLOB can cause a scan of every Claude alias or proxy instead.
+func (q *Queries) ListClaudeProxyMessages(ctx context.Context, eventID int64) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listClaudeProxyMessages, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var identity_value string
+		if err := rows.Scan(&identity_value); err != nil {
+			return nil, err
+		}
+		items = append(items, identity_value)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCodeBuddyOriginKeysBefore = `-- name: ListCodeBuddyOriginKeysBefore :many
+SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
+WHERE event_id = ?1 AND app = 'codebuddy-cli' AND origin_kind = 'native_file'
+  AND origin_key >= 'native|codebuddy-cli|' AND origin_key < ?2
+ORDER BY origin_key DESC
+LIMIT ?3
+`
+
+type ListCodeBuddyOriginKeysBeforeParams struct {
+	EventID   int64
+	BeforeKey string
+	PageSize  int64
+}
+
+func (q *Queries) ListCodeBuddyOriginKeysBefore(ctx context.Context, arg ListCodeBuddyOriginKeysBeforeParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listCodeBuddyOriginKeysBefore, arg.EventID, arg.BeforeKey, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var origin_key string
+		if err := rows.Scan(&origin_key); err != nil {
+			return nil, err
+		}
+		items = append(items, origin_key)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEncodedClaudeMessages = `-- name: ListEncodedClaudeMessages :many
+SELECT identity_value FROM event_aliases INDEXED BY idx_alias_event
+WHERE event_id = ?1 AND app = 'claude-code' AND identity_scheme = 'claude-message'
+  AND identity_value GLOB 'v2:*' AND instr(identity_value, '|') = 0
+ORDER BY identity_value
+`
+
+func (q *Queries) ListEncodedClaudeMessages(ctx context.Context, eventID int64) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listEncodedClaudeMessages, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var identity_value string
+		if err := rows.Scan(&identity_value); err != nil {
+			return nil, err
+		}
+		items = append(items, identity_value)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMetaAfter = `-- name: ListMetaAfter :many
 SELECT key, value FROM history_meta
 WHERE key > ?1
@@ -792,6 +1194,48 @@ func (q *Queries) ListMetaAfter(ctx context.Context, arg ListMetaAfterParams) ([
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNativeOriginKeysAfter = `-- name: ListNativeOriginKeysAfter :many
+SELECT origin_key FROM event_origins INDEXED BY idx_origin_event
+WHERE event_id = ?1 AND app = ?2 AND origin_kind = 'native_file'
+  AND origin_key > ?3
+ORDER BY origin_key LIMIT ?4
+`
+
+type ListNativeOriginKeysAfterParams struct {
+	EventID  int64
+	App      string
+	AfterKey string
+	PageSize int64
+}
+
+func (q *Queries) ListNativeOriginKeysAfter(ctx context.Context, arg ListNativeOriginKeysAfterParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listNativeOriginKeysAfter,
+		arg.EventID,
+		arg.App,
+		arg.AfterKey,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var origin_key string
+		if err := rows.Scan(&origin_key); err != nil {
+			return nil, err
+		}
+		items = append(items, origin_key)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -973,6 +1417,65 @@ func (q *Queries) ReadSourceFile(ctx context.Context, arg ReadSourceFileParams) 
 	return i, err
 }
 
+const reanchorNativePair = `-- name: ReanchorNativePair :execrows
+UPDATE usage_events SET event_key=?1
+WHERE usage_events.id=?2 AND event_key=?3 AND origin_rank=1
+  AND EXISTS (SELECT 1 FROM event_origins WHERE event_id=?2
+              AND origin_kind='native_file' AND origin_key=?1)
+`
+
+type ReanchorNativePairParams struct {
+	WinnerKey   string
+	ID          int64
+	PreviousKey string
+}
+
+func (q *Queries) ReanchorNativePair(ctx context.Context, arg ReanchorNativePairParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, reanchorNativePair, arg.WinnerKey, arg.ID, arg.PreviousKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const removeClaudeCopyAlias = `-- name: RemoveClaudeCopyAlias :execrows
+DELETE FROM event_aliases
+WHERE event_id = ?1 AND app = 'claude-code'
+  AND identity_scheme = 'claude-copy' AND identity_value = ?2
+`
+
+type RemoveClaudeCopyAliasParams struct {
+	EventID       int64
+	IdentityValue string
+}
+
+func (q *Queries) RemoveClaudeCopyAlias(ctx context.Context, arg RemoveClaudeCopyAliasParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, removeClaudeCopyAlias, arg.EventID, arg.IdentityValue)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const removeClaudeMessageAlias = `-- name: RemoveClaudeMessageAlias :execrows
+DELETE FROM event_aliases
+WHERE event_id = ?1 AND app = 'claude-code'
+  AND identity_scheme = 'claude-message' AND identity_value = ?2
+`
+
+type RemoveClaudeMessageAliasParams struct {
+	EventID       int64
+	IdentityValue string
+}
+
+func (q *Queries) RemoveClaudeMessageAlias(ctx context.Context, arg RemoveClaudeMessageAliasParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, removeClaudeMessageAlias, arg.EventID, arg.IdentityValue)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const removeEvent = `-- name: RemoveEvent :exec
 DELETE FROM usage_events WHERE id = ?
 `
@@ -1012,6 +1515,34 @@ type RemoveOneObservationParams struct {
 
 func (q *Queries) RemoveOneObservation(ctx context.Context, arg RemoveOneObservationParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, removeOneObservation, arg.EventID, arg.SourceFile)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const replacePairAlias = `-- name: ReplacePairAlias :execrows
+UPDATE event_aliases SET identity_value=?1
+WHERE event_id=?2 AND app=?3
+  AND identity_scheme=?4 AND identity_value=?5
+`
+
+type ReplacePairAliasParams struct {
+	NewValue string
+	EventID  int64
+	App      string
+	Scheme   string
+	OldValue string
+}
+
+func (q *Queries) ReplacePairAlias(ctx context.Context, arg ReplacePairAliasParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, replacePairAlias,
+		arg.NewValue,
+		arg.EventID,
+		arg.App,
+		arg.Scheme,
+		arg.OldValue,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -1100,6 +1631,21 @@ type RetargetEventOriginsParams struct {
 
 func (q *Queries) RetargetEventOrigins(ctx context.Context, arg RetargetEventOriginsParams) error {
 	_, err := q.db.ExecContext(ctx, retargetEventOrigins, arg.Keeper, arg.Loser)
+	return err
+}
+
+const retrySourcePath = `-- name: RetrySourcePath :exec
+UPDATE source_files SET fingerprint=''
+WHERE app=?1 AND path=?2 AND fingerprint<>''
+`
+
+type RetrySourcePathParams struct {
+	App  string
+	Path string
+}
+
+func (q *Queries) RetrySourcePath(ctx context.Context, arg RetrySourcePathParams) error {
+	_, err := q.db.ExecContext(ctx, retrySourcePath, arg.App, arg.Path)
 	return err
 }
 
@@ -1627,6 +2173,31 @@ func (q *Queries) UpdateRollupTimezone(ctx context.Context, arg UpdateRollupTime
 	return err
 }
 
+const upgradeClaudeMessageAlias = `-- name: UpgradeClaudeMessageAlias :execrows
+UPDATE OR REPLACE event_aliases SET identity_value = ?1
+WHERE event_aliases.event_id = ?2 AND event_aliases.app = 'claude-code'
+  AND event_aliases.identity_scheme = 'claude-message' AND event_aliases.identity_value = ?3
+  AND NOT EXISTS (
+    SELECT 1 FROM event_aliases other
+    WHERE other.app = 'claude-code' AND other.identity_scheme = 'claude-message'
+      AND other.identity_value = ?1 AND other.event_id <> ?2
+  )
+`
+
+type UpgradeClaudeMessageAliasParams struct {
+	NewValue string
+	EventID  int64
+	OldValue string
+}
+
+func (q *Queries) UpgradeClaudeMessageAlias(ctx context.Context, arg UpgradeClaudeMessageAliasParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, upgradeClaudeMessageAlias, arg.NewValue, arg.EventID, arg.OldValue)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const upsertMeta = `-- name: UpsertMeta :exec
 INSERT INTO history_meta (key, value) VALUES (?, ?)
 ON CONFLICT(key) DO UPDATE SET value = excluded.value
@@ -1705,17 +2276,17 @@ func (q *Queries) UpsertObservation(ctx context.Context, arg UpsertObservationPa
 
 const upsertSourceFile = `-- name: UpsertSourceFile :exec
 INSERT INTO source_files(app, root, path, fingerprint, size_bytes, mtime_ms, context_revision,
-  state, last_seen_utc, last_success_utc, observations, lines_seen, bad_lines, skipped_sidechain,
+  state, last_seen_utc, last_success_utc, diagnostic, observations, lines_seen, bad_lines, skipped_sidechain,
   skipped_synthetic, skipped_zero_usage, skipped_no_model, ignored_token_usage_record, parsed_events)
 VALUES(?1, ?2, ?3, ?4, ?5,
   ?6, ?7, 'present', ?8, ?9,
-  1, ?10, ?11, ?12, ?13,
-  ?14, ?15, ?16, ?17)
+  ?10, 1, ?11, ?12, ?13, ?14,
+  ?15, ?16, ?17, ?18)
 ON CONFLICT(app, root, path) DO UPDATE SET
   fingerprint=excluded.fingerprint, size_bytes=excluded.size_bytes, mtime_ms=excluded.mtime_ms,
   context_revision=excluded.context_revision, state='present', last_seen_utc=excluded.last_seen_utc,
   last_success_utc=COALESCE(excluded.last_success_utc,source_files.last_success_utc),
-  observations=source_files.observations+1, lines_seen=excluded.lines_seen,
+  diagnostic=excluded.diagnostic, observations=source_files.observations+1, lines_seen=excluded.lines_seen,
   bad_lines=excluded.bad_lines, skipped_sidechain=excluded.skipped_sidechain,
   skipped_synthetic=excluded.skipped_synthetic, skipped_zero_usage=excluded.skipped_zero_usage,
   skipped_no_model=excluded.skipped_no_model, ignored_token_usage_record=excluded.ignored_token_usage_record,
@@ -1732,6 +2303,7 @@ type UpsertSourceFileParams struct {
 	ContextRevision         string
 	LastSeenUtc             *string
 	LastSuccessUtc          *string
+	Diagnostic              *string
 	LinesSeen               int64
 	BadLines                int64
 	SkippedSidechain        int64
@@ -1753,6 +2325,7 @@ func (q *Queries) UpsertSourceFile(ctx context.Context, arg UpsertSourceFilePara
 		arg.ContextRevision,
 		arg.LastSeenUtc,
 		arg.LastSuccessUtc,
+		arg.Diagnostic,
 		arg.LinesSeen,
 		arg.BadLines,
 		arg.SkippedSidechain,

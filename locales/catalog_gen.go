@@ -154,11 +154,11 @@ func (msgs Messages) LegalAuthority() string {
 	return Catalog.Format(msgs.locale, "legalAuthority", nil)
 }
 
-// PairedConsent says "请阅读并同意两份修订 7 法律文档后继续。"
+// PairedConsent says "请阅读并同意两份修订 8 法律文档后继续。"
 // in the language the app shows.
 func PairedConsent() string { return In(i18n.Locale()).PairedConsent() }
 
-// PairedConsent says "请阅读并同意两份修订 7 法律文档后继续。"
+// PairedConsent says "请阅读并同意两份修订 8 法律文档后继续。"
 // in the language of msgs.
 func (msgs Messages) PairedConsent() string {
 	return Catalog.Format(msgs.locale, "pairedConsent", nil)
@@ -738,6 +738,42 @@ func (msgs Messages) CcsNewTokens() string {
 	return Catalog.Format(msgs.locale, "ccsNewTokens", nil)
 }
 
+// CcsMergePreview says "预计合并 {count} 条重复历史记录，减少 {tokens} token"
+// in the language the app shows.
+func CcsMergePreview(count string, tokens string) string {
+	return In(i18n.Locale()).CcsMergePreview(count, tokens)
+}
+
+// CcsMergePreview says "预计合并 {count} 条重复历史记录，减少 {tokens} token"
+// in the language of msgs.
+func (msgs Messages) CcsMergePreview(count string, tokens string) string {
+	return Catalog.Format(msgs.locale, "ccsMergePreview", map[string]any{"count": count, "tokens": tokens})
+}
+
+// CcsCorrectionPreview says "预计更正 {count} 条代理请求，用量变化 {delta} token"
+// in the language the app shows.
+func CcsCorrectionPreview(count string, delta string) string {
+	return In(i18n.Locale()).CcsCorrectionPreview(count, delta)
+}
+
+// CcsCorrectionPreview says "预计更正 {count} 条代理请求，用量变化 {delta} token"
+// in the language of msgs.
+func (msgs Messages) CcsCorrectionPreview(count string, delta string) string {
+	return Catalog.Format(msgs.locale, "ccsCorrectionPreview", map[string]any{"count": count, "delta": delta})
+}
+
+// CcsCorrectionBuckets says "非缓存输入 {input} · 输出 {output} · 缓存写 {write} · 缓存命中 {read}"
+// in the language the app shows.
+func CcsCorrectionBuckets(input string, output string, write string, read string) string {
+	return In(i18n.Locale()).CcsCorrectionBuckets(input, output, write, read)
+}
+
+// CcsCorrectionBuckets says "非缓存输入 {input} · 输出 {output} · 缓存写 {write} · 缓存命中 {read}"
+// in the language of msgs.
+func (msgs Messages) CcsCorrectionBuckets(input string, output string, write string, read string) string {
+	return Catalog.Format(msgs.locale, "ccsCorrectionBuckets", map[string]any{"input": input, "output": output, "write": write, "read": read})
+}
+
 // CcsRollups says "日汇总新增 {added} · 已存在 {same} · 冲突 {conflicts} · 不合法 {bad}"
 // in the language the app shows.
 func CcsRollups(added string, same string, conflicts string, bad string) string {
@@ -810,6 +846,30 @@ func CcsDone(added string, updated string, daily string) string {
 // in the language of msgs.
 func (msgs Messages) CcsDone(added string, updated string, daily string) string {
 	return Catalog.Format(msgs.locale, "ccsDone", map[string]any{"added": added, "updated": updated, "daily": daily})
+}
+
+// CcsMergeDone says "已合并 {count} 条重复历史记录，减少 {tokens} token"
+// in the language the app shows.
+func CcsMergeDone(count string, tokens string) string {
+	return In(i18n.Locale()).CcsMergeDone(count, tokens)
+}
+
+// CcsMergeDone says "已合并 {count} 条重复历史记录，减少 {tokens} token"
+// in the language of msgs.
+func (msgs Messages) CcsMergeDone(count string, tokens string) string {
+	return Catalog.Format(msgs.locale, "ccsMergeDone", map[string]any{"count": count, "tokens": tokens})
+}
+
+// CcsCorrectionDone says "已更正 {count} 条代理请求，用量变化 {delta} token"
+// in the language the app shows.
+func CcsCorrectionDone(count string, delta string) string {
+	return In(i18n.Locale()).CcsCorrectionDone(count, delta)
+}
+
+// CcsCorrectionDone says "已更正 {count} 条代理请求，用量变化 {delta} token"
+// in the language of msgs.
+func (msgs Messages) CcsCorrectionDone(count string, delta string) string {
+	return Catalog.Format(msgs.locale, "ccsCorrectionDone", map[string]any{"count": count, "delta": delta})
 }
 
 // AutoPricing says "自动同步价格"
@@ -1000,6 +1060,16 @@ func Model() string { return In(i18n.Locale()).Model() }
 // in the language of msgs.
 func (msgs Messages) Model() string {
 	return Catalog.Format(msgs.locale, "model", nil)
+}
+
+// UnknownModel says "未指定模型"
+// in the language the app shows.
+func UnknownModel() string { return In(i18n.Locale()).UnknownModel() }
+
+// UnknownModel says "未指定模型"
+// in the language of msgs.
+func (msgs Messages) UnknownModel() string {
+	return Catalog.Format(msgs.locale, "unknownModel", nil)
 }
 
 // Project says "项目"
@@ -1214,6 +1284,176 @@ func (msgs Messages) SourceUnreadable(app string, path string) string {
 	return Catalog.Format(msgs.locale, "sourceUnreadable", map[string]any{"app": app, "path": path})
 }
 
+// ZcodeCoverage says "ZCode 仅统计请求账本，早期会话可能缺少记录。"
+// in the language the app shows.
+func ZcodeCoverage() string { return In(i18n.Locale()).ZcodeCoverage() }
+
+// ZcodeCoverage says "ZCode 仅统计请求账本，早期会话可能缺少记录。"
+// in the language of msgs.
+func (msgs Messages) ZcodeCoverage() string {
+	return Catalog.Format(msgs.locale, "zcodeCoverage", nil)
+}
+
+// CodebuddyEnvIgnored says "{path} 指定的是相对路径，已忽略。请改为 CodeBuddy 配置目录的绝对路径并重启 TokenScope。"
+// in the language the app shows.
+func CodebuddyEnvIgnored(path string) string { return In(i18n.Locale()).CodebuddyEnvIgnored(path) }
+
+// CodebuddyEnvIgnored says "{path} 指定的是相对路径，已忽略。请改为 CodeBuddy 配置目录的绝对路径并重启 TokenScope。"
+// in the language of msgs.
+func (msgs Messages) CodebuddyEnvIgnored(path string) string {
+	return Catalog.Format(msgs.locale, "codebuddyEnvIgnored", map[string]any{"path": path})
+}
+
+// ZcodeEnvIgnored says "{path} 为空或未指定绝对路径，已忽略。请改为绝对数据库文件路径并重启 TokenScope。"
+// in the language the app shows.
+func ZcodeEnvIgnored(path string) string { return In(i18n.Locale()).ZcodeEnvIgnored(path) }
+
+// ZcodeEnvIgnored says "{path} 为空或未指定绝对路径，已忽略。请改为绝对数据库文件路径并重启 TokenScope。"
+// in the language of msgs.
+func (msgs Messages) ZcodeEnvIgnored(path string) string {
+	return Catalog.Format(msgs.locale, "zcodeEnvIgnored", map[string]any{"path": path})
+}
+
+// ZcodeEnvPreference says "同时设置两个 ZCode 数据库环境变量时，优先采用 {path}。"
+// in the language the app shows.
+func ZcodeEnvPreference(path string) string { return In(i18n.Locale()).ZcodeEnvPreference(path) }
+
+// ZcodeEnvPreference says "同时设置两个 ZCode 数据库环境变量时，优先采用 {path}。"
+// in the language of msgs.
+func (msgs Messages) ZcodeEnvPreference(path string) string {
+	return Catalog.Format(msgs.locale, "zcodeEnvPreference", map[string]any{"path": path})
+}
+
+// ZcodeBusy says "ZCode 数据库正在占用，释放后将重试采集。{path}"
+// in the language the app shows.
+func ZcodeBusy(path string) string { return In(i18n.Locale()).ZcodeBusy(path) }
+
+// ZcodeBusy says "ZCode 数据库正在占用，释放后将重试采集。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeBusy(path string) string {
+	return Catalog.Format(msgs.locale, "zcodeBusy", map[string]any{"path": path})
+}
+
+// ZcodeNoLedger says "此 ZCode 数据库缺少请求账本，早期会话可能缺少用量记录。{path}"
+// in the language the app shows.
+func ZcodeNoLedger(path string) string { return In(i18n.Locale()).ZcodeNoLedger(path) }
+
+// ZcodeNoLedger says "此 ZCode 数据库缺少请求账本，早期会话可能缺少用量记录。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeNoLedger(path string) string {
+	return Catalog.Format(msgs.locale, "zcodeNoLedger", map[string]any{"path": path})
+}
+
+// ZcodeLimitBytes says "ZCode 需要暂存 {actual} 字节，上限为 {limit} 字节。{path}"
+// in the language the app shows.
+func ZcodeLimitBytes(actual string, limit string, path string) string {
+	return In(i18n.Locale()).ZcodeLimitBytes(actual, limit, path)
+}
+
+// ZcodeLimitBytes says "ZCode 需要暂存 {actual} 字节，上限为 {limit} 字节。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeLimitBytes(actual string, limit string, path string) string {
+	return Catalog.Format(msgs.locale, "zcodeLimitBytes", map[string]any{"actual": actual, "limit": limit, "path": path})
+}
+
+// ZcodeLimitEvents says "ZCode 需要暂存 {actual} 条请求，上限为 {limit} 条。{path}"
+// in the language the app shows.
+func ZcodeLimitEvents(actual string, limit string, path string) string {
+	return In(i18n.Locale()).ZcodeLimitEvents(actual, limit, path)
+}
+
+// ZcodeLimitEvents says "ZCode 需要暂存 {actual} 条请求，上限为 {limit} 条。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeLimitEvents(actual string, limit string, path string) string {
+	return Catalog.Format(msgs.locale, "zcodeLimitEvents", map[string]any{"actual": actual, "limit": limit, "path": path})
+}
+
+// ZcodeLimit says "此批 ZCode 待写请求超出采集上限，已采集的用量仍可查看。{path}"
+// in the language the app shows.
+func ZcodeLimit(path string) string { return In(i18n.Locale()).ZcodeLimit(path) }
+
+// ZcodeLimit says "此批 ZCode 待写请求超出采集上限，已采集的用量仍可查看。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeLimit(path string) string {
+	return Catalog.Format(msgs.locale, "zcodeLimit", map[string]any{"path": path})
+}
+
+// ZcodeInvalid says "无法读取此 ZCode 数据库或其中的请求账本。{path}"
+// in the language the app shows.
+func ZcodeInvalid(path string) string { return In(i18n.Locale()).ZcodeInvalid(path) }
+
+// ZcodeInvalid says "无法读取此 ZCode 数据库或其中的请求账本。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeInvalid(path string) string {
+	return Catalog.Format(msgs.locale, "zcodeInvalid", map[string]any{"path": path})
+}
+
+// ZcodeConflict says "ZCode 副本的请求记录存在冲突，保留已采信的用量。{path}"
+// in the language the app shows.
+func ZcodeConflict(path string) string { return In(i18n.Locale()).ZcodeConflict(path) }
+
+// ZcodeConflict says "ZCode 副本的请求记录存在冲突，保留已采信的用量。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeConflict(path string) string {
+	return Catalog.Format(msgs.locale, "zcodeConflict", map[string]any{"path": path})
+}
+
+// ZcodeLegacySession says "有 {actual} 条 ZCode 旧请求无法区分空会话 ID 和 NULL，已保留原用量。{path}"
+// in the language the app shows.
+func ZcodeLegacySession(actual string, path string) string {
+	return In(i18n.Locale()).ZcodeLegacySession(actual, path)
+}
+
+// ZcodeLegacySession says "有 {actual} 条 ZCode 旧请求无法区分空会话 ID 和 NULL，已保留原用量。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodeLegacySession(actual string, path string) string {
+	return Catalog.Format(msgs.locale, "zcodeLegacySession", map[string]any{"actual": actual, "path": path})
+}
+
+// ZcodePartial says "部分 ZCode 请求的字段无效，其余有效请求已采集。{path}"
+// in the language the app shows.
+func ZcodePartial(path string) string { return In(i18n.Locale()).ZcodePartial(path) }
+
+// ZcodePartial says "部分 ZCode 请求的字段无效，其余有效请求已采集。{path}"
+// in the language of msgs.
+func (msgs Messages) ZcodePartial(path string) string {
+	return Catalog.Format(msgs.locale, "zcodePartial", map[string]any{"path": path})
+}
+
+// SourceNotFile says "{app} 需要数据库文件：{path}"
+// in the language the app shows.
+func SourceNotFile(app string, path string) string { return In(i18n.Locale()).SourceNotFile(app, path) }
+
+// SourceNotFile says "{app} 需要数据库文件：{path}"
+// in the language of msgs.
+func (msgs Messages) SourceNotFile(app string, path string) string {
+	return Catalog.Format(msgs.locale, "sourceNotFile", map[string]any{"app": app, "path": path})
+}
+
+// SourceDatabaseMissing says "找不到 {app} 数据库：{path}"
+// in the language the app shows.
+func SourceDatabaseMissing(app string, path string) string {
+	return In(i18n.Locale()).SourceDatabaseMissing(app, path)
+}
+
+// SourceDatabaseMissing says "找不到 {app} 数据库：{path}"
+// in the language of msgs.
+func (msgs Messages) SourceDatabaseMissing(app string, path string) string {
+	return Catalog.Format(msgs.locale, "sourceDatabaseMissing", map[string]any{"app": app, "path": path})
+}
+
+// SourceDatabaseUnreadable says "无法访问 {app} 数据库：{path}"
+// in the language the app shows.
+func SourceDatabaseUnreadable(app string, path string) string {
+	return In(i18n.Locale()).SourceDatabaseUnreadable(app, path)
+}
+
+// SourceDatabaseUnreadable says "无法访问 {app} 数据库：{path}"
+// in the language of msgs.
+func (msgs Messages) SourceDatabaseUnreadable(app string, path string) string {
+	return Catalog.Format(msgs.locale, "sourceDatabaseUnreadable", map[string]any{"app": app, "path": path})
+}
+
 // SourceNotDir says "{app} 的数据路径不是目录：{path}"
 // in the language the app shows.
 func SourceNotDir(app string, path string) string { return In(i18n.Locale()).SourceNotDir(app, path) }
@@ -1236,16 +1476,16 @@ func (msgs Messages) SourceRootConflict(app string, path string, peer string) st
 	return Catalog.Format(msgs.locale, "sourceRootConflict", map[string]any{"app": app, "path": path, "peer": peer})
 }
 
-// SourceFileConflict says "{app} 的来源文件归属冲突：{path} ↔ {peer}"
+// SourceFileConflict says "{app} 的来源目录 {path} 中有文件被多个应用认领，已跳过这些文件。"
 // in the language the app shows.
-func SourceFileConflict(app string, path string, peer string) string {
-	return In(i18n.Locale()).SourceFileConflict(app, path, peer)
+func SourceFileConflict(app string, path string) string {
+	return In(i18n.Locale()).SourceFileConflict(app, path)
 }
 
-// SourceFileConflict says "{app} 的来源文件归属冲突：{path} ↔ {peer}"
+// SourceFileConflict says "{app} 的来源目录 {path} 中有文件被多个应用认领，已跳过这些文件。"
 // in the language of msgs.
-func (msgs Messages) SourceFileConflict(app string, path string, peer string) string {
-	return Catalog.Format(msgs.locale, "sourceFileConflict", map[string]any{"app": app, "path": path, "peer": peer})
+func (msgs Messages) SourceFileConflict(app string, path string) string {
+	return Catalog.Format(msgs.locale, "sourceFileConflict", map[string]any{"app": app, "path": path})
 }
 
 // GoSettings says "去设置 ›"
@@ -1316,6 +1556,16 @@ func TotalTokens() string { return In(i18n.Locale()).TotalTokens() }
 // in the language of msgs.
 func (msgs Messages) TotalTokens() string {
 	return Catalog.Format(msgs.locale, "totalTokens", nil)
+}
+
+// AggregateTotal says "合计"
+// in the language the app shows.
+func AggregateTotal() string { return In(i18n.Locale()).AggregateTotal() }
+
+// AggregateTotal says "合计"
+// in the language of msgs.
+func (msgs Messages) AggregateTotal() string {
+	return Catalog.Format(msgs.locale, "aggregateTotal", nil)
 }
 
 // Requests says "请求数"
@@ -1426,6 +1676,56 @@ func UnpricedTokens() string { return In(i18n.Locale()).UnpricedTokens() }
 // in the language of msgs.
 func (msgs Messages) UnpricedTokens() string {
 	return Catalog.Format(msgs.locale, "unpricedTokens", nil)
+}
+
+// DailyCostsFull says "所有日汇总均有来源费用。"
+// in the language the app shows.
+func DailyCostsFull() string { return In(i18n.Locale()).DailyCostsFull() }
+
+// DailyCostsFull says "所有日汇总均有来源费用。"
+// in the language of msgs.
+func (msgs Messages) DailyCostsFull() string {
+	return Catalog.Format(msgs.locale, "dailyCostsFull", nil)
+}
+
+// DailyCostsPartial says "只有部分日汇总有来源费用。"
+// in the language the app shows.
+func DailyCostsPartial() string { return In(i18n.Locale()).DailyCostsPartial() }
+
+// DailyCostsPartial says "只有部分日汇总有来源费用。"
+// in the language of msgs.
+func (msgs Messages) DailyCostsPartial() string {
+	return Catalog.Format(msgs.locale, "dailyCostsPartial", nil)
+}
+
+// DailyCostsAbsent says "日汇总未提供来源费用。"
+// in the language the app shows.
+func DailyCostsAbsent() string { return In(i18n.Locale()).DailyCostsAbsent() }
+
+// DailyCostsAbsent says "日汇总未提供来源费用。"
+// in the language of msgs.
+func (msgs Messages) DailyCostsAbsent() string {
+	return Catalog.Format(msgs.locale, "dailyCostsAbsent", nil)
+}
+
+// UnpricedDailyUsage says "部分日汇总用量没有来源费用，也无法按费率估算。"
+// in the language the app shows.
+func UnpricedDailyUsage() string { return In(i18n.Locale()).UnpricedDailyUsage() }
+
+// UnpricedDailyUsage says "部分日汇总用量没有来源费用，也无法按费率估算。"
+// in the language of msgs.
+func (msgs Messages) UnpricedDailyUsage() string {
+	return Catalog.Format(msgs.locale, "unpricedDailyUsage", nil)
+}
+
+// UnpricedRequestUsage says "部分请求用量无法按单价估算费用。"
+// in the language the app shows.
+func UnpricedRequestUsage() string { return In(i18n.Locale()).UnpricedRequestUsage() }
+
+// UnpricedRequestUsage says "部分请求用量无法按单价估算费用。"
+// in the language of msgs.
+func (msgs Messages) UnpricedRequestUsage() string {
+	return Catalog.Format(msgs.locale, "unpricedRequestUsage", nil)
 }
 
 // Aggregation says "聚合"
@@ -1668,6 +1968,16 @@ func RollupInstant() string { return In(i18n.Locale()).RollupInstant() }
 // in the language of msgs.
 func (msgs Messages) RollupInstant() string {
 	return Catalog.Format(msgs.locale, "rollupInstant", nil)
+}
+
+// ClaudeProxyUncertain says "部分旧 CCS 代理记录缺少会话标识，已与 Claude Code 请求分别计入。可重新导入原 CCS …"
+// in the language the app shows.
+func ClaudeProxyUncertain() string { return In(i18n.Locale()).ClaudeProxyUncertain() }
+
+// ClaudeProxyUncertain says "部分旧 CCS 代理记录缺少会话标识，已与 Claude Code 请求分别计入。可重新导入原 CCS …"
+// in the language of msgs.
+func (msgs Messages) ClaudeProxyUncertain() string {
+	return Catalog.Format(msgs.locale, "claudeProxyUncertain", nil)
 }
 
 // NoticeMore says "共 {count} 条通知"
