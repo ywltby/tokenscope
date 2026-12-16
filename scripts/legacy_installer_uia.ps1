@@ -1,4 +1,4 @@
-#Requires -Version 7
+﻿#Requires -Version 7
 # Tauri CLI 2.12.1 的 PageReinstall 与上游 NSIS MUI 文案。导入不会启动任何程序。
 # nsDialogs 的 radio 控件 ID 运行时分配，不纳入固定 ID 列表。
 function Get-LegacyNsisTemplates {
@@ -23,10 +23,19 @@ function ConvertTo-LegacyNsisButtonName([string]$Text) {
 }
 
 function Get-LegacyNsisPushButton {
-    param($Nodes,[long]$Parent,[int]$Id,[string[]]$Names,[string]$Purpose)
+    param($Nodes,[long]$Parent,[int]$Id,[string[]]$Names,[string]$Purpose,[switch]$AwaitReady)
     $buttons = @($Nodes | Where-Object {
         $_.ParentHwnd -eq $Parent -and $_.ControlId -eq $Id -and $_.ClassName -ieq 'Button'
     })
+    if ($AwaitReady -and ($buttons.Count -eq 0 -or (
+        $buttons.Count -eq 1 -and ($buttons[0].Style -band 15) -in @(0,1) -and (
+            [string]::IsNullOrWhiteSpace($buttons[0].Text) -or (
+                -not $buttons[0].Enabled -and (ConvertTo-LegacyNsisButtonName $buttons[0].Text) -cin $Names
+            )
+        )
+    ))) {
+        return
+    }
     if ($buttons.Count -ne 1 -or -not $buttons[0].Enabled -or
         ($buttons[0].Style -band 15) -notin @(0,1) -or
         (ConvertTo-LegacyNsisButtonName $buttons[0].Text) -cnotin $Names) {
@@ -68,8 +77,9 @@ function Get-LegacyNsisDecision {
         })
         if ($prompts.Count -ne 1) { throw 'Unexpected NSIS quit confirmation message' }
         # A Windows message box localizes its buttons independently of the installer.
-        $yes = Get-LegacyNsisPushButton -Nodes $visible -Parent $modal.Hwnd -Id 6 -Names @('Yes','是') -Purpose 'quit confirmation Yes'
-        $null = Get-LegacyNsisPushButton -Nodes $visible -Parent $modal.Hwnd -Id 7 -Names @('No','否') -Purpose 'quit confirmation No'
+        $yes = Get-LegacyNsisPushButton -Nodes $visible -Parent $modal.Hwnd -Id 6 -Names @('Yes','是') -Purpose 'quit confirmation Yes' -AwaitReady:$AwaitPageControls
+        $no = Get-LegacyNsisPushButton -Nodes $visible -Parent $modal.Hwnd -Id 7 -Names @('No','否') -Purpose 'quit confirmation No' -AwaitReady:$AwaitPageControls
+        if ($null -eq $yes -or $null -eq $no) { return }
         return [pscustomobject]@{ Kind='confirm-quit'; WizardHwnd=$wizard.Hwnd; DialogHwnd=$modal.Hwnd;
             Button=$yes; Notice=$prompts[0] }
     }
@@ -97,13 +107,15 @@ function Get-LegacyNsisDecision {
         if ($noUninstall[0].Enabled -or ($noUninstall[0].Style -band 0x08000000) -eq 0) {
             throw 'PageReinstall no-uninstall radio is not disabled'
         }
-        $cancel = Get-LegacyNsisPushButton -Nodes $visible -Parent $wizard.Hwnd -Id 2 -Names @($template.cancel) -Purpose 'Cancel'
+        $cancel = Get-LegacyNsisPushButton -Nodes $visible -Parent $wizard.Hwnd -Id 2 -Names @($template.cancel) -Purpose 'Cancel' -AwaitReady:$AwaitPageControls
+        if ($null -eq $cancel) { return }
         return [pscustomobject]@{ Kind='wizard-cancel'; WizardHwnd=$wizard.Hwnd; DialogHwnd=$wizard.Hwnd;
             PageHwnd=$newer[0].ParentHwnd; Button=$cancel; Notice=$newer[0]; Radio=$noUninstall[0] }
     }
     $welcome = @($labels | Where-Object Text -CEQ $template.welcome)
     if ($welcome.Count -eq 1 -and -not $WelcomeAdvanced) {
-        $next = Get-LegacyNsisPushButton -Nodes $visible -Parent $wizard.Hwnd -Id 1 -Names @($template.next) -Purpose 'Welcome Next'
+        $next = Get-LegacyNsisPushButton -Nodes $visible -Parent $wizard.Hwnd -Id 1 -Names @($template.next) -Purpose 'Welcome Next' -AwaitReady:$AwaitPageControls
+        if ($null -eq $next) { return }
         return [pscustomobject]@{ Kind='welcome-next'; WizardHwnd=$wizard.Hwnd; DialogHwnd=$wizard.Hwnd;
             Button=$next; Notice=$welcome[0] }
     }
