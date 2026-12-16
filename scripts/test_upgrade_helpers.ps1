@@ -881,6 +881,38 @@ sys.exit(37 if "--fail" in sys.argv else 0)
             "真实链：0.6.0 历史起点布尔旧同意 → 门禁未通过（口径不变）"
     }
 
+    & {
+        # 回归：旧版 0.11.0 退出后 WebView2 子进程可能短暂持有 leveldb 目录，
+        # Move-DirectoryWaitingForTransientLock 仅对共享/字节锁冲突有限重试，
+        # 超时或非共享异常必须立即抛出。
+        $moveState = @{ Calls=0; Mode='recover' }
+        function Move-Item {
+            param([string]$LiteralPath,[string]$Destination,[string]$ErrorAction)
+            $moveState.Calls++
+            if ($moveState.Mode -eq 'recover' -and $moveState.Calls -lt 3) {
+                throw [IO.IOException]::new('The process cannot access the file because it is being used by another process.', -2147024864)
+            }
+            if ($moveState.Mode -eq 'stuck') {
+                throw [IO.IOException]::new('The process cannot access the file because it is being used by another process.', -2147024864)
+            }
+            if ($moveState.Mode -eq 'denied') {
+                throw [UnauthorizedAccessException]::new('denied')
+            }
+        }
+        Move-DirectoryWaitingForTransientLock -Source 'src' -Destination 'dst' -TimeoutSeconds 2 -PollMilliseconds 10
+        Check ($moveState.Calls -eq 3) '旧 WebView2 leveldb 瞬态共享锁应重试直至移走'
+
+        $moveState.Calls = 0; $moveState.Mode = 'stuck'
+        Expect-Failure { Move-DirectoryWaitingForTransientLock -Source 'src' -Destination 'dst' -TimeoutSeconds 0 -PollMilliseconds 10 } `
+            '持续共享锁超时后必须抛出异常'
+        Check ($moveState.Calls -eq 1) '超时预算用尽时不再继续重试'
+
+        $moveState.Calls = 0; $moveState.Mode = 'denied'
+        Expect-Failure { Move-DirectoryWaitingForTransientLock -Source 'src' -Destination 'dst' -TimeoutSeconds 2 -PollMilliseconds 10 } `
+            '非共享锁目录移动失败不得重试'
+        Check ($moveState.Calls -eq 1) '非共享锁异常在首次失败即抛出'
+    }
+
     if ($script:GoUpgradeFailures.Count -ne 0) { throw "Go 升级契约失败 $($script:GoUpgradeFailures.Count) 项" }
     Write-Host "升级契约 $script:Assertions 项通过"
 }
