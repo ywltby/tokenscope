@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -170,9 +171,137 @@ func businessTable(nodes []Node, label string) (Node, []businessTableRow) {
 	return Node{}, nil
 }
 
+type businessScrollPos struct {
+	outerChildID string
+	outerChildY  int
+	tableY       int
+	firstRowID   string
+	firstRowY    int
+	lastRowID    string
+	lastRowY     int
+	rowCount     int
+}
+
+func businessTableViewport(nodes []Node, table string, w Window) (Node, bool) {
+	if table == "" {
+		return Node{}, false
+	}
+	var tableID string
+	for _, n := range nodes {
+		if n.Role == "table" && n.Label == table {
+			tableID = n.ID
+			break
+		}
+	}
+	if tableID == "" {
+		return Node{}, false
+	}
+	for _, list := range nodes {
+		if list.Parent == tableID && list.Role == "group" && list.Bounds.Height >= 100 &&
+			list.Bounds.Y >= 53 && list.Bounds.Y+list.Bounds.Height <= w.ContentBounds.Height+4 {
+			return list, true
+		}
+	}
+	return Node{}, false
+}
+
+func businessScrollSnapshot(nodes []Node, table string, w Window) businessScrollPos {
+	var pos businessScrollPos
+	var scrollID string
+	for _, n := range nodes {
+		if n.Role == "scroll" && n.Label != "" && n.Bounds.Width > w.ContentBounds.Width/2 &&
+			n.Bounds.Height > w.ContentBounds.Height/2 {
+			scrollID = n.ID
+			break
+		}
+	}
+	if scrollID != "" {
+		for _, n := range nodes {
+			if n.Parent == scrollID {
+				pos.outerChildID = n.ID
+				pos.outerChildY = int(math.Round(n.Bounds.Y))
+				break
+			}
+		}
+	}
+	if table == "" {
+		return pos
+	}
+	var tableID, listID string
+	for _, n := range nodes {
+		if n.Role == "table" && n.Label == table {
+			tableID = n.ID
+			pos.tableY = int(math.Round(n.Bounds.Y))
+			break
+		}
+	}
+	if tableID == "" {
+		return pos
+	}
+	for _, n := range nodes {
+		if n.Parent == tableID && n.Role == "group" {
+			listID = n.ID
+			break
+		}
+	}
+	if listID != "" {
+		for _, n := range nodes {
+			if n.Parent != listID {
+				continue
+			}
+			y := int(math.Round(n.Bounds.Y))
+			if pos.rowCount == 0 {
+				pos.firstRowID, pos.firstRowY = n.ID, y
+			}
+			pos.lastRowID, pos.lastRowY = n.ID, y
+			pos.rowCount++
+		}
+		return pos
+	}
+	_, rows := businessTable(nodes, table)
+	pos.rowCount = len(rows)
+	if len(rows) > 0 {
+		pos.firstRowID, pos.firstRowY = rows[0].Node.ID, int(math.Round(rows[0].Node.Bounds.Y))
+		last := rows[len(rows)-1].Node
+		pos.lastRowID, pos.lastRowY = last.ID, int(math.Round(last.Bounds.Y))
+	}
+	return pos
+}
+
+func businessWaitScrollStep(
+	s *Session, w Window, table string, before businessScrollPos,
+	match func([]Node, Window) (Node, bool), ceiling time.Duration,
+) ([]Node, Node, bool, error) {
+	deadline := time.Now().Add(ceiling)
+	var latest []Node
+	for {
+		remaining := time.Until(deadline)
+		delay := min(20*time.Millisecond, remaining)
+		if delay > 0 {
+			select {
+			case <-s.Case.Ctx.Done():
+				return nil, Node{}, false, s.Case.Ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+		nodes, err := s.Tree()
+		if err != nil {
+			return nil, Node{}, false, err
+		}
+		latest = nodes
+		if hit, matched := match(nodes, w); matched && businessInWindow(hit, w) {
+			return nodes, hit, true, nil
+		}
+		if businessScrollSnapshot(nodes, table, w) != before || !time.Now().Before(deadline) {
+			return latest, Node{}, false, nil
+		}
+	}
+}
+
 // businessSeek scans the actual scroll surfaces. The page is scrolled in the
 // outer gutter. When a target table fills its own viewport, scan its native
-// virtual rows directly without sending that wheel to the page.
+// virtual rows directly with settled precise steps so a delayed paint never
+// stacks wheel glides across a virtual window.
 func businessSeek(s *Session, want, table string, match func([]Node, Window) (Node, bool)) (Node, error) {
 	w, err := uiWindow(s)
 	if err != nil {
@@ -182,21 +311,40 @@ func businessSeek(s *Session, want, table string, match func([]Node, Window) (No
 	gutter := 14.0
 	revealed := make(map[string]bool)
 	rewoundTable := false
-	for step := range 75 {
-		nodes, err := s.Tree()
-		if err != nil {
-			return Node{}, err
-		}
+	nodes, err := s.Tree()
+	if err != nil {
+		return Node{}, err
+	}
+	for step := range 140 {
 		hit, matched := match(nodes, w)
 		if matched {
 			if businessInWindow(hit, w) {
 				return hit, nil
 			}
 			if hit.Supports("scrollIntoView") && !revealed[hit.ID] {
+				before := businessScrollSnapshot(nodes, table, w)
 				if err := s.Client.Act(s.Case.Ctx, s.Window, hit.ID, "scrollIntoView", nil); err != nil {
+					var perr *ProtocolError
+					if errors.As(err, &perr) && perr.Code == "no_element" {
+						// A virtual row can unmount between Tree and Act when an
+						// asynchronous frame updates the list; re-read and continue.
+						nodes, err = s.Tree()
+						if err != nil {
+							return Node{}, err
+						}
+						continue
+					}
 					return Node{}, err
 				}
 				revealed[hit.ID] = true
+				next, found, ok, err := businessWaitScrollStep(s, w, table, before, match, 400*time.Millisecond)
+				if err != nil {
+					return Node{}, err
+				}
+				if ok {
+					return found, nil
+				}
+				nodes = next
 				continue
 			}
 		}
@@ -207,40 +355,47 @@ func businessSeek(s *Session, want, table string, match func([]Node, Window) (No
 				break
 			}
 		}
-		if step == 0 {
-			if err := s.Scroll(gutter, y, 0, -3500); err != nil {
-				return Node{}, err
-			}
-		} else {
-			x, at, distance := gutter, y, 255.0
-			if matched && hit.Bounds.Y < 53 {
-				distance = -max(160, 72-hit.Bounds.Y)
-			} else if table != "" {
-				t, _ := businessTable(nodes, table)
-				for _, list := range nodes {
-					if list.Parent == t.ID && list.Role == "group" && list.Bounds.Height >= 100 &&
-						list.Bounds.Y >= 53 && list.Bounds.Y+list.Bounds.Height <= w.ContentBounds.Height+4 {
-						x, at = list.Bounds.Center()
-						distance = 290
-						if !rewoundTable {
-							// A previously opened row can leave the virtual
-							// list below an earlier target not yet in the tree.
-							distance = -20000
-							rewoundTable = true
-						}
-						break
-					}
+		list, hasList := businessTableViewport(nodes, table, w)
+		x, at, distance, waitCeiling := gutter, y, 255.0, 400*time.Millisecond
+		switch {
+		case matched:
+			if hasList && businessUnder(hit, list.ID, businessNodesByID(nodes)) {
+				x, at = list.Bounds.Center()
+				switch {
+				case hit.Bounds.Y < list.Bounds.Y:
+					distance = -max(120, list.Bounds.Y-hit.Bounds.Y+40)
+				case hit.Bounds.Y+hit.Bounds.Height > list.Bounds.Y+list.Bounds.Height:
+					distance = max(120, hit.Bounds.Y+hit.Bounds.Height-(list.Bounds.Y+list.Bounds.Height)+40)
+				default:
+					distance = 120
 				}
+			} else if hit.Bounds.Y < 53 {
+				distance = -max(160, 72-hit.Bounds.Y)
 			}
-			if err = s.Scroll(x, at, 0, distance); err != nil {
-				return Node{}, err
+		case step == 0:
+			distance, waitCeiling = -3500, 200*time.Millisecond
+		case hasList:
+			x, at = list.Bounds.Center()
+			if !rewoundTable {
+				// A previously opened row can leave the virtual
+				// list below an earlier target not yet in the tree.
+				distance, rewoundTable, waitCeiling = -20000, true, 200*time.Millisecond
+			} else {
+				distance = 220
 			}
 		}
-		select {
-		case <-s.Case.Ctx.Done():
-			return Node{}, s.Case.Ctx.Err()
-		case <-time.After(100 * time.Millisecond):
+		before := businessScrollSnapshot(nodes, table, w)
+		if err = s.scrollPrecise(x, at, 0, distance); err != nil {
+			return Node{}, err
 		}
+		next, found, ok, err := businessWaitScrollStep(s, w, table, before, match, waitCeiling)
+		if err != nil {
+			return Node{}, err
+		}
+		if ok {
+			return found, nil
+		}
+		nodes = next
 	}
 	return Node{}, fmt.Errorf("native scroll could not reveal %s in %q", want, table)
 }

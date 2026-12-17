@@ -89,6 +89,7 @@ type InputEvent struct {
 	Y          float64  `json:"y,omitempty"`
 	DX         float64  `json:"dx,omitempty"`
 	DY         float64  `json:"dy,omitempty"`
+	Precise    bool     `json:"precise,omitempty"`
 	ClickCount int      `json:"clicks,omitempty"`
 	Key        string   `json:"key,omitempty"`
 	Text       string   `json:"text,omitempty"`

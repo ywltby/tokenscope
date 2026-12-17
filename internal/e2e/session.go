@@ -257,6 +257,9 @@ func (s *Session) Move(x, y float64) error {
 func (s *Session) Scroll(x, y, dx, dy float64) error {
 	return s.Client.Input(s.Case.Ctx, s.Window, InputEvent{Type: "wheel", X: x, Y: y, DX: dx, DY: dy})
 }
+func (s *Session) scrollPrecise(x, y, dx, dy float64) error {
+	return s.Client.Input(s.Case.Ctx, s.Window, InputEvent{Type: "wheel", X: x, Y: y, DX: dx, DY: dy, Precise: true})
+}
 
 func (s *Session) Capture(name string) error {
 	if filepath.Ext(name) == "" {

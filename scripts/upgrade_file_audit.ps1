@@ -211,11 +211,19 @@ function Get-UpgradeAuditDirectoryCandidates {
     while ($pending.Count -gt 0) {
         $directory = $pending.Pop()
         [void](Get-UpgradeAuditPathInfo -Path $directory -Kind Directory)
-        foreach ($child in [IO.Directory]::EnumerateFileSystemEntries($directory)) {
-            $entry = Get-UpgradeAuditPathInfo -Path $child
-            if ($entry.Attributes -band [IO.FileAttributes]::Directory) {
-                if ($Recurse) { $child; $pending.Push($child) }
-            } else { $child }
+        # PowerShell foreach 在异常或下游截断退出时不调用 IEnumerator.Dispose，
+        # 残留的共享目录句柄会让后续 NTFS 目录重命名（送入回收站）返回 0x80270021。
+        $enumerator = [IO.Directory]::EnumerateFileSystemEntries($directory).GetEnumerator()
+        try {
+            while ($enumerator.MoveNext()) {
+                $child = $enumerator.Current
+                $entry = Get-UpgradeAuditPathInfo -Path $child
+                if ($entry.Attributes -band [IO.FileAttributes]::Directory) {
+                    if ($Recurse) { $child; $pending.Push($child) }
+                } else { $child }
+            }
+        } finally {
+            $enumerator.Dispose()
         }
     }
 }

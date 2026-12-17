@@ -398,3 +398,404 @@ func TestIdentitySourceDisableWaitsForSavedSwitchBeforeReadingDisk(t *testing.T)
 		t.Fatalf("source toggle must first await the enabled unchecked switch, then inspect the durable value: %v", err)
 	}
 }
+
+func startSeekTestServer(t *testing.T, handler func(method string, params map[string]any) (any, error)) string {
+	t.Helper()
+	dir := testutil.RecycledTempDir(t)
+	endpoint := filepath.Join(dir, "seek.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: endpoint, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.SetUnlinkOnClose(false)
+	done := make(chan error, 1)
+	go func() {
+		handle := func(conn net.Conn) error {
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				return err
+			}
+			var req struct {
+				ID     uint64
+				Method string
+				Params map[string]any
+			}
+			if err := json.NewDecoder(conn).Decode(&req); err != nil {
+				return err
+			}
+			res, err := handler(req.Method, req.Params)
+			if err != nil {
+				var perr *ProtocolError
+				if errors.As(err, &perr) {
+					return json.NewEncoder(conn).Encode(map[string]any{"id": req.ID, "error": perr})
+				}
+				return err
+			}
+			return json.NewEncoder(conn).Encode(map[string]any{"id": req.ID, "result": res})
+		}
+		for {
+			conn, err := listener.Accept()
+			if err == nil {
+				err = handle(conn)
+			}
+			if err != nil {
+				if errors.Is(err, net.ErrClosed) {
+					err = nil
+				}
+				done <- err
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	return endpoint
+}
+
+func seekTableNodes(outerY, listScrollY float64, loadedRows int, revealAction bool) []Node {
+	const (
+		rowH      = 40.0
+		listBaseY = 1221.0
+		listH     = 420.0
+		overscan  = 2
+	)
+	listY := listBaseY - outerY
+	tableY := listY - 32
+	nodes := []Node{
+		{ID: "scroll", Role: "scroll", Label: "Usage summary", Bounds: Rect{X: 0, Y: 0, Width: 1280, Height: 820}},
+		{ID: "heading", Parent: "scroll", Role: "heading", Label: "Usage summary", Bounds: Rect{X: 40, Y: 40 - outerY, Width: 300, Height: 36}},
+		{ID: "table", Parent: "scroll", Role: "table", Label: "Request details", Bounds: Rect{X: 61, Y: tableY, Width: 1158, Height: listH + 32}},
+		{ID: "list", Parent: "table", Role: "group", Bounds: Rect{X: 61, Y: listY, Width: 1158, Height: listH}},
+	}
+	first := max(0, int(listScrollY/rowH)-overscan)
+	last := min(loadedRows-1, int((listScrollY+listH)/rowH)+overscan)
+	for i := first; i <= last; i++ {
+		y := listY + float64(i)*rowH - listScrollY
+		model := fmt.Sprintf("recovery-model-%d", 403-i)
+		if i >= 403 {
+			model = "zcode-fixture-model"
+		}
+		var states []string
+		if y+rowH <= listY || y >= listY+listH || y+rowH <= 0 || y >= 820 {
+			states = []string{"offscreen"}
+		}
+		var actions []string
+		if revealAction {
+			actions = []string{"scrollIntoView"}
+		}
+		itemID := fmt.Sprintf("item-%d", i)
+		rowID := fmt.Sprintf("row-%d", i)
+		cellID := fmt.Sprintf("cell-%d", i)
+		textID := fmt.Sprintf("text-%d", i)
+		nodes = append(nodes,
+			Node{ID: itemID, Parent: "list", Role: "listItem", Label: model, Bounds: Rect{X: 61, Y: y, Width: 1146, Height: rowH}, States: states, Actions: actions},
+			Node{ID: rowID, Parent: itemID, Role: "row", Label: model, Bounds: Rect{X: 61, Y: y, Width: 1146, Height: rowH}, States: states, Actions: actions},
+			Node{ID: cellID, Parent: rowID, Role: "cell", Bounds: Rect{X: 348, Y: y + 10, Width: 180, Height: 20}, States: states, Actions: actions},
+			Node{ID: textID, Parent: cellID, Role: "text", Label: model, Bounds: Rect{X: 348, Y: y + 10, Width: 180, Height: 20}, States: states, Actions: actions},
+		)
+	}
+	return nodes
+}
+
+func TestBusinessSeekWaitsForDelayedFrameWithoutStackingWheelGlide(t *testing.T) {
+	const (
+		outerMax   = 862.0
+		totalRows  = 405
+		rowH       = 40.0
+		listH      = 420.0
+		stallDelay = 340 * time.Millisecond
+	)
+	var (
+		mu              sync.Mutex
+		outerY          = 0.0
+		listY           = 0.0
+		publishedOuterY = 0.0
+		publishedListY  = 0.0
+		loaded          = 200
+		paintAt         time.Time
+		stalledPage2    bool
+		stackedOnStall  int
+		nonPreciseCount int
+	)
+	win := Window{ID: 1, Kind: "content", Visible: true, ContentBounds: Rect{Width: 1280, Height: 820}}
+	publishIfReady := func(now time.Time) {
+		if !paintAt.IsZero() && !now.Before(paintAt) {
+			publishedOuterY, publishedListY = outerY, listY
+			paintAt = time.Time{}
+		}
+	}
+	endpoint := startSeekTestServer(t, func(method string, params map[string]any) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		now := time.Now()
+		publishIfReady(now)
+		switch method {
+		case "windows":
+			return map[string]any{"windows": []Window{win}}, nil
+		case "tree":
+			return Tree{Window: win.ID, Nodes: seekTableNodes(publishedOuterY, publishedListY, loaded, true)}, nil
+		case "input":
+			evs, _ := params["events"].([]any)
+			for _, raw := range evs {
+				ev, _ := raw.(map[string]any)
+				if ev["type"] != "wheel" {
+					continue
+				}
+				if precise, _ := ev["precise"].(bool); !precise {
+					nonPreciseCount++
+				}
+				if !paintAt.IsZero() {
+					stackedOnStall++
+				}
+				y, _ := ev["y"].(float64)
+				dy, _ := ev["dy"].(float64)
+				x, _ := ev["x"].(float64)
+				listTop := 1221.0 - outerY
+				onList := x >= 61 && x <= 1219 && y >= listTop && y <= listTop+listH
+				if onList {
+					maxY := float64(loaded)*rowH - listH
+					next := max(0, min(listY+dy, maxY))
+					if next != listY {
+						listY = next
+						if maxY-listY <= 160 && loaded < totalRows {
+							loaded = min(totalRows, loaded+200)
+							if loaded == 400 && !stalledPage2 {
+								stalledPage2 = true
+								// Simulate page-2 column measurement stalling the next paint.
+								paintAt = now.Add(stallDelay)
+								continue
+							}
+						}
+						if paintAt.IsZero() {
+							paintAt = now.Add(15 * time.Millisecond)
+						}
+						continue
+					}
+				}
+				outerY = max(0, min(outerY+dy, outerMax))
+				if paintAt.IsZero() {
+					paintAt = now.Add(15 * time.Millisecond)
+				}
+			}
+			return struct{}{}, nil
+		case "act":
+			if params["action"] == "scrollIntoView" {
+				var idx int
+				if _, err := fmt.Sscanf(fmt.Sprint(params["id"]), "row-%d", &idx); err == nil {
+					top := float64(idx) * rowH
+					if top < listY {
+						listY = top
+					} else if top+rowH > listY+listH {
+						listY = top + rowH - listH
+					}
+					paintAt = now.Add(20 * time.Millisecond)
+				}
+			}
+			return struct{}{}, nil
+		default:
+			return nil, fmt.Errorf("unexpected method %s", method)
+		}
+	})
+	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	s := &Session{Client: NewClient(endpoint, time.Second), Case: &Case{Ctx: ctx}, Window: 1}
+	row, err := businessFindRow(s, "Request details", "ZCode request on the second page", func(r businessTableRow) bool {
+		return slices.Contains(r.Text, "recovery-model-191")
+	})
+	if err != nil {
+		t.Fatalf("businessFindRow must not skip recovery-model-191 across a delayed page-2 paint: %v", err)
+	}
+	if !slices.Contains(row.Text, "recovery-model-191") {
+		t.Fatalf("unexpected row returned: %+v", row)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if nonPreciseCount != 0 || stackedOnStall != 0 {
+		t.Fatalf("businessSeek must use precise scrolls and wait for each frame paint: nonPrecise=%d stackedOnStall=%d",
+			nonPreciseCount, stackedOnStall)
+	}
+}
+
+func TestBusinessSeekWaitsForScrollIntoViewAndHandlesNestedTopOverscan(t *testing.T) {
+	win := Window{ID: 1, Kind: "content", Visible: true, ContentBounds: Rect{Width: 1280, Height: 820}}
+	t.Run("waits-for-delayed-scrollIntoView", func(t *testing.T) {
+		var (
+			mu               sync.Mutex
+			listY            = 8020.0 // row 212 (y=8480) starts in bottom overscan at screen y=819 (offscreen)
+			pendingY         = 8020.0
+			paintAt          time.Time
+			revealCount      int
+			wheelAfterReveal int
+		)
+		endpoint := startSeekTestServer(t, func(method string, params map[string]any) (any, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			now := time.Now()
+			if !paintAt.IsZero() && !now.Before(paintAt) {
+				listY = pendingY
+				paintAt = time.Time{}
+			}
+			switch method {
+			case "windows":
+				return map[string]any{"windows": []Window{win}}, nil
+			case "tree":
+				return Tree{Window: win.ID, Nodes: seekTableNodes(862, listY, 405, true)}, nil
+			case "act":
+				if params["action"] == "scrollIntoView" && params["id"] == "row-212" {
+					revealCount++
+					pendingY = 8100.0 // brings row 212 fully into view on the next paint
+					paintAt = now.Add(45 * time.Millisecond)
+				}
+				return struct{}{}, nil
+			case "input":
+				// Any wheel sent before the pending scrollIntoView paints cancels it (as MyGo wheelScroll does).
+				evs, _ := params["events"].([]any)
+				for _, raw := range evs {
+					ev, _ := raw.(map[string]any)
+					if ev["type"] == "wheel" {
+						if revealCount > 0 {
+							wheelAfterReveal++
+						}
+						dy, _ := ev["dy"].(float64)
+						paintAt = time.Time{}
+						listY = max(0, min(listY+dy, 405*40-420))
+						pendingY = listY
+					}
+				}
+				return struct{}{}, nil
+			default:
+				return nil, fmt.Errorf("unexpected method %s", method)
+			}
+		})
+		ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+		defer stop()
+		s := &Session{Client: NewClient(endpoint, time.Second), Case: &Case{Ctx: ctx}, Window: 1}
+		row, err := businessFindRow(s, "Request details", "ZCode request in bottom overscan", func(r businessTableRow) bool {
+			return slices.Contains(r.Text, "recovery-model-191")
+		})
+		if err != nil {
+			t.Fatalf("businessFindRow canceled pending scrollIntoView before paint: %v", err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if revealCount != 1 || wheelAfterReveal != 0 || !slices.Contains(row.Text, "recovery-model-191") {
+			t.Fatalf("expected single scrollIntoView without canceling wheel, got reveals=%d wheelAfterReveal=%d row=%+v",
+				revealCount, wheelAfterReveal, row)
+		}
+	})
+
+	t.Run("scrolls-nested-table-up-for-top-overscan", func(t *testing.T) {
+		var (
+			mu       sync.Mutex
+			listY    = 400.0
+			rewound  bool
+			overshot bool
+		)
+		endpoint := startSeekTestServer(t, func(method string, params map[string]any) (any, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch method {
+			case "windows":
+				return map[string]any{"windows": []Window{win}}, nil
+			case "tree":
+				// Disable scrollIntoView so wheel direction for nested top overscan is exercised directly.
+				return Tree{Window: win.ID, Nodes: seekTableNodes(862, listY, 405, false)}, nil
+			case "input":
+				evs, _ := params["events"].([]any)
+				for _, raw := range evs {
+					ev, _ := raw.(map[string]any)
+					if ev["type"] != "wheel" {
+						continue
+					}
+					dy, _ := ev["dy"].(float64)
+					x, _ := ev["x"].(float64)
+					y, _ := ev["y"].(float64)
+					if x >= 61 && x <= 1219 && y >= 359 && y <= 779 {
+						if dy < 0 && !rewound {
+							rewound = true
+							listY = 0
+							continue
+						}
+						if rewound && !overshot && dy > 0 {
+							// Land with row 212 (y=8480) in top overscan at screen y=279 (offscreen, yet > 53).
+							overshot = true
+							listY = 8560
+							continue
+						}
+						listY = max(0, min(listY+dy, 405*40-420))
+					}
+				}
+				return struct{}{}, nil
+			default:
+				return nil, fmt.Errorf("unexpected method %s", method)
+			}
+		})
+		ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+		defer stop()
+		s := &Session{Client: NewClient(endpoint, time.Second), Case: &Case{Ctx: ctx}, Window: 1}
+		row, err := businessFindRow(s, "Request details", "ZCode request in top overscan", func(r businessTableRow) bool {
+			return slices.Contains(r.Text, "recovery-model-191")
+		})
+		if err != nil {
+			t.Fatalf("businessFindRow must scroll nested table UP for top overscan: %v", err)
+		}
+		if !slices.Contains(row.Text, "recovery-model-191") {
+			t.Fatalf("unexpected row: %+v", row)
+		}
+	})
+
+	t.Run("recovers-from-stale-scrollIntoView-element", func(t *testing.T) {
+		var (
+			mu          sync.Mutex
+			listY       = 8020.0
+			staleFailed bool
+		)
+		endpoint := startSeekTestServer(t, func(method string, params map[string]any) (any, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch method {
+			case "windows":
+				return map[string]any{"windows": []Window{win}}, nil
+			case "tree":
+				return Tree{Window: win.ID, Nodes: seekTableNodes(862, listY, 405, true)}, nil
+			case "act":
+				if params["action"] == "scrollIntoView" && params["id"] == "row-212" {
+					if !staleFailed {
+						staleFailed = true
+						return nil, &ProtocolError{Code: "no_element", Message: "window 1 shows no element row-212"}
+					}
+					listY = 8100.0
+				}
+				return struct{}{}, nil
+			case "input":
+				evs, _ := params["events"].([]any)
+				for _, raw := range evs {
+					ev, _ := raw.(map[string]any)
+					if ev["type"] == "wheel" {
+						dy, _ := ev["dy"].(float64)
+						listY = max(0, min(listY+dy, 405*40-420))
+					}
+				}
+				return struct{}{}, nil
+			default:
+				return nil, fmt.Errorf("unexpected method %s", method)
+			}
+		})
+		ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+		defer stop()
+		s := &Session{Client: NewClient(endpoint, time.Second), Case: &Case{Ctx: ctx}, Window: 1}
+		row, err := businessFindRow(s, "Request details", "ZCode request after stale element", func(r businessTableRow) bool {
+			return slices.Contains(r.Text, "recovery-model-191")
+		})
+		if err != nil {
+			t.Fatalf("businessFindRow must recover when a virtual row unmounts before scrollIntoView: %v", err)
+		}
+		if !staleFailed || !slices.Contains(row.Text, "recovery-model-191") {
+			t.Fatalf("expected recovery after no_element, staleFailed=%v row=%+v", staleFailed, row)
+		}
+	})
+}

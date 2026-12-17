@@ -1,4 +1,4 @@
-#Requires -Version 7
+﻿#Requires -Version 7
 # 合成原生窗口记录，不运行历史安装包，不读取真实注册表。
 [CmdletBinding()]
 param([string]$SyntheticNsis)
@@ -87,6 +87,40 @@ Assert-LegacyFixture ($null -eq $notReady) 'native snapshots taken while nsDialo
 Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $spliced -ProcessId 407 -Phase observe -AwaitPageControls } '*same PageReinstall*'
 Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $enabled -ProcessId 407 -Phase observe -AwaitPageControls } '*disabled*'
 
+$blankWelcomeNext = @(New-Frame $en)
+($blankWelcomeNext | Where-Object Hwnd -eq 201).Text = ''
+Assert-LegacyFixture ($null -eq (Get-LegacyNsisDecision -Nodes $blankWelcomeNext -ProcessId 407 -Phase observe -AwaitPageControls)) 'Welcome Next with transient empty caption waits when awaiting page controls'
+Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $blankWelcomeNext -ProcessId 407 -Phase observe } '*Welcome Next*'
+
+$disabledWelcomeNext = @(New-Frame $en)
+($disabledWelcomeNext | Where-Object Hwnd -eq 201).Enabled = $false
+Assert-LegacyFixture ($null -eq (Get-LegacyNsisDecision -Nodes $disabledWelcomeNext -ProcessId 407 -Phase observe -AwaitPageControls)) 'Welcome Next still disabled during page initialization waits when awaiting page controls'
+
+$missingWelcomeNext = @(New-Frame $en | Where-Object Hwnd -ne 201)
+Assert-LegacyFixture ($null -eq (Get-LegacyNsisDecision -Nodes $missingWelcomeNext -ProcessId 407 -Phase observe -AwaitPageControls)) 'Welcome page without visible Next button yet waits when awaiting page controls'
+
+$wrongStyleWelcomeNext = @(New-Frame $en)
+($wrongStyleWelcomeNext | Where-Object Hwnd -eq 201).Text = ''
+($wrongStyleWelcomeNext | Where-Object Hwnd -eq 201).Style = 9
+Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $wrongStyleWelcomeNext -ProcessId 407 -Phase observe -AwaitPageControls } '*Welcome Next*'
+
+$duplicateWelcomeNext = @(New-Frame $en) + @(New-Window 299 100 'Button' '' 1 1)
+Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $duplicateWelcomeNext -ProcessId 407 -Phase observe -AwaitPageControls } '*Welcome Next*'
+
+$blankCancel = @(New-Frame $en -Reinstall)
+($blankCancel | Where-Object Hwnd -eq 202).Text = ''
+Assert-LegacyFixture ($null -eq (Get-LegacyNsisDecision -Nodes $blankCancel -ProcessId 407 -Phase observe -AwaitPageControls)) 'PageReinstall Cancel with transient empty caption waits when awaiting page controls'
+Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $blankCancel -ProcessId 407 -Phase observe } '*Cancel*'
+
+$wrongCancel = @(New-Frame $en -Reinstall)
+($wrongCancel | Where-Object Hwnd -eq 202).Text = '&Next >'
+Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $wrongCancel -ProcessId 407 -Phase observe -AwaitPageControls } '*Cancel*'
+
+$blankQuitYes = @(New-Frame $en -Reinstall -Confirmation)
+($blankQuitYes | Where-Object Hwnd -eq 302).Text = ''
+Assert-LegacyFixture ($null -eq (Get-LegacyNsisDecision -Nodes $blankQuitYes -ProcessId 407 -Phase cancelling -WizardHwnd 100 -AwaitPageControls)) 'quit confirmation Yes with transient empty caption waits when awaiting page controls'
+Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $blankQuitYes -ProcessId 407 -Phase cancelling -WizardHwnd 100 } '*quit confirmation Yes*'
+
 $changedWizard = @(New-Frame $en -Reinstall)
 Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $changedWizard -ProcessId 407 -Phase observe -WizardHwnd 999 } '*wizard HWND changed*'
 
@@ -102,6 +136,12 @@ Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $wrongOwner -ProcessId 407 
 $changedAction = @(New-Frame $en)
 ($changedAction | Where-Object Hwnd -eq 201).Text = '&Install'
 Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $changedAction -ProcessId 407 -Phase observe } '*Next*'
+Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $changedAction -ProcessId 407 -Phase observe -AwaitPageControls } '*Next*'
+
+$disabledWrongAction = @(New-Frame $en)
+($disabledWrongAction | Where-Object Hwnd -eq 201).Text = '&Install'
+($disabledWrongAction | Where-Object Hwnd -eq 201).Enabled = $false
+Assert-LegacyBlocked { Get-LegacyNsisDecision -Nodes $disabledWrongAction -ProcessId 407 -Phase observe -AwaitPageControls } '*Next*'
 
 $foreign = @(New-Frame $en -Reinstall)
 ($foreign | Where-Object Hwnd -eq 104).ProcessId = 998

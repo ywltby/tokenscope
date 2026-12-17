@@ -1,6 +1,35 @@
-#Requires -Version 7
+﻿#Requires -Version 7
 # 只为一次性 hosted Runner 提供真实旧包目录与浏览器偏好夹具。
 . (Join-Path $PSScriptRoot 'installer_version_evidence.ps1')
+
+function Move-DirectoryWaitingForTransientLock {
+    param(
+        [Parameter(Mandatory=$true)][string]$Source,
+        [Parameter(Mandatory=$true)][string]$Destination,
+        [int]$TimeoutSeconds = 15,
+        [int]$PollMilliseconds = 200
+    )
+    # 旧版 Tauri 退出后，msedgewebview2 子进程可能短暂持有 leveldb\LOCK。
+    # 仅对 Win32 共享/字节锁冲突（0x80070020 / 0x80070021）在有限时窗内重试，
+    # 其余错误立即抛出，超时仍抛原始异常。
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            Move-Item -LiteralPath $Source -Destination $Destination -ErrorAction Stop
+            return
+        } catch {
+            $ex = $_.Exception
+            if ($ex -is [System.Management.Automation.ActionPreferenceStopException] -and $null -ne $ex.ErrorRecord) {
+                $ex = $ex.ErrorRecord.Exception
+            }
+            $transient = $ex -is [IO.IOException] -and ($ex.HResult -eq -2147024864 -or $ex.HResult -eq -2147024863)
+            if (-not $transient -or $watch.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                throw
+            }
+            Start-Sleep -Milliseconds $PollMilliseconds
+        }
+    }
+}
 
 function Prepare-LegacyUpgradePreferences {
     param($Case,[string]$PreviousVersion)
@@ -30,7 +59,7 @@ function Prepare-LegacyUpgradePreferences {
     }
     if (Test-Path -LiteralPath $directory) {
         $saved = "$directory.before-$([Guid]::NewGuid().ToString('N'))"
-        Move-Item -LiteralPath $directory -Destination $saved
+        Move-DirectoryWaitingForTransientLock -Source $directory -Destination $saved
     }
     $Case.LegacyDb = $directory
     $Case.LegacyMode = $mode
