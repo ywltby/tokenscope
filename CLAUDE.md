@@ -91,6 +91,13 @@ go tool mygo build -platform windows/amd64
 
 ## 提交流程
 
+### 发版检查清单（向 `main` 合入新版本前必核对）
+
+1. **先登记上一已发布版本基线（最易遗漏）**：先执行 `git fetch origin main --tags`，确认当前最新已发布标签是否已录入 `scripts/fixtures/upgrade_baselines.json`；未录入则先运行 `python -B scripts/upgrade_baselines.py add --tag v<上一已发布版本>`，并核对标签解引用、原安装包与哈希（升级起点上限 8 个，超限先评审）。
+2. **递增版本并本地自查**：仅涉及安装包的产品改动才运行 `python -B scripts/bump_version.py --bump <patch|minor> --summary "本轮变更说明"`（同一 PR 补修不重复加号；纯文档/CI/脚本/测试改动不递增，且 `release-change.json` 须与 `origin/main` 逐字节一致），随后执行 `python -B scripts/bump_version.py --check --base-ref origin/main` 核验。
+3. **合并 PR 前核对门禁与产物**：确认基于最新 `main` 的 `gate`、`native-ui` 通过；涉及产物时，用同一次 `Install test` 运行产物核对 `build-metadata.json`、`install-test`、`upgrade-test`（及 `upgrade-chain`）的安装包/可执行文件 SHA-256 与构建提交一致。
+4. **合并后跟踪发布与收尾**：合入 `main` 后持续跟进 `Release`、`CI`、`Native UI E2E` 全部绿灯（不手推标签），核对 GitHub Release 四件套（安装包、`SHA256SUMS.txt`、`build-metadata.json`、`provenance.sigstore.json`）与同次 `Release` 证据一致；新版本发完后，下一轮向 `main` 合入新版本时第一时间重复第 1 步登记刚发布的版本。
+
 - **版本递增**：只有进入安装包的产品改动才要求递增一次 `0.x.y`，修复/维护用 patch，新功能或不兼容变化用 minor，混合取高，暂不发 `1.x`。用 `scripts/build-inputs.json` 判定 default 资源（例如法律正文虽在文档目录仍属产品）。明确排除的纯文档、CI、脚本和测试不递增、不发布；未知路径按产品处理。同一个 PR 的补修不重复加号。不发布的改动保证 `release-change.json` 与基线逐字节一致，非产品改动可以按需主动递增。
 - **版本工具**：先 fetch 最新 main，再执行 `python -B scripts/bump_version.py --bump minor --summary "本轮变更说明"`（修复换 patch）。工具只同步应用的 `mygo.json` 与发布声明；不手改版本、不捎带升级依赖。`--check --base-ref origin/main` 自查，不发布时输出 `release: false`。旧版版本与隐私修订按历史 Git ref 自身布局读取，不要求工作树保留旧栈。
 - **发布与升级**：合并前要求最新 main 的 PR 必需检查 `gate`、`native-ui` 通过，并用 Install test 同一运行产物核对 `upgrade-test` / `upgrade-chain` 的安装包 SHA-256 和构建提交。main 的版本不变时 Release 只跑 gate，跳过打包、安装、升级和发布；有版本变化时门禁、五场景安装、真实旧包矩阵及 `present` / `deleted` 升级链通过才由流水线发布，历史不可覆盖。新 main 推送不取消另一个版本的发布。实际安装、卸载与升级只在一次性 GitHub-hosted Runner，本机只跑契约与隔离正式包冒烟，不触碰真实用户数据。细则见[发布指南](docs/releasing.md)。
