@@ -49,7 +49,7 @@ func OpenReader(ctx context.Context, path, acceptanceRoot string, maxBytes int64
 	if err := acceptance.RecordPath("ccs_open", path, nil); err != nil {
 		return nil, err
 	}
-	frozen, err := sqliteengine.FreezeReadOnly(path, maxBytes, sqliteengine.FreezeOptions{})
+	frozen, err := sqliteengine.FreezeReadOnlyContext(ctx, path, maxBytes, sqliteengine.FreezeOptions{AllowLiveWAL: true})
 	if errors.Is(err, sqliteengine.ErrSharingViolation) {
 		return nil, fmt.Errorf("%w: %w", ErrSourceBusy, err)
 	}

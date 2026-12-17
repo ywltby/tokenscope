@@ -1,6 +1,6 @@
 # 外部 SQLite 统一只读抽象层（冷库零触碰 + 活跃 WAL 只读回退）实施计划
 
-- **状态**：已确认，实施中（`feat/deepseek-harness`）
+- **状态**：已实现并通过本地定向普通与 `--race` 验证（`feat/deepseek-harness`，待发版合入前补做运行中 ZCode 实机复核与版本递增）
 - **核心目标**：在 `internal/core/sqliteengine` 中建立统一的外部只读 SQLite 访问抽象，解决 Windows 上外部程序运行持写句柄时 ZCode、CCS 手动导入、Antigravity CLI（及后续 SQLite 类来源）因 `FILE_SHARE_READ` 排写而触发 `ErrSharingViolation` 的共性问题，避免在各适配器重复实现活库回退逻辑。
 
 ## 1. 技术选型与背景

@@ -228,12 +228,25 @@ func TestNativeWALWithoutShmAndBusyIsOneAttempt(t *testing.T) {
 	if err != nil || len(wal) <= 32 {
 		t.Fatalf("synthetic WAL length=%d, err=%v", len(wal), err)
 	}
-	busy := loadNative(profile, session, []uint64{1}, nil)
-	if busy.State != NativeUnusable || busy.Stats.Attempted != 1 || busy.Stats.Opened != 0 ||
-		busy.Stats.BytesRead != 0 || len(busy.Models()) != 0 {
-		t.Fatalf("busy native snapshot should not retry or read payload: %+v", busy)
+	live := loadNative(profile, session, []uint64{1}, nil)
+	if live.State != NativeLoaded || live.Models()[1] != "wal-only-model" {
+		t.Fatalf("live WAL native snapshot should read committed model: %+v", live)
 	}
 	nativeFixtureClose(t, writer)
+
+	// Bare non-WAL write handle (no -wal/-shm) remains one non-retryable attempt.
+	bare, err := os.OpenFile(dbPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy := loadNative(profile, session, []uint64{1}, nil)
+	if err := bare.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if busy.State != NativeUnusable || busy.Stats.Attempted != 1 || busy.Stats.Opened != 0 ||
+		busy.Stats.BytesRead != 0 || len(busy.Models()) != 0 {
+		t.Fatalf("bare busy native snapshot should not retry or read payload: %+v", busy)
+	}
 
 	profile = filepath.Join(temp, "source")
 	dir := filepath.Join(profile, "conversations")

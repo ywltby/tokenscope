@@ -3,6 +3,7 @@
 package sqliteengine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -316,31 +317,113 @@ func withFrozenSnapshotFiles(path string, opts FreezeOptions, journalCheck snaps
 	return read(main, walFile)
 }
 
-func captureFrozen(path string, limit uint64, opts FreezeOptions) (key string, db, wal []byte, err error) {
-	err = withFrozenSnapshotFiles(path, opts, clearedJournalHeader, func(main, walFile *lockedSnapshotFile) error {
-		var walBytes uint64
-		if walFile != nil {
-			walBytes = walFile.length
-		}
-		if main.length > limit || walBytes > limit-main.length {
-			return &SnapshotLimitError{Actual: main.length + walBytes, Limit: limit}
-		}
+func withExternalSnapshotFiles(
+	ctx context.Context,
+	path string,
+	opts FreezeOptions,
+	journalCheck snapshotJournalCheck,
+	read func(main, wal *lockedSnapshotFile, pin *walPin) error,
+) error {
+	coldErr := withFrozenSnapshotFiles(path, opts, journalCheck, func(main, wal *lockedSnapshotFile) error {
+		return read(main, wal, nil)
+	})
+	if coldErr == nil || !opts.AllowLiveWAL {
+		return coldErr
+	}
+	if !errors.Is(coldErr, ErrSharingViolation) && !errors.Is(coldErr, windows.ERROR_SHARING_VIOLATION) {
+		return coldErr
+	}
+	liveErr := withLiveWALFiles(ctx, path, opts, journalCheck, read)
+	if liveErr == nil {
+		return nil
+	}
+	if errors.Is(liveErr, errLiveWALWriterGone) {
+		// Writer exited between cold open and DMS probe; retry cold path once.
+		return withFrozenSnapshotFiles(path, opts, journalCheck, func(main, wal *lockedSnapshotFile) error {
+			return read(main, wal, nil)
+		})
+	}
+	if errors.Is(liveErr, errLiveWALUnavailable) || errors.Is(liveErr, errLiveWALTimedOut) {
+		return coldErr
+	}
+	return liveErr
+}
+
+func readSnapshotPrefix(file *lockedSnapshotFile, length int, stats *CaptureStats, retained int) ([]byte, error) {
+	if file == nil || length == 0 {
+		return nil, nil
+	}
+	raw := make([]byte, length)
+	n, err := io.ReadFull(io.NewSectionReader(file.file, 0, int64(length)), raw)
+	if stats != nil {
+		stats.BytesRead += int64(n)
+		stats.PeakBytes = max(stats.PeakBytes, int64(retained)+int64(cap(raw)))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read pinned SQLite member %s: %w", file.file.Name(), err)
+	}
+	return raw, nil
+}
+
+func captureFrozen(ctx context.Context, path string, limit uint64, opts FreezeOptions) (key string, db, wal []byte, pin *walPin, err error) {
+	err = withExternalSnapshotFiles(ctx, path, opts, clearedJournalHeader, func(main, walFile *lockedSnapshotFile, activePin *walPin) error {
 		canonical, err := canonicalSnapshotPath(windows.Handle(main.file.Fd()))
 		if err != nil {
 			return err
 		}
-		key = strings.ToLower(canonical)
-		db, err = readSnapshotMember(main, opts.Stats, 0)
+		if activePin == nil {
+			var walBytes uint64
+			if walFile != nil {
+				walBytes = walFile.length
+			}
+			if main.length > limit || walBytes > limit-main.length {
+				return &SnapshotLimitError{Actual: main.length + walBytes, Limit: limit}
+			}
+			key = strings.ToLower(canonical)
+			db, err = readSnapshotMember(main, opts.Stats, 0)
+			if err != nil {
+				return err
+			}
+			wal, err = readSnapshotMember(walFile, opts.Stats, cap(db))
+			pin = nil
+			return err
+		}
+		if main.length > limit {
+			return &SnapshotLimitError{Actual: main.length, Limit: limit}
+		}
+		dbBuf, err := readSnapshotPrefix(main, int(main.length), opts.Stats, 0)
 		if err != nil {
 			return err
 		}
-		wal, err = readSnapshotMember(walFile, opts.Stats, cap(db))
-		return err
+		pageSize := snapshotPageSize(dbBuf)
+		if pageSize == 0 {
+			return fmt.Errorf("%w: main database page format", ErrInvalidSnapshot)
+		}
+		walLimit, ok := activePin.walBytes(int64(pageSize))
+		if !ok {
+			return errWALPinMismatch
+		}
+		if uint64(walLimit) > limit-main.length {
+			return &SnapshotLimitError{Actual: main.length + uint64(walLimit), Limit: limit}
+		}
+		if walLimit > 0 && (walFile == nil || walFile.length < uint64(walLimit)) {
+			return errWALPinMismatch
+		}
+		walBuf, err := readSnapshotPrefix(walFile, int(walLimit), opts.Stats, cap(dbBuf))
+		if err != nil {
+			return err
+		}
+		if err := verifyPinnedWALBytes(dbBuf, walBuf, activePin); err != nil {
+			return err
+		}
+		pinCopy := *activePin
+		key, db, wal, pin = strings.ToLower(canonical), dbBuf, walBuf, &pinCopy
+		return nil
 	})
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, nil, err
 	}
-	return key, db, wal, nil
+	return key, db, wal, pin, nil
 }
 
 func frozenUserVersion(path string) (version int64, err error) {
@@ -357,8 +440,8 @@ func frozenUserVersion(path string) (version int64, err error) {
 	return version, err
 }
 
-func withProtectedPages(path string, opts FreezeOptions, visit func(ProtectedSnapshotInfo, io.ReaderAt, io.ReaderAt, int64, int64) error) error {
-	return withFrozenSnapshotFiles(path, opts, sqliteJournalFirstByte, func(main, wal *lockedSnapshotFile) error {
+func withProtectedPages(ctx context.Context, path string, opts FreezeOptions, visit func(ProtectedSnapshotInfo, io.ReaderAt, io.ReaderAt, int64, int64, *walPin) error) error {
+	return withExternalSnapshotFiles(ctx, path, opts, sqliteJournalFirstByte, func(main, wal *lockedSnapshotFile, pin *walPin) error {
 		canonical, err := canonicalSnapshotPath(windows.Handle(main.file.Fd()))
 		if err != nil {
 			return err
@@ -371,7 +454,18 @@ func withProtectedPages(path string, opts FreezeOptions, visit func(ProtectedSna
 		if main.length > math.MaxInt64 || walSize > math.MaxInt64 {
 			return fmt.Errorf("%w: file length cannot be represented", ErrInvalidSnapshot)
 		}
-		info := ProtectedSnapshotInfo{Key: strings.ToLower(canonical), SizeBytes: main.length + walSize}
-		return visit(info, main.file, walReader, int64(main.length), int64(walSize))
+		reportedSize := main.length + walSize
+		if pin != nil {
+			var header [sqliteHeaderBytes]byte
+			if _, err := main.file.ReadAt(header[:], 0); err == nil {
+				if ps := int64(snapshotHeaderPageSize(header[:])); ps > 0 {
+					if wl, ok := pin.walBytes(ps); ok {
+						reportedSize = main.length + uint64(wl)
+					}
+				}
+			}
+		}
+		info := ProtectedSnapshotInfo{Key: strings.ToLower(canonical), SizeBytes: reportedSize}
+		return visit(info, main.file, walReader, int64(main.length), int64(walSize), pin)
 	})
 }

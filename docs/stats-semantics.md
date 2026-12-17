@@ -271,7 +271,7 @@ Anthropic Messages API 的 usage 四字段本身就是互斥桶，逐一映射�
 
 读账本时持有同一组受保护的只读句柄。主库按需读页，WAL 按顺序验算校验和，只索引最后可信提交及之前已提交的帧。可信提交之后遇到无效尾帧即停止，不跨过去找提交，也不纳入未提交数据。本代只有有效未提交前缀、随后同盐帧校验和不符时，丢弃待提交页并读已校验的主库。若首个完整同盐帧就校验失败，只在同代所有完整帧都无提交标记且页号非零时允许使用已校验的主库。此时后续帧只用于排除提交迹象，不续接校验和或重放页。坏头、该分支发现的提交迹象、结构错误及真实读取失败仍拒读。[SQLite WAL 格式](https://www.sqlite.org/fileformat2.html#walformat)
 
-Windows 持写句柄或存在热回滚日志时延至后续刷新。分页视图对已锁定的回滚日志采用 SQLite pager 的首字节判据，接受首字节为零的未生效日志，包括截短的正常关闭 PERSIST 日志，不对来源执行回滚。通用整库捕获和版本探测仍要求完整可读前缀清零。[SQLite 回滚日志规则](https://www.sqlite.org/lockingv3.html#hot_journal) · [SQLite pager 实现](https://github.com/sqlite/sqlite/blob/master/src/pager.c)
+Windows 读取外部 SQLite 来源时优先使用不触碰 `-shm` 的只读冻结句柄；仅在命中共享冲突且源库处于活跃 WAL 模式（`-wal` 与 `-shm` 均已存在且写者持有 DMS 锁）时，通过统一的严格只读 WAL 钉住协议（`GENERIC_READ | OPEN_EXISTING`，非阻塞共享字节锁，严格止步于已校验的 `WalIndexHdr.mxFrame`）在不阻塞写者的前提下读取一致快照。非 WAL 写占用、持续独占 checkpoint/recovery 或存在热回滚日志时仍延至后续刷新。分页视图对已锁定的回滚日志采用 SQLite pager 的首字节判据，接受首字节为零的未生效日志，包括截短的正常关闭 PERSIST 日志，不对来源执行回滚。通用整库捕获和版本探测仍要求完整可读前缀清零。[SQLite 回滚日志规则](https://www.sqlite.org/lockingv3.html#hot_journal) · [SQLite pager 实现](https://github.com/sqlite/sqlite/blob/master/src/pager.c)
 
 文件大小本身不会阻止采集，也不需要复制整个数据库。每轮复核账本投影，仅单库扫描且账本指纹与对账使用的历史代际均相同时可跳过重复入账。已采信事实更正后，未变的旧副本重新参与裁决并披露冲突。待写请求每库限 100,000 条及 64 MiB，整轮限 200,000 条及 128 MiB。超出暂存预算时整库暂缓，有效历史继续用于查询。ZCode 的发现状态（包括启用库的缺失、恢复和文件数）或运行诊断变化时，定时与手动采集均刷新汇总和设置共用的来源状态。静态发现与冻结查询的运行诊断分别保留。同量恢复不推进用量代际，也不替换已打开的查询与分页。
 

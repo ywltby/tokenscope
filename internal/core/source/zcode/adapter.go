@@ -75,7 +75,7 @@ func readLedger(ctx context.Context, path, acceptanceRoot string, remainingEvent
 		return Result{}, err
 	}
 	var result Result
-	err := sqliteengine.WithProtectedSnapshot(ctx, path, sqliteengine.FreezeOptions{ExactPath: true, Stats: stats}, func(s *sqliteengine.Snapshot, info sqliteengine.ProtectedSnapshotInfo) error {
+	err := sqliteengine.WithProtectedSnapshot(ctx, path, sqliteengine.FreezeOptions{ExactPath: true, Stats: stats, AllowLiveWAL: true}, func(s *sqliteengine.Snapshot, info sqliteengine.ProtectedSnapshotInfo) error {
 		var err error
 		result, err = readRows(ctx, s, info.Key, min(remainingEvents, MaxFileEvents), min(remainingBytes, MaxFileBytes))
 		result.SizeBytes = info.SizeBytes

@@ -237,7 +237,7 @@ func finishWorkspaceLoad(mapping *WorkspaceMapping, err error) *WorkspaceMapping
 }
 
 func loadWorkspaceOnce(root string) (*WorkspaceMapping, error) {
-	frozen, err := sqliteengine.FreezeReadOnly(filepath.Join(root, workspaceFile), workspaceByteCap, sqliteengine.FreezeOptions{})
+	frozen, err := sqliteengine.FreezeReadOnly(filepath.Join(root, workspaceFile), workspaceByteCap, sqliteengine.FreezeOptions{AllowLiveWAL: true})
 	if err != nil {
 		return nil, err
 	}

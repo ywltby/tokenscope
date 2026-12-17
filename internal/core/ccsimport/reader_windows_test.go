@@ -100,10 +100,11 @@ func TestCCSStaticWALImportsLatestWithoutCreatingSHM(t *testing.T) {
 	}
 }
 
-func TestCCSRealLiveWriterFailsWithoutSourceMutationAndManualRetryWorks(t *testing.T) {
+func TestCCSRealLiveWALWriterReadsCommittedRowsWithoutBlockingWriter(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	path := filepath.Join(root, "synthetic-ccs.db")
 	writer := readerFixture(t, path)
+	defer readerClose(t, writer)
 	readerExec(t, writer, "INSERT INTO proxy_request_logs VALUES('committed','claude','m',6,2,0,0,1770000000,'proxy',2)")
 	ctx := context.Background()
 	tx, err := writer.BeginTx(ctx, nil)
@@ -116,16 +117,59 @@ func TestCCSRealLiveWriterFailsWithoutSourceMutationAndManualRetryWorks(t *testi
 	}
 	before := readerFileState(t, root)
 	r, err := OpenReader(ctx, path, "", 64<<20, time.Time{})
-	if r != nil || !errors.Is(err, ErrSourceBusy) || !errors.Is(err, sqliteengine.ErrSharingViolation) || !strings.Contains(err.Error(), "关闭 CC Switch") || !strings.Contains(err.Error(), "手动重试") {
-		t.Fatalf("live writer should fail with actionable manual retry: %v %v", r, err)
+	if err != nil {
+		t.Fatalf("live WAL writer should be readable without blocking: %v", err)
 	}
-	if after := readerFileState(t, root); !reflect.DeepEqual(before, after) {
-		t.Fatalf("busy source changed, before=%+v after=%+v", before, after)
+	rows, err := r.ReadRequests(ctx, 1)
+	if err != nil || len(rows) != 1 || rows[0].RequestID == nil || *rows[0].RequestID != "committed" {
+		_ = r.Close()
+		t.Fatalf("live WAL rows = %+v %v, want only committed row", rows, err)
 	}
-	if err := tx.Rollback(); err != nil {
+	if err := r.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if after := readerFileState(t, root); !reflect.DeepEqual(before, after) {
+		t.Fatalf("live WAL source changed, before=%+v after=%+v", before, after)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("writer commit blocked after OpenReader: %v", err)
+	}
+	r2, err := OpenReader(ctx, path, "", 64<<20, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.Close()
+	rows, err = r2.ReadRequests(ctx, 2)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("after commit rows = %+v %v, want 2", rows, err)
+	}
+}
+
+func TestCCSBareWriteHandleFailsWithoutSourceMutationAndManualRetryWorks(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	path := filepath.Join(root, "synthetic-ccs.db")
+	writer := readerFixture(t, path)
+	readerExec(t, writer, "INSERT INTO proxy_request_logs VALUES('committed','claude','m',6,2,0,0,1770000000,'proxy',2)")
 	readerClose(t, writer)
+
+	bare, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	before := readerFileState(t, root)
+	r, err := OpenReader(ctx, path, "", 64<<20, time.Time{})
+	if r != nil || !errors.Is(err, ErrSourceBusy) || !errors.Is(err, sqliteengine.ErrSharingViolation) || !strings.Contains(err.Error(), "关闭 CC Switch") || !strings.Contains(err.Error(), "手动重试") {
+		_ = bare.Close()
+		t.Fatalf("bare write handle should fail with actionable manual retry: %v %v", r, err)
+	}
+	if after := readerFileState(t, root); !reflect.DeepEqual(before, after) {
+		_ = bare.Close()
+		t.Fatalf("busy source changed, before=%+v after=%+v", before, after)
+	}
+	if err := bare.Close(); err != nil {
+		t.Fatal(err)
+	}
 	r, err = OpenReader(ctx, path, "", 64<<20, time.Time{})
 	if err != nil {
 		t.Fatal(err)
