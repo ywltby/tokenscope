@@ -3,6 +3,10 @@
 > **用户明确要求 > 较新计划 > 较旧计划 > 未确认的设计建议。**
 > 常设待办见[剩余任务整合与验收计划](active/2026-10-11-consolidated-remaining-work.md)。其中旧栈命令和路径只代表原计划执行环境；当前开发和验收用 [CLAUDE.md](../../CLAUDE.md) 的纯 Go 入口。真实跨午夜、长时间休眠、跨显示器仍在[独立系统验收待办](system-acceptance-todo.md)跟踪，未排期或未测不写为通过。[审计索引](audits/README.md)保留历史时点结论。
 
+## 待确认方案
+
+- **2026-12-18 Xiaomi MiMo 原生用量**。已只读核验本机样本，拟按请求采集 Token、原始模型 ID 和工作区。[接入计划与分组验收基线](active/2026-12-18-mimo-native-usage.md)待确认，尚未实施。
+
 ## 当前开发 · 0.13.0
 
 - **2026-12-13 原生请求身份与同刻裁决，4 项本地验证通过。** 基线 `4133735`，修复提交 `aa892fd`。两版 WorkBuddy 恢复模型回退，Codex 与 WorkBuddy 统一同刻裁决，界面区分占位模型。含竖线的身份边界一并覆盖。见[升级与复验记录](archive/implemented/2026-12-13-native-request-identity.md)。
