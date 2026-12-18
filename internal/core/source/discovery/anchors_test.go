@@ -145,6 +145,61 @@ func TestFilesystemProbeRecognizesRealJunctionAliasAcrossSourceRoots(t *testing.
 	}
 }
 
+func TestDisabledDeepSeekHarnessSkipsFilesystem(t *testing.T) {
+	home := testutil.RecycledTempDir(t)
+	defaultRoot := filepath.Join(home, ".dsh", "sessions")
+	envHome := filepath.Join(home, "custom")
+	manual := filepath.Join(home, "manual")
+	var probes, lookups []string
+	ctx := Context{
+		Home:         home,
+		Env:          StartupEnv{DSHHome: envHome},
+		DefaultRoots: map[model.AgentKind][]string{model.DeepSeekHarness: {defaultRoot}},
+		Probe: func(path string) RootProbe {
+			probes = append(probes, path)
+			return RootProbe{State: Ready, Canonical: path}
+		},
+	}
+	// Exclusion and alias comparisons can touch disk independently of Probe.
+	original := canonicalLedgerPath
+	t.Cleanup(func() { canonicalLedgerPath = original })
+	canonicalLedgerPath = func(path string) (string, error) {
+		lookups = append(lookups, path)
+		return path, nil
+	}
+	cfg := settings.Default()
+	cfg.Sources.DeepSeekHarness = &settings.SourceConfig{
+		Enabled:           false,
+		AutoDiscover:      true,
+		ExcludedAutoPaths: []string{filepath.Join(home, "other")},
+		AdditionalPaths:   []settings.AdditionalSourcePath{{Path: manual, Enabled: true}},
+	}
+	disabled := Resolve(ctx, cfg)
+	if len(probes) != 0 || len(lookups) != 0 {
+		t.Errorf("disabled DeepSeek Harness probed %q and resolved %q", probes, lookups)
+	}
+	if len(disabled.Roots) != 3 {
+		t.Fatalf("lost disabled candidates: %+v", disabled.Roots)
+	}
+	for _, row := range disabled.Roots {
+		if row.IdentityConfirmed || row.EffectiveEnabled || row.SelectedForCollection() {
+			t.Errorf("disabled candidate was verified or selected: %+v", row)
+		}
+	}
+
+	probes = nil
+	cfg.Sources.DeepSeekHarness.Enabled = true
+	enabled := Resolve(ctx, cfg)
+	if len(probes) != 3 || len(enabled.Roots) != 3 {
+		t.Fatalf("expected all three roots after re-enabling: %q, %+v", probes, enabled.Roots)
+	}
+	for _, row := range enabled.Roots {
+		if !row.IdentityConfirmed || !row.SelectedForCollection() {
+			t.Errorf("re-enabled candidate was not verified and selected: %+v", row)
+		}
+	}
+}
+
 func TestDSHHome(t *testing.T) {
 	home := testutil.RecycledTempDir(t)
 	for _, p := range []string{"~", "~/custom", "~\\custom", filepath.Join(home, "custom"), "relative", " "} {

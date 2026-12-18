@@ -237,11 +237,17 @@ type resolver struct {
 	scope        *acceptanceScope
 	isolated     bool
 	zcodeEnabled bool
+	dshEnabled   bool
 	candidates   []sourceCandidate
 }
 
 func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
-	r := resolver{ctx: ctx, isolated: ctx.Env.AcceptanceIsolated || ctx.AcceptanceRoot != "", zcodeEnabled: configured.SourceConfig(model.ZCode).Enabled}
+	r := resolver{
+		ctx:          ctx,
+		isolated:     ctx.Env.AcceptanceIsolated || ctx.AcceptanceRoot != "",
+		zcodeEnabled: configured.SourceConfig(model.ZCode).Enabled,
+		dshEnabled:   configured.SourceConfig(model.DeepSeekHarness).Enabled,
+	}
 	if r.isolated {
 		r.scope, _ = newAcceptanceScope(ctx.AcceptanceRoot)
 	}
@@ -321,13 +327,17 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 	return result
 }
 
-// ZCode uses the exact database file to arbitrate automatic exclusions.
-// No filesystem lookup is needed for an invalid or redirected pathname.
+// ZCode checks the database file separately. Disabled DeepSeek Harness roots
+// stay visible as configured paths without probing or resolving aliases.
+func (r resolver) usesDirectoryProbe(app model.AgentKind) bool {
+	return app != model.ZCode && (app != model.DeepSeekHarness || r.dshEnabled)
+}
+
 func (r resolver) autoEnabled(app model.AgentKind, cfg settings.SourceConfig, path string) bool {
 	if !cfg.AutoDiscover {
 		return false
 	}
-	if app != model.ZCode {
+	if r.usesDirectoryProbe(app) {
 		return !r.excluded(cfg, path)
 	}
 	for _, excluded := range cfg.ExcludedAutoPaths {
@@ -471,13 +481,14 @@ func (r *resolver) add(app model.AgentKind, origin RootOrigin, mapping string, m
 	if app == model.ZCode && origin.Kind == ManualOrigin && validDBPath(display) {
 		display = zcodeDB(display)
 	}
+	probeDir := r.usesDirectoryProbe(app)
 	path, allowed := display, true
-	if app != model.ZCode {
+	if probeDir {
 		path, allowed = r.allowed(display)
 	} else if r.isolated {
 		allowed = false
-		if r.scope != nil && validDBPath(display) {
-			_, err := r.scope.relativeParts(display)
+		if r.scope != nil && (app != model.ZCode || validDBPath(display)) {
+			_, err := r.scope.relativeParts(filepath.Clean(display))
 			allowed = err == nil
 		}
 	}
@@ -497,7 +508,7 @@ func (r *resolver) add(app model.AgentKind, origin RootOrigin, mapping string, m
 			if info.Detail != "" {
 				diag = append(diag, info.Detail)
 			}
-		} else {
+		} else if probeDir {
 			info = r.probe(path)
 		}
 		if r.isolated && info.Canonical != "" {
@@ -583,6 +594,8 @@ func (r resolver) merge() []ResolvedRoot {
 			key = unprefix(key)
 		} else if c.app == model.ZCode {
 			key = filepath.Clean(c.displayPath)
+		} else if !r.usesDirectoryProbe(c.app) {
+			key = lexicalKey(c.displayPath)
 		} else {
 			key = r.comparisonKey(c.origin.ConfigPath)
 		}
