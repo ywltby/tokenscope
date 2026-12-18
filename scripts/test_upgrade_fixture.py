@@ -557,6 +557,25 @@ class UpgradeFixtureCase(unittest.TestCase):
             self.assertEqual(rules[old, 5], [*rules[old, 4], *added])
         self.assertEqual(rules[5, 5], [])
 
+    def test_format_7_adds_only_mimo_and_preserves_existing_switches(self):
+        rules = fixture.load_migrations()
+        added = {"kind": "default", "path": "sources.mimo.enabled", "value": True, "allow_missing": True}
+        for old in range(1, 7):
+            self.assertEqual(rules[old, 7], [*rules[old, 6], added])
+        self.assertEqual(rules[7, 7], [])
+        old = "[sources.deepseek_harness]\nenabled = false\n"
+        original = self.original_with_dir(old)
+        current = "privacy_policy_accepted = true\n" + old
+        for extra in ("", "[sources.mimo]\nenabled = true\n"):
+            self.write_current(current + extra)
+            self.assertTrue(fixture.verify_settings(self.data, original, 6, 7)["ok"])
+        disabled = "[sources.mimo]\nenabled = false\n"
+        self.write_current(current + disabled)
+        with self.assertRaisesRegex(ValueError, "sources.mimo.enabled"):
+            fixture.verify_settings(self.data, original, 6, 7)
+        original = self.original_with_dir(old + disabled)
+        self.assertTrue(fixture.verify_settings(self.data, original, 7, 7)["ok"])
+
     def test_format_4_preserves_existing_source_switches(self):
         rules = fixture.load_migrations()
         for old in (1, 2, 3):

@@ -347,7 +347,7 @@ func TestSourceStatusDefaultMissingVsLegacyExplicitAndManual(t *testing.T) {
 	cfg := settings.Default()
 	ctx := statusContext(t, discovery.StartupEnv{}, nil)
 	result := BuildSourceStatuses(cfg, discovery.Resolve(ctx, cfg), nil)
-	want := []model.AgentKind{model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness}
+	want := []model.AgentKind{model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo}
 	if len(result) != len(want) {
 		t.Fatal(result)
 	}

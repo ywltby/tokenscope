@@ -50,7 +50,32 @@ CREATE TABLE IF NOT EXISTS usage_events (
     observed_at_nanos INTEGER NOT NULL CHECK (observed_at_nanos BETWEEN 0 AND 999999999),
     parser_revision INTEGER NOT NULL,
     cache_write_5m TEXT,
-    cache_write_1h TEXT
+    cache_write_1h TEXT,
+    model_missing INTEGER NOT NULL DEFAULT 0,
+    cwd_evidence TEXT NOT NULL DEFAULT '',
+    source_updated_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS mimo_observations (
+    request_key TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    state TEXT NOT NULL,
+    verified_usage TEXT NOT NULL,
+    directory_scope TEXT NOT NULL,
+    cwd_message_id TEXT NOT NULL,
+    cwd_created_ms INTEGER NOT NULL,
+    root_message_id TEXT NOT NULL,
+    root_created_ms INTEGER NOT NULL,
+    pending_count INTEGER NOT NULL,
+    PRIMARY KEY (request_key, source_key)
+);
+CREATE INDEX IF NOT EXISTS idx_mimo_directory_scope
+    ON mimo_observations(directory_scope, request_key);
+CREATE TABLE IF NOT EXISTS mimo_session_directories (
+    source_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    directory TEXT NOT NULL,
+    PRIMARY KEY (source_id, session_id)
 );
 CREATE INDEX IF NOT EXISTS idx_usage_time
     ON usage_events(ts_seconds, ts_nanos, id);

@@ -14,6 +14,24 @@ import (
 type SourceFaultKind string
 
 const (
+	FaultMiMoPending                      SourceFaultKind = "mimo_pending"
+	FaultMiMoMalformed                    SourceFaultKind = "mimo_malformed"
+	FaultMiMoUsageMissing                 SourceFaultKind = "mimo_usage_missing"
+	FaultMiMoUsageNegative                SourceFaultKind = "mimo_usage_negative"
+	FaultMiMoUsageInvalid                 SourceFaultKind = "mimo_usage_invalid"
+	FaultMiMoUsageOverflow                SourceFaultKind = "mimo_usage_overflow"
+	FaultMiMoUsageTotal                   SourceFaultKind = "mimo_usage_total"
+	FaultMiMoForks                        SourceFaultKind = "mimo_forks"
+	FaultMiMoUnverified                   SourceFaultKind = "mimo_unverified"
+	FaultMiMoMax                          SourceFaultKind = "mimo_max"
+	FaultMiMoDirs                         SourceFaultKind = "mimo_dirs"
+	FaultMiMoModels                       SourceFaultKind = "mimo_models"
+	FaultMiMoRetained                     SourceFaultKind = "mimo_retained"
+	FaultMiMoRepeated                     SourceFaultKind = "mimo_repeated"
+	FaultMiMoConflicts                    SourceFaultKind = "mimo_conflicts"
+	FaultMiMoLimit                        SourceFaultKind = "mimo_limit"
+	FaultMiMoInvalid                      SourceFaultKind = "mimo_invalid"
+	FaultMiMoEnvIgnored                   SourceFaultKind = "mimo_envignored"
 	FaultDeepSeekHarnessSQLiteUnsupported SourceFaultKind = "deepseek_harness_sqlite_unsupported"
 	FaultDeepSeekHarnessEnvIgnored        SourceFaultKind = "deepseek_harness_env_ignored"
 	FaultMissing                          SourceFaultKind = "missing"
@@ -34,6 +52,10 @@ const (
 	FaultFileConflict                     SourceFaultKind = "file_conflict"
 )
 
+func (k SourceFaultKind) IsMiMoRuntime() bool {
+	return strings.HasPrefix(string(k), "mimo_") && k != FaultMiMoEnvIgnored
+}
+
 // SourceFault contains structured display parameters, not OS error prose.
 // A file conflict identifies each affected configured root, not its linked
 // file. The collection warning retains the individual file's path.
@@ -49,6 +71,7 @@ type SourceFault struct {
 }
 
 type SourceStatus struct {
+	MiMoRuntimeRevision  uint64          `json:"-"`
 	ZCodeRuntimeRevision uint64          `json:"-"`
 	Agent                model.AgentKind `json:"agent"`
 	Dir                  string          `json:"dir"`
@@ -91,7 +114,7 @@ type SourceRootObservation struct {
 }
 
 var statusAgentOrder = [...]model.AgentKind{
-	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness,
+	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo,
 }
 
 // BuildSourceStatuses combines resolved metadata and the already arbitrated
@@ -236,6 +259,10 @@ func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, resolv
 	}
 	if out.Enabled {
 		switch app {
+		case model.MiMo:
+			for _, env := range resolved.MiMoIgnoredEnv {
+				out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultMiMoEnvIgnored, Path: env})
+			}
 		case model.DeepSeekHarness:
 			if name := resolved.DeepSeekHarnessIgnoredEnv; name != "" {
 				out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultDeepSeekHarnessEnvIgnored, Path: name})

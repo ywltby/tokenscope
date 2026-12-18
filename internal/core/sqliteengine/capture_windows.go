@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -466,6 +467,15 @@ func withProtectedPages(ctx context.Context, path string, opts FreezeOptions, vi
 			}
 		}
 		info := ProtectedSnapshotInfo{Key: strings.ToLower(canonical), SizeBytes: reportedSize}
+		h := windows.Handle(main.file.Fd())
+		var id struct {
+			Volume uint64
+			ID     [16]byte
+		}
+		var attrs windows.ByHandleFileInformation
+		if windows.GetFileInformationByHandleEx(h, windows.FileIdInfo, (*byte)(unsafe.Pointer(&id)), uint32(unsafe.Sizeof(id))) == nil && id.ID != [16]byte{} && windows.GetFileInformationByHandle(h, &attrs) == nil {
+			info.FileIdentity = fmt.Sprintf("%x:%x:%d", id.Volume, id.ID, attrs.CreationTime.Nanoseconds())
+		}
 		return visit(info, main.file, walReader, int64(main.length), int64(walSize), pin)
 	})
 }

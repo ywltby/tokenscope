@@ -53,8 +53,8 @@ STATUSES = ("published", "withdrawn", "unpublished")
 PROFILES = ("legacy-cache", "history")
 SOURCE_STATES = ("present", "deleted")
 LEGACY_VERSION = "0.1.0"
-# 0.13.1 复核保留 0.13.0 的设置格式 5 及全部旧格式代表。
-MAX_ORIGINS = 8
+# 0.15.0 复核保留 0.14.0 的设置格式 6 及全部旧格式代表，见 MiMo 计划 §6.6。
+MAX_ORIGINS = 9
 HASH = re.compile(r"[0-9a-f]{64}")
 # 传输层瞬断（代理 TLS EOF、连接重置、超时）的总尝试次数；HTTP 状态错误不重试。
 NETWORK_ATTEMPTS = 3

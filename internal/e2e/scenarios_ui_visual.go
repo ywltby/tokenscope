@@ -201,17 +201,39 @@ func uiVisualScroll(s *Session, label, role string, dy, boundary float64) error 
 	if err != nil {
 		return err
 	}
+	const barBottom = 53
+	var before businessScrollPos
+	var retryAfter time.Time
 	return uiEventually(s.Case.Ctx, 6*time.Second, "scroll to "+label, func() (bool, error) {
 		nodes, err := s.Tree()
 		if err != nil {
 			return false, err
 		}
-		if n, ok := uiNamedRole(nodes, label, role); ok {
-			if (dy > 0 && n.Bounds.Y <= boundary) || (dy < 0 && n.Bounds.Y >= boundary) {
-				return true, nil
+		// An offscreen heading can be above the viewport after a delayed
+		// frame. Use its position to steer, but never capture it as visible.
+		step := dy
+		for _, n := range nodes {
+			if n.Label != label || n.Role != role {
+				continue
 			}
+			y := n.Bounds.Y
+			if (dy > 0 && y >= barBottom && y <= boundary) || (dy < 0 && y >= boundary) {
+				return businessInWindow(n, win), nil
+			}
+			if dy > 0 {
+				step = y - (barBottom+boundary)/2
+			} else {
+				step = min(dy, y-boundary)
+			}
+			break
 		}
-		return false, s.Scroll(12, win.ContentBounds.Height/2, 0, dy)
+		// Wait for the previous precise step to paint before sending another.
+		pos := businessScrollSnapshot(nodes, "", win)
+		if pos == before && time.Now().Before(retryAfter) {
+			return false, nil
+		}
+		before, retryAfter = pos, time.Now().Add(400*time.Millisecond)
+		return false, s.scrollPrecise(12, win.ContentBounds.Height/2, 0, step)
 	})
 }
 
@@ -254,6 +276,10 @@ func uiAppIconPixels(c *Case, tag string, dark bool, nodes []Node, img image.Ima
 				case "CodeBuddy CLI":
 					// Blue-violet to teal, with a white glyph.
 					if int(p.B)-int(p.R) > 60 && p.B > 145 && p.R < 140 {
+						counts[app]++
+					}
+				case "Xiaomi MiMo":
+					if uiSameColor(p, color.NRGBA{R: 243, G: 107, B: 33, A: 255}, 5) {
 						counts[app]++
 					}
 				case "DeepSeek Harness":

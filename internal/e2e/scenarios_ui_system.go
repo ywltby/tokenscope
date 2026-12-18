@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/ywltby/tokenscope/internal/core/settings"
 	"github.com/ywltby/tokenscope/internal/ui/components"
 	"github.com/ywltby/tokenscope/internal/ui/theme"
 )
@@ -183,7 +184,7 @@ func uiFirstCanvas(c *Case) error {
 	if err != nil {
 		return err
 	}
-	if _, err = s.Wait("Read and accept both revision 9 legal documents to continue."); err != nil {
+	if _, err = s.Wait(fmt.Sprintf("Read and accept both revision %d legal documents to continue.", settings.PrivacyPolicyRevision)); err != nil {
 		return err
 	}
 	frame, err := uiReadFrameTheme(s)
@@ -653,12 +654,13 @@ func uiVerifyAbout(s *Session, chinese bool) error {
 		return fmt.Errorf("About runtime version %q differs from desktop build version %q: %v", n.Label, release.Version, err)
 	}
 	c.Record("about_runtime_version_"+suffix, n.Label)
+	revision := fmt.Sprintf("共同同意修订号：%d）", settings.PrivacyPolicyRevision)
 	for _, entry := range []struct{ label, file string }{{policy, "policy"}, {terms, "terms"}} {
 		if err = s.Press(entry.label); err != nil {
 			return err
 		}
-		if _, err = uiWaitNode(s, "embedded revision eight "+entry.file, func(n Node) bool {
-			return strings.Contains(n.Label, "共同同意修订号：9")
+		if _, err = uiWaitNode(s, "embedded "+entry.file+" "+revision, func(n Node) bool {
+			return strings.Contains(n.Label, revision)
 		}); err != nil {
 			return err
 		}

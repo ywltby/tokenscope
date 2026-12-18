@@ -1,5 +1,7 @@
 # Xiaomi MiMo 桌面版会话存储与 token 用量核验（候选适配器前置研究）
 
+> 2026-12-18 更新。本文保留最初研究时的样本与假设。实际采集和核对按[统计口径 §2.8](../stats-semantics.md#28-xiaomi-mimo)执行，尤其留意重试时序、会话分叉与 Max Mode 的覆盖范围。
+
 > 只读核验：结论来自两个独立证据源——①对**本机已安装程序** `C:\Program Files\Xiaomi MiMo`
 > （Electron 外壳，`app.asar` 91.5 MB）与其持久化数据目录的静态分析；②对**上游开源仓库**
 > `github.com/XiaomiMiMo/MiMo-Code` 的源码对照（§11）。所有 SQLite 一律以

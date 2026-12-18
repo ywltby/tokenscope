@@ -273,6 +273,9 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 						}
 					})
 				})
+				if id == model.MiMo {
+					ui.Text(ctx, m.MimoCoverage()).FillWidth().TextColor(p.TextSecondary).FontSize(12)
+				}
 				if id == model.ZCode {
 					ui.Text(ctx, m.ZcodeCoverage()).FillWidth().TextColor(p.TextSecondary).FontSize(12)
 				}

@@ -28,6 +28,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source/codex"
 	"github.com/ywltby/tokenscope/internal/core/source/deepseekharness"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
+	"github.com/ywltby/tokenscope/internal/core/source/mimo"
 	"github.com/ywltby/tokenscope/internal/core/source/workbuddy"
 	"github.com/ywltby/tokenscope/internal/core/timeutil"
 )
@@ -53,6 +54,8 @@ type CollectionWarning struct {
 }
 
 type CollectionSnapshot struct {
+	mimoFaults           []SourceFault
+	mimoRuntimeRevision  uint64
 	discoveryRows        []SourceStatus // transferred to the service before the snapshot is pinned
 	zcodeFaults          []SourceFault
 	zcodeRuntimeRevision uint64
@@ -113,8 +116,8 @@ func resolvedSources(opts SummaryOptions) discovery.ResolvedSources {
 		if p.Agent == model.DeepSeekHarness {
 			enabled = opts.Settings.SourceConfig(p.Agent).Enabled
 		}
-		if p.Agent == model.ZCode {
-			enabled = opts.Settings.SourceConfig(model.ZCode).Enabled
+		if p.Agent == model.ZCode || p.Agent == model.MiMo {
+			enabled = opts.Settings.SourceConfig(p.Agent).Enabled
 			guard := discovery.Context{DataDir: opts.DataDir}
 			if opts.Discovery != nil {
 				guard.Home = opts.Discovery.Home
@@ -181,7 +184,7 @@ func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, a
 		switch r.App {
 		case model.DeepSeekHarness:
 			walk.Files, sqliteRoots[i], walk.Diagnostics = deepseekharness.Discover(root, acceptanceRoot)
-		case model.ZCode:
+		case model.ZCode, model.MiMo:
 			walk.Files = []string{root}
 		case model.ClaudeCode:
 			walk = claude.Discover(root, ledger, acceptanceRoot)
@@ -197,7 +200,7 @@ func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, a
 		stage.Diagnostics[i] = append(stage.Diagnostics[i], walk.Diagnostics...)
 		for _, path := range walk.Files {
 			key := path
-			if r.App == model.ZCode {
+			if r.App == model.ZCode || r.App == model.MiMo {
 				key = filepath.Clean(path)
 			} else if acceptanceRoot != "" {
 				scoped, err := discovery.ScopedPath(path, acceptanceRoot)
@@ -347,6 +350,8 @@ func sourceDisplayName(a model.AgentKind) string {
 	switch a {
 	case model.DeepSeekHarness:
 		return "DeepSeek Harness"
+	case model.MiMo:
+		return "Xiaomi MiMo"
 	case model.ZCode:
 		return "ZCode"
 	case model.ClaudeCode:
@@ -435,6 +440,17 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	statsByAgent := make(map[model.AgentKind]source.CollectStats)
 	agModels := make(map[string]antigravity.NativeProjection)
 	digest := sha256.New()
+	var mround miMoRound
+	mround.batch.History = db
+	for _, r := range stage.Resolved.Roots {
+		if r.App == model.MiMo && r.SelectedForCollection() && includeAgent(opts.Agent, model.MiMo) {
+			mround.generation, err = db.Generation(ctx)
+			if err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
 	zround := newZCodeRound(stage)
 	if len(zround.files) != 0 && includeAgent(opts.Agent, model.ZCode) {
 		zround.historyGeneration, err = db.Generation(ctx)
@@ -503,7 +519,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				return nil, err
 			}
 			var keyPath string
-			if row.App == model.ZCode {
+			if row.App == model.ZCode || row.App == model.MiMo {
 				keyPath = strings.ToLower(filepath.Clean(path))
 			} else if opts.AcceptanceRoot != "" {
 				guarded, err := discovery.ScopedPath(path, opts.AcceptanceRoot)
@@ -517,6 +533,14 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 			seen[keyPath] = true
 			key := history.SourceFileKey{App: row.App, Root: rootKey, Path: keyPath}
+			if row.App == model.MiMo {
+				mround.capture(ctx, row, key, path, opts.AcceptanceRoot, out)
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				hashCollectionPart(digest, keyPath)
+				continue
+			}
 			if row.App == model.ZCode {
 				parsed, rec, parseErr := zround.read(ctx, path, key, known[key], opts, now)
 				if err := ctx.Err(); err != nil {
@@ -695,6 +719,19 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		}
 		events = append(events, parsed.Events...)
 	}
+	if stats, ok := statsByAgent[model.MiMo]; ok {
+		mround.project(now, out)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		stats.IOErrors += mround.ioErrors
+		for _, s := range mround.staged {
+			stats.AddFile(s.parsed.FileParse)
+			hashCollectionFile(digest, s.file.Key.Path, *s.parsed.ContentSHA256, mimo.ParseRevision)
+		}
+		statsByAgent[model.MiMo] = stats
+		events, registrations = mround.finish(known, opts.Refresh, events, registrations)
+	}
 	batch := buildNativeBatchWithModels(events, func(e model.UsageEvent) (string, bool) {
 		row, ok := agModels[e.SourcePath]
 		step, err := strconv.ParseUint(e.RecordID, 10, 64)
@@ -725,6 +762,14 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			out.addZCodeFault(path, FaultZCodeConflict, nil)
 		}
 	}
+	out.RetryRequired = out.RetryRequired || written.MiMoRetained > 0
+	var conflicts uint64
+	for _, n := range written.MiMoConflicts {
+		conflicts += n
+	}
+	out.recordMiMoFault(FaultMiMoRetained, "", written.MiMoRetained, "保留上次已核对用量")
+	out.recordMiMoFault(FaultMiMoRepeated, "", written.MiMoRepeated, "连续采集仍未决")
+	out.recordMiMoFault(FaultMiMoConflicts, "", conflicts, "来源冲突，已保留原用量和项目")
 	if written.AmbiguousModels != 0 {
 		warn(model.Codex, fmt.Sprintf("Codex 模型归属纠正候选不唯一：跳过 %d 条", written.AmbiguousModels))
 	}

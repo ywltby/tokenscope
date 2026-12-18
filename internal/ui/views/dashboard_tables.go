@@ -196,6 +196,9 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			}
 			return appName(row.Agent)
 		case 2:
+			if row.ModelMissing {
+				return m.UnknownModel()
+			}
 			return row.Model
 		case 3:
 			if row.Rollup != nil {
@@ -240,6 +243,13 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			CellText: func(row, col int) string { return cell(rows[row], col) },
 			Cell: func(i, col int) {
 				row := rows[i]
+				if col == 3 && row.Agent == model.MiMo && row.Rollup == nil {
+					detail := miMoWorkspace(row, m)
+					helpPopover(c.Key("workspace/"+row.RowID), p, cell(row, col), detail, 13, func() {
+						ui.Text(c, detail).FillWidth().Selectable()
+					})
+					return
+				}
 				if col == 8 {
 					components.CostPopover(c.Key(row.RowID), p, eventCost(row, m, lang))
 					return
@@ -251,6 +261,24 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			},
 		})
 	})
+}
+
+func miMoWorkspace(row query.EventRow, m locales.Messages) string {
+	detail := m.MimoNoDirectory()
+	if row.EventCWD != nil {
+		switch row.CWDEvidence {
+		case "direct":
+			detail = m.MimoDirect(*row.EventCWD)
+		case "previous":
+			detail = m.MimoPrevious(*row.EventCWD)
+		case "inherited":
+			detail = m.MimoInherited(*row.EventCWD)
+		}
+	}
+	if row.SessionInitialCWD != nil {
+		detail += "\n" + m.MimoInitial(*row.SessionInitialCWD)
+	}
+	return detail
 }
 
 func eventCost(row query.EventRow, m locales.Messages, lang string) components.CostPopoverOptions {

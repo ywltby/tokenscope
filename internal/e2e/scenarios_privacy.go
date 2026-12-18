@@ -31,6 +31,7 @@ func privacyScenarios() map[string]scenarioFunc {
 		"privacy-variants-corrupt":  privacyCorrupt,
 		"privacy-variants-close":    privacyClose,
 		"privacy-revision6-consent": privacyRevisionSix,
+		"privacy-revision9-consent": func(c *Case) error { return privacyReconsent(c, 9, "") },
 		"privacy-revision8-consent": func(c *Case) error { return privacyReconsent(c, 8, "") },
 		"privacy-revision7-consent": func(c *Case) error { return privacyReconsent(c, 7, "") },
 	}
@@ -618,6 +619,11 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	if err := seedPrivacyClaude(c); err != nil {
 		return err
 	}
+	if revision == 9 {
+		if err := seedPrivacyMiMo(c); err != nil {
+			return err
+		}
+	}
 	if revision == 8 {
 		if err := seedPrivacyDSH(c); err != nil {
 			return err
@@ -744,6 +750,11 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	if err := privacyWaitBusiness(c, s); err != nil {
 		return err
 	}
+	if revision == 9 {
+		if err := privacyCheckMiMo(s, "privacy-mimo-workspace"); err != nil {
+			return err
+		}
+	}
 	if zcode {
 		if err := privacyCheckZCode(s); err != nil {
 			return err
@@ -796,6 +807,18 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 			return err
 		}
 	}
+	var miMoBefore []privacyProjectionRow
+	if revision == 9 {
+		if !slices.ContainsFunc(rows, func(e privacyTraceEntry) bool {
+			return e.Event == "source_file_read" && e.Agent == "mimo" && strings.EqualFold(e.Path, privacyMiMoPath(c))
+		}) {
+			return errors.New("missing isolated MiMo read after consent")
+		}
+		miMoBefore, err = miMoFacts(c)
+		if err != nil {
+			return err
+		}
+	}
 	var zcodeBefore []privacyProjectionRow
 	if zcode {
 		if !slices.ContainsFunc(rows, func(e privacyTraceEntry) bool {
@@ -838,6 +861,9 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	c.Record(fmt.Sprintf("revision%d_receipt", revision), map[string]any{"old_revision": revision, "new_revision": settings.PrivacyPolicyRevision, "trace": rows})
 	if shape != "junction" {
 		var verifyRestart func(*Session) error
+		if revision == 9 {
+			verifyRestart = func(next *Session) error { return privacyCheckMiMo(next, "privacy-mimo-workspace-restart") }
+		}
 		if revision == 8 {
 			verifyRestart = func(s *Session) error { return checkPrivacyDSH(c) }
 		}
@@ -858,6 +884,16 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 				return err
 			}
 			c.Record("codebuddy_after_reconsent_and_restart", map[string]any{"requests": 1, "total_tokens": 55})
+		}
+		if revision == 9 {
+			after, err := miMoFacts(c)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(miMoBefore, after) {
+				return errors.New("MiMo usage or identity changed on restart")
+			}
+			c.Record("mimo_before_and_after_restart", after)
 		}
 		if zcode {
 			after, err := privacyZCodeFacts(c)

@@ -90,11 +90,16 @@ func TestPortNativeAcceptanceDefaultPathsAndNoRealFallback(t *testing.T) {
 	portWrite(t, filepath.Join(out, "sessions", "rollout-do-not-probe.jsonl"), `{"type":"sentinel"}`)
 	outsideDB := filepath.Join(out, "zcode-do-not-probe.sqlite")
 	portWrite(t, outsideDB, "external synthetic sentinel")
+	outsideMiMo := filepath.Join(out, "data", "mimocode.db")
+	portWrite(t, outsideMiMo, "external synthetic MiMo sentinel")
 	before := evidenceTree(t, out)
 	t.Setenv("CODEX_HOME", out)
 	t.Setenv("DSH_HOME", out)
 	t.Setenv("CLAUDE_CONFIG_DIR", out)
 	t.Setenv("ZCODE_SESSION_DB_PATH", outsideDB)
+	t.Setenv("MIMOCODE_HOME", out)
+	t.Setenv("XDG_DATA_HOME", out)
+	t.Setenv("MIMOCODE_DB", outsideMiMo)
 	t.Setenv("USERPROFILE", out)
 	runClosureChild(t, root, "defaults", "", "")
 	if !sameHashes(before, evidenceTree(t, out)) {
@@ -105,6 +110,7 @@ func TestPortNativeAcceptanceDefaultPathsAndNoRealFallback(t *testing.T) {
 		{"settings_write", filepath.Join("tokenscope", "settings.toml")}, {"history_open", filepath.Join("tokenscope", "history.db")},
 		{"source_root_read", filepath.Join("sources", "antigravity-cli")},
 		{"source_file_read", filepath.Join("sources", "zcode", "cli", "db", "db.sqlite")},
+		{"source_file_read", filepath.Join("sources", "mimocode", "mimocode.db")},
 	} {
 		if !slices.ContainsFunc(trace, func(r closureRecord) bool { return r.Event == e.event && r.Path == filepath.Join(root, e.name) }) {
 			t.Fatalf("no in-root trace for %s %s: %+v", e.event, e.name, trace)
@@ -288,6 +294,7 @@ func portNativeAcceptanceDefaultsChild(t *testing.T, cfg acceptance.Config) {
 		model.CodeBuddyCLI:    {"codebuddy-cli/projects"},
 		model.ZCode:           {"zcode/cli/db/db.sqlite"},
 		model.DeepSeekHarness: {"deepseek-harness/sessions"},
+		model.MiMo:            {"mimocode/mimocode.db"},
 	}
 	for app, relative := range expected {
 		want := make([]string, len(relative))
@@ -380,5 +387,29 @@ func portNativeAcceptanceDefaultsChild(t *testing.T, cfg acceptance.Config) {
 	got, err = s.Summary(t.Context(), o)
 	if err != nil || got.Totals.Requests != 1 || got.Totals.Tokens.Total().String() != "43" {
 		t.Fatalf("only the isolated ZCode should contribute: %+v %v", got, err)
+	}
+
+	mimo := d.DefaultRoots[model.MiMo][0]
+	if err := os.MkdirAll(filepath.Dir(mimo), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writer, err = sqliteengine.OpenReadWrite(mimo, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, seedErr = writer.ExecContext(t.Context(), `CREATE TABLE session(id TEXT PRIMARY KEY, directory TEXT, time_created INTEGER);
+		CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+		CREATE TABLE part(id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, data TEXT);
+		INSERT INTO session VALUES ('s','C:/isolated',1785574790000);
+		INSERT INTO message VALUES ('m','s',1785574800000,'{"role":"assistant","modelID":"synthetic","path":{"cwd":"C:/isolated/sub"},"tokens":{"input":8,"output":3,"reasoning":1,"cache":{"read":5,"write":2}}}');
+		INSERT INTO part SELECT 'p',session_id,id,json_object('type','step-finish','tokens',json_extract(data,'$.tokens')) FROM message;`)
+	if closeErr := writer.Close(); seedErr != nil || closeErr != nil {
+		t.Fatalf("seed isolated MiMo: %v / %v", seedErr, closeErr)
+	}
+	miMoAgent := model.MiMo
+	o.Agent = &miMoAgent
+	got, err = s.Summary(t.Context(), o)
+	if err != nil || got.Totals.Requests != 1 || got.Totals.Tokens.Total().String() != "19" || len(got.MiMoDiagnostics) != 0 {
+		t.Fatalf("only the isolated MiMo should contribute: %+v %v", got, err)
 	}
 }

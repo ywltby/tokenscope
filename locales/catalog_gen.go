@@ -154,14 +154,14 @@ func (msgs Messages) LegalAuthority() string {
 	return Catalog.Format(msgs.locale, "legalAuthority", nil)
 }
 
-// PairedConsent says "请阅读并同意两份修订 9 法律文档后继续。"
+// PairedConsent says "请阅读并同意两份修订 {revision} 法律文档后继续。"
 // in the language the app shows.
-func PairedConsent() string { return In(i18n.Locale()).PairedConsent() }
+func PairedConsent(revision string) string { return In(i18n.Locale()).PairedConsent(revision) }
 
-// PairedConsent says "请阅读并同意两份修订 9 法律文档后继续。"
+// PairedConsent says "请阅读并同意两份修订 {revision} 法律文档后继续。"
 // in the language of msgs.
-func (msgs Messages) PairedConsent() string {
-	return Catalog.Format(msgs.locale, "pairedConsent", nil)
+func (msgs Messages) PairedConsent(revision string) string {
+	return Catalog.Format(msgs.locale, "pairedConsent", map[string]any{"revision": revision})
 }
 
 // AcceptConsent says "同意并继续"
@@ -1070,6 +1070,282 @@ func UnknownModel() string { return In(i18n.Locale()).UnknownModel() }
 // in the language of msgs.
 func (msgs Messages) UnknownModel() string {
 	return Catalog.Format(msgs.locale, "unknownModel", nil)
+}
+
+// MimoCoverage says "Xiaomi MiMo 只统计本地已保存的请求。Max Mode 的其他候选和评判调用可能未记录。"
+// in the language the app shows.
+func MimoCoverage() string { return In(i18n.Locale()).MimoCoverage() }
+
+// MimoCoverage says "Xiaomi MiMo 只统计本地已保存的请求。Max Mode 的其他候选和评判调用可能未记录。"
+// in the language of msgs.
+func (msgs Messages) MimoCoverage() string {
+	return Catalog.Format(msgs.locale, "mimoCoverage", nil)
+}
+
+// MimoInitial says "初始目录 · {path}"
+// in the language the app shows.
+func MimoInitial(path string) string { return In(i18n.Locale()).MimoInitial(path) }
+
+// MimoInitial says "初始目录 · {path}"
+// in the language of msgs.
+func (msgs Messages) MimoInitial(path string) string {
+	return Catalog.Format(msgs.locale, "mimoInitial", map[string]any{"path": path})
+}
+
+// MimoDirect says "请求工作目录 · {path}"
+// in the language the app shows.
+func MimoDirect(path string) string { return In(i18n.Locale()).MimoDirect(path) }
+
+// MimoDirect says "请求工作目录 · {path}"
+// in the language of msgs.
+func (msgs Messages) MimoDirect(path string) string {
+	return Catalog.Format(msgs.locale, "mimoDirect", map[string]any{"path": path})
+}
+
+// MimoPrevious says "沿用上次工作目录 · {path}"
+// in the language the app shows.
+func MimoPrevious(path string) string { return In(i18n.Locale()).MimoPrevious(path) }
+
+// MimoPrevious says "沿用上次工作目录 · {path}"
+// in the language of msgs.
+func (msgs Messages) MimoPrevious(path string) string {
+	return Catalog.Format(msgs.locale, "mimoPrevious", map[string]any{"path": path})
+}
+
+// MimoInherited says "继承的工作目录 · {path}"
+// in the language the app shows.
+func MimoInherited(path string) string { return In(i18n.Locale()).MimoInherited(path) }
+
+// MimoInherited says "继承的工作目录 · {path}"
+// in the language of msgs.
+func (msgs Messages) MimoInherited(path string) string {
+	return Catalog.Format(msgs.locale, "mimoInherited", map[string]any{"path": path})
+}
+
+// MimoNoDirectory says "未记录工作目录"
+// in the language the app shows.
+func MimoNoDirectory() string { return In(i18n.Locale()).MimoNoDirectory() }
+
+// MimoNoDirectory says "未记录工作目录"
+// in the language of msgs.
+func (msgs Messages) MimoNoDirectory() string {
+	return Catalog.Format(msgs.locale, "mimoNoDirectory", nil)
+}
+
+// MimoInvalid says "无法读取 Xiaomi MiMo 数据库，已保留历史，稍后重试。{path}"
+// in the language the app shows.
+func MimoInvalid(path string) string { return In(i18n.Locale()).MimoInvalid(path) }
+
+// MimoInvalid says "无法读取 Xiaomi MiMo 数据库，已保留历史，稍后重试。{path}"
+// in the language of msgs.
+func (msgs Messages) MimoInvalid(path string) string {
+	return Catalog.Format(msgs.locale, "mimoInvalid", map[string]any{"path": path})
+}
+
+// MimoLimit says "Xiaomi MiMo 的数据超过暂存上限，本轮未入库。{path}"
+// in the language the app shows.
+func MimoLimit(path string) string { return In(i18n.Locale()).MimoLimit(path) }
+
+// MimoLimit says "Xiaomi MiMo 的数据超过暂存上限，本轮未入库。{path}"
+// in the language of msgs.
+func (msgs Messages) MimoLimit(path string) string {
+	return Catalog.Format(msgs.locale, "mimoLimit", map[string]any{"path": path})
+}
+
+// MimoLimitBytes says "Xiaomi MiMo 需暂存 {actual} 字节，上限为 {limit} 字节。本轮未入库。{path}"
+// in the language the app shows.
+func MimoLimitBytes(actual string, limit string, path string) string {
+	return In(i18n.Locale()).MimoLimitBytes(actual, limit, path)
+}
+
+// MimoLimitBytes says "Xiaomi MiMo 需暂存 {actual} 字节，上限为 {limit} 字节。本轮未入库。{path}"
+// in the language of msgs.
+func (msgs Messages) MimoLimitBytes(actual string, limit string, path string) string {
+	return Catalog.Format(msgs.locale, "mimoLimitBytes", map[string]any{"actual": actual, "limit": limit, "path": path})
+}
+
+// MimoLimitEvents says "Xiaomi MiMo 需暂存 {actual} 条记录，上限为 {limit} 条。本轮未入库。{path}"
+// in the language the app shows.
+func MimoLimitEvents(actual string, limit string, path string) string {
+	return In(i18n.Locale()).MimoLimitEvents(actual, limit, path)
+}
+
+// MimoLimitEvents says "Xiaomi MiMo 需暂存 {actual} 条记录，上限为 {limit} 条。本轮未入库。{path}"
+// in the language of msgs.
+func (msgs Messages) MimoLimitEvents(actual string, limit string, path string) string {
+	return Catalog.Format(msgs.locale, "mimoLimitEvents", map[string]any{"actual": actual, "limit": limit, "path": path})
+}
+
+// MimoLimitRow says "Xiaomi MiMo 的单条记录有 {actual} 字节，上限为 {limit} 字节。本轮未入库。{path}"
+// in the language the app shows.
+func MimoLimitRow(actual string, limit string, path string) string {
+	return In(i18n.Locale()).MimoLimitRow(actual, limit, path)
+}
+
+// MimoLimitRow says "Xiaomi MiMo 的单条记录有 {actual} 字节，上限为 {limit} 字节。本轮未入库。{path}"
+// in the language of msgs.
+func (msgs Messages) MimoLimitRow(actual string, limit string, path string) string {
+	return Catalog.Format(msgs.locale, "mimoLimitRow", map[string]any{"actual": actual, "limit": limit, "path": path})
+}
+
+// MimoPending says "Xiaomi MiMo 有 {actual} 条请求与结束步骤尚未核对一致。"
+// in the language the app shows.
+func MimoPending(actual string) string { return In(i18n.Locale()).MimoPending(actual) }
+
+// MimoPending says "Xiaomi MiMo 有 {actual} 条请求与结束步骤尚未核对一致。"
+// in the language of msgs.
+func (msgs Messages) MimoPending(actual string) string {
+	return Catalog.Format(msgs.locale, "mimoPending", map[string]any{"actual": actual})
+}
+
+// MimoForks says "Xiaomi MiMo 有 {actual} 条疑似分叉复制的请求，暂缓计入。"
+// in the language the app shows.
+func MimoForks(actual string) string { return In(i18n.Locale()).MimoForks(actual) }
+
+// MimoForks says "Xiaomi MiMo 有 {actual} 条疑似分叉复制的请求，暂缓计入。"
+// in the language of msgs.
+func (msgs Messages) MimoForks(actual string) string {
+	return Catalog.Format(msgs.locale, "mimoForks", map[string]any{"actual": actual})
+}
+
+// MimoMalformed says "Xiaomi MiMo 跳过了 {actual} 条异常记录。"
+// in the language the app shows.
+func MimoMalformed(actual string) string { return In(i18n.Locale()).MimoMalformed(actual) }
+
+// MimoMalformed says "Xiaomi MiMo 跳过了 {actual} 条异常记录。"
+// in the language of msgs.
+func (msgs Messages) MimoMalformed(actual string) string {
+	return Catalog.Format(msgs.locale, "mimoMalformed", map[string]any{"actual": actual})
+}
+
+// MimoUsageMissing says "Xiaomi MiMo 有 {actual} 条请求缺少用量分项，已跳过。"
+// in the language the app shows.
+func MimoUsageMissing(actual string) string { return In(i18n.Locale()).MimoUsageMissing(actual) }
+
+// MimoUsageMissing says "Xiaomi MiMo 有 {actual} 条请求缺少用量分项，已跳过。"
+// in the language of msgs.
+func (msgs Messages) MimoUsageMissing(actual string) string {
+	return Catalog.Format(msgs.locale, "mimoUsageMissing", map[string]any{"actual": actual})
+}
+
+// MimoUsageNegative says "Xiaomi MiMo 有 {actual} 条请求的用量为负数，已跳过。"
+// in the language the app shows.
+func MimoUsageNegative(actual string) string { return In(i18n.Locale()).MimoUsageNegative(actual) }
+
+// MimoUsageNegative says "Xiaomi MiMo 有 {actual} 条请求的用量为负数，已跳过。"
+// in the language of msgs.
+func (msgs Messages) MimoUsageNegative(actual string) string {
+	return Catalog.Format(msgs.locale, "mimoUsageNegative", map[string]any{"actual": actual})
+}
+
+// MimoUsageInvalid says "Xiaomi MiMo 有 {actual} 条请求未按整数记录用量，已跳过。"
+// in the language the app shows.
+func MimoUsageInvalid(actual string) string { return In(i18n.Locale()).MimoUsageInvalid(actual) }
+
+// MimoUsageInvalid says "Xiaomi MiMo 有 {actual} 条请求未按整数记录用量，已跳过。"
+// in the language of msgs.
+func (msgs Messages) MimoUsageInvalid(actual string) string {
+	return Catalog.Format(msgs.locale, "mimoUsageInvalid", map[string]any{"actual": actual})
+}
+
+// MimoUsageOverflow says "Xiaomi MiMo 有 {actual} 条请求的用量超出整数范围，已跳过。"
+// in the language the app shows.
+func MimoUsageOverflow(actual string) string { return In(i18n.Locale()).MimoUsageOverflow(actual) }
+
+// MimoUsageOverflow says "Xiaomi MiMo 有 {actual} 条请求的用量超出整数范围，已跳过。"
+// in the language of msgs.
+func (msgs Messages) MimoUsageOverflow(actual string) string {
+	return Catalog.Format(msgs.locale, "mimoUsageOverflow", map[string]any{"actual": actual})
+}
+
+// MimoUsageTotal says "Xiaomi MiMo 有 {actual} 条请求的总量与分项之和不符，已跳过。"
+// in the language the app shows.
+func MimoUsageTotal(actual string) string { return In(i18n.Locale()).MimoUsageTotal(actual) }
+
+// MimoUsageTotal says "Xiaomi MiMo 有 {actual} 条请求的总量与分项之和不符，已跳过。"
+// in the language of msgs.
+func (msgs Messages) MimoUsageTotal(actual string) string {
+	return Catalog.Format(msgs.locale, "mimoUsageTotal", map[string]any{"actual": actual})
+}
+
+// MimoUnverified says "Xiaomi MiMo 有 {actual} 条请求缺少结束步骤，按消息中的用量统计。"
+// in the language the app shows.
+func MimoUnverified(actual string) string { return In(i18n.Locale()).MimoUnverified(actual) }
+
+// MimoUnverified says "Xiaomi MiMo 有 {actual} 条请求缺少结束步骤，按消息中的用量统计。"
+// in the language of msgs.
+func (msgs Messages) MimoUnverified(actual string) string {
+	return Catalog.Format(msgs.locale, "mimoUnverified", map[string]any{"actual": actual})
+}
+
+// MimoMax says "Xiaomi MiMo 有 {actual} 条 Max Mode 请求，仅统计本地已保存的用量。"
+// in the language the app shows.
+func MimoMax(actual string) string { return In(i18n.Locale()).MimoMax(actual) }
+
+// MimoMax says "Xiaomi MiMo 有 {actual} 条 Max Mode 请求，仅统计本地已保存的用量。"
+// in the language of msgs.
+func (msgs Messages) MimoMax(actual string) string {
+	return Catalog.Format(msgs.locale, "mimoMax", map[string]any{"actual": actual})
+}
+
+// MimoModels says "Xiaomi MiMo 有 {actual} 条请求未记录模型，保留用量且不估价。"
+// in the language the app shows.
+func MimoModels(actual string) string { return In(i18n.Locale()).MimoModels(actual) }
+
+// MimoModels says "Xiaomi MiMo 有 {actual} 条请求未记录模型，保留用量且不估价。"
+// in the language of msgs.
+func (msgs Messages) MimoModels(actual string) string {
+	return Catalog.Format(msgs.locale, "mimoModels", map[string]any{"actual": actual})
+}
+
+// MimoDirs says "Xiaomi MiMo 有 {actual} 条请求无法确定工作目录。"
+// in the language the app shows.
+func MimoDirs(actual string) string { return In(i18n.Locale()).MimoDirs(actual) }
+
+// MimoDirs says "Xiaomi MiMo 有 {actual} 条请求无法确定工作目录。"
+// in the language of msgs.
+func (msgs Messages) MimoDirs(actual string) string {
+	return Catalog.Format(msgs.locale, "mimoDirs", map[string]any{"actual": actual})
+}
+
+// MimoRetained says "Xiaomi MiMo 有 {actual} 条请求暂时沿用上次核对的用量。"
+// in the language the app shows.
+func MimoRetained(actual string) string { return In(i18n.Locale()).MimoRetained(actual) }
+
+// MimoRetained says "Xiaomi MiMo 有 {actual} 条请求暂时沿用上次核对的用量。"
+// in the language of msgs.
+func (msgs Messages) MimoRetained(actual string) string {
+	return Catalog.Format(msgs.locale, "mimoRetained", map[string]any{"actual": actual})
+}
+
+// MimoRepeated says "连续两次采集后，Xiaomi MiMo 仍有 {actual} 条请求待核对。"
+// in the language the app shows.
+func MimoRepeated(actual string) string { return In(i18n.Locale()).MimoRepeated(actual) }
+
+// MimoRepeated says "连续两次采集后，Xiaomi MiMo 仍有 {actual} 条请求待核对。"
+// in the language of msgs.
+func (msgs Messages) MimoRepeated(actual string) string {
+	return Catalog.Format(msgs.locale, "mimoRepeated", map[string]any{"actual": actual})
+}
+
+// MimoConflicts says "Xiaomi MiMo 有 {actual} 条来源记录冲突，已保留原用量和项目。"
+// in the language the app shows.
+func MimoConflicts(actual string) string { return In(i18n.Locale()).MimoConflicts(actual) }
+
+// MimoConflicts says "Xiaomi MiMo 有 {actual} 条来源记录冲突，已保留原用量和项目。"
+// in the language of msgs.
+func (msgs Messages) MimoConflicts(actual string) string {
+	return Catalog.Format(msgs.locale, "mimoConflicts", map[string]any{"actual": actual})
+}
+
+// MimoEnvIgnored says "已忽略无效的 {path}。请检查 MiMo 路径并重启 TokenScope。"
+// in the language the app shows.
+func MimoEnvIgnored(path string) string { return In(i18n.Locale()).MimoEnvIgnored(path) }
+
+// MimoEnvIgnored says "已忽略无效的 {path}。请检查 MiMo 路径并重启 TokenScope。"
+// in the language of msgs.
+func (msgs Messages) MimoEnvIgnored(path string) string {
+	return Catalog.Format(msgs.locale, "mimoEnvIgnored", map[string]any{"path": path})
 }
 
 // Project says "项目"

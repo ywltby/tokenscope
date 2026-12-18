@@ -15,6 +15,7 @@ import (
 
 	"github.com/ywltby/tokenscope/internal/core/decimal"
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/modelid"
 	"github.com/ywltby/tokenscope/internal/core/pricing"
 	"github.com/ywltby/tokenscope/internal/core/timeutil"
 )
@@ -148,6 +149,7 @@ type Event struct {
 	Agent          model.AgentKind
 	Model, Project string
 	Tokens         model.TokenCounts
+	ModelMissing   bool
 }
 
 type groupState struct {
@@ -239,7 +241,7 @@ func (s *State) SetCoveredDetail(buckets []CoveredBucket) {
 }
 
 func (s *State) detailCovered(e Event) bool {
-	if len(s.covered) == 0 {
+	if e.ModelMissing || len(s.covered) == 0 {
 		return false
 	}
 	identity := s.pricing.CanonicalModelIdentity(e.Model)
@@ -253,7 +255,7 @@ func (s *State) detailCovered(e Event) bool {
 }
 
 func (s *State) PushEvent(e model.UsageEvent) error {
-	return s.Push(Event{e.TS, e.Agent, e.Model, e.Project, e.TokenCounts()})
+	return s.Push(Event{TS: e.TS, Agent: e.Agent, Model: e.Model, Project: e.Project, Tokens: e.TokenCounts(), ModelMissing: e.ModelMissing})
 }
 
 func (s *State) Push(e Event) error {
@@ -268,7 +270,7 @@ func (s *State) Push(e Event) error {
 	case ByDay:
 		key = dateKey(e.TS.In(s.tz))
 	case ByModel:
-		key = s.pricing.StatsModelKey(e.Model)
+		key = s.pricing.UsageModelKey(e.Agent, e.Model, e.ModelMissing)
 	case ByProject:
 		key = e.Project
 	case ByAgent:
@@ -280,7 +282,10 @@ func (s *State) Push(e Event) error {
 	if err != nil {
 		return fmt.Errorf("分组 %s 的请求数累计超出可表示范围", key)
 	}
-	estimate := s.pricing.EstimateForAgent(e.Agent, e.Model, e.Tokens, e.TS)
+	var estimate *pricing.CostEstimate
+	if !e.ModelMissing {
+		estimate = s.pricing.EstimateForAgent(e.Agent, e.Model, e.Tokens, e.TS)
+	}
 	if estimate == nil {
 		g.addUnpriced(e.Tokens, "detail")
 		g.UnknownPricing = true // A missing price applies even to a zero-usage request.
@@ -300,7 +305,7 @@ func (s *State) Push(e Event) error {
 	g.Key, g.Requests = key, requests
 	g.Tokens = g.Tokens.AddCounts(e.Tokens)
 	g.CostDetail = mergeDetail(g.CostDetail, "detail")
-	acc.unknownModel = acc.unknownModel || e.Agent.IsUnknownModel(e.Model)
+	acc.unknownModel = acc.unknownModel || e.ModelMissing || e.Agent.IsUnknownModel(e.Model)
 	s.remember(key, acc, e.Model, e.Agent)
 	return nil
 }
@@ -409,6 +414,9 @@ func dateKey(t time.Time) string {
 // ModelLabel resolves group labels from trusted model-name evidence and keeps
 // the stable raw representative as the final display fallback.
 func ModelLabel(key, representative string, p *pricing.Pricing) string {
+	if modelid.IsTaggedKey(key) {
+		return representative
+	}
 	if key == "tencent/hy3" {
 		return "Hy3"
 	}

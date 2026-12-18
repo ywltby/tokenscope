@@ -13,6 +13,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/bigint"
 	"github.com/ywltby/tokenscope/internal/core/collectionstatus"
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/modelid"
 	"github.com/ywltby/tokenscope/internal/core/settings"
 	"github.com/ywltby/tokenscope/internal/core/timeutil"
 	"github.com/ywltby/tokenscope/internal/ui/charts"
@@ -22,10 +23,10 @@ import (
 	"github.com/ywltby/tokenscope/resources/icons"
 )
 
-var agentIDs = [...]model.AgentKind{"", model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness}
+var agentIDs = [...]model.AgentKind{"", model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo}
 var agentSVG = [len(agentIDs)]*ui.SVG{
 	lineIcon(`<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>`),
-	icons.Claude, icons.OpenAI, icons.WorkBuddy, icons.WorkBuddy, icons.Antigravity, icons.CodeBuddy, icons.ZCode, icons.DeepSeekHarness,
+	icons.Claude, icons.OpenAI, icons.WorkBuddy, icons.WorkBuddy, icons.Antigravity, icons.CodeBuddy, icons.ZCode, icons.DeepSeekHarness, icons.MiMo,
 }
 var dimensions = [4]aggregate.GroupBy{aggregate.ByDay, aggregate.ByModel, aggregate.ByProject, aggregate.ByAgent}
 
@@ -45,6 +46,8 @@ func appName(id model.AgentKind) string {
 		return "CodeBuddy CLI"
 	case model.DeepSeekHarness:
 		return "DeepSeek Harness"
+	case model.MiMo:
+		return "Xiaomi MiMo"
 	case model.ZCode:
 		return "ZCode"
 	default:
@@ -354,7 +357,7 @@ func groupLabel(g aggregate.Group, by aggregate.GroupBy) string {
 // Persist the source label and localize only the placeholder at render time.
 // A real model named "unknown" has its own key, rates and drill-down.
 func displayModelLabel(key, label string, m locales.Messages) string {
-	if key == model.CodexUnknownModel && label == model.UnknownModel {
+	if key == modelid.MissingKey || key == model.CodexUnknownModel && label == model.UnknownModel {
 		return m.UnknownModel()
 	}
 	return label

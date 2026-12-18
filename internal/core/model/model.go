@@ -34,6 +34,7 @@ const (
 	CodeBuddyCLI    AgentKind = "codebuddy-cli"
 	ZCode           AgentKind = "zcode"
 	DeepSeekHarness AgentKind = "deepseek-harness"
+	MiMo            AgentKind = "mimo"
 
 	// DefaultAgentKind is only for callers requesting the historical default.
 	// Invalid stored identifiers must never be interpreted as Claude Code.
@@ -65,7 +66,7 @@ func (a AgentKind) IsUnknownModel(raw string) bool {
 func ParseAgentKind(text string) (AgentKind, error) {
 	a := AgentKind(text)
 	switch a {
-	case ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, CodeBuddyCLI, ZCode, DeepSeekHarness:
+	case ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, CodeBuddyCLI, ZCode, DeepSeekHarness, MiMo:
 		return a, nil
 	default:
 		return "", fmt.Errorf("未知应用标识: %q", text)
@@ -107,12 +108,56 @@ type UsageEvent struct {
 	CacheWrite5m         uint64
 	CacheWrite1h         uint64
 	CacheWriteSplitKnown bool
+	ModelMissing         bool
+	CWDEvidence          string
+	MiMoSource           string
+	MiMoImported         bool
+	MiMoPending          bool
+	MiMoStepVerified     bool
+	MiMoSignature        string
+	MiMoUsageSignature   string
+	MiMoSessionDirectory string
+	MiMoDirectoryScope   string
+	MiMoCWDSource        *MiMoDirectorySource
+	MiMoRootSource       *MiMoProjectSource
+	MiMoUpdated          int64
 	// ZCodeSessionPresent distinguishes a text session (including "") from SQL NULL.
 	ZCodeSessionPresent bool
 	// DSHAttempt distinguishes a provisional attempt from a settled message.
 	DSHAttempt bool
 	// DSHAddOnly prevents partial input from changing existing observations.
 	DSHAddOnly bool
+}
+
+// MiMoDirectorySource identifies an observation supplying a working
+// directory. It is not part of the request or project identity.
+type MiMoDirectorySource struct {
+	RecordID  string
+	CreatedMS int64
+}
+
+// MiMoDirectoryObservation is a previously accepted direct observation.
+// It may supply context after pruning, never a new usage event.
+type MiMoDirectoryObservation struct {
+	MiMoDirectorySource
+	CWD, Signature string
+}
+
+// MiMoProjectSource records the switch that established the project root.
+// The preceding observation distinguishes a new switch from a pruned prefix.
+type MiMoProjectSource struct {
+	MiMoDirectorySource
+	Previous *MiMoDirectorySource
+}
+
+// MiMoImportProof applies to one native request. Other databases need
+// an identical message projection to establish that it is a mirror.
+type MiMoImportProof struct {
+	SourceKey, Signature string
+}
+
+func (p MiMoImportProof) Matches(sourceKey, signature string) bool {
+	return p.SourceKey == sourceKey || p.Signature != "" && p.Signature == signature
 }
 
 var errTokenOverflow = errors.New("token count exceeds uint64")
@@ -188,6 +233,8 @@ func (e UsageEvent) NativeIdentity() (scheme, value string, ok bool) {
 		return "", "", false
 	}
 	switch e.Agent {
+	case MiMo:
+		return "mimo-message", IdentityPair(e.SessionID, e.RecordID), true
 	case ClaudeCode:
 		return "claude-message", IdentityPair(e.SessionID, e.RecordID), true
 	case Codex:

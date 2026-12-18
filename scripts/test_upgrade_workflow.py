@@ -55,6 +55,7 @@ class UpgradeMatrixCase(unittest.TestCase):
                          "build_inputs.py", "run_go_tests.py", "windows_recycle_target.py"):
                 shutil.copyfile(ROOT / "scripts" / name, workspace / "scripts" / name)
             original = (ROOT / "scripts/fixtures/upgrade_baselines.json").read_text(encoding="utf-8")
+            current = json.loads((ROOT / "mygo.json").read_text(encoding="utf-8"))["version"]
             output = workspace / "github-output"
             env = dict(os.environ, GITHUB_OUTPUT=str(output), PYTHONUTF8="1")
             runner = workspace / "plan.ps1"
@@ -66,14 +67,23 @@ class UpgradeMatrixCase(unittest.TestCase):
                     entry = next(e for e in payload["entries"] if e["version"] == "0.11.0")
                     entry.update(status=status, assets=[])
                 registry.write_text(json.dumps(payload), encoding="utf-8", newline="\n")
-                targets = ("0.12.1", "0.12.0") if status == "published" else ("0.12.1",)
+                targets = ("0.12.1", "0.12.0", current) if status == "published" else ("0.12.1",)
                 for target in targets:
                     selected = subprocess.check_output(
                         ["python", "-B", "scripts/upgrade_baselines.py", "select", "--current-version", target],
                         cwd=workspace, env=env)
                     matrix = json.loads(selected)
-                    self.assertEqual("0.11.0" in matrix["origins"], target == "0.12.0")
-                    self.assertLessEqual(len(matrix["origins"]), 7)
+                    if target in ("0.12.1", "0.12.0"):
+                        self.assertEqual("0.11.0" in matrix["origins"], target == "0.12.0")
+                        self.assertLessEqual(len(matrix["origins"]), 7)
+                    else:
+                        # Exercise the actual release selection before either
+                        # workflow reaches its install jobs.
+                        self.assertEqual(matrix["chain"], matrix["origins"])
+                        self.assertEqual(matrix["include"], [
+                            {"origin": version, "source_state": state}
+                            for version in matrix["origins"] for state in ("present", "deleted")
+                        ])
 
                     for workflow, dependency in WORKFLOWS.items():
                         with self.subTest(workflow=workflow, target=target, status=status):

@@ -25,6 +25,9 @@ var codebuddy []byte
 //go:embed deepseek-harness.svg
 var deepSeekHarness []byte
 
+//go:embed mimo.svg
+var mimo []byte
+
 //go:embed zcode.svg
 var zcode []byte
 
@@ -36,4 +39,5 @@ var (
 	CodeBuddy       = ui.MustParseSVG(codebuddy)
 	ZCode           = ui.MustParseSVG(zcode)
 	DeepSeekHarness = ui.MustParseSVG(deepSeekHarness)
+	MiMo            = ui.MustParseSVG(mimo)
 )

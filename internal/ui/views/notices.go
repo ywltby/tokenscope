@@ -28,12 +28,12 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 			switch f.Kind {
 			case report.FaultMissing:
 				msg = m.SourceMissing(app, f.Path)
-				if row.Agent == model.ZCode {
+				if row.Agent == model.ZCode || row.Agent == model.MiMo {
 					msg = m.SourceDatabaseMissing(app, f.Path)
 				}
 			case report.FaultUnreadable:
 				msg = m.SourceUnreadable(app, f.Path)
-				if row.Agent == model.ZCode {
+				if row.Agent == model.ZCode || row.Agent == model.MiMo {
 					msg = m.SourceDatabaseUnreadable(app, f.Path)
 				}
 			case report.FaultNotFile:
@@ -44,6 +44,52 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 				msg = m.DshEnvIgnored(f.Path)
 			case report.FaultDeepSeekHarnessSQLiteUnsupported:
 				msg = m.DshSqliteUnsupported(f.Path)
+			case report.FaultMiMoPending:
+				msg = m.MimoPending(strconv.FormatUint(f.Actual, 10))
+			case report.FaultMiMoMalformed:
+				msg = m.MimoMalformed(strconv.FormatUint(f.Actual, 10))
+			case report.FaultMiMoUsageMissing:
+				msg = m.MimoUsageMissing(strconv.FormatUint(f.Actual, 10))
+			case report.FaultMiMoUsageNegative:
+				msg = m.MimoUsageNegative(strconv.FormatUint(f.Actual, 10))
+			case report.FaultMiMoUsageInvalid:
+				msg = m.MimoUsageInvalid(strconv.FormatUint(f.Actual, 10))
+			case report.FaultMiMoUsageOverflow:
+				msg = m.MimoUsageOverflow(strconv.FormatUint(f.Actual, 10))
+			case report.FaultMiMoUsageTotal:
+				msg = m.MimoUsageTotal(strconv.FormatUint(f.Actual, 10))
+			case report.FaultMiMoForks:
+				msg = m.MimoForks(strconv.FormatUint(f.Actual, 10))
+			case report.FaultMiMoUnverified:
+				msg = m.MimoUnverified(strconv.FormatUint(f.Actual, 10))
+			case report.FaultMiMoMax:
+				msg = m.MimoMax(strconv.FormatUint(f.Actual, 10))
+			case report.FaultMiMoDirs:
+				msg = m.MimoDirs(strconv.FormatUint(f.Actual, 10))
+			case report.FaultMiMoModels:
+				msg = m.MimoModels(strconv.FormatUint(f.Actual, 10))
+			case report.FaultMiMoRetained:
+				msg = m.MimoRetained(strconv.FormatUint(f.Actual, 10))
+			case report.FaultMiMoRepeated:
+				msg = m.MimoRepeated(strconv.FormatUint(f.Actual, 10))
+			case report.FaultMiMoConflicts:
+				msg = m.MimoConflicts(strconv.FormatUint(f.Actual, 10))
+			case report.FaultMiMoInvalid:
+				msg = m.MimoInvalid(f.Path)
+			case report.FaultMiMoLimit:
+				actual, limit := strconv.FormatUint(f.Actual, 10), strconv.FormatUint(f.Limit, 10)
+				switch f.Unit {
+				case "bytes":
+					msg = m.MimoLimitBytes(actual, limit, f.Path)
+				case "events":
+					msg = m.MimoLimitEvents(actual, limit, f.Path)
+				case "row_bytes":
+					msg = m.MimoLimitRow(actual, limit, f.Path)
+				default:
+					msg = m.MimoLimit(f.Path)
+				}
+			case report.FaultMiMoEnvIgnored:
+				msg = m.MimoEnvIgnored(f.Path)
 			case report.FaultZCodeEnvIgnored:
 				msg = m.ZcodeEnvIgnored(f.Path)
 			case report.FaultZCodeEnvPreference:
@@ -89,28 +135,36 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 // A later collection replaces earlier run-time diagnoses even when the
 // later result is empty. Discovery diagnoses still come from source status.
 func dashboardSourceNotices(m locales.Messages, rows []report.SourceStatus, frozen []report.SourceFault, revision uint64) []components.Notice {
+	return sourceNotices(m, withDatabaseFaults(rows, model.ZCode, frozen, revision))
+}
+
+func withDatabaseFaults(rows []report.SourceStatus, app model.AgentKind, frozen []report.SourceFault, revision uint64) []report.SourceStatus {
 	if revision == 0 {
-		return sourceNotices(m, rows) // query did not cover ZCode
+		return rows
 	}
 	for i, row := range rows {
-		if row.Agent != model.ZCode {
+		if row.Agent != app {
 			continue
 		}
 		// The frozen result has the complete runtime diagnoses for its round.
-		if !row.Enabled || row.ZCodeRuntimeRevision > revision {
-			return sourceNotices(m, rows)
+		latest := row.ZCodeRuntimeRevision
+		if app == model.MiMo {
+			latest = row.MiMoRuntimeRevision
+		}
+		if !row.Enabled || latest > revision {
+			return rows
 		}
 		diagnostics := make([]report.SourceFault, 0, len(row.Diagnostics)+len(frozen))
 		for _, f := range row.Diagnostics {
-			if !f.Kind.IsZCodeRuntime() {
+			if !f.Kind.IsZCodeRuntime() && !f.Kind.IsMiMoRuntime() {
 				diagnostics = append(diagnostics, f)
 			}
 		}
 		display := slices.Clone(rows)
 		display[i].Diagnostics = append(diagnostics, frozen...)
-		return sourceNotices(m, display)
+		return display
 	}
-	return append(sourceNotices(m, rows), sourceNotices(m, []report.SourceStatus{{Agent: model.ZCode, Diagnostics: frozen}})...)
+	return append(slices.Clone(rows), report.SourceStatus{Agent: app, Diagnostics: frozen})
 }
 
 func priceNotice(m locales.Messages, s controller.PricingSnapshot, res *controller.Resources) []components.Notice {
@@ -141,7 +195,8 @@ func priceNotice(m locales.Messages, s controller.PricingSnapshot, res *controll
 	}
 }
 func (v *DashboardView) notices(c *ui.Context, p theme.Tokens, m locales.Messages, d controller.Dashboard, b *Business, source controller.SourceSnapshot, price controller.PricingSnapshot, goSources func()) {
-	items := dashboardSourceNotices(m, source.Rows, d.Summary.ZCodeDiagnostics, d.Summary.ZCodeRuntimeRevision)
+	rows := withDatabaseFaults(source.Rows, model.MiMo, d.Summary.MiMoDiagnostics, d.Summary.MiMoRuntimeRevision)
+	items := dashboardSourceNotices(m, rows, d.Summary.ZCodeDiagnostics, d.Summary.ZCodeRuntimeRevision)
 	for i := range items {
 		items[i].Actions = []components.NoticeAction{{Label: m.GoSettings(), Run: goSources}}
 	}
@@ -183,7 +238,8 @@ func (v *DashboardView) notices(c *ui.Context, p theme.Tokens, m locales.Message
 		if d.Summary.WarningCoveredBySource(i, source.Rows) {
 			continue
 		}
-		if !slices.ContainsFunc(d.Summary.ZCodeDiagnostics, func(f report.SourceFault) bool { return f.WarningText == warn }) {
+		same := func(f report.SourceFault) bool { return f.WarningText == warn }
+		if !slices.ContainsFunc(d.Summary.ZCodeDiagnostics, same) && !slices.ContainsFunc(d.Summary.MiMoDiagnostics, same) {
 			items = append(items, components.Notice{Text: warn, Severity: components.NoticeWarning})
 		}
 	}

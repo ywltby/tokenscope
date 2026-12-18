@@ -54,7 +54,7 @@ def open_readonly(db: str):
 VERIFY_SCHEMA_VERSION = 1
 VERIFY_APPS = frozenset({
     "claude-code", "codex", "workbuddy", "workbuddy-ai",
-    "antigravity-cli", "codebuddy-cli", "zcode", "deepseek-harness",
+    "antigravity-cli", "codebuddy-cli", "zcode", "deepseek-harness", "mimo",
 })
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens")
 METADATA_FIELDS = ("model_raw", "project_key", "session_initial_cwd", "event_cwd")

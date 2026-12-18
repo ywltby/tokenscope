@@ -26,7 +26,7 @@ type rejectedFile struct {
 
 func validateBeforeDedupe(app model.AgentKind) bool {
 	switch app {
-	case model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.CodeBuddyCLI, model.DeepSeekHarness:
+	case model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.CodeBuddyCLI, model.DeepSeekHarness, model.MiMo:
 		return true
 	}
 	return false
@@ -88,16 +88,16 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 	valid := out.writableCandidates(input)
 	result := dedupe.Events(valid)
 	type eventAndCopies struct {
-		event      model.UsageEvent
-		copies     []model.UsageEvent
-		zcodeOrder int
+		event         model.UsageEvent
+		copies        []model.UsageEvent
+		databaseOrder int
 	}
 	pending := make([]eventAndCopies, len(result.Events), len(result.Events)+len(result.AntigravityObservations))
 	for i, e := range result.Events {
 		pending[i].event = e
-		if e.Agent == model.ZCode {
-			// Discovery supplies ZCode observations in source preference order.
-			pending[i].zcodeOrder = i + 1
+		if e.Agent == model.ZCode || e.Agent == model.MiMo {
+			// Discovery supplies database observations in source preference order.
+			pending[i].databaseOrder = i + 1
 		}
 	}
 	for _, c := range result.Copies {
@@ -146,7 +146,7 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 		}
 	}
 	slices.SortStableFunc(pending, func(a, b eventAndCopies) int {
-		if order := cmp.Compare(a.zcodeOrder, b.zcodeOrder); order != 0 {
+		if order := cmp.Compare(a.databaseOrder, b.databaseOrder); order != 0 {
 			return order
 		}
 		if order := a.event.TS.Compare(b.event.TS); order != 0 {
@@ -220,7 +220,7 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 }
 
 func nativeWrite(e model.UsageEvent) history.EventWrite {
-	if e.Agent == model.ZCode || e.Agent == model.DeepSeekHarness {
+	if e.Agent == model.MiMo || e.Agent == model.ZCode || e.Agent == model.DeepSeekHarness {
 		// The adapter already froze the canonical path. Never probe it again
 		// while preparing a row from that immutable snapshot.
 		e.SourcePath = strings.ToLower(e.SourcePath)
@@ -232,7 +232,17 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 		SessionInitialCWD: e.SessionInitialCWD, EventCWD: e.EventCWD, Tokens: e.TokenCounts(), Precedence: history.NativeLog,
 		Origins: []history.EventOrigin{nativeOrigin(e.Agent, key)},
 	}
-	if e.Agent == model.DeepSeekHarness {
+	if e.Agent == model.MiMo {
+		w.SourceFile, w.MiMoSource, w.SourceUpdatedMS = e.SourcePath, e.MiMoSource, e.MiMoUpdated
+		w.ModelMissing, w.CWDEvidence, w.MiMoImported = e.ModelMissing, e.CWDEvidence, e.MiMoImported
+		w.MiMoSignature, w.MiMoPending, w.MiMoStepVerified = e.MiMoSignature, e.MiMoPending, e.MiMoStepVerified
+		w.MiMoUsageSignature = e.MiMoUsageSignature
+		w.MiMoSessionDirectory = e.MiMoSessionDirectory
+		w.MiMoDirectoryScope = e.MiMoDirectoryScope
+		w.MiMoCWDSource = e.MiMoCWDSource
+		w.MiMoRootSource = e.MiMoRootSource
+		w.ModelIdentity = modelid.MiMoIdentity(e.Model, e.ModelMissing)
+	} else if e.Agent == model.DeepSeekHarness {
 		w.SourceFile = e.SourcePath
 		w.DSHAddOnly = e.DSHAddOnly
 	} else if e.Agent == model.AntigravityCLI {
@@ -244,7 +254,7 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 			w.SessionID = &empty
 		}
 	}
-	if (e.Agent == model.AntigravityCLI || e.Agent == model.ZCode || e.Agent == model.DeepSeekHarness) && e.Project == model.UnknownProject {
+	if (e.Agent == model.MiMo || e.Agent == model.AntigravityCLI || e.Agent == model.ZCode || e.Agent == model.DeepSeekHarness) && e.Project == model.UnknownProject {
 		w.ProjectKey = nil
 	}
 	strong := addNativeIdentity(&w, e)

@@ -78,6 +78,9 @@ func (e UsageEvent) ContentFingerprint() string {
 // NativeSourceKey identifies an observation inside its source. ZCode updates
 // a ledger row in place, so the file and ID alone identify its source owner.
 func (e UsageEvent) NativeSourceKey() string {
+	if e.Agent == MiMo {
+		return "native|mimo|" + IdentityPair(e.MiMoSource, IdentityPair(e.SessionID, e.RecordID))
+	}
 	if e.Agent == ZCode {
 		return "native|zcode|" + strconv.Itoa(len(e.SourcePath)) + ":" + e.SourcePath + e.RecordID
 	}

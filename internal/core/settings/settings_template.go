@@ -90,6 +90,12 @@ const settingsTemplate = `# TokenScope 设置文件（~/.tokenscope/settings.tom
 #     auto_discover = true     默认读取 ~/.dsh/sessions 和 DSH_HOME 下的 sessions。
 #         手动目录指向 sessions 目录。仅读取 JSONL 与 Zstd 压缩的 JSONL。
 #
+# [sources.mimo]
+#     enabled = true | false    Xiaomi MiMo 本地请求用量总开关（缺失 = 启用）。
+#     auto_discover = true     默认库 ~/.local/share/mimocode/mimocode.db 及同目录通道库。
+#         启动时另检查 MIMOCODE_HOME/data 或 XDG_DATA_HOME/mimocode 和 MIMOCODE_DB。
+#         手动路径可指向数据库文件或包含 mimocode.db 的数据目录。
+#
 # [sources.zcode]
 #     enabled = true | false    ZCode 请求账本总开关（缺失 = 启用）。
 #     auto_discover = true | false

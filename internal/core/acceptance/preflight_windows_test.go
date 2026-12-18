@@ -24,6 +24,8 @@ func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
 	customDB := filepath.Join(synthetic, "alternate", "renamed.db")
 	t.Setenv("ZCODE_SESSION_DB_PATH", customDB)
 	t.Setenv("DSH_HOME", "~/dsh-custom")
+	t.Setenv("MIMOCODE_HOME", filepath.Join(synthetic, "mimo-custom"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(synthetic, "xdg"))
 	// Only exercise lexical rejection of the OS-owned paths. Do not stat,
 	// open, or create anything at these paths.
 	for _, raw := range []string{
@@ -35,6 +37,9 @@ func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
 		filepath.Join(profile, ".workbuddy-ai"),
 		filepath.Join(synthetic, ".codebuddy", "projects"),
 		filepath.Join(profile, ".zcode"), filepath.Join(synthetic, ".dsh"), filepath.Join(synthetic, "dsh-custom"),
+		filepath.Join(profile, ".local", "share", "mimocode"),
+		filepath.Join(synthetic, "mimo-custom", "data", "mimocode.db"),
+		filepath.Join(synthetic, "xdg", "mimocode"),
 		customDB,
 		customDB + "-wal",
 		customDB + "-shm",
@@ -51,9 +56,9 @@ func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
 	}
 }
 
-func TestPaddedZCodeOverridesAreProtectedBeforeAcceptingRoots(t *testing.T) {
+func TestPaddedDatabaseOverridesAreProtectedBeforeAcceptingRoots(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
-	for _, key := range []string{"ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"} {
+	for _, key := range []string{"ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB", "MIMOCODE_DB"} {
 		t.Run(key, func(t *testing.T) {
 			db := filepath.Join(root, "custom database.sqlite")
 			t.Setenv(key, " \t"+db+"\u00a0")

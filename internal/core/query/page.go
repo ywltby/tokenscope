@@ -117,6 +117,8 @@ type EventRow struct {
 	RowID             string              `json:"row_id"`
 	Agent             model.AgentKind     `json:"agent"`
 	Model             string              `json:"model"`
+	ModelMissing      bool                `json:"model_missing,omitempty"`
+	CWDEvidence       string              `json:"cwd_evidence,omitempty"`
 	SessionID         string              `json:"session_id"`
 	Project           string              `json:"project"`
 	SessionInitialCWD *string             `json:"session_initial_cwd"`
@@ -290,6 +292,9 @@ func (m *Manager) EventsWithLegacyModel(ctx context.Context, id string, filter E
 		var target *string
 		ambiguous := false
 		visit := func(raw string) {
+			if modelid.IsTaggedKey(raw) {
+				return
+			}
 			k := s.Pricing().StatsModelKey(raw)
 			if k == oldKey || s.Pricing().CanonicalModelIdentity(raw) == oldKey || modelid.IdentityKey(raw) == oldKey {
 				if target != nil && *target != k {
@@ -326,7 +331,10 @@ func (s *Snapshot) events(ctx context.Context, filter EventFilter) (EventList, e
 	out := EventList{QueryID: s.id, PricingRevision: s.PricingRevision(), Warnings: s.Warnings()}
 	var modelKey *string
 	if filter.Model != nil {
-		key := s.Pricing().StatsModelKey(*filter.Model)
+		key := *filter.Model
+		if !modelid.IsTaggedKey(key) {
+			key = s.Pricing().StatsModelKey(key)
+		}
 		modelKey = &key
 	}
 	drill, after, limit := drillFingerprint(filter, modelKey), 0, 200
@@ -377,7 +385,7 @@ func (s *Snapshot) events(ctx context.Context, filter EventFilter) (EventList, e
 	err := s.forEachEvent(ctx, 0, len(s.rows), func(i int, item history.QueryEvent) error {
 		e := item.Event
 		if filter.Day != nil && civilDate(e.TS.In(s.Timezone())) != *filter.Day ||
-			modelKey != nil && s.Pricing().StatsModelKey(e.Model) != *modelKey ||
+			modelKey != nil && s.Pricing().UsageModelKey(e.Agent, e.Model, e.ModelMissing) != *modelKey ||
 			filter.Project != nil && e.Project != *filter.Project {
 			return nil
 		}
@@ -430,8 +438,11 @@ func (s *Snapshot) eventRow(idx *rowIndex, e model.UsageEvent, drill string) (Ev
 	r := EventRow{TS: civilDate(local) + local.Format(" 15:04:05"), RecordID: e.RecordID,
 		Cursor: cursor, RowID: "event:" + strconv.FormatInt(idx.ID, 10),
 		Agent: e.Agent, Model: e.Model, SessionID: e.SessionID, Project: e.Project,
-		SessionInitialCWD: e.SessionInitialCWD, EventCWD: e.EventCWD}
+		SessionInitialCWD: e.SessionInitialCWD, EventCWD: e.EventCWD, ModelMissing: e.ModelMissing, CWDEvidence: e.CWDEvidence}
 	r.setTokens(e.TokenCounts().ToBig())
+	if e.ModelMissing {
+		return r, nil
+	}
 	if estimate := s.Pricing().EstimateForAgent(e.Agent, e.Model, e.TokenCounts(), e.TS); estimate != nil {
 		if estimate.CoversUsedTokens(e.TokenCounts()) {
 			r.CostUSD = &estimate.Cost

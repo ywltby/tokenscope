@@ -3,6 +3,7 @@ package pricing
 import (
 	"github.com/ywltby/tokenscope/internal/core/catalog"
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/modelid"
 )
 
 // CanonicalModelIdentity returns the CCS coverage key, independent of model
@@ -12,6 +13,24 @@ func (p *Pricing) CanonicalModelIdentity(raw string) string {
 }
 
 func (p *Pricing) StatsModelKey(raw string) string { return p.stats.KeyFor(raw) }
+
+func (p *Pricing) UsageModelKey(agent model.AgentKind, raw string, missing bool) string {
+	if agent == model.MiMo && missing {
+		return modelid.MissingKey
+	}
+	key := p.StatsModelKey(raw)
+	if agent == model.MiMo {
+		switch key {
+		case "":
+			return modelid.MiMoLiteralKey(raw)
+		case model.UnknownModel, model.CodexUnknownModel:
+			// Other applications reserve these spellings for missing IDs.
+			// Only the statistics key is tagged, never the pricing input.
+			return modelid.MiMoLiteralKey(key)
+		}
+	}
+	return key
+}
 
 // StatsAliasesTo returns only explicit dynamic aliases of a normalized
 // statistics key.

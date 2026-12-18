@@ -53,7 +53,7 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 			return WriteSummary{}, fmt.Errorf("unsupported retraction source %q", r.App)
 		}
 	}
-	var zcode []EventWrite
+	var zcode, mimo []EventWrite
 	for _, w := range writes {
 		if err := validateWrite(w); err != nil {
 			return WriteSummary{}, err
@@ -62,6 +62,8 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 			dsh = append(dsh, w)
 		} else if w.App == model.AntigravityCLI {
 			observations = append(observations, w)
+		} else if w.App == model.MiMo {
+			mimo = append(mimo, w)
 		} else if w.App == model.ZCode {
 			zcode = append(zcode, w)
 		} else {
@@ -90,7 +92,11 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	}
 	upgradeMessages := len(claude.upgrades) != 0
 	pending := claude.pending
-	if upgradeMessages || len(allowed) != 0 || len(quota.moves) != 0 || len(sessionRepairs) != 0 || len(claude.obsolete) != 0 || len(claude.members) != 0 {
+	mimoBackup, err := d.planMiMoImports(ctx, mimo)
+	if err != nil {
+		return WriteSummary{}, err
+	}
+	if mimoBackup || upgradeMessages || len(allowed) != 0 || len(quota.moves) != 0 || len(sessionRepairs) != 0 || len(claude.obsolete) != 0 || len(claude.members) != 0 {
 		if err := d.backupBeforeCorrection(ctx); err != nil {
 			return WriteSummary{}, err
 		}
@@ -163,6 +169,15 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err != nil {
 		return WriteSummary{}, err
 	}
+	mimoChanged, err := writeMiMo(ctx, q, mimo, gen, mimoBackup, &summary)
+	if err != nil {
+		return WriteSummary{}, err
+	}
+	for i, f := range files {
+		if f.Key.App == model.MiMo && (summary.MiMoConflicts[f.Key.Path] > 0 || summary.MiMoRetained > 0 || summary.MiMoRepeated > 0) {
+			files[i].Fingerprint = ""
+		}
+	}
 	if len(summary.retryFiles) > 0 {
 		for i, rec := range files {
 			key := SourceFileKey{App: rec.Key.App, Path: rec.Key.Path}
@@ -183,7 +198,7 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err := touchCollectedFilesInTx(ctx, q, files, summary.ZCodeConflicts, d.utcNow); err != nil {
 		return WriteSummary{}, err
 	}
-	if wrote || observed || dshChanged || zcodeChanged || summary.Deleted != 0 || upgradeMessages || len(claude.members) != 0 {
+	if mimoChanged || wrote || observed || dshChanged || zcodeChanged || summary.Deleted != 0 || upgradeMessages || len(claude.members) != 0 {
 		if err := bumpGeneration(ctx, q); err != nil {
 			return WriteSummary{}, err
 		}
@@ -547,6 +562,10 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				}
 				changed = true
 			case Conflict:
+				if w.App == model.MiMo {
+					summary.miMoConflict(w)
+					continue
+				}
 				if w.App == model.ZCode {
 					if summary.ZCodeConflicts == nil {
 						summary.ZCodeConflicts = make(map[string]uint64)

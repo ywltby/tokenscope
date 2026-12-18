@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
   "kind": "minor",
-  "summary": "支持 DeepSeek Harness 主会话、子代理与压缩摘要用量统计，保留多副本历史并提示未覆盖的 SQLite 后端。"
+  "summary": "接入 Xiaomi MiMo 本地用量，按请求统计模型、工作区与缓存用量"
 }

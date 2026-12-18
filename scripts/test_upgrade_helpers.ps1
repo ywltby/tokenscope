@@ -793,10 +793,11 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         $goTargets = @(
             @{ Version='0.12.1'; Prior='0.12.0'; PriorFrom=3; PriorRev=7; Revision=7; Format=4 },
             @{ Version='0.13.0'; Prior='0.12.1'; PriorFrom=3; PriorRev=7; Revision=8; Format=5 },
-            @{ Version='0.13.1'; Prior='0.13.0'; PriorFrom=7; PriorRev=8; Revision=8; Format=5 }
+            @{ Version='0.13.1'; Prior='0.13.0'; PriorFrom=7; PriorRev=8; Revision=8; Format=5 },
+            @{ Version='0.14.0'; Prior='0.13.1'; PriorFrom=7; PriorRev=8; Revision=9; Format=6 }
         )
-        if ($appVersion -ne '0.13.1') {
-            $goTargets += @{ Version=$appVersion; Prior='0.13.1'; PriorFrom=7; PriorRev=8; Revision=$currentRevision; Format=6 }
+        if ($appVersion -ne '0.14.0') {
+            $goTargets += @{ Version=$appVersion; Prior='0.14.0'; PriorFrom=8; PriorRev=9; Revision=$currentRevision; Format=7 }
         }
         foreach ($state in @('present','deleted')) { foreach ($target in $goTargets) {
             $path = Join-Path $contractRoot ("go-chain-" + $target.Version + "-" + $state)

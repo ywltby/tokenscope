@@ -42,7 +42,7 @@ LIMIT sqlc.arg(batch_size);
 SELECT * FROM usage_events WHERE id IN (sqlc.slice('ids')) LIMIT 256;
 
 -- name: FetchQuerySummary :many
-SELECT id, app, ts_seconds, ts_nanos, model_raw, project_key, input_tokens, output_tokens,
+SELECT id, app, ts_seconds, ts_nanos, model_raw, model_missing, project_key, input_tokens, output_tokens,
   cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
 FROM usage_events WHERE id IN (sqlc.slice('ids')) LIMIT 256;
 
@@ -60,6 +60,43 @@ SELECT id FROM usage_events WHERE event_key = ?;
 -- name: FindEventByAlias :one
 SELECT event_id FROM event_aliases WHERE app = sqlc.arg(app)
   AND identity_scheme = sqlc.arg(scheme) AND identity_value = sqlc.arg(value);
+
+-- name: MiMoObservations :many
+SELECT * FROM mimo_observations WHERE request_key = ? ORDER BY source_key;
+
+-- name: MiMoImportsForRequests :many
+SELECT request_key, source_key, signature FROM mimo_observations
+WHERE state = 'import' AND request_key IN (sqlc.slice('request_keys'));
+
+-- name: MiMoObservationSignature :one
+SELECT signature FROM mimo_observations WHERE request_key = ? AND source_key = ?;
+
+-- name: ReadMiMoDirectories :many
+SELECT o.request_key, o.signature, e.record_id, e.ts_seconds, e.ts_nanos, e.event_cwd
+FROM mimo_observations o
+JOIN usage_events e ON e.event_key = o.source_key
+WHERE o.directory_scope = sqlc.arg(directory_scope) AND o.request_key > sqlc.arg(after_key)
+  AND o.state = 'native' AND e.app = 'mimo' AND e.cwd_evidence = 'direct'
+ORDER BY o.request_key LIMIT 256;
+
+-- name: ReadMiMoSessionDirectory :one
+SELECT directory FROM mimo_session_directories WHERE source_id = ? AND session_id = ?;
+
+-- name: PutMiMoSessionDirectory :exec
+INSERT INTO mimo_session_directories(source_id, session_id, directory) VALUES (?, ?, ?)
+ON CONFLICT(source_id, session_id) DO UPDATE SET directory = excluded.directory
+WHERE directory <> excluded.directory;
+
+-- name: PutMiMoObservation :exec
+INSERT INTO mimo_observations(request_key, source_key, signature, state, verified_usage, directory_scope,
+ cwd_message_id, cwd_created_ms, root_message_id, root_created_ms, pending_count)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(request_key, source_key) DO UPDATE SET
+ signature=excluded.signature, state=excluded.state, verified_usage=excluded.verified_usage,
+ directory_scope=excluded.directory_scope,
+ cwd_message_id=excluded.cwd_message_id, cwd_created_ms=excluded.cwd_created_ms,
+ root_message_id=excluded.root_message_id, root_created_ms=excluded.root_created_ms,
+ pending_count=excluded.pending_count;
 
 -- name: FindEventByOrigin :one
 SELECT event_id FROM event_origins WHERE origin_kind = sqlc.arg(kind) AND origin_key = sqlc.arg(origin_key);
@@ -95,16 +132,17 @@ SELECT CAST(COALESCE(MAX(id), 0) AS INTEGER) FROM usage_events;
 INSERT INTO usage_events (id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision,
   session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens,
   cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds,
-  observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h)
+  observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms)
 VALUES (sqlc.arg(id), sqlc.arg(event_key), sqlc.arg(app), sqlc.arg(ts_seconds), sqlc.arg(ts_nanos),
   sqlc.arg(model_raw), sqlc.arg(model_identity), sqlc.arg(identity_revision), sqlc.narg(session_id),
   sqlc.narg(record_id), sqlc.narg(project_key), sqlc.narg(session_initial_cwd), sqlc.narg(event_cwd),
   sqlc.arg(input_tokens), sqlc.arg(output_tokens), sqlc.arg(cache_write_tokens), sqlc.arg(cache_read_tokens),
   sqlc.arg(origin_rank), sqlc.arg(observed_at_utc), sqlc.arg(observed_at_seconds), sqlc.arg(observed_at_nanos),
-  sqlc.arg(parser_revision), sqlc.narg(cache_write_5m), sqlc.narg(cache_write_1h));
+  sqlc.arg(parser_revision), sqlc.narg(cache_write_5m), sqlc.narg(cache_write_1h), sqlc.arg(model_missing), sqlc.arg(cwd_evidence), sqlc.arg(source_updated_ms));
 
 -- name: UpdateEvent :exec
-UPDATE usage_events SET event_key=sqlc.arg(event_key), ts_seconds=sqlc.arg(ts_seconds), ts_nanos=sqlc.arg(ts_nanos),
+UPDATE usage_events SET model_missing=sqlc.arg(model_missing), cwd_evidence=sqlc.arg(cwd_evidence),
+  source_updated_ms=sqlc.arg(source_updated_ms), event_key=sqlc.arg(event_key), ts_seconds=sqlc.arg(ts_seconds), ts_nanos=sqlc.arg(ts_nanos),
   model_raw=sqlc.arg(model_raw), model_identity=sqlc.arg(model_identity),
   identity_revision=sqlc.arg(identity_revision), session_id=sqlc.narg(session_id),
   record_id=sqlc.narg(record_id), project_key=sqlc.narg(project_key), session_initial_cwd=sqlc.narg(session_initial_cwd),
