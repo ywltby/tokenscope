@@ -81,7 +81,7 @@ func TestAntigravitySameFileConflictingOrWriteAndRetractBatchFailsAtomically(t *
 	}{
 		{"contradictory-terminal-observations", []EventWrite{one, other}, nil},
 		{"contradictory-terminal-observations-reversed", []EventWrite{other, one}, nil},
-		{"simultaneous-write-and-retract", []EventWrite{one}, []EventRetraction{{one.Aliases[0].Value, one.SourceFile}}},
+		{"simultaneous-write-and-retract", []EventWrite{one}, []EventRetraction{{StrongID: one.Aliases[0].Value, SourceFile: one.SourceFile}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if out, err := db.WriteCollected(ctx, tc.writes, tc.retractions); err == nil {

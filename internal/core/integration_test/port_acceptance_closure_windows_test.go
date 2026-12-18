@@ -92,6 +92,7 @@ func TestPortNativeAcceptanceDefaultPathsAndNoRealFallback(t *testing.T) {
 	portWrite(t, outsideDB, "external synthetic sentinel")
 	before := evidenceTree(t, out)
 	t.Setenv("CODEX_HOME", out)
+	t.Setenv("DSH_HOME", out)
 	t.Setenv("CLAUDE_CONFIG_DIR", out)
 	t.Setenv("ZCODE_SESSION_DB_PATH", outsideDB)
 	t.Setenv("USERPROFILE", out)
@@ -284,8 +285,9 @@ func portNativeAcceptanceDefaultsChild(t *testing.T, cfg acceptance.Config) {
 	expected := map[model.AgentKind][]string{
 		model.ClaudeCode: {"claude/projects"}, model.Codex: {"codex/sessions", "codex/archived_sessions"},
 		model.WorkBuddy: {"workbuddy/projects"}, model.WorkBuddyAI: {"workbuddy-ai/projects"}, model.AntigravityCLI: {"antigravity-cli"},
-		model.CodeBuddyCLI: {"codebuddy-cli/projects"},
-		model.ZCode:        {"zcode/cli/db/db.sqlite"},
+		model.CodeBuddyCLI:    {"codebuddy-cli/projects"},
+		model.ZCode:           {"zcode/cli/db/db.sqlite"},
+		model.DeepSeekHarness: {"deepseek-harness/sessions"},
 	}
 	for app, relative := range expected {
 		want := make([]string, len(relative))

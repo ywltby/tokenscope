@@ -31,6 +31,7 @@ func privacyScenarios() map[string]scenarioFunc {
 		"privacy-variants-corrupt":  privacyCorrupt,
 		"privacy-variants-close":    privacyClose,
 		"privacy-revision6-consent": privacyRevisionSix,
+		"privacy-revision8-consent": func(c *Case) error { return privacyReconsent(c, 8, "") },
 		"privacy-revision7-consent": func(c *Case) error { return privacyReconsent(c, 7, "") },
 	}
 	for revision := 2; revision <= 5; revision++ {
@@ -617,6 +618,11 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	if err := seedPrivacyClaude(c); err != nil {
 		return err
 	}
+	if revision == 8 {
+		if err := seedPrivacyDSH(c); err != nil {
+			return err
+		}
+	}
 	zcode := revision == 7
 	if zcode {
 		if err := seedPrivacyZCode(c); err != nil {
@@ -780,6 +786,16 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	if err := privacyCurrentSettings(c, path); err != nil {
 		return err
 	}
+	if revision == 8 {
+		if !slices.ContainsFunc(rows, func(e privacyTraceEntry) bool {
+			return e.Event == "source_file_read" && e.Agent == "deepseek-harness" && strings.EqualFold(e.Path, privacyDSHPath(c))
+		}) {
+			return errors.New("missing isolated DeepSeek Harness read after consent")
+		}
+		if err := checkPrivacyDSH(c); err != nil {
+			return err
+		}
+	}
 	var zcodeBefore []privacyProjectionRow
 	if zcode {
 		if !slices.ContainsFunc(rows, func(e privacyTraceEntry) bool {
@@ -822,6 +838,9 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	c.Record(fmt.Sprintf("revision%d_receipt", revision), map[string]any{"old_revision": revision, "new_revision": settings.PrivacyPolicyRevision, "trace": rows})
 	if shape != "junction" {
 		var verifyRestart func(*Session) error
+		if revision == 8 {
+			verifyRestart = func(s *Session) error { return checkPrivacyDSH(c) }
+		}
 		if zcode {
 			verifyRestart = privacyCheckZCode
 		}

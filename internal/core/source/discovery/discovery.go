@@ -12,12 +12,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ywltby/tokenscope/internal/core/fsutil"
 	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/settings"
 )
 
 var orderedApps = [...]model.AgentKind{
-	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode,
+	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness,
 }
 
 type ProbeState uint8
@@ -37,6 +38,7 @@ type RootProbe struct {
 }
 
 type StartupEnv struct {
+	DSHHome                          string
 	ZCodeDBPath, ZCodeDB             string
 	ZCodeDBPathSet, ZCodeDBSet       bool
 	CodexHome, ClaudeConfigDir       string
@@ -54,7 +56,7 @@ func CaptureStartupEnv() StartupEnv {
 	codebuddy, codebuddySet := os.LookupEnv("CODEBUDDY_CONFIG_DIR")
 	path, pathSet := os.LookupEnv("ZCODE_SESSION_DB_PATH")
 	legacy, legacySet := os.LookupEnv("ZCODE_SESSION_DB")
-	return StartupEnv{CodexHome: codex, CodexHomeSet: codexSet, ClaudeConfigDir: claude, ClaudeConfigDirSet: claudeSet,
+	return StartupEnv{DSHHome: os.Getenv("DSH_HOME"), CodexHome: codex, CodexHomeSet: codexSet, ClaudeConfigDir: claude, ClaudeConfigDirSet: claudeSet,
 		CodeBuddyConfigDir: codebuddy, CodeBuddyConfigDirSet: codebuddySet,
 		ZCodeDBPath: path, ZCodeDBPathSet: pathSet, ZCodeDB: legacy, ZCodeDBSet: legacySet}
 }
@@ -74,13 +76,14 @@ func ContextForHome(home string, env StartupEnv) Context {
 	return Context{
 		Home: home, Env: env, ClaudeMapping: filepath.Join(home, ".claude.json"),
 		DefaultRoots: map[model.AgentKind][]string{
-			model.ClaudeCode:     {filepath.Join(home, ".claude", "projects")},
-			model.Codex:          {filepath.Join(home, ".codex", "sessions"), filepath.Join(home, ".codex", "archived_sessions")},
-			model.WorkBuddy:      {filepath.Join(home, ".workbuddy", "projects")},
-			model.WorkBuddyAI:    {filepath.Join(home, ".workbuddy-ai", "projects")},
-			model.AntigravityCLI: {filepath.Join(home, ".gemini", "antigravity-cli")},
-			model.CodeBuddyCLI:   {filepath.Join(home, ".codebuddy", "projects")},
-			model.ZCode:          {zcodeDB(filepath.Join(home, ".zcode"))},
+			model.ClaudeCode:      {filepath.Join(home, ".claude", "projects")},
+			model.Codex:           {filepath.Join(home, ".codex", "sessions"), filepath.Join(home, ".codex", "archived_sessions")},
+			model.WorkBuddy:       {filepath.Join(home, ".workbuddy", "projects")},
+			model.WorkBuddyAI:     {filepath.Join(home, ".workbuddy-ai", "projects")},
+			model.AntigravityCLI:  {filepath.Join(home, ".gemini", "antigravity-cli")},
+			model.CodeBuddyCLI:    {filepath.Join(home, ".codebuddy", "projects")},
+			model.DeepSeekHarness: {filepath.Join(home, ".dsh", "sessions")},
+			model.ZCode:           {zcodeDB(filepath.Join(home, ".zcode"))},
 		},
 	}
 }
@@ -95,13 +98,14 @@ func ContextForAcceptance(root string, env StartupEnv) Context {
 	return Context{
 		AcceptanceRoot: root, Env: env, ClaudeMapping: source("claude", "claude.json"),
 		DefaultRoots: map[model.AgentKind][]string{
-			model.ClaudeCode:     {source("claude", "projects")},
-			model.Codex:          {source("codex", "sessions"), source("codex", "archived_sessions")},
-			model.WorkBuddy:      {source("workbuddy", "projects")},
-			model.WorkBuddyAI:    {source("workbuddy-ai", "projects")},
-			model.AntigravityCLI: {source("antigravity-cli")},
-			model.CodeBuddyCLI:   {source("codebuddy-cli", "projects")},
-			model.ZCode:          {zcodeDB(source("zcode"))},
+			model.ClaudeCode:      {source("claude", "projects")},
+			model.Codex:           {source("codex", "sessions"), source("codex", "archived_sessions")},
+			model.WorkBuddy:       {source("workbuddy", "projects")},
+			model.WorkBuddyAI:     {source("workbuddy-ai", "projects")},
+			model.AntigravityCLI:  {source("antigravity-cli")},
+			model.CodeBuddyCLI:    {source("codebuddy-cli", "projects")},
+			model.DeepSeekHarness: {source("deepseek-harness", "sessions")},
+			model.ZCode:           {zcodeDB(source("zcode"))},
 		},
 	}
 }
@@ -210,11 +214,12 @@ func (r ResolvedRoot) SelectedForCollection() bool {
 }
 
 type ResolvedSources struct {
-	Roots               []ResolvedRoot
-	Signature           string
-	CodeBuddyIgnoredEnv string
-	ZCodeIgnoredEnv     string
-	ZCodeEnvPreference  bool
+	Roots                     []ResolvedRoot
+	Signature                 string
+	CodeBuddyIgnoredEnv       string
+	DeepSeekHarnessIgnoredEnv string
+	ZCodeIgnoredEnv           string
+	ZCodeEnvPreference        bool
 }
 
 type sourceCandidate struct {
@@ -248,7 +253,7 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 		}
 	}
 
-	var codeBuddyIgnoredEnv string
+	var codeBuddyIgnoredEnv, dshIgnoredEnv string
 	for _, app := range orderedApps {
 		cfg := configured.SourceConfig(app)
 		defaults := r.ctx.DefaultRoots[app]
@@ -262,6 +267,9 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 		}
 		if env, path, set := r.appEnvironment(app); set {
 			base, diag := environmentCandidate(path)
+			if app == model.DeepSeekHarness && !r.isolated && cfg.Enabled && cfg.AutoDiscover && len(diag) > 0 {
+				dshIgnoredEnv = env
+			}
 			if app == model.CodeBuddyCLI && !r.isolated && cfg.Enabled && cfg.AutoDiscover && len(diag) != 0 {
 				codeBuddyIgnoredEnv = env
 			}
@@ -300,7 +308,7 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 		rows[i].EffectiveEnabled = rows[i].EffectiveEnabled && configured.SourceConfig(rows[i].App).Enabled
 	}
 	markOwnership(rows)
-	result := ResolvedSources{Roots: rows, Signature: signature, CodeBuddyIgnoredEnv: codeBuddyIgnoredEnv}
+	result := ResolvedSources{Roots: rows, Signature: signature, CodeBuddyIgnoredEnv: codeBuddyIgnoredEnv, DeepSeekHarnessIgnoredEnv: dshIgnoredEnv}
 	if !r.isolated && configured.SourceConfig(model.ZCode).AutoDiscover {
 		name, value, set := r.appEnvironment(model.ZCode)
 		if set && !validDBPath(strings.TrimSpace(value)) {
@@ -332,6 +340,12 @@ func (r resolver) autoEnabled(app model.AgentKind, cfg settings.SourceConfig, pa
 
 func (r resolver) appEnvironment(app model.AgentKind) (name, value string, set bool) {
 	switch app {
+	case model.DeepSeekHarness:
+		if r.isolated {
+			return "", "", false
+		}
+		value = fsutil.DSHHome(r.ctx.Home, r.ctx.Env.DSHHome)
+		return "DSH_HOME", value, value != ""
 	case model.ZCode:
 		if r.ctx.Env.ZCodeDBPathSet || r.ctx.Env.ZCodeDBPath != "" {
 			return "ZCODE_SESSION_DB_PATH", r.ctx.Env.ZCodeDBPath, true
@@ -362,6 +376,9 @@ func environmentCandidate(raw string) (string, []string) {
 func envPaths(app model.AgentKind, home string) []string {
 	if app == model.ZCode {
 		return []string{home}
+	}
+	if app == model.DeepSeekHarness {
+		return []string{filepath.Join(home, "sessions")}
 	}
 	if app == model.Codex {
 		return []string{filepath.Join(home, "sessions"), filepath.Join(home, "archived_sessions")}

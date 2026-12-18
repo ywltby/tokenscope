@@ -22,10 +22,10 @@ import (
 	"github.com/ywltby/tokenscope/resources/icons"
 )
 
-var agentIDs = [...]model.AgentKind{"", model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode}
+var agentIDs = [...]model.AgentKind{"", model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness}
 var agentSVG = [len(agentIDs)]*ui.SVG{
 	lineIcon(`<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>`),
-	icons.Claude, icons.OpenAI, icons.WorkBuddy, icons.WorkBuddy, icons.Antigravity, icons.CodeBuddy, icons.ZCode,
+	icons.Claude, icons.OpenAI, icons.WorkBuddy, icons.WorkBuddy, icons.Antigravity, icons.CodeBuddy, icons.ZCode, icons.DeepSeekHarness,
 }
 var dimensions = [4]aggregate.GroupBy{aggregate.ByDay, aggregate.ByModel, aggregate.ByProject, aggregate.ByAgent}
 
@@ -43,6 +43,8 @@ func appName(id model.AgentKind) string {
 		return "Antigravity CLI"
 	case model.CodeBuddyCLI:
 		return "CodeBuddy CLI"
+	case model.DeepSeekHarness:
+		return "DeepSeek Harness"
 	case model.ZCode:
 		return "ZCode"
 	default:

@@ -37,7 +37,10 @@ func uiSourcePaths(c *Case) error {
 	if err := seedPrivacyZCode(c); err != nil {
 		return err
 	}
-	const seededRequests = 5 // One Claude request, two CodeBuddy steps and two ZCode requests.
+	if err := seedPrivacyDSH(c); err != nil {
+		return err
+	}
+	const seededRequests = 6 // Claude, two CodeBuddy steps, two ZCode requests and one DeepSeek Harness request.
 	s, err := c.Start()
 	if err != nil {
 		return err
@@ -52,6 +55,9 @@ func uiSourcePaths(c *Case) error {
 		return err
 	}
 	if err = uiAntigravityDefaultSource(s, "before_restart"); err != nil {
+		return err
+	}
+	if err = uiSourceToggle(s, "DeepSeek Harness", false); err != nil {
 		return err
 	}
 	if err = uiSourceToggle(s, "ZCode", false); err != nil {
@@ -78,7 +84,7 @@ func uiSourcePaths(c *Case) error {
 		disabled = prefs
 		return prefs.Sources.Claude != nil && !prefs.Sources.Claude.Enabled &&
 			prefs.Sources.CodeBuddyCLI != nil && !prefs.Sources.CodeBuddyCLI.Enabled &&
-			prefs.Sources.ZCode != nil && !prefs.Sources.ZCode.Enabled, err
+			prefs.Sources.DeepSeekHarness != nil && !prefs.Sources.DeepSeekHarness.Enabled && prefs.Sources.ZCode != nil && !prefs.Sources.ZCode.Enabled, err
 	}); err != nil {
 		return err
 	}
@@ -178,6 +184,9 @@ func uiSourcePaths(c *Case) error {
 	if err = uiAntigravityDefaultSource(s, "after_restart"); err != nil {
 		return err
 	}
+	if err = uiSourceToggle(s, "DeepSeek Harness", true); err != nil {
+		return err
+	}
 	if err = uiSourceToggle(s, "ZCode", true); err != nil {
 		return fmt.Errorf("ZCode switch did not retain the disabled setting across restart: %w", err)
 	}
@@ -210,6 +219,12 @@ func uiSourcePaths(c *Case) error {
 	if err = uiWaitRequests(s, seededRequests+3, 14*time.Second); err != nil {
 		return err
 	}
+	if err = businessAppFilter(s, "DeepSeek Harness"); err != nil {
+		return err
+	}
+	if err = uiWaitRequests(s, 1, 8*time.Second); err != nil {
+		return err
+	}
 	if err = businessAppFilter(s, "CodeBuddy CLI"); err != nil {
 		return err
 	}
@@ -220,7 +235,7 @@ func uiSourcePaths(c *Case) error {
 	c.Record("source_cancel_settings_byte_count", len(canceled))
 	c.Record("source_cancel_file_identity_before_and_after", []uint64{originalFile.FileIndex, canceledFile.FileIndex})
 	c.Record("restored_effective_projects_path", expected)
-	c.Prove("source_paths_management_contract", "原生读取间隔置顶，七个应用各一个总开关。取消不写入设置，确认只恢复 Claude 发现规则。重启后保留旧请求和开关状态，重新启用 CodeBuddy CLI 后采集新增步骤。技术详情显示两个新来源的生效路径。")
+	c.Prove("source_paths_management_contract", "原生读取间隔置顶，八个应用各一个总开关。取消不写入设置，确认只恢复 Claude 发现规则。重启后保留旧请求和开关状态，重新启用 CodeBuddy CLI 后采集新增步骤。技术详情显示两个新来源的生效路径。")
 	if err := uiClose(s); err != nil {
 		return err
 	}

@@ -123,7 +123,7 @@ func applyObservations(ctx context.Context, q *sqlcgen.Queries, writes []EventWr
 		}
 		var retracted int64
 		for _, file := range observationKeys(group.retractions) {
-			n, err := q.RemoveOneObservation(ctx, sqlcgen.RemoveOneObservationParams{EventID: id, SourceFile: file})
+			n, err := q.RemoveOneObservation(ctx, sqlcgen.RemoveOneObservationParams{EventID: id, SourceFile: file, App: agent})
 			if err != nil {
 				return false, err
 			}

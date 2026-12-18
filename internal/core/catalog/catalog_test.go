@@ -147,6 +147,9 @@ func TestAvailabilityAndUnknownAgentPlaceholderAreIndependent(t *testing.T) {
 	if got := c.Resolve(" unknown ", ""); got.Name != legitimate {
 		t.Fatalf("generic resolver failed to resolve legitimate model named unknown: %+v", got)
 	}
+	if got, ok := c.NameForAgent(model.DeepSeekHarness, "unknown", ""); got != "" || ok {
+		t.Fatalf("DeepSeek Harness placeholder borrowed display name %q/%t", got, ok)
+	}
 	if got, ok := c.NameForAgent(model.AntigravityCLI, "  UnKnoWN ", ""); got != "" || ok {
 		t.Fatalf("Antigravity placeholder borrowed display name %q/%t", got, ok)
 	}

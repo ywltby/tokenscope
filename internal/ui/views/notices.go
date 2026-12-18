@@ -40,6 +40,10 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 				msg = m.SourceNotFile(app, f.Path)
 			case report.FaultCodeBuddyEnvIgnored:
 				msg = m.CodebuddyEnvIgnored(f.Path)
+			case report.FaultDeepSeekHarnessEnvIgnored:
+				msg = m.DshEnvIgnored(f.Path)
+			case report.FaultDeepSeekHarnessSQLiteUnsupported:
+				msg = m.DshSqliteUnsupported(f.Path)
 			case report.FaultZCodeEnvIgnored:
 				msg = m.ZcodeEnvIgnored(f.Path)
 			case report.FaultZCodeEnvPreference:

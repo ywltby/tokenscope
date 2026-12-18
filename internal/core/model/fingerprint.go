@@ -81,7 +81,18 @@ func (e UsageEvent) NativeSourceKey() string {
 	if e.Agent == ZCode {
 		return "native|zcode|" + strconv.Itoa(len(e.SourcePath)) + ":" + e.SourcePath + e.RecordID
 	}
-	return e.nativeSourceKey(e.PrepareContentFingerprint())
+	key := e.nativeSourceKey(e.PrepareContentFingerprint())
+	if e.Agent == DeepSeekHarness {
+		kind := "msg"
+		if e.DSHAttempt {
+			kind = "att"
+		} else if strings.HasPrefix(e.RecordID, `["compact",`) {
+			kind = "cmp"
+		}
+		const prefix = "native|deepseek-harness|"
+		return prefix + kind + "|" + strings.TrimPrefix(key, prefix)
+	}
+	return key
 }
 
 // LegacyNativeSourceKey reproduces a pre-framing origin for verification

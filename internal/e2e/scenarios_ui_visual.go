@@ -229,7 +229,7 @@ func uiVisualSettle(c *Case) error {
 func uiAppIconPixels(c *Case, tag string, dark bool, nodes []Node, img image.Image, content Rect) error {
 	ink := theme.Palette(dark).TextSecondary
 	counts := make(map[string]int)
-	for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI", "ZCode"} {
+	for _, app := range uiAppLabels {
 		n, ok := uiNamedRole(nodes, app, "radio")
 		if !ok || n.Description != app {
 			return fmt.Errorf("%s icon %q missing its accessible label/tooltip", tag, app)
@@ -254,6 +254,10 @@ func uiAppIconPixels(c *Case, tag string, dark bool, nodes []Node, img image.Ima
 				case "CodeBuddy CLI":
 					// Blue-violet to teal, with a white glyph.
 					if int(p.B)-int(p.R) > 60 && p.B > 145 && p.R < 140 {
+						counts[app]++
+					}
+				case "DeepSeek Harness":
+					if uiSameColor(p, color.NRGBA{R: 50, G: 122, B: 245, A: 255}, 5) {
 						counts[app]++
 					}
 				case "ZCode":

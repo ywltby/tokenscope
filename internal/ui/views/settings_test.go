@@ -233,7 +233,7 @@ func TestSettingsSourceResetCancellationAndPersistence(t *testing.T) {
 	click(t, tt, "Settings")
 	click(t, tt, "Data sources")
 	name := present(t, tt, "Automatic read interval")
-	for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI", "ZCode"} {
+	for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI", "ZCode", "DeepSeek Harness"} {
 		n, ok := tt.AccessByRole(ui.RoleSwitch, app)
 		if !ok || n.Bounds.Y <= name.Y {
 			t.Fatalf("source switch %q: %+v", app, n)
@@ -286,6 +286,24 @@ func TestSettingsBothConfiguredSourcesHaveSeparateResetControls(t *testing.T) {
 		tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
 		present(t, tt, label)
 		click(t, tt, "Cancel")
+	}
+}
+
+func TestDeepSeekSourceNoticesRenderInBothLocales(t *testing.T) {
+	for _, tc := range []struct {
+		kind         report.SourceFaultKind
+		path, en, zh string
+	}{
+		{report.FaultDeepSeekHarnessEnvIgnored, "DSH_HOME", "relative path", "相对路径"},
+		{report.FaultDeepSeekHarnessSQLiteUnsupported, "C:/fixture/sessions", "SQLite session database", "SQLite 会话库"},
+	} {
+		rows := []report.SourceStatus{{Agent: model.DeepSeekHarness, Diagnostics: []report.SourceFault{{Kind: tc.kind, Path: tc.path}}}}
+		for locale, want := range map[string]string{"en": tc.en, "zh-Hans": tc.zh} {
+			items := sourceNotices(locales.In(locale), rows)
+			if len(items) != 1 || !strings.Contains(items[0].Text, want) || !strings.Contains(items[0].Text, tc.path) {
+				t.Fatalf("%s %s: %+v", locale, tc.kind, items)
+			}
+		}
 	}
 }
 

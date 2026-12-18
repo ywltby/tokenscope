@@ -27,6 +27,7 @@ type Result struct {
 	ClaudeObservations      []model.UsageEvent // other reads of a session's terminal message
 	WorkBuddyEarlier        []int              // input indexes of collision evidence or other candidate files
 	AntigravityObservations []model.UsageEvent
+	DSHObservations         []model.UsageEvent
 	CodeBuddyObservations   []model.UsageEvent // distinct observations other than the representative
 }
 
@@ -127,6 +128,8 @@ func Events(input []model.UsageEvent) Result {
 			// The history transaction compares every physical ledger against
 			// the accepted owner, including mirrors seen together this round.
 			continue
+		case model.DeepSeekHarness:
+			wins = func(a, b model.UsageEvent) bool { return a.DSHOrder().Compare(b.DSHOrder()) > 0 }
 		case model.ClaudeCode:
 			wins = ClaudeWins
 		case model.WorkBuddy, model.WorkBuddyAI, model.Codex:
@@ -206,6 +209,8 @@ func Events(input []model.UsageEvent) Result {
 			if e.HasFingerprintSeparator() || e.SourcePath != input[winner].SourcePath {
 				out.WorkBuddyEarlier = append(out.WorkBuddyEarlier, i)
 			}
+		} else if e.Agent == model.DeepSeekHarness {
+			out.DSHObservations = append(out.DSHObservations, e)
 		} else if e.Agent == model.AntigravityCLI && agLatest[fileKey(e)] == i {
 			out.AntigravityObservations = append(out.AntigravityObservations, e)
 		} else if e.Agent == model.CodeBuddyCLI {
@@ -224,7 +229,7 @@ func Events(input []model.UsageEvent) Result {
 	for i := range out.Copies {
 		out.Copies[i].KeptIndex = newIndex[out.Copies[i].KeptIndex]
 	}
-	for _, app := range [...]model.AgentKind{model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI} {
+	for _, app := range [...]model.AgentKind{model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.DeepSeekHarness} {
 		if count := dropped[app]; count != 0 {
 			out.Dropped = append(out.Dropped, DropCount{Agent: app, Count: count})
 		}

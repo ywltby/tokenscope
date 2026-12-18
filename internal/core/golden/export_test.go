@@ -178,3 +178,31 @@ func TestCodeBuddyGoldenExport(t *testing.T) {
 	}
 	t.Fatalf("missing healthy CodeBuddy source: %+v", data.SourceStatus)
 }
+
+func TestDeepSeekGoldenExport(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	for _, d := range []string{"data", "sessions/p/s"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, contents := range map[string]string{
+		"sessions/p/s/session.v4.jsonl": `{"type":"session","version":4,"isSeeded":false,"id":"s"}
+{"type":"assistant/message","seq":0,"time":1000,"data":{"turn":1,"step":2,"usage":{"inputTokens":9,"outputTokens":2,"cacheReadTokens":8}}}
+{"type":"compaction/summary","seq":1,"time":2000,"data":{"compactionId":"c","model":"example","usage":{"inputTokens":4,"outputTokens":1}}}
+`,
+		"oracle-input.json": `{"sources":[{"agent":"deepseek-harness","path":"sessions"}],"queries":[{"name":"dsh","agent":"deepseek-harness","by":"model"}]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := ExportWorkspace(t.Context(), root, time.Unix(100, 0), "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := data.Queries["dsh"]
+	if q.Summary.Totals.Requests != 2 || q.Summary.Totals.Tokens.Total().String() != "24" || len(q.Events.Rows) != 2 || q.Events.Rows[0].RecordID != `["compact","c"]` || q.Events.Rows[1].RecordID != `["slot",1,2,0]` {
+		t.Fatalf("DeepSeek Harness export: %+v", q)
+	}
+}

@@ -1494,6 +1494,15 @@ func (q *Queries) RemoveEventAliases(ctx context.Context, eventID int64) error {
 	return err
 }
 
+const removeEventObservations = `-- name: RemoveEventObservations :exec
+DELETE FROM event_file_observations WHERE event_id=?
+`
+
+func (q *Queries) RemoveEventObservations(ctx context.Context, eventID int64) error {
+	_, err := q.db.ExecContext(ctx, removeEventObservations, eventID)
+	return err
+}
+
 const removeEventOrigins = `-- name: RemoveEventOrigins :exec
 DELETE FROM event_origins WHERE event_id = ?
 `
@@ -1505,16 +1514,17 @@ func (q *Queries) RemoveEventOrigins(ctx context.Context, eventID int64) error {
 
 const removeOneObservation = `-- name: RemoveOneObservation :execrows
 DELETE FROM event_file_observations WHERE event_id=?1 AND source_file=?2
-  AND app='antigravity-cli'
+  AND app=?3
 `
 
 type RemoveOneObservationParams struct {
 	EventID    int64
 	SourceFile string
+	App        string
 }
 
 func (q *Queries) RemoveOneObservation(ctx context.Context, arg RemoveOneObservationParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, removeOneObservation, arg.EventID, arg.SourceFile)
+	result, err := q.db.ExecContext(ctx, removeOneObservation, arg.EventID, arg.SourceFile, arg.App)
 	if err != nil {
 		return 0, err
 	}

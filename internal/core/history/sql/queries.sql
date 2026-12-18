@@ -277,7 +277,10 @@ ON CONFLICT(event_id, source_file) DO UPDATE SET event_key=excluded.event_key, t
 
 -- name: RemoveOneObservation :execrows
 DELETE FROM event_file_observations WHERE event_id=sqlc.arg(event_id) AND source_file=sqlc.arg(source_file)
-  AND app='antigravity-cli';
+  AND app=sqlc.arg(app);
+
+-- name: RemoveEventObservations :exec
+DELETE FROM event_file_observations WHERE event_id=?;
 
 -- name: ReadEventObservations :many
 SELECT * FROM event_file_observations WHERE event_id=? ORDER BY source_file;

@@ -13,6 +13,7 @@ import (
 
 type nativeBatch struct {
 	Writes        []history.EventWrite
+	Retractions   []history.EventRetraction
 	Dropped       []dedupe.DropCount
 	Rejected      map[model.AgentKind]uint64
 	rejectedFiles map[rejectedFile]bool
@@ -25,7 +26,7 @@ type rejectedFile struct {
 
 func validateBeforeDedupe(app model.AgentKind) bool {
 	switch app {
-	case model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.CodeBuddyCLI:
+	case model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.CodeBuddyCLI, model.DeepSeekHarness:
 		return true
 	}
 	return false
@@ -101,6 +102,9 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 	}
 	for _, c := range result.Copies {
 		pending[c.KeptIndex].copies = append(pending[c.KeptIndex].copies, c.Event)
+	}
+	for _, e := range result.DSHObservations {
+		pending = append(pending, eventAndCopies{event: e})
 	}
 	for _, e := range result.AntigravityObservations {
 		pending = append(pending, eventAndCopies{event: e})
@@ -202,13 +206,21 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 			out.reject(item.event)
 			continue
 		}
+		if w.App == model.DeepSeekHarness && w.Tokens == (model.TokenCounts{}) {
+			if !w.DSHAddOnly {
+				a := w.Aliases[0]
+				order := item.event.DSHOrder()
+				out.Retractions = append(out.Retractions, history.EventRetraction{App: w.App, StrongID: a.Value, Scheme: a.Scheme, Rank: order.Rank, TS: w.TS, SourceFile: w.SourceFile, EventKey: w.EventKey})
+			}
+			continue
+		}
 		out.Writes = append(out.Writes, w)
 	}
 	return out
 }
 
 func nativeWrite(e model.UsageEvent) history.EventWrite {
-	if e.Agent == model.ZCode {
+	if e.Agent == model.ZCode || e.Agent == model.DeepSeekHarness {
 		// The adapter already froze the canonical path. Never probe it again
 		// while preparing a row from that immutable snapshot.
 		e.SourcePath = strings.ToLower(e.SourcePath)
@@ -220,7 +232,10 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 		SessionInitialCWD: e.SessionInitialCWD, EventCWD: e.EventCWD, Tokens: e.TokenCounts(), Precedence: history.NativeLog,
 		Origins: []history.EventOrigin{nativeOrigin(e.Agent, key)},
 	}
-	if e.Agent == model.AntigravityCLI {
+	if e.Agent == model.DeepSeekHarness {
+		w.SourceFile = e.SourcePath
+		w.DSHAddOnly = e.DSHAddOnly
+	} else if e.Agent == model.AntigravityCLI {
 		w.SourceFile = normalizePathKey(e.SourcePath)
 	} else if e.Agent == model.ZCode {
 		w.SourceFile = e.SourcePath
@@ -229,7 +244,7 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 			w.SessionID = &empty
 		}
 	}
-	if (e.Agent == model.AntigravityCLI || e.Agent == model.ZCode) && e.Project == model.UnknownProject {
+	if (e.Agent == model.AntigravityCLI || e.Agent == model.ZCode || e.Agent == model.DeepSeekHarness) && e.Project == model.UnknownProject {
 		w.ProjectKey = nil
 	}
 	strong := addNativeIdentity(&w, e)

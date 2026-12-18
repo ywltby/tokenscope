@@ -85,6 +85,11 @@ const settingsTemplate = `# TokenScope 设置文件（~/.tokenscope/settings.tom
 #         自动候选为 ~/.codebuddy/projects 及绝对 CODEBUDDY_CONFIG_DIR 下的 projects。
 #         主会话与对应 subagents 子目录均按各自的调用步骤统计。
 #
+# [sources.deepseek_harness]
+#     enabled = true | false    DeepSeek Harness 用量总开关（缺失 = 启用）。
+#     auto_discover = true     默认读取 ~/.dsh/sessions 和 DSH_HOME 下的 sessions。
+#         手动目录指向 sessions 目录。仅读取 JSONL 与 Zstd 压缩的 JSONL。
+#
 # [sources.zcode]
 #     enabled = true | false    ZCode 请求账本总开关（缺失 = 启用）。
 #     auto_discover = true | false

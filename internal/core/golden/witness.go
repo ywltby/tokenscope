@@ -14,6 +14,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source/claude"
 	"github.com/ywltby/tokenscope/internal/core/source/codebuddy"
 	"github.com/ywltby/tokenscope/internal/core/source/codex"
+	"github.com/ywltby/tokenscope/internal/core/source/deepseekharness"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/core/source/workbuddy"
 )
@@ -68,8 +69,21 @@ func workspaceLabel(root, path string) (string, error) {
 func observeNativeFile(root, path, inputPath string, spec sourcePlan, ag *antigravity.Adapter, w nativeWitnesses) error {
 	var original, stable source.FileParse
 	var err error
-	if ag != nil {
-		original, err = ag.ParseFile(path)
+	if ag != nil || spec.Agent == model.DeepSeekHarness {
+		if ag != nil {
+			original, err = ag.ParseFile(path)
+		} else {
+			f, openErr := deepseekharness.OpenInput(inputPath, spec.Path, root)
+			if openErr != nil {
+				return openErr
+			}
+			defer f.Close()
+			key, scopeErr := discovery.ScopedPath(path, root)
+			if scopeErr != nil {
+				return scopeErr
+			}
+			original, err = deepseekharness.Parse(f, strings.ToLower(key))
+		}
 		if err != nil {
 			return err
 		}
@@ -155,6 +169,8 @@ func historyWitnesses(root string, plans []sourcePlan) (nativeWitnesses, error) 
 			found = claude.Discover(p.Path, ledger, root)
 		case model.Codex:
 			found = codex.Discover([]string{p.Path}, ledger, root)
+		case model.DeepSeekHarness:
+			found.Files, _, found.Diagnostics = deepseekharness.Discover(p.Path, root)
 		case model.CodeBuddyCLI:
 			found = codebuddy.Discover(p.Path, ledger, root)
 		case model.WorkBuddy, model.WorkBuddyAI:

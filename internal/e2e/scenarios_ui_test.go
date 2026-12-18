@@ -92,6 +92,7 @@ func TestUISourceLayoutRejectsOldControlsAndWrongOrder(t *testing.T) {
 		{Label: "Antigravity CLI", Role: "switch", Bounds: Rect{Y: 225, Width: 36, Height: 22}},
 		{Label: "CodeBuddy CLI", Role: "switch", Bounds: Rect{Y: 260, Width: 36, Height: 22}},
 		{Label: "ZCode", Role: "switch", Bounds: Rect{Y: 295, Width: 36, Height: 22}},
+		{Label: "DeepSeek Harness", Role: "switch", Bounds: Rect{Y: 330, Width: 36, Height: 22}},
 	}
 	if err := uiValidateSources(nodes, false); err != nil {
 		t.Fatalf("valid compact source rows: %v", err)

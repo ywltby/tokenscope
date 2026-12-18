@@ -13,7 +13,7 @@ import run_go_tests as runner
 class GoTestRunnerCase(unittest.TestCase):
     def test_protected_temp_is_rejected_before_allocating_a_fixture(self):
         profile = Path(__file__).resolve().parents[1]
-        for directory in (".tokenscope", ".claude", ".codex", ".codebuddy", ".antigravity", ".zcode"):
+        for directory in (".tokenscope", ".claude", ".codex", ".codebuddy", ".antigravity", ".zcode", ".dsh"):
             with self.subTest(directory=directory), \
                     patch.dict(os.environ, {"TMPDIR": str(profile / directory / "temp")}), \
                     patch.object(runner, "real_user_profile", return_value=profile), \
@@ -32,6 +32,18 @@ class GoTestRunnerCase(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "用户数据或来源目录"):
                 runner.new_sandbox()
             create.assert_not_called()
+
+    def test_dsh_home_is_protected_before_temp_allocation(self):
+        profile = Path(__file__).resolve().parents[1]
+        custom = profile / "custom-dsh"
+        for source in (str(custom), "~/custom-dsh", r"~\custom-dsh"):
+            with (self.subTest(source=source),
+                  patch.dict(os.environ, {"TMPDIR": str(custom / "temp"), "DSH_HOME": f" {source} "}),
+                  patch.object(runner, "real_user_profile", return_value=profile),
+                  patch.object(runner.tempfile, "mkdtemp") as create):
+                with self.assertRaisesRegex(OSError, "用户数据或来源目录"):
+                    runner.new_sandbox()
+                create.assert_not_called()
 
     def test_padded_zcode_overrides_are_protected_before_using_temp(self):
         profile = Path(__file__).resolve().parents[1]
@@ -60,8 +72,10 @@ class GoTestRunnerCase(unittest.TestCase):
                 with self.subTest(race=race, acceptance=acceptance):
                     cmd, env = runner.test_command(race=race, acceptance=acceptance,
                                                    packages=["./internal/example"],
-                                                   environment={"GOFLAGS": "-modfile=wrong", "CGO_ENABLED": "9", "CODEBUDDY_CONFIG_DIR": "foreign"})
+                                                   environment={"GOFLAGS": "-modfile=wrong", "CGO_ENABLED": "9",
+                                                                "CODEBUDDY_CONFIG_DIR": "foreign", "DSH_HOME": "foreign"})
                     self.assertNotIn("CODEBUDDY_CONFIG_DIR", env)
+                    self.assertNotIn("DSH_HOME", env)
                     self.assertEqual(cmd, ["go", "test", *(["-race", "-p", "1"] if race else []),
                                            "./internal/example"])
                     self.assertEqual(env["CGO_ENABLED"], "1" if race else "0")

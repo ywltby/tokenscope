@@ -14,22 +14,24 @@ import (
 type SourceFaultKind string
 
 const (
-	FaultMissing             SourceFaultKind = "missing"
-	FaultUnreadable          SourceFaultKind = "unreadable"
-	FaultNotDirectory        SourceFaultKind = "not_directory"
-	FaultNotFile             SourceFaultKind = "not_file"
-	FaultCodeBuddyEnvIgnored SourceFaultKind = "codebuddy_env_ignored"
-	FaultZCodeBusy           SourceFaultKind = "zcode_busy"
-	FaultZCodeNoLedger       SourceFaultKind = "zcode_no_ledger"
-	FaultZCodeLimit          SourceFaultKind = "zcode_limit"
-	FaultZCodeInvalid        SourceFaultKind = "zcode_invalid"
-	FaultZCodeConflict       SourceFaultKind = "zcode_conflict"
-	FaultZCodeLegacySession  SourceFaultKind = "zcode_legacy_session"
-	FaultZCodePartial        SourceFaultKind = "zcode_partial"
-	FaultZCodeEnvIgnored     SourceFaultKind = "zcode_env_ignored"
-	FaultZCodeEnvPreference  SourceFaultKind = "zcode_env_preference"
-	FaultRootConflict        SourceFaultKind = "root_conflict"
-	FaultFileConflict        SourceFaultKind = "file_conflict"
+	FaultDeepSeekHarnessSQLiteUnsupported SourceFaultKind = "deepseek_harness_sqlite_unsupported"
+	FaultDeepSeekHarnessEnvIgnored        SourceFaultKind = "deepseek_harness_env_ignored"
+	FaultMissing                          SourceFaultKind = "missing"
+	FaultUnreadable                       SourceFaultKind = "unreadable"
+	FaultNotDirectory                     SourceFaultKind = "not_directory"
+	FaultNotFile                          SourceFaultKind = "not_file"
+	FaultCodeBuddyEnvIgnored              SourceFaultKind = "codebuddy_env_ignored"
+	FaultZCodeBusy                        SourceFaultKind = "zcode_busy"
+	FaultZCodeNoLedger                    SourceFaultKind = "zcode_no_ledger"
+	FaultZCodeLimit                       SourceFaultKind = "zcode_limit"
+	FaultZCodeInvalid                     SourceFaultKind = "zcode_invalid"
+	FaultZCodeConflict                    SourceFaultKind = "zcode_conflict"
+	FaultZCodeLegacySession               SourceFaultKind = "zcode_legacy_session"
+	FaultZCodePartial                     SourceFaultKind = "zcode_partial"
+	FaultZCodeEnvIgnored                  SourceFaultKind = "zcode_env_ignored"
+	FaultZCodeEnvPreference               SourceFaultKind = "zcode_env_preference"
+	FaultRootConflict                     SourceFaultKind = "root_conflict"
+	FaultFileConflict                     SourceFaultKind = "file_conflict"
 )
 
 // SourceFault contains structured display parameters, not OS error prose.
@@ -85,10 +87,11 @@ type SourceRootObservation struct {
 	RootIndex    int
 	Files        uint64
 	FileConflict bool
+	DSHSQLite    bool
 }
 
 var statusAgentOrder = [...]model.AgentKind{
-	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode,
+	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness,
 }
 
 // BuildSourceStatuses combines resolved metadata and the already arbitrated
@@ -159,6 +162,9 @@ func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, resolv
 		if row.SelectedForCollection() {
 			got := observations[i]
 			out.Files += got.Files
+			if app == model.DeepSeekHarness && got.DSHSQLite {
+				out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultDeepSeekHarnessSQLiteUnsupported, Path: row.DisplayPath})
+			}
 			if got.Files > 0 && withFiles == nil {
 				withFiles = row
 			}
@@ -230,6 +236,10 @@ func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, resolv
 	}
 	if out.Enabled {
 		switch app {
+		case model.DeepSeekHarness:
+			if name := resolved.DeepSeekHarnessIgnoredEnv; name != "" {
+				out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultDeepSeekHarnessEnvIgnored, Path: name})
+			}
 		case model.CodeBuddyCLI:
 			if name := resolved.CodeBuddyIgnoredEnv; name != "" {
 				out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultCodeBuddyEnvIgnored, Path: name})

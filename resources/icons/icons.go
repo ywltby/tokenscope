@@ -22,14 +22,18 @@ var antigravity []byte
 //go:embed codebuddy.svg
 var codebuddy []byte
 
+//go:embed deepseek-harness.svg
+var deepSeekHarness []byte
+
 //go:embed zcode.svg
 var zcode []byte
 
 var (
-	Claude      = ui.MustParseSVG(claude)
-	OpenAI      = ui.MustParseSVG(openai)
-	WorkBuddy   = ui.MustParseSVG(workbuddy)
-	Antigravity = ui.MustParseSVG(antigravity)
-	CodeBuddy   = ui.MustParseSVG(codebuddy)
-	ZCode       = ui.MustParseSVG(zcode)
+	Claude          = ui.MustParseSVG(claude)
+	OpenAI          = ui.MustParseSVG(openai)
+	WorkBuddy       = ui.MustParseSVG(workbuddy)
+	Antigravity     = ui.MustParseSVG(antigravity)
+	CodeBuddy       = ui.MustParseSVG(codebuddy)
+	ZCode           = ui.MustParseSVG(zcode)
+	DeepSeekHarness = ui.MustParseSVG(deepSeekHarness)
 )

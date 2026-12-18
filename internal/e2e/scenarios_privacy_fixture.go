@@ -565,6 +565,25 @@ func privacyDelay(ctx context.Context, d time.Duration) error {
 	}
 }
 
+func privacyDSHPath(c *Case) string {
+	return filepath.Join(c.Root, "sources", "deepseek-harness", "sessions", "p", "s", "session.v4.jsonl")
+}
+func seedPrivacyDSH(c *Case) error {
+	return privacyWrite(privacyDSHPath(c), []byte(`{"type":"session","id":"s","version":4,"isSeeded":false}
+{"type":"assistant/message","seq":0,"time":1796169600000,"data":{"turn":1,"step":1,"message":{"source":{"model":"fixture-dsh"}},"usage":{"inputTokens":17,"outputTokens":3,"cacheReadTokens":5}}}
+`))
+}
+func checkPrivacyDSH(c *Case) error {
+	rows, err := privacyReadProjection(c, "deepseek-harness")
+	if err != nil {
+		return err
+	}
+	if len(rows) != 1 || rows[0].Session != "s" || rows[0].Record != `["slot",1,1,0]` || rows[0].Model != "fixture-dsh" || rows[0].Input != "17" || rows[0].Output != "3" || rows[0].Read != "5" || rows[0].Write != "0" {
+		return fmt.Errorf("unexpected DeepSeek Harness usage: %+v", rows)
+	}
+	return nil
+}
+
 func privacyZCodePath(c *Case) string {
 	return filepath.Join(c.Root, "sources", "zcode", "cli", "db", "db.sqlite")
 }
