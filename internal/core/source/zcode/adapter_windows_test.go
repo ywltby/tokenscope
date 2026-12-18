@@ -298,3 +298,42 @@ func TestLedgerDigestIgnoresUnrelatedGrowthAndDetectsSameMetadataEdit(t *testing
 		t.Fatal("same-size, same-mtime ledger correction was not detected")
 	}
 }
+
+func TestReadSucceedsWhileLiveSQLiteWALWriterIsOpen(t *testing.T) {
+	dir := testutil.RecycledTempDir(t)
+	path := filepath.Join(dir, "live-zcode.sqlite")
+	db, err := sqliteengine.OpenReadWrite(path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(fixtureDDL(t)); err != nil {
+		t.Fatal(err)
+	}
+	// Hold an uncommitted write transaction open concurrently while reading.
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO model_usage (id, session_id, model_id, started_at, status, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens) VALUES ('LIVE-TX', 's1', 'm1', 1760000000000, 'completed', 200, 50, 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	first, err := readFixture(t, path, MaxRoundEvents, MaxRoundBytes)
+	if err != nil {
+		t.Fatalf("read while live WAL writer is open failed: %v", err)
+	}
+	if len(first.Events) != 2 || !first.Running {
+		t.Fatalf("expected only committed rows (2 events, running=true), got: %+v", first)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("live writer commit blocked after zcode.Read: %v", err)
+	}
+	second, err := readFixture(t, path, MaxRoundEvents, MaxRoundBytes)
+	if err != nil {
+		t.Fatalf("second live read after commit failed: %v", err)
+	}
+	if len(second.Events) != 3 {
+		t.Fatalf("expected 3 committed events after commit, got %d", len(second.Events))
+	}
+}

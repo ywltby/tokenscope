@@ -51,6 +51,7 @@ type EventWrite struct {
 	Aliases                                                      []EventAlias
 	Origins                                                      []EventOrigin
 	SourceFile                                                   string
+	DSHAddOnly                                                   bool
 	// CodeBuddyObservations are additional distinct, native reads of this request in the same round.
 	CodeBuddyObservations []EventWrite
 	// ClaudeObservations retain complete readings for legacy proof checks.
@@ -78,6 +79,10 @@ type EventWrite struct {
 }
 
 type EventRetraction struct {
+	App                  model.AgentKind
+	Scheme, EventKey     string
+	Rank                 int
+	TS                   time.Time
 	StrongID, SourceFile string
 }
 
@@ -132,6 +137,9 @@ func validateWrite(w EventWrite) error {
 		if o.App != w.App || o.Kind == "" || o.Key == "" {
 			return fmt.Errorf("无效的事件来源（来源键 %s）", w.EventKey)
 		}
+	}
+	if w.App == model.DeepSeekHarness && w.Precedence == NativeLog {
+		return validateDSHWrite(w)
 	}
 	if len(w.CodeBuddyObservations) != 0 {
 		return validateCodeBuddyObservations(w)

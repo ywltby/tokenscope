@@ -26,6 +26,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source/claude"
 	"github.com/ywltby/tokenscope/internal/core/source/codebuddy"
 	"github.com/ywltby/tokenscope/internal/core/source/codex"
+	"github.com/ywltby/tokenscope/internal/core/source/deepseekharness"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/core/source/workbuddy"
 	"github.com/ywltby/tokenscope/internal/core/timeutil"
@@ -109,6 +110,9 @@ func resolvedSources(opts SummaryOptions) discovery.ResolvedSources {
 		state, display := discovery.Missing, p.Root
 		key := p.Root
 		enabled := true
+		if p.Agent == model.DeepSeekHarness {
+			enabled = opts.Settings.SourceConfig(p.Agent).Enabled
+		}
 		if p.Agent == model.ZCode {
 			enabled = opts.Settings.SourceConfig(model.ZCode).Enabled
 			guard := discovery.Context{DataDir: opts.DataDir}
@@ -160,6 +164,7 @@ func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, a
 	})
 	ledger := discovery.NewDirVisitLedger(true)
 	var claims []SourceFileClaim
+	sqliteRoots := make(map[int]bool)
 	for _, i := range order {
 		if err := ctx.Err(); err != nil {
 			return sourceClaims{}, err
@@ -174,6 +179,8 @@ func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, a
 		}
 		var walk discovery.WalkResult
 		switch r.App {
+		case model.DeepSeekHarness:
+			walk.Files, sqliteRoots[i], walk.Diagnostics = deepseekharness.Discover(root, acceptanceRoot)
 		case model.ZCode:
 			walk.Files = []string{root}
 		case model.ClaudeCode:
@@ -206,6 +213,9 @@ func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, a
 		}
 	}
 	stage.Attribution = ArbitrateSourceClaims(resolved, claims)
+	for i, o := range stage.Attribution.Observations {
+		stage.Attribution.Observations[i].DSHSQLite = sqliteRoots[o.RootIndex]
+	}
 	return stage, nil
 }
 
@@ -231,8 +241,12 @@ type fileStamp struct {
 func stampFile(path string, row discovery.ResolvedRoot, acceptanceRoot string) fileStamp {
 	var info os.FileInfo
 	var err error
-	if row.App == model.CodeBuddyCLI {
-		f, openErr := codebuddy.OpenInput(path, row.DiscoveryPath(), acceptanceRoot)
+	if row.App == model.CodeBuddyCLI || row.App == model.DeepSeekHarness {
+		open := codebuddy.OpenInput
+		if row.App == model.DeepSeekHarness {
+			open = deepseekharness.OpenInput
+		}
+		f, openErr := open(path, row.DiscoveryPath(), acceptanceRoot)
 		if openErr != nil {
 			return fileStamp{}
 		}
@@ -252,7 +266,7 @@ func stampFile(path string, row discovery.ResolvedRoot, acceptanceRoot string) f
 		return fileStamp{}
 	}
 	stamp := fileStamp{size: uint64(info.Size()), mtime: info.ModTime().UnixMilli(), valid: true}
-	if row.App == model.CodeBuddyCLI || row.App == model.Codex {
+	if row.App == model.CodeBuddyCLI || row.App == model.Codex || row.App == model.DeepSeekHarness {
 		stamp.subMillisecond = info.ModTime().Nanosecond() % 1_000_000
 	}
 	return stamp
@@ -283,6 +297,14 @@ func parseFile(path string, row discovery.ResolvedRoot, root string, mapping *cl
 	}
 	if err := acceptance.RecordPath("source_file_read", path, map[string]any{"agent": row.App.String()}); err != nil {
 		return source.FileParse{Stats: source.CollectStats{IOErrors: 1}}, err
+	}
+	if row.App == model.DeepSeekHarness {
+		f, err := deepseekharness.OpenInput(path, row.DiscoveryPath(), root)
+		if err != nil {
+			return source.FileParse{Stats: source.CollectStats{IOErrors: 1}}, err
+		}
+		defer f.Close()
+		return deepseekharness.Parse(f, path)
 	}
 	if row.App == model.CodeBuddyCLI {
 		r, err := codebuddy.OpenInput(path, row.DiscoveryPath(), root)
@@ -323,6 +345,8 @@ func cachedSourceStats(s history.SourceCollectStats) source.CollectStats {
 
 func sourceDisplayName(a model.AgentKind) string {
 	switch a {
+	case model.DeepSeekHarness:
+		return "DeepSeek Harness"
 	case model.ZCode:
 		return "ZCode"
 	case model.ClaudeCode:
@@ -446,6 +470,8 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 		} else if row.App == model.CodeBuddyCLI {
 			contextRev += codebuddy.ParseRevision
+		} else if row.App == model.DeepSeekHarness {
+			contextRev += deepseekharness.ParseRevision
 		} else if row.App == model.Codex {
 			contextRev += codex.ParseRevision
 		} else if row.App == model.WorkBuddy || row.App == model.WorkBuddyAI {
@@ -459,7 +485,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		for _, w := range stage.Diagnostics[i] {
 			out.Warnings = append(out.Warnings, CollectionWarning{Agent: row.App, Message: w, discovery: covered})
 		}
-		if row.App == model.CodeBuddyCLI && len(stage.Diagnostics[i]) != 0 {
+		if (row.App == model.CodeBuddyCLI || row.App == model.DeepSeekHarness) && len(stage.Diagnostics[i]) != 0 {
 			out.RetryRequired = true
 		}
 		if len(files) == 0 && row.State != discovery.Ready && !sourceIsDir(root, opts.AcceptanceRoot) {
@@ -578,12 +604,15 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 			stats.AddFile(parsed)
 			switch {
-			case (ag != nil || row.App == model.CodeBuddyCLI) && parsed.Stats.IOErrors > 0:
+			case (ag != nil || row.App == model.CodeBuddyCLI || row.App == model.DeepSeekHarness) && parsed.Stats.IOErrors > 0:
 				warn(row.App, sourceDisplayName(row.App)+" 转写读取失败，本轮不采入该文件")
 			case !stable:
 				warn(row.App, fmt.Sprintf("采集期间文件变化，本轮不登记指纹: %s", path))
 			case parsed.Stats.IOErrors > 0:
 				warn(row.App, fmt.Sprintf("文件读取失败，本轮不登记指纹（已解析部分不影响统计）: %s", path))
+			case parsed.DSHDamaged || row.App == model.DeepSeekHarness && parsed.PendingTail && parsed.Stats.BadLines > 0:
+				warn(row.App, fmt.Sprintf("DeepSeek Harness 会话含损坏记录，已保留受影响的历史用量并等待重试：%s", path))
+				out.RetryRequired = true
 			case parsed.PendingTail:
 				// Keep complete observations, but do not cache an unfinished file.
 				out.RetryRequired = true
@@ -597,13 +626,22 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				registrations = append(registrations, history.SourceFileRecord{Key: key, Fingerprint: after.fingerprint(textHash), SizeBytes: after.size,
 					MTimeMS: after.mtime, ContextRevision: rev, LastSuccessUTC: &success, Stats: calcSourceStats(parsed.Stats)})
 			}
-			requiresStable := ag != nil || row.App == model.CodeBuddyCLI || row.App == model.ClaudeCode
+			requiresStable := row.App == model.DeepSeekHarness || ag != nil || row.App == model.CodeBuddyCLI || row.App == model.ClaudeCode
 			if requiresStable && (!stable || parsed.Stats.IOErrors != 0) {
 				out.RetryRequired = true
 			} else {
+				if row.App == model.DeepSeekHarness {
+					for j := range parsed.Events {
+						parsed.Events[j].SourcePath = keyPath
+					}
+					for j := range parsed.DSHZeros {
+						parsed.DSHZeros[j].SourcePath = keyPath
+					}
+					events = append(events, parsed.DSHZeros...)
+				}
 				events = append(events, parsed.Events...)
 				for _, id := range parsed.Retractions {
-					retractions = append(retractions, history.EventRetraction{StrongID: id, SourceFile: keyPath})
+					retractions = append(retractions, history.EventRetraction{App: row.App, StrongID: id, SourceFile: keyPath})
 				}
 			}
 		}
@@ -673,7 +711,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	if batch.retryRejected(registrations) {
 		out.RetryRequired = true
 	}
-	written, err := db.WriteCollectedWithRegistrations(ctx, batch.Writes, retractions, registrations, quotaPairs...)
+	written, err := db.WriteCollectedWithRegistrations(ctx, batch.Writes, append(retractions, batch.Retractions...), registrations, quotaPairs...)
 	if err != nil {
 		return nil, err
 	}

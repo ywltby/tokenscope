@@ -429,3 +429,22 @@ func assertWorkspaceTreeUnchanged(t *testing.T, root string, before []workspaceD
 		t.Fatalf("source files changed\nbefore %+v\nafter  %+v", before, after)
 	}
 }
+
+func TestWorkspaceReadsWhileLiveSQLiteWALWriterIsOpen(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	path := filepath.Join(root, workspaceFile)
+	db, err := sqliteengine.OpenReadWrite(path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, workspace_uris TEXT);
+		INSERT INTO conversation_summaries VALUES ('sess-live', '["file:///C:/repo/live-ws"]');`); err != nil {
+		t.Fatal(err)
+	}
+	m := LoadWorkspace(root, "")
+	if m.State() != WorkspaceLoaded {
+		t.Fatalf("live WAL workspace failed: state=%v diagnostic=%q", m.State(), m.Diagnostic())
+	}
+	assertWorkspaceProject(t, m, "sess-live", "C:/repo/live-ws")
+}

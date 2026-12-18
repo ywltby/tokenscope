@@ -135,7 +135,7 @@ func materializeSources(root string, input []sourcePlan) ([]sourcePlan, []report
 	s := settings.Default()
 	s.Sources = settings.AgentSources{Claude: &settings.SourceConfig{Enabled: true}, Codex: &settings.SourceConfig{Enabled: true},
 		WorkBuddy: &settings.SourceConfig{Enabled: true}, WorkBuddyAI: &settings.SourceConfig{Enabled: true},
-		AntigravityCLI: &settings.SourceConfig{Enabled: true}, CodeBuddyCLI: &settings.SourceConfig{Enabled: true}}
+		AntigravityCLI: &settings.SourceConfig{Enabled: true}, CodeBuddyCLI: &settings.SourceConfig{Enabled: true}, DeepSeekHarness: &settings.SourceConfig{Enabled: true}}
 	ctx := discovery.Context{Home: filepath.Join(root, "fixture-home"), AcceptanceRoot: root, Env: discovery.StartupEnv{AcceptanceIsolated: true}}
 	sources := make([]sourcePlan, 0, len(input))
 	plans := make([]report.SourcePlan, 0, len(input))
@@ -168,6 +168,8 @@ func materializeSources(root string, input []sourcePlan) ([]sourcePlan, []report
 			a = s.Sources.AntigravityCLI
 		case model.CodeBuddyCLI:
 			a = s.Sources.CodeBuddyCLI
+		case model.DeepSeekHarness:
+			a = s.Sources.DeepSeekHarness
 		default:
 			return nil, nil, s, ctx, fmt.Errorf("source %q is outside the v0.11 parity contract", x.Agent)
 		}
@@ -336,7 +338,7 @@ func ExportWorkspace(ctx context.Context, root string, at time.Time, tz string) 
 	// Keep the v0.11 differential contract scoped to the five agents that
 	// produced the archived Rust evidence.
 	out.SourceStatus = slices.DeleteFunc(out.SourceStatus, func(row report.SourceStatus) bool {
-		return row.Agent == model.ZCode
+		return row.Agent == model.ZCode || row.Agent == model.DeepSeekHarness && !slices.ContainsFunc(plans, func(p report.SourcePlan) bool { return p.Agent == row.Agent })
 	})
 	out.Pricing, err = report.PricingViewFor(ctx, statement)
 	if err != nil {

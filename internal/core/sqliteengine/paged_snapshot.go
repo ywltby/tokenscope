@@ -36,8 +36,8 @@ func WithProtectedSnapshot(ctx context.Context, path string, opts FreezeOptions,
 		start := time.Now()
 		defer func() { opts.Stats.GuardDuration += time.Since(start) }()
 	}
-	return withProtectedPages(path, opts, func(info ProtectedSnapshotInfo, main, wal io.ReaderAt, mainSize, walSize int64) (err error) {
-		view, err := newPageView(ctx, main, mainSize, wal, walSize, opts.Stats)
+	return withProtectedPages(ctx, path, opts, func(info ProtectedSnapshotInfo, main, wal io.ReaderAt, mainSize, walSize int64, pin *walPin) (err error) {
+		view, err := newPageViewWithPin(ctx, main, mainSize, wal, walSize, pin, opts.Stats)
 		if err != nil {
 			return err
 		}
@@ -72,6 +72,10 @@ type pageView struct {
 }
 
 func newPageView(ctx context.Context, main io.ReaderAt, mainSize int64, wal io.ReaderAt, walSize int64, stats *CaptureStats) (*pageView, error) {
+	return newPageViewWithPin(ctx, main, mainSize, wal, walSize, nil, stats)
+}
+
+func newPageViewWithPin(ctx context.Context, main io.ReaderAt, mainSize int64, wal io.ReaderAt, walSize int64, pin *walPin, stats *CaptureStats) (*pageView, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -96,11 +100,36 @@ func newPageView(ctx context.Context, main io.ReaderAt, mainSize int64, wal io.R
 		return nil, fmt.Errorf("%w: main database page format", ErrInvalidSnapshot)
 	}
 	view := &pageView{ctx: ctx, main: main, wal: wal, mainSize: mainSize, pageSize: pageSize, size: mainSize}
-	if walSize < walHeaderBytes {
-		return view, nil
-	}
-	if err := view.indexWAL(walSize, stats); err != nil {
-		return nil, err
+	if pin != nil {
+		if pin.nPage > 0 {
+			if int64(pin.nPage) > math.MaxInt64/pageSize {
+				return nil, fmt.Errorf("%w: pinned page count overflow", ErrInvalidWAL)
+			}
+		}
+		if pin.mxFrame == 0 {
+			if pin.nPage > 0 {
+				pinnedSize := int64(pin.nPage) * pageSize
+				if pinnedSize > mainSize {
+					return nil, errWALPinMismatch
+				}
+				view.size = pinnedSize
+			}
+			return view, nil
+		}
+		walLimit, ok := pin.walBytes(pageSize)
+		if !ok || wal == nil || walSize < walLimit {
+			return nil, errWALPinMismatch
+		}
+		if err := view.indexWALPinned(walLimit, pin, stats); err != nil {
+			return nil, err
+		}
+	} else {
+		if walSize < walHeaderBytes {
+			return view, nil
+		}
+		if err := view.indexWAL(walSize, stats); err != nil {
+			return nil, err
+		}
 	}
 	if pos, ok := view.frames[1]; ok {
 		if _, err := wal.ReadAt(header[:], pos); err != nil {
@@ -227,6 +256,75 @@ func (r *pageView) indexWAL(length int64, stats *CaptureStats) error {
 			}
 		}
 	}
+	return nil
+}
+
+func (r *pageView) indexWALPinned(limit int64, pin *walPin, stats *CaptureStats) error {
+	attempt := walReadAttempt{ReaderAt: r.wal}
+	input := bufio.NewReaderSize(io.NewSectionReader(&attempt, 0, limit), walPageReadBuffer)
+	read := func(p []byte) error {
+		_, err := io.ReadFull(input, p)
+		if attempt.err != nil {
+			return attempt.err
+		}
+		if err != nil {
+			return err
+		}
+		return r.ctx.Err()
+	}
+	var header [walHeaderBytes]byte
+	if err := read(header[:]); err != nil {
+		return fmt.Errorf("read protected SQLite WAL header: %w", err)
+	}
+	sum, err := validateWALHeader(header[:], int(r.pageSize))
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(header[16:24], pin.salt[:]) {
+		return errWALPinMismatch
+	}
+	frame := make([]byte, walFrameHeaderBytes+r.pageSize)
+	if stats != nil {
+		stats.PeakBytes = max(stats.PeakBytes, int64(walPageReadBuffer+len(frame)))
+	}
+	var pending map[uint32]int64
+	frameSize := int64(len(frame))
+	var committedPages uint32
+	for idx := uint32(0); idx < pin.mxFrame; idx++ {
+		if err := r.ctx.Err(); err != nil {
+			return err
+		}
+		offset := int64(walHeaderBytes) + int64(idx)*frameSize
+		if err := read(frame); err != nil {
+			return fmt.Errorf("read protected SQLite WAL frame at %d: %w", offset, err)
+		}
+		page, pages, current, err := validateWALFrame(&sum, pin.salt[:], frame, offset)
+		if err != nil || !current {
+			return errWALPinMismatch
+		}
+		if pending == nil {
+			pending = make(map[uint32]int64)
+		}
+		pending[page] = offset + walFrameHeaderBytes
+		if pages != 0 {
+			committedPages = pages
+			if r.frames == nil {
+				r.frames, pending = pending, nil
+			} else {
+				for pg, pos := range pending {
+					r.frames[pg] = pos
+				}
+				clear(pending)
+			}
+		}
+	}
+	if len(pending) != 0 || sum.left != pin.frameCksum[0] || sum.right != pin.frameCksum[1] {
+		return errWALPinMismatch
+	}
+	if pin.nPage > 0 && committedPages != pin.nPage {
+		return errWALPinMismatch
+	}
+	r.size = int64(committedPages) * r.pageSize
 	return nil
 }
 

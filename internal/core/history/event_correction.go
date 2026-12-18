@@ -21,7 +21,7 @@ import (
 
 var errNeedsCorrectionBackup = errors.New("历史库纠错必须先备份")
 
-// WriteCollected applies facts and explicit Antigravity retractions together.
+// WriteCollected applies facts and explicit per-file retractions together.
 // A read-only preflight identifies which writes may correct durable facts.
 // Only one successfully completed backup authorizes those indices.
 func (d *DB) WriteCollected(ctx context.Context, writes []EventWrite, retractions []EventRetraction) (WriteSummary, error) {
@@ -41,13 +41,26 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	// collectors, not against WAL readers or latest-version opens.
 	defer collectedWrites.lock(key)()
 	regular := make([]EventWrite, 0, len(writes))
-	var observations []EventWrite
+	var observations, dsh []EventWrite
+	var agZeros, dshZeros []EventRetraction
+	for _, r := range retractions {
+		switch r.App {
+		case model.DeepSeekHarness:
+			dshZeros = append(dshZeros, r)
+		case "", model.AntigravityCLI:
+			agZeros = append(agZeros, r)
+		default:
+			return WriteSummary{}, fmt.Errorf("unsupported retraction source %q", r.App)
+		}
+	}
 	var zcode []EventWrite
 	for _, w := range writes {
 		if err := validateWrite(w); err != nil {
 			return WriteSummary{}, err
 		}
-		if w.App == model.AntigravityCLI {
+		if w.App == model.DeepSeekHarness {
+			dsh = append(dsh, w)
+		} else if w.App == model.AntigravityCLI {
 			observations = append(observations, w)
 		} else if w.App == model.ZCode {
 			zcode = append(zcode, w)
@@ -138,7 +151,11 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 		}
 		wrote = wrote || added
 	}
-	observed, err := applyObservations(ctx, q, observations, retractions, gen, &summary)
+	observed, err := applyObservations(ctx, q, observations, agZeros, gen, &summary)
+	if err != nil {
+		return WriteSummary{}, err
+	}
+	dshChanged, err := applyDSHObservations(ctx, q, dsh, dshZeros, gen, &summary)
 	if err != nil {
 		return WriteSummary{}, err
 	}
@@ -166,7 +183,7 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err := touchCollectedFilesInTx(ctx, q, files, summary.ZCodeConflicts, d.utcNow); err != nil {
 		return WriteSummary{}, err
 	}
-	if wrote || observed || zcodeChanged || summary.Deleted != 0 || upgradeMessages || len(claude.members) != 0 {
+	if wrote || observed || dshChanged || zcodeChanged || summary.Deleted != 0 || upgradeMessages || len(claude.members) != 0 {
 		if err := bumpGeneration(ctx, q); err != nil {
 			return WriteSummary{}, err
 		}

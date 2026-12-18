@@ -185,6 +185,7 @@ func scanRoot(root, endpoint string, mode Mode) error {
 type protectedLocations struct {
 	homes         []string
 	codeBuddyRoot string
+	dshRoots      []string
 }
 
 func loadProtectedLocations() (protectedLocations, error) {
@@ -201,14 +202,31 @@ func loadProtectedLocations() (protectedLocations, error) {
 		return protectedLocations{}, fmt.Errorf("protected profile volume: %w", err)
 	}
 	homes := []string{identity}
+	profiles := []string{home}
 	// An injected profile makes synthetic tests useful, but can only add
 	// denials. The operating system's profile is always checked as well.
 	if override, err := cleanPath(os.Getenv("USERPROFILE")); err == nil {
 		if extra, err := volumeIdentity(override); err == nil && extra != identity {
 			homes = append(homes, extra)
+			profiles = append(profiles, override)
 		}
 	}
 	locations := protectedLocations{homes: homes}
+	for _, profile := range profiles {
+		path := fsutil.DSHHome(profile, os.Getenv("DSH_HOME"))
+		if !filepath.IsAbs(path) {
+			continue
+		}
+		physical, err := protectedSourcePath(filepath.Clean(path))
+		if err != nil {
+			return protectedLocations{}, fmt.Errorf("resolve protected DeepSeek Harness path: %w", err)
+		}
+		id, err := volumeIdentity(physical)
+		if err != nil {
+			return protectedLocations{}, fmt.Errorf("protected DeepSeek Harness volume: %w", err)
+		}
+		locations.dshRoots = append(locations.dshRoots, id)
+	}
 	if raw := strings.TrimSpace(os.Getenv("CODEBUDDY_CONFIG_DIR")); filepath.IsAbs(raw) {
 		physical, err := protectedSourcePath(filepath.Clean(raw))
 		if err != nil {
@@ -261,6 +279,11 @@ func cleanPath(raw string) (string, error) {
 
 func denied(root string, locations protectedLocations) bool {
 	fold := runtime.GOOS == "windows"
+	for _, path := range locations.dshRoots {
+		if contains(root, path, fold) || contains(path, root, fold) {
+			return true
+		}
+	}
 	if extra := locations.codeBuddyRoot; extra != "" && (contains(root, extra, fold) || contains(extra, root, fold)) {
 		return true
 	}
@@ -282,7 +305,7 @@ func denied(root string, locations protectedLocations) bool {
 		}
 		for _, relative := range []string{
 			".tokenscope", ".claude", ".codex", ".cc-switch", ".workbuddy",
-			".workbuddy-ai", ".codebuddy", ".zcode", filepath.Join(".gemini", "antigravity-cli"),
+			".workbuddy-ai", ".codebuddy", ".zcode", ".dsh", filepath.Join(".gemini", "antigravity-cli"),
 		} {
 			protected := home + string(filepath.Separator) + relative
 			if contains(root, protected, fold) || contains(protected, root, fold) {

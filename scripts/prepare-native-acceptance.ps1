@@ -238,8 +238,14 @@ function New-AcceptanceDirectory([string]$Path) {
 
 $homeDir = [TokenScopeAcceptancePath]::Resolve($env:USERPROFILE)
 $protected = @('.tokenscope', '.claude', '.codex', '.cc-switch', '.workbuddy',
-    '.workbuddy-ai', '.codebuddy', '.zcode', '.gemini\antigravity-cli') | ForEach-Object {
+    '.workbuddy-ai', '.codebuddy', '.zcode', '.dsh', '.gemini\antigravity-cli') | ForEach-Object {
     [TokenScopeAcceptancePath]::Resolve((Join-Path $homeDir $_))
+}
+$dshHome = ([string]$env:DSH_HOME).Trim()
+if ($dshHome -eq '~') { $dshHome = $homeDir }
+elseif ($dshHome -match '^~[\\/]') { $dshHome = Join-Path $homeDir $dshHome.Substring(1).TrimStart([char[]]'\/') }
+if ($dshHome -and [IO.Path]::IsPathFullyQualified($dshHome)) {
+    $protected += [TokenScopeAcceptancePath]::Resolve($dshHome)
 }
 $codeBuddyConfig = ([string]$env:CODEBUDDY_CONFIG_DIR).Trim()
 if ($codeBuddyConfig -match '^(?:[A-Za-z]:[\\/]|[\\/]{2})') {

@@ -183,7 +183,7 @@ func uiFirstCanvas(c *Case) error {
 	if err != nil {
 		return err
 	}
-	if _, err = s.Wait("Read and accept both revision 8 legal documents to continue."); err != nil {
+	if _, err = s.Wait("Read and accept both revision 9 legal documents to continue."); err != nil {
 		return err
 	}
 	frame, err := uiReadFrameTheme(s)
@@ -528,7 +528,7 @@ func uiDashboardResizing(s *Session) error {
 			n, ok := uiNamedRole(nodes, label, "radio")
 			if !ok || n.Bounds.X <= prevX || (appY >= 0 && math.Abs(n.Bounds.Y-appY) > 1) ||
 				n.Bounds.X+n.Bounds.Width > win.ContentBounds.Width {
-				return fmt.Errorf("%d×%d six-icon strip wraps or clips at %s: %+v", size[0], size[1], label, n.Bounds)
+				return fmt.Errorf("%d×%d nine-icon strip wraps or clips at %s: %+v", size[0], size[1], label, n.Bounds)
 			}
 			appY, prevX = n.Bounds.Y, n.Bounds.X
 		}
@@ -658,7 +658,7 @@ func uiVerifyAbout(s *Session, chinese bool) error {
 			return err
 		}
 		if _, err = uiWaitNode(s, "embedded revision eight "+entry.file, func(n Node) bool {
-			return strings.Contains(n.Label, "共同同意修订号：8")
+			return strings.Contains(n.Label, "共同同意修订号：9")
 		}); err != nil {
 			return err
 		}

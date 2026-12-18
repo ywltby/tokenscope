@@ -244,6 +244,157 @@
     },
     "5->5": {
       "operations": []
+    },
+    "1->6": {
+      "operations": [
+        {
+          "kind": "source_dir_to_additional_path",
+          "agent": "claude"
+        },
+        {
+          "kind": "source_dir_to_additional_path",
+          "agent": "codex"
+        },
+        {
+          "kind": "default",
+          "path": "sources.workbuddy.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.workbuddy_ai.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.antigravity_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.codebuddy_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.zcode.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.deepseek_harness.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "2->6": {
+      "operations": [
+        {
+          "kind": "default",
+          "path": "sources.workbuddy.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.workbuddy_ai.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.antigravity_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.codebuddy_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.zcode.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.deepseek_harness.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "3->6": {
+      "operations": [
+        {
+          "kind": "default",
+          "path": "sources.antigravity_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.codebuddy_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.zcode.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.deepseek_harness.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "4->6": {
+      "operations": [
+        {
+          "kind": "default",
+          "path": "sources.codebuddy_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.zcode.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.deepseek_harness.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "5->6": {
+      "operations": [
+        {
+          "kind": "default",
+          "path": "sources.deepseek_harness.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "6->6": {
+      "operations": []
     }
   }
 }

@@ -26,13 +26,14 @@ const (
 type AgentKind string
 
 const (
-	ClaudeCode     AgentKind = "claude-code"
-	Codex          AgentKind = "codex"
-	WorkBuddy      AgentKind = "workbuddy"
-	WorkBuddyAI    AgentKind = "workbuddy-ai"
-	AntigravityCLI AgentKind = "antigravity-cli"
-	CodeBuddyCLI   AgentKind = "codebuddy-cli"
-	ZCode          AgentKind = "zcode"
+	ClaudeCode      AgentKind = "claude-code"
+	Codex           AgentKind = "codex"
+	WorkBuddy       AgentKind = "workbuddy"
+	WorkBuddyAI     AgentKind = "workbuddy-ai"
+	AntigravityCLI  AgentKind = "antigravity-cli"
+	CodeBuddyCLI    AgentKind = "codebuddy-cli"
+	ZCode           AgentKind = "zcode"
+	DeepSeekHarness AgentKind = "deepseek-harness"
 
 	// DefaultAgentKind is only for callers requesting the historical default.
 	// Invalid stored identifiers must never be interpreted as Claude Code.
@@ -46,7 +47,7 @@ func (a AgentKind) IsUnknownModel(raw string) bool {
 	if a == Codex {
 		return raw == CodexUnknownModel
 	}
-	if a != AntigravityCLI && a != CodeBuddyCLI && a != ZCode {
+	if a != AntigravityCLI && a != CodeBuddyCLI && a != ZCode && a != DeepSeekHarness {
 		return false
 	}
 	raw = strings.TrimSpace(raw)
@@ -64,7 +65,7 @@ func (a AgentKind) IsUnknownModel(raw string) bool {
 func ParseAgentKind(text string) (AgentKind, error) {
 	a := AgentKind(text)
 	switch a {
-	case ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, CodeBuddyCLI, ZCode:
+	case ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, CodeBuddyCLI, ZCode, DeepSeekHarness:
 		return a, nil
 	default:
 		return "", fmt.Errorf("未知应用标识: %q", text)
@@ -108,6 +109,10 @@ type UsageEvent struct {
 	CacheWriteSplitKnown bool
 	// ZCodeSessionPresent distinguishes a text session (including "") from SQL NULL.
 	ZCodeSessionPresent bool
+	// DSHAttempt distinguishes a provisional attempt from a settled message.
+	DSHAttempt bool
+	// DSHAddOnly prevents partial input from changing existing observations.
+	DSHAddOnly bool
 }
 
 var errTokenOverflow = errors.New("token count exceeds uint64")
@@ -203,6 +208,8 @@ func (e UsageEvent) NativeIdentity() (scheme, value string, ok bool) {
 		return "workbuddy-message", IdentityPair(e.SessionID, e.RecordID), true
 	case AntigravityCLI:
 		return "antigravity-cli-step", e.SessionID + "|" + e.RecordID, true
+	case DeepSeekHarness:
+		return e.dshIdentity()
 	case CodeBuddyCLI:
 		return e.codeBuddyIdentity()
 	default:

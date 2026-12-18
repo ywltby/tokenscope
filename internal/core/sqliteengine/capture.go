@@ -1,6 +1,7 @@
 package sqliteengine
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -9,6 +10,8 @@ import (
 	"math"
 	"time"
 )
+
+const defaultLiveWALTimeout = 3 * time.Second
 
 var (
 	ErrSharingViolation = errors.New("SQLite snapshot source is in use")
@@ -50,12 +53,19 @@ type FreezeOptions struct {
 	// ExactPath requires a canonical pathname for the main file so the
 	// captured sidecars belong to that name, including on 8.3 volumes.
 	ExactPath bool
+	// AllowLiveWAL permits a strict read-only WAL fallback on Windows when
+	// the writer holds the database open in active WAL mode with -shm.
+	AllowLiveWAL bool
+	// LiveWALTimeout bounds short retries when waiting for transient WAL
+	// header updates or checkpoints. Zero uses defaultLiveWALTimeout (3s).
+	LiveWALTimeout time.Duration
 }
 
 // FrozenSQLite owns one detached main/WAL capture. Open consumes its buffers.
 type FrozenSQLite struct {
 	key, digest string
 	db, wal     []byte
+	pin         *walPin
 	sizeBytes   uint64
 	limit       int64
 	stats       *CaptureStats
@@ -65,6 +75,15 @@ type FrozenSQLite struct {
 // FreezeReadOnly copies just the source DB and optional WAL, with no SQLite
 // connection or caller retry. No file handles remain held on return.
 func FreezeReadOnly(path string, maxBytes int64, opts FreezeOptions) (*FrozenSQLite, error) {
+	return FreezeReadOnlyContext(context.Background(), path, maxBytes, opts)
+}
+
+// FreezeReadOnlyContext is like FreezeReadOnly and honors ctx cancellation
+// during live-WAL fallback retries when opts.AllowLiveWAL is enabled.
+func FreezeReadOnlyContext(ctx context.Context, path string, maxBytes int64, opts FreezeOptions) (*FrozenSQLite, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if maxBytes <= 0 || maxBytes > int64(math.MaxInt) {
 		return nil, fmt.Errorf("%w: invalid caller limit %d", ErrSnapshotTooLarge, maxBytes)
 	}
@@ -76,7 +95,7 @@ func FreezeReadOnly(path string, maxBytes int64, opts FreezeOptions) (*FrozenSQL
 	if opts.Stats != nil {
 		since = time.Now()
 	}
-	key, db, wal, err := captureFrozen(path, uint64(maxBytes), opts)
+	key, db, wal, pin, err := captureFrozen(ctx, path, uint64(maxBytes), opts)
 	if opts.Stats != nil {
 		opts.Stats.GuardDuration += time.Since(since)
 	}
@@ -93,7 +112,7 @@ func FreezeReadOnly(path string, maxBytes int64, opts FreezeOptions) (*FrozenSQL
 		_, _ = h.Write(n[:])
 		_, _ = h.Write(part)
 	}
-	return &FrozenSQLite{key: key, digest: hex.EncodeToString(h.Sum(nil)), db: db, wal: wal,
+	return &FrozenSQLite{key: key, digest: hex.EncodeToString(h.Sum(nil)), db: db, wal: wal, pin: pin,
 		sizeBytes: uint64(len(db)) + uint64(len(wal)), limit: maxBytes, stats: opts.Stats}, nil
 }
 
@@ -108,9 +127,9 @@ func (f *FrozenSQLite) Open() (*Snapshot, error) {
 		return nil, errors.New("frozen SQLite image has already been opened")
 	}
 	f.consumed = true
-	db, wal := f.db, f.wal
-	f.db, f.wal = nil, nil
-	image, err := replaySnapshotWAL(db, wal, f.limit)
+	db, wal, pin := f.db, f.wal, f.pin
+	f.db, f.wal, f.pin = nil, nil, nil
+	image, err := replaySnapshotWALPinned(db, wal, f.limit, pin)
 	if err != nil {
 		return nil, err
 	}

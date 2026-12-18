@@ -59,12 +59,12 @@ func eventuallyFrame(t *testing.T, tt *ui.Tester, ok func() bool) {
 	t.Fatalf("view did not reach expected state; visible text: %v", tt.Texts())
 }
 
-func TestRootPrivacyRevisionEightMountsNoBusiness(t *testing.T) {
+func TestRootPrivacyRevisionNineMountsNoBusiness(t *testing.T) {
 	for _, input := range []struct{ name, raw string }{
 		{"missing", ""}, {"denied", "privacy_policy_accepted = false\n"},
 		{"corrupt", "[broken\n"},
 		{"revision1", oldConsent(1)}, {"revision2", oldConsent(2)}, {"revision3", oldConsent(3)},
-		{"revision4", oldConsent(4)}, {"revision5", oldConsent(5)}, {"revision6", oldConsent(6)}, {"revision7", oldConsent(7) + "\n[ui]\ntheme='light'\n"},
+		{"revision4", oldConsent(4)}, {"revision5", oldConsent(5)}, {"revision6", oldConsent(6)}, {"revision7", oldConsent(7)}, {"revision8", oldConsent(8) + "\n[ui]\ntheme='light'\n"},
 	} {
 		t.Run(input.name, func(t *testing.T) {
 			dir := testutil.RecycledTempDir(t)

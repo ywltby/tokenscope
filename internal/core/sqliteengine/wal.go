@@ -58,12 +58,29 @@ func (sum walChecksum) matches(expected []byte) bool {
 // current-generation committed frames alter it. SQLite requires checksum words
 // selected by WAL magic, but writes stored checksums and frame metadata as BE.
 func replaySnapshotWAL(db, wal []byte, maxBytes int64) ([]byte, error) {
+	return replaySnapshotWALPinned(db, wal, maxBytes, nil)
+}
+
+func replaySnapshotWALPinned(db, wal []byte, maxBytes int64, pin *walPin) ([]byte, error) {
 	if int64(len(db)) > maxBytes {
 		return nil, &SnapshotLimitError{Actual: uint64(len(db)), Limit: uint64(maxBytes)}
 	}
 	pageSize := snapshotPageSize(db)
 	if pageSize == 0 {
 		return nil, fmt.Errorf("%w: main database page format", ErrInvalidSnapshot)
+	}
+	if pin != nil {
+		if err := verifyPinnedWALBytes(db, wal, pin); err != nil {
+			return nil, err
+		}
+		if pin.mxFrame == 0 {
+			if pin.nPage > 0 {
+				db = db[:int64(pin.nPage)*int64(pageSize)]
+			}
+			return db, nil
+		}
+		walLimit, _ := pin.walBytes(int64(pageSize))
+		wal = wal[:walLimit]
 	}
 	// An interrupted header cannot contain a commit. If the header is
 	// complete, validate it even when the WAL has no frames.
@@ -75,15 +92,25 @@ func replaySnapshotWAL(db, wal []byte, maxBytes int64) ([]byte, error) {
 		return nil, err
 	}
 	salt := wal[16:24]
+	if pin != nil && !bytes.Equal(salt, pin.salt[:]) {
+		return nil, errWALPinMismatch
+	}
 	frameSize := walFrameHeaderBytes + pageSize
 	var commitOffset, commitSize int
+	var committedPages uint32
 	for offset := walHeaderBytes; offset <= len(wal)-frameSize; offset += frameSize {
 		frame := wal[offset : offset+frameSize]
 		_, pages, current, err := validateWALFrame(&sum, salt, frame, int64(offset))
 		if err != nil {
+			if pin != nil {
+				return nil, errWALPinMismatch
+			}
 			return nil, err
 		}
 		if !current {
+			if pin != nil {
+				return nil, errWALPinMismatch
+			}
 			break
 		}
 		if pages != 0 {
@@ -91,7 +118,15 @@ func replaySnapshotWAL(db, wal []byte, maxBytes int64) ([]byte, error) {
 			if size > maxBytes {
 				return nil, &SnapshotLimitError{Actual: uint64(size), Limit: uint64(maxBytes)}
 			}
-			commitOffset, commitSize = offset+frameSize, int(size)
+			commitOffset, commitSize, committedPages = offset+frameSize, int(size), pages
+		}
+	}
+	if pin != nil {
+		if commitOffset != len(wal) || sum.left != pin.frameCksum[0] || sum.right != pin.frameCksum[1] {
+			return nil, errWALPinMismatch
+		}
+		if pin.nPage > 0 && committedPages != pin.nPage {
+			return nil, errWALPinMismatch
 		}
 	}
 	if commitOffset == 0 {
@@ -153,4 +188,48 @@ func validateWALFrame(sum *walChecksum, salt, frame []byte, offset int64) (page,
 		return 0, 0, true, fmt.Errorf("%w at %d", errWALFrameChecksum, offset)
 	}
 	return page, binary.BigEndian.Uint32(frame[4:]), true, nil
+}
+
+func verifyPinnedWALBytes(db, wal []byte, pin *walPin) error {
+	pageSize := snapshotPageSize(db)
+	if pageSize == 0 {
+		return fmt.Errorf("%w: main database page format", ErrInvalidSnapshot)
+	}
+	if pin.mxFrame == 0 {
+		if pin.nPage > 0 && int64(pin.nPage)*int64(pageSize) > int64(len(db)) {
+			return errWALPinMismatch
+		}
+		return nil
+	}
+	walLimit, ok := pin.walBytes(int64(pageSize))
+	if !ok || int64(len(wal)) < walLimit {
+		return errWALPinMismatch
+	}
+	wal = wal[:walLimit]
+	sum, err := validateWALHeader(wal[:walHeaderBytes], pageSize)
+	if err != nil {
+		return errWALPinMismatch
+	}
+	if !bytes.Equal(wal[16:24], pin.salt[:]) {
+		return errWALPinMismatch
+	}
+	frameSize := walFrameHeaderBytes + pageSize
+	var committedPages uint32
+	var commitOffset int
+	for offset := walHeaderBytes; offset <= len(wal)-frameSize; offset += frameSize {
+		_, pages, current, err := validateWALFrame(&sum, pin.salt[:], wal[offset:offset+frameSize], int64(offset))
+		if err != nil || !current {
+			return errWALPinMismatch
+		}
+		if pages != 0 {
+			commitOffset, committedPages = offset+frameSize, pages
+		}
+	}
+	if commitOffset != len(wal) || sum.left != pin.frameCksum[0] || sum.right != pin.frameCksum[1] {
+		return errWALPinMismatch
+	}
+	if pin.nPage > 0 && committedPages != pin.nPage {
+		return errWALPinMismatch
+	}
+	return nil
 }

@@ -41,13 +41,14 @@ func TestProductionRootAnchorsAreFixedWithoutEnumeratingHome(t *testing.T) {
 	ctx.Probe = func(path string) RootProbe { return RootProbe{State: Ready, Canonical: path} }
 	result := Resolve(ctx, settings.Default())
 	expect := map[model.AgentKind][]string{
-		model.ClaudeCode:     {filepath.Join(home, ".claude", "projects")},
-		model.Codex:          {filepath.Join(home, ".codex", "archived_sessions"), filepath.Join(home, ".codex", "sessions")},
-		model.WorkBuddy:      {filepath.Join(home, ".workbuddy", "projects")},
-		model.WorkBuddyAI:    {filepath.Join(home, ".workbuddy-ai", "projects")},
-		model.AntigravityCLI: {filepath.Join(home, ".gemini", "antigravity-cli")},
-		model.CodeBuddyCLI:   {filepath.Join(home, ".codebuddy", "projects")},
-		model.ZCode:          {filepath.Join(home, ".zcode", "cli", "db", "db.sqlite")},
+		model.ClaudeCode:                    {filepath.Join(home, ".claude", "projects")},
+		model.Codex:                         {filepath.Join(home, ".codex", "archived_sessions"), filepath.Join(home, ".codex", "sessions")},
+		model.WorkBuddy:                     {filepath.Join(home, ".workbuddy", "projects")},
+		model.WorkBuddyAI:                   {filepath.Join(home, ".workbuddy-ai", "projects")},
+		model.AntigravityCLI:                {filepath.Join(home, ".gemini", "antigravity-cli")},
+		model.CodeBuddyCLI:                  {filepath.Join(home, ".codebuddy", "projects")},
+		model.AgentKind("deepseek-harness"): {filepath.Join(home, ".dsh", "sessions")},
+		model.ZCode:                         {filepath.Join(home, ".zcode", "cli", "db", "db.sqlite")},
 	}
 	wantCount := 0
 	for _, paths := range expect {
@@ -140,6 +141,88 @@ func TestFilesystemProbeRecognizesRealJunctionAliasAcrossSourceRoots(t *testing.
 	for _, row := range resolved.Roots {
 		if row.State != Ready || !row.IdentityConfirmed || row.IdentityKey != original || row.ConflictWith == "" || row.SelectedForCollection() {
 			t.Fatalf("real junction alias did not produce an equal-root, two-sided refusal: %+v", row)
+		}
+	}
+}
+
+func TestDisabledDeepSeekHarnessSkipsFilesystem(t *testing.T) {
+	home := testutil.RecycledTempDir(t)
+	defaultRoot := filepath.Join(home, ".dsh", "sessions")
+	envHome := filepath.Join(home, "custom")
+	manual := filepath.Join(home, "manual")
+	var probes, lookups []string
+	ctx := Context{
+		Home:         home,
+		Env:          StartupEnv{DSHHome: envHome},
+		DefaultRoots: map[model.AgentKind][]string{model.DeepSeekHarness: {defaultRoot}},
+		Probe: func(path string) RootProbe {
+			probes = append(probes, path)
+			return RootProbe{State: Ready, Canonical: path}
+		},
+	}
+	// Exclusion and alias comparisons can touch disk independently of Probe.
+	original := canonicalLedgerPath
+	t.Cleanup(func() { canonicalLedgerPath = original })
+	canonicalLedgerPath = func(path string) (string, error) {
+		lookups = append(lookups, path)
+		return path, nil
+	}
+	cfg := settings.Default()
+	cfg.Sources.DeepSeekHarness = &settings.SourceConfig{
+		Enabled:           false,
+		AutoDiscover:      true,
+		ExcludedAutoPaths: []string{filepath.Join(home, "other")},
+		AdditionalPaths:   []settings.AdditionalSourcePath{{Path: manual, Enabled: true}},
+	}
+	disabled := Resolve(ctx, cfg)
+	if len(probes) != 0 || len(lookups) != 0 {
+		t.Errorf("disabled DeepSeek Harness probed %q and resolved %q", probes, lookups)
+	}
+	if len(disabled.Roots) != 3 {
+		t.Fatalf("lost disabled candidates: %+v", disabled.Roots)
+	}
+	for _, row := range disabled.Roots {
+		if row.IdentityConfirmed || row.EffectiveEnabled || row.SelectedForCollection() {
+			t.Errorf("disabled candidate was verified or selected: %+v", row)
+		}
+	}
+
+	probes = nil
+	cfg.Sources.DeepSeekHarness.Enabled = true
+	enabled := Resolve(ctx, cfg)
+	if len(probes) != 3 || len(enabled.Roots) != 3 {
+		t.Fatalf("expected all three roots after re-enabling: %q, %+v", probes, enabled.Roots)
+	}
+	for _, row := range enabled.Roots {
+		if !row.IdentityConfirmed || !row.SelectedForCollection() {
+			t.Errorf("re-enabled candidate was not verified and selected: %+v", row)
+		}
+	}
+}
+
+func TestDSHHome(t *testing.T) {
+	home := testutil.RecycledTempDir(t)
+	for _, p := range []string{"~", "~/custom", "~\\custom", filepath.Join(home, "custom"), "relative", " "} {
+		t.Setenv("DSH_HOME", p)
+		ctx := ContextForHome(home, CaptureStartupEnv())
+		ctx.Probe = func(s string) RootProbe { return RootProbe{State: Ready, Canonical: s} }
+		r := Resolve(ctx, settings.Default())
+		var found bool
+		for _, row := range r.Roots {
+			if row.App != "deepseek-harness" || row.Origins[0].Kind != EnvOrigin {
+				continue
+			}
+			want := filepath.Join(home, "custom", "sessions")
+			if p == "~" {
+				want = filepath.Join(home, "sessions")
+			}
+			if row.DisplayPath != want {
+				t.Errorf("got %q for %q", row.DisplayPath, p)
+			}
+			found = true
+		}
+		if found != (p != "relative" && p != " ") {
+			t.Errorf("environment candidate for %q = %v", p, found)
 		}
 	}
 }

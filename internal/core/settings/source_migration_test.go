@@ -76,7 +76,7 @@ func assertSourceMigrationNew(t *testing.T, s settings.SourceConfig, enabled boo
 	}
 }
 
-func TestPortSourcePathsSettingsFormatV5(t *testing.T) {
+func TestPortSourcePathsSettingsFormatV6(t *testing.T) {
 	t.Run("legacy_empty_dir_migrates_to_new_format_without_additional_entry", func(t *testing.T) {
 		f := newSourceMigrationFixture(t)
 		f.write(t, sourceMigrationText("claude", "  ", true))
@@ -357,14 +357,14 @@ func TestPortSourcePathsSettingsFormatV5(t *testing.T) {
 		if !f.load(t).SourceConfig(model.ZCode).Enabled {
 			t.Fatal("missing ZCode key must default to enabled")
 		}
-		f.write(t, "[sources.antigravity_cli]\nenabled = false\n[sources.zcode]\nenabled = false\n")
-		if settings.SettingsFormatRevision != 5 || f.load(t).SourceConfig(model.AntigravityCLI).Enabled {
+		f.write(t, "[sources.antigravity_cli]\nenabled = false\n[sources.deepseek_harness]\nenabled = false\n[sources.zcode]\nenabled = false\n")
+		if settings.SettingsFormatRevision != 6 || f.load(t).SourceConfig(model.AntigravityCLI).Enabled {
 			t.Fatal("settings format revision or disabled Antigravity lost")
 		}
 		if err := settings.Update(f.path, func(*settings.Settings) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
-		if f.load(t).SourceConfig(model.AntigravityCLI).Enabled || f.load(t).SourceConfig(model.ZCode).Enabled {
+		if f.load(t).SourceConfig(model.AntigravityCLI).Enabled || f.load(t).SourceConfig(model.AgentKind("deepseek-harness")).Enabled || f.load(t).SourceConfig(model.ZCode).Enabled {
 			t.Fatal("disabled Antigravity or ZCode did not roundtrip")
 		}
 	})

@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parent.parent
 def test_command(*, race, acceptance, packages, environment):
     env = {**environment, "CGO_ENABLED": "1" if race else "0", "GOWORK": "off",
            "GOFLAGS": "-tags=mygo_nowebview" + (",acceptance" if acceptance else "")}
-    env.pop("CODEBUDDY_CONFIG_DIR", None)
+    for key in ("CODEBUDDY_CONFIG_DIR", "DSH_HOME", "ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"):
+        env.pop(key, None)
     # 重型竞态包并跑会在同卷回收锁和磁盘上排队。只限制包调度，
     # 保留包内并发、竞态检测与每个包原有的超时。
     return ["go", "test", *(["-race", "-p", "1"] if race else []), *packages], env
@@ -45,7 +46,12 @@ def configured_temp_parent():
     candidate = candidate.resolve()
     profile = real_user_profile()
     protected = [profile / part for part in (".tokenscope", ".claude", ".codex", ".cc-switch",
-                                             ".workbuddy", ".workbuddy-ai", ".codebuddy", ".gemini", ".antigravity", ".zcode")]
+                                             ".workbuddy", ".workbuddy-ai", ".codebuddy", ".gemini", ".antigravity", ".zcode", ".dsh")]
+    dsh = os.environ.get("DSH_HOME", "").strip()
+    if dsh == "~" or dsh.startswith(("~/", "~\\")):
+        protected.append(profile / dsh[1:].lstrip("/\\"))
+    elif Path(dsh).is_absolute():
+        protected.append(Path(dsh))
     for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR",
                 "ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"):
         source = Path(os.environ.get(key, "").strip())
@@ -96,8 +102,6 @@ def run(*, cwd, race, acceptance, packages=("./...",)):
     env.update({key: str(sandbox) for key in ("TMP", "TEMP", "TMPDIR", "GOTMPDIR")})
     env.update({"HOME": str(sandbox / "home"), "USERPROFILE": str(sandbox / "home"),
                 "LOCALAPPDATA": str(sandbox / "local"), "APPDATA": str(sandbox / "roaming")})
-    for key in ("ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"):
-        env.pop(key, None)
     print(f"[go-tests] CGO_ENABLED={env['CGO_ENABLED']} {env['GOFLAGS']}，临时根 {sandbox}",
           file=sys.stderr, flush=True)
     try:

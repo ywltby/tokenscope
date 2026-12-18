@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
-  "kind": "patch",
-  "summary": "修复分页表格滚动触底展开时跳过新页的问题，补充升级与原生滚动回归保障。"
+  "kind": "minor",
+  "summary": "支持 DeepSeek Harness 主会话、子代理与压缩摘要用量统计，保留多副本历史并提示未覆盖的 SQLite 后端。"
 }

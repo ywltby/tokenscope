@@ -80,7 +80,7 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 		if !ok {
 			t.Fatalf("no all-app icon: %v", tt.Texts())
 		}
-		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI", "ZCode"} {
+		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI", "ZCode", "DeepSeek Harness"} {
 			n, ok := tt.AccessByRole(ui.RoleRadio, app)
 			if !ok || n.Description != app || n.Bounds.Y != first.Bounds.Y || n.Bounds.H != 32 || n.Bounds.W < 32 || n.Bounds.X+n.Bounds.W > float32(tc.w) {
 				t.Fatalf("icon %q outside row: %+v", app, n)
@@ -125,7 +125,7 @@ func TestDashboardCollectionClockAndStickyNavigation(t *testing.T) {
 	}
 }
 
-func TestDashboardCyclesAllSevenAppFilters(t *testing.T) {
+func TestDashboardCyclesAllEightAppFilters(t *testing.T) {
 	b, _ := testUsage(t)
 	var options report.SummaryOptions
 	b.OnQueryChange = func(current report.SummaryOptions) { options = current }
@@ -142,6 +142,7 @@ func TestDashboardCyclesAllSevenAppFilters(t *testing.T) {
 		{"Antigravity CLI", model.AntigravityCLI},
 		{"CodeBuddy CLI", model.CodeBuddyCLI},
 		{"ZCode", model.ZCode},
+		{"DeepSeek Harness", model.DeepSeekHarness},
 	} {
 		if i == 0 {
 			click(t, tt, app.name)

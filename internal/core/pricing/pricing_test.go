@@ -159,7 +159,7 @@ func TestPricingCoreCacheWriteTierAndEstimatedZeroSemantics(t *testing.T) {
 		t.Fatalf("online missing cache rate was conflated with actual price: %+v", got)
 	}
 	coreAdd(p, "unknown", TierExternal, PriceRates{Input: coreRate(t, "2")})
-	if p.EstimateForAgent(model.AntigravityCLI, " UnKnOwN ", model.TokenCounts{Input: 1}, at) != nil ||
+	if p.EstimateForAgent(model.DeepSeekHarness, "unknown", model.TokenCounts{Input: 1}, at) != nil || p.EstimateForAgent(model.AntigravityCLI, " UnKnOwN ", model.TokenCounts{Input: 1}, at) != nil ||
 		p.EstimateForAgent(model.Codex, " UnKnOwN ", model.TokenCounts{Input: 1}, at) == nil {
 		t.Fatal("agent-specific unknown sentinel widened or narrowed")
 	}

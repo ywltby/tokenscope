@@ -154,11 +154,11 @@ func (msgs Messages) LegalAuthority() string {
 	return Catalog.Format(msgs.locale, "legalAuthority", nil)
 }
 
-// PairedConsent says "请阅读并同意两份修订 8 法律文档后继续。"
+// PairedConsent says "请阅读并同意两份修订 9 法律文档后继续。"
 // in the language the app shows.
 func PairedConsent() string { return In(i18n.Locale()).PairedConsent() }
 
-// PairedConsent says "请阅读并同意两份修订 8 法律文档后继续。"
+// PairedConsent says "请阅读并同意两份修订 9 法律文档后继续。"
 // in the language of msgs.
 func (msgs Messages) PairedConsent() string {
 	return Catalog.Format(msgs.locale, "pairedConsent", nil)
@@ -1282,6 +1282,26 @@ func SourceUnreadable(app string, path string) string {
 // in the language of msgs.
 func (msgs Messages) SourceUnreadable(app string, path string) string {
 	return Catalog.Format(msgs.locale, "sourceUnreadable", map[string]any{"app": app, "path": path})
+}
+
+// DshEnvIgnored says "已忽略 {path} 中的相对路径。请使用绝对路径或以 ~/ 开头的路径，然后重启 TokenScope。"
+// in the language the app shows.
+func DshEnvIgnored(path string) string { return In(i18n.Locale()).DshEnvIgnored(path) }
+
+// DshEnvIgnored says "已忽略 {path} 中的相对路径。请使用绝对路径或以 ~/ 开头的路径，然后重启 TokenScope。"
+// in the language of msgs.
+func (msgs Messages) DshEnvIgnored(path string) string {
+	return Catalog.Format(msgs.locale, "dshEnvIgnored", map[string]any{"path": path})
+}
+
+// DshSqliteUnsupported says "DeepSeek Harness 仅读取 JSONL 日志，未统计 {path} 下的 SQLite 会话库。"
+// in the language the app shows.
+func DshSqliteUnsupported(path string) string { return In(i18n.Locale()).DshSqliteUnsupported(path) }
+
+// DshSqliteUnsupported says "DeepSeek Harness 仅读取 JSONL 日志，未统计 {path} 下的 SQLite 会话库。"
+// in the language of msgs.
+func (msgs Messages) DshSqliteUnsupported(path string) string {
+	return Catalog.Format(msgs.locale, "dshSqliteUnsupported", map[string]any{"path": path})
 }
 
 // ZcodeCoverage says "ZCode 仅统计请求账本，早期会话可能缺少记录。"

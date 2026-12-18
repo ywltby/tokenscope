@@ -31,11 +31,12 @@ func TestPortSourceOverlapIncludesImplicitDefaultAndArchivedRoots(t *testing.T) 
 	// resolver does. The older effective_source_dirs helper used input order.
 	want := map[model.AgentKind][]string{
 		model.ClaudeCode: {claude}, model.Codex: {archive, active},
-		model.WorkBuddy:      {filepath.Join(home, ".workbuddy", "projects")},
-		model.WorkBuddyAI:    {filepath.Join(home, ".workbuddy-ai", "projects")},
-		model.AntigravityCLI: {filepath.Join(home, ".gemini", "antigravity-cli")},
-		model.CodeBuddyCLI:   {filepath.Join(home, ".codebuddy", "projects")},
-		model.ZCode:          {filepath.Join(home, ".zcode", "cli", "db", "db.sqlite")},
+		model.WorkBuddy:       {filepath.Join(home, ".workbuddy", "projects")},
+		model.WorkBuddyAI:     {filepath.Join(home, ".workbuddy-ai", "projects")},
+		model.AntigravityCLI:  {filepath.Join(home, ".gemini", "antigravity-cli")},
+		model.CodeBuddyCLI:    {filepath.Join(home, ".codebuddy", "projects")},
+		model.DeepSeekHarness: {filepath.Join(home, ".dsh", "sessions")},
+		model.ZCode:           {filepath.Join(home, ".zcode", "cli", "db", "db.sqlite")},
 	}
 	resolved := discovery.Resolve(d, settings.Settings{})
 	var enabled = make(map[model.AgentKind][]string)

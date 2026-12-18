@@ -97,11 +97,12 @@ func loadNative(profile, session string, steps []uint64, stats *sqliteengine.Cap
 	if stats == nil {
 		stats = new(sqliteengine.CaptureStats)
 	}
-	// A busy native member is classified as unusable, without a probe,
-	// sleep, or follow-up attempt. Workspaces own their separate policy.
+	// A busy non-WAL native member is classified as unusable, without a probe,
+	// sleep, or follow-up attempt. Active WAL members use the OS-level read-only
+	// WAL pin while keeping the authorized conversations directory boundary.
 	frozen, err := sqliteengine.FreezeReadOnly(
 		filepath.Join(profile, "conversations", session+".db"),
-		nativeSnapshotBytes, sqliteengine.FreezeOptions{NativeParent: profile, Stats: stats},
+		nativeSnapshotBytes, sqliteengine.FreezeOptions{NativeParent: profile, Stats: stats, AllowLiveWAL: true},
 	)
 	if err != nil {
 		state := NativeUnusable
