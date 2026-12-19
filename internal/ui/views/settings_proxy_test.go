@@ -62,12 +62,17 @@ func TestProxyTabModesHintsAndPersistence(t *testing.T) {
 		save := func(mode, addr string) {
 			t.Helper()
 			click(t, tt, "Save proxy settings")
-			eventuallyFrame(t, tt, func() bool { s := prefs.Snapshot().Proxy; return !s.Saving && s.Value.Mode == mode })
+			// The write may finish between Frame and Snapshot. Wait for
+			// the confirmed value and the frame that actually renders it.
+			eventuallyFrame(t, tt, func() bool {
+				s := prefs.Snapshot().Proxy
+				_, visible := tt.Find("Proxy settings saved")
+				return !s.Saving && s.Err == nil && s.Value.Mode == mode && s.Value.Address == addr && visible
+			})
 			s, err := load()
 			if err != nil || s.Proxy.Mode != mode || s.Proxy.Address != addr {
 				t.Fatalf("%+v %v", s.Proxy, err)
 			}
-			present(t, tt, "Proxy settings saved")
 		}
 		click(t, tt, "Direct")
 		present(t, tt, "This mode ignores these variables.")

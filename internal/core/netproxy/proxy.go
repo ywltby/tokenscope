@@ -187,10 +187,14 @@ func windowsRoute(target *url.URL, servers, bypass string) (*url.URL, error) {
 			}
 		}
 	}
-	var fallback string
+	var fallback, socks string
+	var hasSOCKS bool
 	for _, entry := range strings.FieldsFunc(servers, split) {
 		scheme, endpoint, assigned := strings.Cut(entry, "=")
 		if assigned {
+			if strings.EqualFold(scheme, "socks") || strings.EqualFold(scheme, "socks5") {
+				socks, hasSOCKS = endpoint, true
+			}
 			if strings.EqualFold(scheme, target.Scheme) {
 				fallback = endpoint
 				if fallback == "" {
@@ -202,10 +206,24 @@ func windowsRoute(target *url.URL, servers, bypass string) (*url.URL, error) {
 			fallback = entry
 		}
 	}
+	if fallback == "" && hasSOCKS {
+		if !strings.Contains(socks, "://") {
+			socks = "socks5://" + socks
+		}
+		u, err := systemEndpoint(socks)
+		if err != nil || (u.Scheme != "socks5" && u.Scheme != "socks5h") {
+			return nil, ErrSystem
+		}
+		return u, nil
+	}
 	if fallback == "" || strings.EqualFold(fallback, "DIRECT") {
 		return nil, nil
 	}
-	u, err := parseAddress(fallback, false)
+	return systemEndpoint(fallback)
+}
+
+func systemEndpoint(raw string) (*url.URL, error) {
+	u, err := parseAddress(raw, false)
 	if err != nil || u.User != nil {
 		return nil, ErrSystem
 	}
