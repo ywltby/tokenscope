@@ -17,6 +17,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
 	"github.com/ywltby/tokenscope/internal/testutil"
+	"github.com/ywltby/tokenscope/internal/ui/theme"
 	"github.com/ywltby/tokenscope/locales"
 )
 
@@ -80,7 +81,38 @@ func TestDashboardCostCoverage(t *testing.T) {
 			tt := newViewTester(readyRoot(t, &Business{Dashboard: ctl, Initial: spec}).Render, 1280, 1460)
 			tt.SetLocale("en")
 			tt.Frame()
-			_, detail := dashboardCostButtons(t, tt, tc.display)
+			var detail ui.Rect
+			for _, dark := range []bool{true, false} {
+				tt.SetDark(dark)
+				tt.Frame()
+				hero, group, footer, request := dashboardCostButtons(t, tt, tc.display)
+				detail = request
+				p := theme.Palette(dark)
+				totalInk, rowInk := p.Text, p.Text
+				if tc.amount == "" {
+					totalInk = p.Warning
+				}
+				if tc.unpriced {
+					rowInk = p.Warning
+				}
+				img := tt.Image()
+				check := func(place string, r ui.Rect, ink ui.Color) {
+					t.Helper()
+					for y := int(r.Y); y < int(r.Y+r.H); y++ {
+						for x := int(r.X); x < int(r.X+r.W); x++ {
+							pixel := img.RGBAAt(x, y)
+							if pixel.R == ink.R && pixel.G == ink.G && pixel.B == ink.B {
+								return
+							}
+						}
+					}
+					t.Errorf("%s %s dark=%v: missing text color %v", place, tc.display, dark, ink)
+				}
+				check("range", hero, totalInk)
+				check("total", footer, totalInk)
+				check("group", group, rowInk)
+				check("request", request, rowInk)
+			}
 			tt.ClickAt(detail.X+detail.W/2, detail.Y+detail.H/2)
 			present(t, tt, "Row cost")
 			if tc.unpriced {
@@ -207,7 +239,7 @@ func TestDashboardZeroRequestDailyContribution(t *testing.T) {
 	if a.Totals.Requests != 0 || tt.HasText("No usage in this range") {
 		t.Fatalf("daily zero ledger amount: %v", tt.Texts())
 	}
-	btn, _ := dashboardCostButtons(t, tt, "$0.00")
+	btn, _, _, _ := dashboardCostButtons(t, tt, "$0.00")
 	tt.ClickAt(btn.X+btn.W/2, btn.Y+btn.H/2)
 	present(t, tt, "Current scope")
 	present(t, tt, locales.In("en").HistoricalCost())
@@ -215,14 +247,14 @@ func TestDashboardZeroRequestDailyContribution(t *testing.T) {
 
 // Costs are buttons. Check the range, data row, footer and request row
 // separately so a matching amount in another panel cannot hide a regression.
-func dashboardCostButtons(t *testing.T, tt *ui.Tester, want string) (hero, detail ui.Rect) {
+func dashboardCostButtons(t *testing.T, tt *ui.Tester, want string) (hero, group, footer, detail ui.Rect) {
 	t.Helper()
 	agg, ok := tt.AccessByRole(ui.RoleTable, "Aggregation")
 	grid, found := tt.AccessByRole(ui.RoleTable, "Request details")
 	if !ok || !found {
 		t.Fatal("missing aggregation or request table")
 	}
-	groupCount := 0
+	var groupButtons []ui.Rect
 	for _, n := range tt.AccessAll() {
 		if n.Role != ui.RoleButton || n.Name != want || n.Offscreen {
 			continue
@@ -231,13 +263,17 @@ func dashboardCostButtons(t *testing.T, tt *ui.Tester, want string) (hero, detai
 		case y < agg.Bounds.Y:
 			hero = n.Bounds
 		case y < agg.Bounds.Y+agg.Bounds.H:
-			groupCount++
+			groupButtons = append(groupButtons, n.Bounds)
 		case y >= grid.Bounds.Y && y < grid.Bounds.Y+grid.Bounds.H:
 			detail = n.Bounds
 		}
 	}
-	if hero.W == 0 || groupCount != 2 || detail.W == 0 {
-		t.Fatalf("want %s in all four places, got range=%v, group buttons=%d, detail=%v: %v", want, hero, groupCount, detail, tt.Texts())
+	if hero.W == 0 || len(groupButtons) != 2 || detail.W == 0 {
+		t.Fatalf("want %s in all four places, got range=%v, group buttons=%d, detail=%v: %v", want, hero, len(groupButtons), detail, tt.Texts())
 	}
-	return hero, detail
+	group, footer = groupButtons[0], groupButtons[1]
+	if group.Y > footer.Y {
+		group, footer = footer, group
+	}
+	return hero, group, footer, detail
 }

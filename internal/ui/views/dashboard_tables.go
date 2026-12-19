@@ -141,10 +141,13 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 	draw := func(g aggregate.Group, col int, footer bool) {
 		if col == 6 {
 			costKey := "footer-cost"
-			if !footer {
+			cost := groupCost(g, m, lang)
+			if footer {
+				cost.Scope = components.CostTableTotal
+			} else {
 				costKey = "data-cost/" + g.Key
 			}
-			components.CostPopover(c.Key(costKey), p, groupCost(g, m, lang))
+			components.CostPopover(c.Key(costKey), p, cost)
 			return
 		}
 		text := ui.Text(c, cell(g, col)).FontFeatures("tnum").TextAlign(ui.Center)

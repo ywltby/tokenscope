@@ -13,6 +13,7 @@ type CostScope uint8
 const (
 	CostRow CostScope = iota
 	CostRange
+	CostTableTotal
 )
 
 type CostPart struct {
@@ -59,7 +60,7 @@ func CostPopover(c *ui.Context, p theme.Tokens, o CostPopoverOptions) ui.Element
 	amount := format.Money(o.Amount, format.Summary, o.Locale)
 	unknown := amount[0] != '$' && amount[0] != '-'
 	ink := p.Text
-	if unknown || o.Partial {
+	if unknown || (o.Scope == CostRow && o.Partial) {
 		ink = p.Warning
 	}
 	size := o.FontSize
