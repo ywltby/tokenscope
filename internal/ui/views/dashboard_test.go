@@ -97,6 +97,41 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 	}
 }
 
+func TestDashboardDesktopIconsKeepTheirOwnColors(t *testing.T) {
+	b, _ := testUsage(t)
+	near := func(a, b uint8) bool { return math.Abs(float64(a)-float64(b)) <= 18 }
+	for _, dark := range []bool{false, true} {
+		tt := ui.NewTesterWith(readyRoot(t, b).Render, 980, 620, interactionTesterOptions(dark))
+		tt.SetLocale("en")
+		tt.Frame()
+		img := tt.Image()
+		for _, tc := range []struct {
+			app    string
+			dx, dy int
+			want   ui.Color
+		}{
+			// Sample the interior of each mark and its background at 18 DIP.
+			{"ZCode", -6, 0, ui.Hex("#0b0b0b")},
+			{"ZCode", 0, 0, ui.Hex("#ffffff")},
+			{"DeepSeek Harness", 0, -6, ui.Hex("#fafafa")},
+			{"DeepSeek Harness", -3, -3, ui.Hex("#30343d")},
+			{"Xiaomi MiMo", 0, 0, ui.Hex("#000000")},
+			{"Xiaomi MiMo", 4, 3, ui.Hex("#fff2e4")},
+			{"Xiaomi MiMo", -3, -3, ui.Hex("#fff2e4")},
+		} {
+			n, ok := tt.AccessByRole(ui.RoleRadio, tc.app)
+			if !ok || n.Offscreen {
+				t.Fatalf("%s filter not visible", tc.app)
+			}
+			x, y := int(n.Bounds.X+n.Bounds.W/2)+tc.dx, int(n.Bounds.Y+n.Bounds.H/2)+tc.dy
+			got := img.RGBAAt(x, y)
+			if !near(got.R, tc.want.R) || !near(got.G, tc.want.G) || !near(got.B, tc.want.B) {
+				t.Errorf("%s dark=%v offset=(%d,%d) got %v, want near %v", tc.app, dark, tc.dx, tc.dy, got, tc.want)
+			}
+		}
+	}
+}
+
 func TestDashboardCollectionClockAndStickyNavigation(t *testing.T) {
 	b, _ := testUsage(t)
 	state := collectionstatus.Status{Phase: collectionstatus.Succeeded}

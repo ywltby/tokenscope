@@ -64,7 +64,7 @@ TokenScope 是长期查看 AI 用量、请求明细和估算费用的工具。�
 
 ### 筛选与状态
 
-- 筛选固定两行。第一行十个纯图标（全部、Claude Code、Codex、WorkBuddy、WorkBuddy AI、Antigravity CLI、CodeBuddy CLI、ZCode、DeepSeek Harness、Xiaomi MiMo），在最小窗宽不折行、不溢出。随包图标位于 `resources/icons/`，ZCode 使用项目自绘的 Z 字形，DeepSeek Harness 使用蓝色 D 形箭头，Xiaomi MiMo 使用橙底白色 M 字形，两个 WorkBuddy 应用共用图标、可访问名称各自独立。「全部」与 Codex 随文字配色，其他图标保留源文件中的颜色。第二行先日期，再按日/模型/项目/应用分段，不把时区搬进标题。
+- 筛选固定两行。第一行十个纯图标（全部、Claude Code、Codex、WorkBuddy、WorkBuddy AI、Antigravity CLI、CodeBuddy CLI、ZCode、DeepSeek Harness、Xiaomi MiMo），在最小窗宽不折行、不溢出。随包图标位于 `resources/icons/`，ZCode 使用黑底白色 Z，DeepSeek Harness 使用浅底深色鲸鱼，Xiaomi MiMo 使用黑底米白色四块图形，两个 WorkBuddy 应用共用图标、可访问名称各自独立。「全部」与 Codex 随文字配色，其他图标保留源文件中的颜色。第二行先日期，再按日/模型/项目/应用分段，不把时区搬进标题。
 - 分段控件的命中区高 32px，单一选中高亮与四边等距。冷启动和重排时直接就位，只在切换时播放位移动效。方向键切换，Tab 进入或离开。焦点与选中可区分。
 - 「全部时间」是普通日历图标。选预设后显示短标签与选中材质，长标签可省略但提示与无障碍名称给出完整范围。「当日」、24h、7d、14d、30d 和「全部时间」快捷项单击生效并关闭。自定义按钮显示短日期或时刻范围，「至今」写为起点加「起」，跨年或非当前年份明确写年份。自定义在实色面板中使用原生可编辑 `yyyy-MM-dd`、24 小时制 `HH:mm` 字段及内联 `ui.Calendar`，时间默认 00:00/23:59；「结束于现在」禁用结束字段，确认才提交，取消或 Escape 丢弃草稿。
 - 标题行放刷新和状态胶囊。正常显示静态绿点「已更新」，真实采集显示「正在读取」并保留最低可见期；采集失败、状态不可用与「已更新 · 部分异常」可区分。「刷新中」查询在途优先。旧缓存保留上次数据并标记，失败有动作，不以整屏遮罩替换。实际间隔与最近读取可在提示查看，不常驻具体时刻。

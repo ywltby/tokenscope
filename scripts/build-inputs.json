@@ -200,7 +200,7 @@
       ]
     },
     {
-      "path": "resources/icons/deepseek-harness.svg",
+      "path": "resources/icons/deepseek-harness.png",
       "kind": "file",
       "consumers": [
         {
@@ -214,7 +214,7 @@
       ]
     },
     {
-      "path": "resources/icons/mimo.svg",
+      "path": "resources/icons/mimo.png",
       "kind": "file",
       "consumers": [
         {

@@ -24,7 +24,7 @@ import (
 )
 
 var agentIDs = [...]model.AgentKind{"", model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo}
-var agentSVG = [len(agentIDs)]*ui.SVG{
+var agentIcons = [len(agentIDs)]ui.ImageSource{
 	lineIcon(`<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>`),
 	icons.Claude, icons.OpenAI, icons.WorkBuddy, icons.WorkBuddy, icons.Antigravity, icons.CodeBuddy, icons.ZCode, icons.DeepSeekHarness, icons.MiMo,
 }
@@ -245,10 +245,10 @@ func (v *DashboardView) filters(c *ui.Context, p theme.Tokens, m locales.Message
 		if i == 0 {
 			label = m.AllApps()
 		}
-		symbol := agentSVG[i]
+		symbol := agentIcons[i]
 		appItems[i] = components.Segment{Label: label, Icon: func(c *ui.Context, ink ui.Color) {
-			if id == "" || id == model.Codex {
-				ui.Icon(c, symbol).Size(18, 18).TextColor(ink).AccessHidden(true)
+			if glyph, ok := symbol.(*ui.SVG); ok && (id == "" || id == model.Codex) {
+				ui.Icon(c, glyph).Size(18, 18).TextColor(ink).AccessHidden(true)
 			} else {
 				ui.Image(c, symbol).Size(18, 18).AccessHidden(true)
 			}

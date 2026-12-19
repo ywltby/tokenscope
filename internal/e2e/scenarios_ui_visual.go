@@ -257,9 +257,24 @@ func uiAppIconPixels(c *Case, tag string, dark bool, nodes []Node, img image.Ima
 			return fmt.Errorf("%s icon %q missing its accessible label/tooltip", tag, app)
 		}
 		r := uiPixelRect(n.Bounds, content, img.Bounds())
+		// These desktop logos have their own tile. Check both colors so
+		// a plain monochrome glyph or the control background cannot pass.
+		var tile color.NRGBA
+		switch app {
+		case "ZCode":
+			tile = color.NRGBA{R: 11, G: 11, B: 11, A: 255}
+		case "Xiaomi MiMo":
+			tile = color.NRGBA{A: 255}
+		case "DeepSeek Harness":
+			tile = color.NRGBA{R: 250, G: 250, B: 250, A: 255}
+		}
+		tilePixels := 0
 		for y := r.Min.Y + r.Dy()/4; y < r.Max.Y-r.Dy()/4; y++ {
 			for x := r.Min.X + r.Dx()/4; x < r.Max.X-r.Dx()/4; x++ {
 				p := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+				if tile.A != 0 && uiSameColor(p, tile, 5) {
+					tilePixels++
+				}
 				switch app {
 				case "Codex":
 					if uiSameColor(p, color.NRGBA{R: ink.R, G: ink.G, B: ink.B, A: 255}, 4) {
@@ -279,15 +294,15 @@ func uiAppIconPixels(c *Case, tag string, dark bool, nodes []Node, img image.Ima
 						counts[app]++
 					}
 				case "Xiaomi MiMo":
-					if uiSameColor(p, color.NRGBA{R: 243, G: 107, B: 33, A: 255}, 5) {
+					if uiSameColor(p, color.NRGBA{R: 255, G: 242, B: 228, A: 255}, 5) {
 						counts[app]++
 					}
 				case "DeepSeek Harness":
-					if uiSameColor(p, color.NRGBA{R: 50, G: 122, B: 245, A: 255}, 5) {
+					if uiSameColor(p, color.NRGBA{R: 48, G: 52, B: 61, A: 255}, 5) {
 						counts[app]++
 					}
 				case "ZCode":
-					if uiSameColor(p, color.NRGBA{R: 64, G: 119, B: 187, A: 255}, 4) {
+					if uiSameColor(p, color.NRGBA{R: 255, G: 255, B: 255, A: 255}, 4) {
 						counts[app]++
 					}
 
@@ -297,6 +312,9 @@ func uiAppIconPixels(c *Case, tag string, dark bool, nodes []Node, img image.Ima
 					}
 				}
 			}
+		}
+		if tile.A != 0 && tilePixels < 5 {
+			return fmt.Errorf("%s %s icon has only %d expected background pixels", tag, app, tilePixels)
 		}
 		if counts[app] < 5 {
 			return fmt.Errorf("%s %s icon has only %d expected ink pixels", tag, app, counts[app])
