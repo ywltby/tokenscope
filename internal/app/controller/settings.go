@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/netproxy"
 	"github.com/ywltby/tokenscope/internal/core/settings"
 )
 
@@ -50,6 +51,7 @@ type SettingsSnapshot struct {
 	ReadError                 error
 	CloseAction               SettingState[CloseAction]
 	PriceAutoSync             SettingState[bool]
+	Proxy                     SettingState[netproxy.Config]
 	CollectInterval           SettingState[uint32]
 	Sources                   map[model.AgentKind]SourceSettingState
 	Theme, Language, Timezone SettingState[string]
@@ -81,7 +83,7 @@ type sourceSetting struct {
 }
 
 type settingsReadFence struct {
-	epoch, closeAction, priceAutoSync          uint64
+	epoch, closeAction, priceAutoSync, proxy   uint64
 	sources                                    map[model.AgentKind][2]uint64
 	theme, language, timezone, colors, filters uint64
 	interval                                   intervalReadFence
@@ -102,6 +104,7 @@ type SettingsController struct {
 	readError                 error
 	closeAction               settingField[CloseAction]
 	autoSync                  settingField[bool]
+	proxy                     settingField[netproxy.Config]
 	interval                  settingField[uint32]
 	intervalReadSequence      uint64
 	intervalLastRead          uint64
@@ -137,7 +140,7 @@ func (c *SettingsController) Snapshot() SettingsSnapshot {
 	defer c.mu.Unlock()
 	s := SettingsSnapshot{
 		Loading: c.readDone != nil, ReadError: c.readError,
-		CloseAction: c.closeAction.state, PriceAutoSync: c.autoSync.state,
+		CloseAction: c.closeAction.state, PriceAutoSync: c.autoSync.state, Proxy: c.proxy.state,
 		Theme: c.theme.state, Language: c.language.state, Timezone: c.timezone.state, TokenColors: c.colors.state, ViewFilters: cloneViewFilters(c.filters.state.Value),
 		CollectInterval: c.interval.state, Sources: make(map[model.AgentKind]SourceSettingState, len(c.sources)),
 	}
@@ -168,7 +171,7 @@ func (c *SettingsController) Refresh() <-chan struct{} {
 
 func (c *SettingsController) readFenceLocked() settingsReadFence {
 	fence := settingsReadFence{
-		epoch: c.epoch, closeAction: c.closeAction.revision, priceAutoSync: c.autoSync.revision,
+		epoch: c.epoch, closeAction: c.closeAction.revision, priceAutoSync: c.autoSync.revision, proxy: c.proxy.revision,
 		theme: c.theme.revision, language: c.language.revision, timezone: c.timezone.revision, colors: c.colors.revision, filters: c.filters.revision,
 		interval: c.beginIntervalReadLocked(), sources: make(map[model.AgentKind][2]uint64, len(c.sources)),
 	}
@@ -192,6 +195,7 @@ func (c *SettingsController) refresh(done chan struct{}, fence settingsReadFence
 			c.readError = err
 			c.closeAction.state.Known = false
 			c.autoSync.state.Known = false
+			c.proxy.state.Known = false
 		}
 		again := c.readAgain
 		c.readAgain = false
@@ -216,6 +220,7 @@ func (c *SettingsController) adoptSettingsLocked(value settings.Settings, fence 
 	}
 	c.closeAction.adopt(action, fence.closeAction)
 	c.autoSync.adopt(value.PriceAutoSync, fence.priceAutoSync)
+	c.proxy.adopt(value.Proxy, fence.proxy)
 	c.adoptPreferences(value, fence)
 	c.adoptIntervalLocked(value, fence.interval, false)
 	for agent, source := range c.sources {
@@ -295,6 +300,14 @@ func (c *SettingsController) SetCloseAction(action CloseAction) <-chan struct{} 
 				s.CloseAction = &value
 			}
 		})
+}
+
+func (c *SettingsController) SetProxy(config netproxy.Config) <-chan struct{} {
+	next, err := config.Normalized()
+	if err != nil {
+		return nil
+	}
+	return beginSettingWrite(c, &c.proxy, next, writeOptions{}, func(s *settings.Settings, v netproxy.Config) { s.Proxy = v })
 }
 
 func (c *SettingsController) SetPriceAutoSync(enabled bool) <-chan struct{} {

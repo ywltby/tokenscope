@@ -76,7 +76,7 @@ func assertSourceMigrationNew(t *testing.T, s settings.SourceConfig, enabled boo
 	}
 }
 
-func TestPortSourcePathsSettingsFormatV7(t *testing.T) {
+func TestPortSourcePathsSettingsFormatV8(t *testing.T) {
 	t.Run("legacy_empty_dir_migrates_to_new_format_without_additional_entry", func(t *testing.T) {
 		f := newSourceMigrationFixture(t)
 		f.write(t, sourceMigrationText("claude", "  ", true))
@@ -358,7 +358,7 @@ func TestPortSourcePathsSettingsFormatV7(t *testing.T) {
 			t.Fatal("missing ZCode key must default to enabled")
 		}
 		f.write(t, "[sources.antigravity_cli]\nenabled = false\n[sources.deepseek_harness]\nenabled = false\n[sources.zcode]\nenabled = false\n[sources.mimo]\nenabled = false\n")
-		if settings.SettingsFormatRevision != 7 || f.load(t).SourceConfig(model.AntigravityCLI).Enabled {
+		if settings.SettingsFormatRevision != 8 || f.load(t).SourceConfig(model.AntigravityCLI).Enabled {
 			t.Fatal("settings format revision or disabled Antigravity lost")
 		}
 		if err := settings.Update(f.path, func(*settings.Settings) error { return nil }); err != nil {

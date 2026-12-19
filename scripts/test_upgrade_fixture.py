@@ -557,6 +557,29 @@ class UpgradeFixtureCase(unittest.TestCase):
             self.assertEqual(rules[old, 5], [*rules[old, 4], *added])
         self.assertEqual(rules[5, 5], [])
 
+    def test_format_8_defaults_to_system_and_preserves_manual_proxy(self):
+        rules = fixture.load_migrations()
+        default = {"kind": "default", "path": "proxy_mode", "value": "system", "allow_missing": True}
+        for old in range(1, 8):
+            self.assertEqual(rules[old, 8], [*rules[old, 7], default])
+        self.assertEqual(rules[8, 8], [])
+        original = self.original_with_dir("price_auto_sync = false\n")
+        current = "privacy_policy_accepted = true\nprice_auto_sync = false\n"
+        for extra in ("", 'proxy_mode = "system"\n'):
+            self.write_current(current + extra)
+            self.assertTrue(fixture.verify_settings(self.data, original, 7, 8)["ok"])
+        self.write_current(current + 'proxy_mode = "direct"\n')
+        with self.assertRaisesRegex(ValueError, "proxy_mode"):
+            fixture.verify_settings(self.data, original, 7, 8)
+
+        manual = 'proxy_mode = "manual"\nproxy_address = "http://127.0.0.1:7897"\n'
+        original = self.original_with_dir(manual)
+        self.write_current(current + manual)
+        self.assertTrue(fixture.verify_settings(self.data, original, 8, 8)["ok"])
+        self.write_current(current + manual.replace("7897", "9999"))
+        with self.assertRaisesRegex(ValueError, "proxy_address"):
+            fixture.verify_settings(self.data, original, 8, 8)
+
     def test_format_7_adds_only_mimo_and_preserves_existing_switches(self):
         rules = fixture.load_migrations()
         added = {"kind": "default", "path": "sources.mimo.enabled", "value": True, "allow_missing": True}

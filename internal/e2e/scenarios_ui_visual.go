@@ -184,7 +184,7 @@ func uiVisualSize(s *Session, mode string, size [2]int) error {
 		return fmt.Errorf("%s off switch has contrast %.2f:1, want at least %.1f:1", tag, ratio, minimum)
 	}
 	if size[0] == 1280 {
-		for _, section := range []string{"General", "Usage data", "Pricing", "Appearance", "About"} {
+		for _, section := range []string{"General", "Usage data", "Pricing", "Proxy", "Appearance", "About"} {
 			if err = s.Press(section); err != nil {
 				return err
 			}

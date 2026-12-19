@@ -31,7 +31,11 @@ func uiSystem(c *Case) error {
 	if err := uiSeedCharts(c); err != nil {
 		return err
 	}
-	s, err := c.Start(map[string]string{"TOKENSCOPE_ACCEPTANCE_TEST_CASE": "chart-transition"})
+	s, err := c.Start(map[string]string{
+		"TOKENSCOPE_ACCEPTANCE_TEST_CASE": "chart-transition",
+		"HTTPS_PROXY":                     "http://127.0.0.1:1",
+		"HTTP_PROXY":                      "http://127.0.0.1:2",
+	})
 	if err != nil {
 		return err
 	}
@@ -104,6 +108,20 @@ func uiSystem(c *Case) error {
 		return err
 	}
 	if _, err = s.Wait("界面语言"); err != nil {
+		return err
+	}
+	if err = s.Press("代理"); err != nil {
+		return err
+	}
+	for _, label := range []string{"跟随系统", "直连", "手动指定", "检测到环境变量 HTTPS_PROXY, HTTP_PROXY"} {
+		if _, err = s.Wait(label); err != nil {
+			return err
+		}
+	}
+	if err = uiVisualSettle(c); err != nil {
+		return err
+	}
+	if err = s.Capture("proxy-zh-dark"); err != nil {
 		return err
 	}
 	if err = s.Press("关于"); err != nil {

@@ -18,12 +18,14 @@ const (
 	sectionSources
 	sectionUsage
 	sectionPricing
+	sectionProxy
 	sectionAppearance
 	sectionAbout
 	sectionCount
 )
 
 type SettingsView struct {
+	proxy                    proxyDraft
 	section                  int
 	scroll                   [sectionCount]pageScroll
 	resetOpen                bool
@@ -57,7 +59,7 @@ func (v *SettingsView) render(c *ui.Context, p theme.Tokens, m locales.Messages,
 		margin, top = 20, 112
 	}
 	contentW := min(1200, w-2*margin)
-	sections := [sectionCount]string{m.General(), m.DataSources(), m.UsageData(), m.Pricing(), m.Appearance(), m.About()}
+	sections := [sectionCount]string{m.General(), m.DataSources(), m.UsageData(), m.Pricing(), m.Proxy(), m.Appearance(), m.About()}
 	showSection := func() {
 		idx := v.section
 		v.scroll[idx].element(c.Key(sectionsKey(idx))).Label(sections[idx]).Children(func() {
@@ -75,6 +77,8 @@ func (v *SettingsView) render(c *ui.Context, p theme.Tokens, m locales.Messages,
 					v.usage(c.Key("usage"), p, m, s, b)
 				case sectionPricing:
 					v.prices(c.Key("prices"), p, m, lang, dark, s, b, h-top)
+				case sectionProxy:
+					v.proxy.render(c.Key("proxy"), p, m, s.Proxy, b)
 				case sectionAppearance:
 					v.appearance(c.Key("appearance"), p, m, s, b)
 				case sectionAbout:

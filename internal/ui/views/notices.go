@@ -1,6 +1,7 @@
 package views
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/app/controller"
 	"github.com/ywltby/tokenscope/internal/core/collectionstatus"
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/netproxy"
 	"github.com/ywltby/tokenscope/internal/core/report"
 	"github.com/ywltby/tokenscope/internal/ui/components"
 	"github.com/ywltby/tokenscope/internal/ui/theme"
@@ -172,8 +174,20 @@ func priceNotice(m locales.Messages, s controller.PricingSnapshot, res *controll
 		return nil
 	}
 	fail := false
+	var hint string
 	for _, out := range s.SyncOutcomes {
+		switch {
+		case errors.Is(out.Err, netproxy.ErrEnvironment):
+			hint = m.ProxyEnvProblem()
+		case errors.Is(out.Err, netproxy.ErrSystem):
+			hint = m.ProxySystemProblem()
+		case errors.Is(out.Err, netproxy.ErrInvalid), errors.Is(out.Err, netproxy.ErrConnection):
+			hint = m.ProxyProblem()
+		}
 		fail = fail || out.Err != nil
+	}
+	if hint != "" {
+		hint = " " + hint
 	}
 	sync := components.NoticeAction{Label: m.SyncPricing(), Disabled: s.Syncing, Run: func() { res.SyncPricing() }}
 	read := components.NoticeAction{Label: m.Retry(), Disabled: s.Loading, Run: func() { res.ReadPricingStatus() }}
@@ -182,10 +196,10 @@ func priceNotice(m locales.Messages, s controller.PricingSnapshot, res *controll
 		return []components.Notice{{Text: m.PriceReadError() + " · " + s.ReadError.Error(), Severity: components.NoticeError, Actions: []components.NoticeAction{read}}}
 	case s.SyncPartiallyFailed():
 		sync.Label = m.Retry()
-		return []components.Notice{{Text: m.PricePartial(), Severity: components.NoticeWarning, Actions: []components.NoticeAction{sync}}}
+		return []components.Notice{{Text: m.PricePartial() + hint, Severity: components.NoticeWarning, Actions: []components.NoticeAction{sync}}}
 	case fail:
 		sync.Label = m.Retry()
-		return []components.Notice{{Text: m.PriceFailed(), Severity: components.NoticeError, Actions: []components.NoticeAction{sync}}}
+		return []components.Notice{{Text: m.PriceFailed() + hint, Severity: components.NoticeError, Actions: []components.NoticeAction{sync}}}
 	case s.Status != nil && !s.Status.HasAnyPricing:
 		return []components.Notice{{Text: m.PriceMissing(), Severity: components.NoticeWarning, Actions: []components.NoticeAction{sync}}}
 	case s.Status != nil && s.Status.NeedsSync:

@@ -39,7 +39,7 @@ func TestEmbeddedRevisionTenDocuments(t *testing.T) {
 				"原生 GPU", "不依赖 WebView2 运行时", "同意修订 10 后",
 				"一次性只读迁移", "主题", "四桶配色", "筛选偏好", "tokenscope-tz",
 				"~/.tokenscope/settings.toml", "不修改或删除旧目录", "不读取其他应用",
-				"修订 1–9", "Xiaomi MiMo", "mimocode.db", "MIMOCODE_DB", "工作目录", "Max Mode", "DeepSeek Harness", "DSH_HOME", "CodeBuddy CLI", "主会话", "子代理", "明确同意", "ZCode", "model_usage", "WAL",
+				"价格同步代理", "修订 1–9", "Xiaomi MiMo", "mimocode.db", "MIMOCODE_DB", "工作目录", "Max Mode", "DeepSeek Harness", "DSH_HOME", "CodeBuddy CLI", "主会话", "子代理", "明确同意", "ZCode", "model_usage", "WAL",
 			} {
 				if !strings.Contains(doc.text, requirement) {
 					t.Errorf("缺少修订 10 披露 %q", requirement)

@@ -275,7 +275,7 @@ func businessPricingRulesCase(c *Case) (err error) {
 	f := newBusinessPricingFixture()
 	defer f.server.Close()
 	f.failOpenRouter.Store(true)
-	env := map[string]string{"TOKENSCOPE_ACCEPTANCE_PRICING_BASE": f.server.URL}
+	env := map[string]string{"TOKENSCOPE_ACCEPTANCE_PRICING_BASE": f.server.URL, "HTTPS_PROXY": "http://127.0.0.1:1", "NO_PROXY": "example.invalid"}
 	s, err := c.Start(env)
 	if err != nil {
 		return err
@@ -296,6 +296,9 @@ func businessPricingRulesCase(c *Case) (err error) {
 		}
 	}
 	c.check("first_run_banner_without_snapshots", true, "无本地价表或快照时实窗显示缺少价格提示，费用是 Unknown 而非零")
+	if err = businessProxyModes(s); err != nil {
+		return err
+	}
 	if err = businessGoSettings(s, "Pricing"); err != nil {
 		return err
 	}
@@ -478,6 +481,12 @@ func businessPricingRulesCase(c *Case) (err error) {
 		return err
 	}
 	c.Record("offline_snapshot_hashes", afterHash)
+	if err = businessGoSettings(s, "Proxy"); err != nil {
+		return err
+	}
+	if _, err = uiWaitNode(s, "reopened manual proxy", func(n Node) bool { return n.Label == "Proxy address" && n.Value == fixtureProxy }); err != nil {
+		return err
+	}
 	if err = businessGoSettings(s, "Pricing"); err != nil {
 		return err
 	}
@@ -709,11 +718,15 @@ func businessLargePricing(c *Case) (err error) {
 	if err = businessRefreshLargePrices(s, hold, "updated", target, beforeY, "$2"); err != nil {
 		return err
 	}
-	if err = s.Press("About"); err != nil {
-		return err
-	}
-	if err = s.Press("Pricing"); err != nil {
-		return err
+	// Press queues a native action. Verify the table actually unmounted
+	// before returning, so the second press cannot target the previous frame.
+	for _, section := range []string{"About", "Pricing"} {
+		if err = s.Press(section); err != nil {
+			return err
+		}
+		if err = businessWaitRoute(s, section); err != nil {
+			return err
+		}
 	}
 	if err = businessWaitPriceAnchor(s, target, beforeY, "$2"); err != nil {
 		return err

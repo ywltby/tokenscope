@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
+	"github.com/ywltby/tokenscope/internal/core/netproxy"
 )
 
 // fieldTable keeps key matching exact, even for consent. Decoding a struct
@@ -127,6 +128,15 @@ func decodeSettings(doc fieldTable) (Settings, error) {
 	); err != nil {
 		return Settings{}, err
 	}
+	// A bad proxy must not block consent, local collection or its own
+	// settings page. Keep it unusable until the user explicitly repairs it.
+	proxyErr := doc.readAll(field{"proxy_mode", &s.Proxy.Mode}, field{"proxy_address", &s.Proxy.Address})
+	normalized, err := s.Proxy.Normalized()
+	if proxyErr != nil || err != nil {
+		s.Proxy = netproxy.Config{Mode: "invalid"}
+	} else {
+		s.Proxy = normalized
+	}
 	if s.CloseAction != nil && *s.CloseAction != "minimize" && *s.CloseAction != "quit" {
 		return Settings{}, fmt.Errorf("未知关闭动作: %q", *s.CloseAction)
 	}
@@ -207,6 +217,12 @@ func encodeSettings(s Settings) map[string]any {
 	}
 	addOptional(doc, "privacy_policy_revision", s.PrivacyPolicyRevision)
 	addOptional(doc, "user_agreement_revision", s.UserAgreementRevision)
+	if s.Proxy.Mode != "" && s.Proxy.Mode != netproxy.System {
+		doc["proxy_mode"] = s.Proxy.Mode
+		if s.Proxy.Mode == netproxy.Manual {
+			doc["proxy_address"] = s.Proxy.Address
+		}
+	}
 	addOptional(doc, "close_action", s.CloseAction)
 	addOptional(doc, "timezone", s.Timezone)
 	addOptional(doc, "collect_interval_secs", s.CollectIntervalSecs)

@@ -24,6 +24,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/modelsdev"
 	"github.com/ywltby/tokenscope/internal/core/openrouter"
 	"github.com/ywltby/tokenscope/internal/core/pricing"
+	"github.com/ywltby/tokenscope/internal/core/pricinghttp"
 	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
 	"github.com/ywltby/tokenscope/internal/core/settings"
@@ -203,6 +204,13 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 				}
 			}
 			return pricing.LoadStatus(r.base.PricingPaths), nil
+		},
+		PricingContext: func(ctx context.Context) (context.Context, error) {
+			s, err := r.load()
+			if err != nil {
+				return ctx, errors.New("无法读取代理设置，已跳过本次价格同步")
+			}
+			return pricinghttp.WithProxy(ctx, s.Proxy), nil
 		},
 		SyncModelsDev: func(ctx context.Context) (modelsdev.SyncReport, error) {
 			out, err := modelsdev.Sync(ctx, r.base.PricingPaths.ModelsDev)

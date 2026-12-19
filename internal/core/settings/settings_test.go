@@ -22,7 +22,7 @@ func writeSettingsFixture(t *testing.T, path, body string) {
 }
 
 func TestRevisionTenRequiresPairedConsentFromTOML(t *testing.T) {
-	if settings.SettingsFormatRevision != 7 || settings.PrivacyPolicyRevision != 10 {
+	if settings.SettingsFormatRevision != 8 || settings.PrivacyPolicyRevision != 10 {
 		t.Fatal("persistent configuration format or agreement revision changed")
 	}
 	root := testutil.RecycledTempDir(t)

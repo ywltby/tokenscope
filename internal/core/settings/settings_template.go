@@ -38,6 +38,12 @@ const settingsTemplate = `# TokenScope 设置文件（~/.tokenscope/settings.tom
 # price_auto_sync = true | false
 #     价格自动同步（默认开启，每 24h 检查一次；关闭后仅停止自动同步，仍可手动联网更新价格）。
 #
+# proxy_mode = "system" | "direct" | "manual"
+#     价格同步默认跟随系统，优先使用对应的 HTTP_PROXY、HTTPS_PROXY 和 NO_PROXY。
+#     直连和手动模式均忽略环境变量及系统代理。手动地址不支持账号或密码。
+# proxy_address = "http://127.0.0.1:7897"
+#     仅用于手动模式，协议可选 http、https 或 socks5，须包含主机和端口。
+#
 # close_action = "minimize" | "quit"
 #     点击窗口关闭按钮的默认动作：minimize = 最小化到托盘；quit = 直接退出。
 #     删除或注释此行 = 每次关闭弹窗询问（也可在设置页「关闭窗口时」修改）。
