@@ -95,3 +95,52 @@ Google 最初把编辑器和 Agent Manager 放在同一个 Google Antigravity �
 - **请求与时间。** 为 IDE 单设来源，用来源、提供方和稳定的响应 ID 识别同一响应，保留会话与轨迹索引作观察证据。复制会话、重新分页不增加计数。主生成可取 `chatStartMetadata.createdAt`，摘要和浏览器用步骤 `metadata.createdAt`。重试明细没有逐次时间，只能沿用组时间，跨日归属有误差。按现有规则以 UTC 入库。
 - **模型与费用。** 139 条摘要响应给出 Gemini 2.5 Flash 或 Flash Lite，其余 1,650 条为 `MODEL_PLACEHOLDER_*`。只有 5 条生成记录附带 `plannerConfig.modelName`，它描述选择配置，不能据此给所有历史响应套用固定映射。模型未确认时保留原始枚举作证据，展示未知，费用未知。配额、积分和 token 分开处理。
 - **采集方式。** 不扩展 CLI 的目录匹配。此次验证了相同版本语言服务能读会话副本，尚未验证无安装包的纯文件解析或其他版本的兼容性。若产品接入，需独立授权并处理快照、缺页和版本不匹配。本报告没有修改采集、历史库、计价或隐私设置。
+
+## 4. 怎样准确统计图片使用量
+
+### 先区分四个问题
+
+| 想知道什么 | 需要的证据 | 本机 5 份会话的结论 |
+| --- | --- | --- |
+| 旧版有没有绘图功能 | 工具声明、协议和实际渲染逻辑 | 有。每份会话都声明了 `generate_image` |
+| 发起过多少次生图 | 去重后的生成工具步骤，失败与取消另列 | 0 个 `GENERATE_IMAGE` 步骤，规划器也没有发出该工具调用 |
+| 有多少张生成结果 | 完成步骤中的有效输出，兼容新旧结果字段 | 0 张可确认。仅凭目录能找到 1 个 WebP，按文件数统计会误报 |
+| 图片消耗多少 token、积分或费用 | 对应图像模型请求的模态用量、扣费记录和计价依据 | 缺少这类证据，保持未知。不能把浏览器步骤的 88,844 token 归为绘图 |
+
+结论仅覆盖现存会话中的内置工具。已删除的历史、外部脚本或其他应用生成的图片不在范围内。样本没有成功生图的正例，无法证明每次成功或每次扣费都会在这些文件里留下记录。
+
+### 功能与落盘证据
+
+[官方更新日志](https://antigravity.google/docs/changelog/)在 2025-11-20 的 v1.11.5 已介绍 Nano Banana Pro。旧版 `extensions/antigravity/out/media/chat.js` 的渲染逻辑识别 `gemini-3-pro-image` 和 `gemini-2.5-flash-image`，标题会检查 `generatedImage.uri`，预览会检查 `generatedMedia.uri` 或内联数据。两个字段可能服务于同一张图。
+
+本次核对了 1,837 个规划器步骤中的 2,183 个 `toolCalls` 和全部 6,142 个步骤。声明中有 `Prompt`、`ImagePaths`、`ImageName` 等参数，实际工具调用中没有 `generate_image`。在 WebP 所属会话里，唯一的 `BROWSER_SUBAGENT` 步骤报告录制完成，文件名精确符合其 `recordingName` 加下划线、13 位数字和 `.webp` 的格式。同会话也有浏览器录制索引。文件扩展名、时间戳和正文中的文件引用均不足以证明生成来源。
+
+| 本机 1.16.5 协议位置 | 可用于判断的字段 |
+| --- | --- |
+| `extension.js` 中的 `gemini_coder.Step` | `type` 的枚举值 **91** 表示 `CORTEX_STEP_TYPE_GENERATE_IMAGE`，`generate_image` 的 protobuf 字段号为 **104**。状态 `CORTEX_STEP_STATUS_DONE` 值为 **3** |
+| `CortexStepGenerateImage` | `prompt` 为 1，`imagePaths[]` 为 2，`generatedImage` 为 3，`imageName` 为 4，`modelName` 为 5，`generatedMedia` 为 6。两个输出都是单值 |
+| `out/vs/workbench/workbench.desktop.main.js` 中的 `GetImageGenerationRequest` | `inputImages[]`、`inputMedia[]` 是参考输入，带有 `trajectoryId` 与 `stepIndex`，可用于关联步骤 |
+| 同文件的 `GetImageGenerationResponse` | 仅有 `image`、`modelName`、`generatedMedia` 三个字段，没有图片 token 或扣费字段。这里只验证了协议定义，未发出生成请求 |
+
+### 建议的计数规则
+
+1. **按步骤识别一次工具执行。** 要求步骤类型和 `generateImage` 分支一致。以 IDE 来源、原始 `cascadeId`、`trajectoryId`、全局 `stepIndex` 标识，保留索引 0。重复分页或状态更新只更新同一步。类型与分支冲突时记录异常。工具声明、规划器请求和结果步骤不能各算一次。
+2. **按结果确认张数。** 只有 `DONE` 且无步骤错误才检查输出。新版看 `generatedMedia.uri` 或非空 `inlineData`，旧版看 `generatedImage.uri` 或非空 `base64Data`。同一步两个字段都给出相同结果只计 1 张。协议中一条步骤最多能直接证明一个结果。两条独立步骤即使复用同一路径，也分别计数。
+3. **单列无法判定的结果。** 仅有参考图、缩略图、未核实的 `blobref`、冲突 URI、显式非图片 MIME 或缺少输出时，暂不增加确认张数。运行中、取消和失败另列。URI 只证明客户端记录了输出引用，不保证文件仍在。无需打开图片或把媒体内容写入历史库。
+4. **按生成模型和项目归属。** 优先使用工具结果的 `modelName`，缺失时记未知。发起工具的聊天模型与执行绘图的模型可能不同。项目沿用同一轨迹的工作区，生成完成时间优先用步骤 `metadata.completedAt`。项目或时间无法确定时保留缺失，不借用图片所在目录和修改时间。
+5. **把张数与 token 分开。** 用户附件 `userInput.images/media`、生成参数 `imagePaths`、查看文件、截图和浏览器录制均不增加生成张数。若步骤带通用 `modelUsage`，先按第 3 节核对响应归属，不能把整次对话的输入输出都划为图片，也不能把张数填入 `OutputTokens` 或造一条全零请求。
+
+如以后有授权的原始模型响应，可参照 [Google GenerateContent 的 UsageMetadata 定义](https://ai.google.dev/api/generate-content)，用同一请求中 `promptTokensDetails` 和 `candidatesTokensDetails` 的 `modality=IMAGE`、`tokenCount` 分别取图像输入与输出。它们是总量的分项，不再叠加到总 token。该公开 API 的字段不能推定旧 IDE 一定保存。缺少模态明细时，不按每张固定 token、分辨率、字节数或当前公开价格反推旧版消耗。
+
+### 验证范围
+
+从安装包读取字段号与类型，构造最小 protobuf 消息，在内存中序列化、反序列化并按 JSON 字段判定。16 个合成用例全部符合预期。
+
+| 预期 | 用例 | 数量 |
+| --- | --- | ---: |
+| 各确认 1 张 | 旧 URI、新 URI、双字段同 URI、旧内联、新内联 | 5 |
+| 暂不确认 | 只有输入、只有缩略图、只有 blob 引用、两个 URI 冲突、音频 MIME | 5 |
+| 未完成或报错 | 取消、失败、运行中、完成但带错误 | 4 |
+| 不计为生图结果 | 浏览器步骤、缺少生成分支 | 2 |
+
+另用同一轨迹模拟索引 0 从运行中到完成、重复读取，再在索引 1 复用同一 URI，累计确认张数依次为 **0、1、1、2**。这组测试只验证结构和去重，没有调用真实绘图服务。要验证实际张数和计费覆盖，还缺同版本已知成功的生图步骤及可关联的用量回执。
