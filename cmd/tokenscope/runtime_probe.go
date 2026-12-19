@@ -17,7 +17,7 @@ import (
 type runtimeProbe struct {
 	name    string
 	cfg     *acceptance.Config
-	expired atomic.Bool
+	expired atomic.Uint32
 }
 
 func (p *runtimeProbe) marker(name string) (bool, error) {

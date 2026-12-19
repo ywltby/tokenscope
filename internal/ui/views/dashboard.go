@@ -56,16 +56,16 @@ func appName(id model.AgentKind) string {
 }
 
 type DashboardView struct {
-	scroll                 pageScroll
-	trend                  charts.State
-	groupTable, eventTable components.ScrollTableState
-	date                   components.DatePickerState
-	spec                   controller.QuerySpec
-	drillLabel             string
-	selection              uint64
-	readUntil              time.Time
-	lastRead               collectionstatus.Status
-	lastTimezone           string
+	scroll                    pageScroll
+	trend                     charts.State
+	groupTable, eventTable    components.ScrollTableState
+	date                      components.DatePickerState
+	spec                      controller.QuerySpec
+	drillLabel                string
+	selection, groupSelection uint64
+	readUntil                 time.Time
+	lastRead                  collectionstatus.Status
+	lastTimezone              string
 }
 
 func (v *DashboardView) syncPreferences(b *Business, pref controller.SettingsSnapshot) {
@@ -151,8 +151,13 @@ func (v *DashboardView) render(c *ui.Context, p theme.Tokens, m locales.Messages
 					ui.Text(c, m.EmptyHint()).FontSize(12).TextAlign(ui.Center).FillWidth().TextColor(p.TextSecondary)
 				})
 			}
+			selection := v.selection
 			if len(dash.Summary.DataGroups()) != 0 {
 				v.aggregation(c.Key("aggregation"), p, m, lang, dark, dash, b, height)
+			}
+			if selection != v.selection && b.Dashboard != nil {
+				// Row callbacks can change the label in this same render pass.
+				dash = b.Dashboard.Snapshot()
 			}
 			if dash.Query.QueryID != "" || dash.EventsError != nil {
 				v.details(c.Key("details"), p, m, lang, dark, dash, b, height)
@@ -295,10 +300,22 @@ func (v *DashboardView) clearDrill() {
 }
 
 func (v *DashboardView) updateQuery(b *Business, save bool) {
-	v.selection++
+	v.groupSelection++
 	if b.Dashboard != nil {
 		b.Dashboard.SetQuery(v.spec)
 	}
+	v.queryChanged(b, save)
+}
+
+func (v *DashboardView) updateDrill(b *Business) {
+	if b.Dashboard != nil {
+		b.Dashboard.SetEventFilter(v.spec.Events)
+	}
+	v.queryChanged(b, true)
+}
+
+func (v *DashboardView) queryChanged(b *Business, save bool) {
+	v.selection++
 	if b.OnQueryChange != nil {
 		b.OnQueryChange(v.spec.Options)
 	}

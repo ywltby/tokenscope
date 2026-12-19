@@ -382,19 +382,25 @@ func (s *Snapshot) events(ctx context.Context, filter EventFilter) (EventList, e
 		}
 		return out, ctx.Err()
 	}
-	err := s.forEachEvent(ctx, 0, len(s.rows), func(i int, item history.QueryEvent) error {
-		e := item.Event
-		if filter.Day != nil && civilDate(e.TS.In(s.Timezone())) != *filter.Day ||
-			modelKey != nil && s.Pricing().UsageModelKey(e.Agent, e.Model, e.ModelMissing) != *modelKey ||
-			filter.Project != nil && e.Project != *filter.Project {
+	var err error
+	if positions, ok := s.detailPositions(modelKey, filter.Project, filter.Day); ok {
+		out.Total = uint64(len(positions))
+		err = s.indexedEvents(ctx, positions, after, limit, addEvent)
+	} else {
+		err = s.forEachEvent(ctx, 0, len(s.rows), func(i int, item history.QueryEvent) error {
+			e := item.Event
+			if filter.Day != nil && civilDate(e.TS.In(s.Timezone())) != *filter.Day ||
+				modelKey != nil && s.Pricing().UsageModelKey(e.Agent, e.Model, e.ModelMissing) != *modelKey ||
+				filter.Project != nil && e.Project != *filter.Project {
+				return nil
+			}
+			out.Total++
+			if i >= after && len(out.Rows) < limit {
+				return addEvent(i, item)
+			}
 			return nil
-		}
-		out.Total++
-		if i >= after && len(out.Rows) < limit {
-			return addEvent(i, item)
-		}
-		return nil
-	})
+		})
+	}
 	if err != nil {
 		return EventList{}, err
 	}

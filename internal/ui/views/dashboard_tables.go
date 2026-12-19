@@ -105,6 +105,8 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			if kind, err := model.ParseAgentKind(key); err == nil {
 				v.spec.Options.Agent = &kind
 			}
+			v.updateQuery(b, true)
+			return
 		case aggregate.ByModel:
 			v.spec.Events.Model = &key
 			v.drillLabel = groupLabel(g, by)
@@ -115,7 +117,7 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			v.spec.Events.Day = &key
 			v.drillLabel = groupLabel(g, by)
 		}
-		v.updateQuery(b, true)
+		v.updateDrill(b)
 	}
 	columns := []string{title, m.Input(), m.Output(), m.CacheWrite(), m.CacheRead(), m.Requests(), m.Cost()}
 	cell := func(g aggregate.Group, col int) string {
@@ -161,7 +163,7 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 		})
 	}}, func() {
 		components.ScrollTable(c.Key("groups"), &v.groupTable, components.ScrollTableOptions{
-			Key: fmt.Sprintf("groups/%d", v.selection), Label: m.Aggregation(), Revision: d.Query.QueryID, Columns: columns, Rows: len(groups),
+			Key: fmt.Sprintf("groups/%d", v.groupSelection), Label: m.Aggregation(), Revision: d.Query.QueryID, Columns: columns, Rows: len(groups),
 			Dark: dark, MaxHeight: min(420, height*.58), ShowChevron: by != aggregate.ByModel, OnSelect: selectGroup,
 			RowKey: func(i int) string { return "data/" + groups[i].Key }, RowLabel: func(i int) string { return cell(groups[i], 0) },
 			CellText: func(row, col int) string { return cell(groups[row], col) },
@@ -224,9 +226,26 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 				label = displayModelLabel(*key, label, m)
 			}
 			ui.Text(c, label).MaxWidth(260).SingleLine().Tooltip(label)
-			components.Button(c, p, components.ButtonOptions{Label: m.ClearFilter(), Kind: components.Text, OnClick: func() { v.clearDrill(); v.updateQuery(b, true) }})
+			components.Button(c, p, components.ButtonOptions{Label: m.ClearFilter(), Kind: components.Text, OnClick: func() { v.clearDrill(); v.updateDrill(b) }})
 		}
 	}}, func() {
+		maxHeight := min(420, height*.58)
+		if d.SelectionPending {
+			// Keep the space occupied by the old table while hiding its rows.
+			pendingHeight := 32 + min(maxHeight, float32(len(rows))*40)
+			ui.Row(c.Key("pending")).FillWidth().MinHeight(pendingHeight).Justify(ui.Center).AlignItems(ui.Center).Gap(8).Children(func() {
+				if !d.Busy && (d.EventsError != nil || d.SummaryError != nil) {
+					ui.Text(c, m.RefreshFailed()).Role(ui.RoleStatus).TextColor(p.Error)
+					components.Button(c, p, components.ButtonOptions{Label: m.Retry(), OnClick: func() { b.Dashboard.RetryEvents() }})
+					return
+				}
+				if !c.Preferences().ReduceMotion {
+					ui.Spinner(c).Size(18, 18).TextColor(p.Info).AccessHidden(true)
+				}
+				ui.Text(c, m.Loading()).Role(ui.RoleStatus).Label(m.Loading()).TextColor(p.TextSecondary)
+			})
+			return
+		}
 		if len(rows) == 0 && !d.Busy {
 			ui.Text(c, m.EmptyDetail()).TextColor(p.TextSecondary)
 			return
@@ -237,7 +256,7 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 		}
 		components.ScrollTable(c.Key("events"), &v.eventTable, components.ScrollTableOptions{
 			Key: fmt.Sprintf("events/%d", v.selection), Label: m.Detail(), Revision: d.Query.QueryID, Status: status,
-			Columns: columns, Rows: len(rows), Dark: dark, MaxHeight: min(420, height*.58), RemoteMore: uint64(len(rows)) < d.Events.Total,
+			Columns: columns, Rows: len(rows), Dark: dark, MaxHeight: maxHeight, RemoteMore: uint64(len(rows)) < d.Events.Total,
 			RemoteBusy: d.Busy, RemoteBlocked: d.EventsError != nil, OnLoadMore: func() bool { return b.Dashboard != nil && b.Dashboard.LoadMore() != nil },
 			RowKey:   func(i int) string { return rows[i].RowID },
 			CellText: func(row, col int) string { return cell(rows[row], col) },

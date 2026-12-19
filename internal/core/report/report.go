@@ -292,7 +292,7 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 		retained := collectionBytes(p.collection) + cap(sources)*int(unsafe.Sizeof(warningOwners{}))
 		return query.Prepared{Read: p.read, Pricing: p.collection.Pricing, PricingRevision: p.collection.PricingRevision,
 			MainFingerprint: p.collection.SourceFingerprint, AsOf: opts.AsOf, Timezone: loc, TZLabel: label, Range: rng, Agent: opts.Agent,
-			Auto: opts.Trigger == Auto, Warnings: warnings, RollupSelection: selection,
+			By: opts.By, Auto: opts.Trigger == Auto, Warnings: warnings, RollupSelection: selection,
 			Collection:              preparedSummary{by: opts.By, agent: collectionAgent(opts.Agent), collection: p.collection, warningSources: sources, pendingProxies: pending},
 			CollectionRetainedBytes: retained}, nil
 	})

@@ -35,7 +35,8 @@ type Deps struct {
 type RefreshKind uint8
 
 const (
-	RefreshAuto RefreshKind = iota + 1
+	refreshDetails RefreshKind = iota + 1
+	RefreshAuto
 	RefreshFilter
 	RefreshManual
 )
@@ -43,17 +44,20 @@ const (
 // Dashboard is an immutable snapshot. Its reports and their slices must not be
 // modified by the rendering code.
 type Dashboard struct {
-	Summary        report.SummaryReport
-	Events         query.EventList
-	Query          query.QueryHandle
-	SummaryError   error
-	EventsError    error
-	Busy           bool
-	LoadingMore    bool
-	QueryExpired   bool
-	RefreshPending bool
-	RefreshHint    bool
-	ClockHint      bool
+	Summary      report.SummaryReport
+	Events       query.EventList
+	Query        query.QueryHandle
+	SummaryError error
+	EventsError  error
+	// SelectionPending stays true after a failed selection. The retained
+	// rows still belong to the previous filter until a first page succeeds.
+	SelectionPending bool
+	Busy             bool
+	LoadingMore      bool
+	QueryExpired     bool
+	RefreshPending   bool
+	RefreshHint      bool
+	ClockHint        bool
 }
 
 type work struct {
@@ -69,6 +73,7 @@ type workResult struct {
 	handle       query.QueryHandle
 	summary      report.SummaryReport
 	events       query.EventList
+	reused       bool
 	summaryError error
 	eventsError  error
 }
@@ -89,6 +94,7 @@ type Controller struct {
 	paged          bool
 	failedAppend   bool
 	cachedID       string
+	reusable       bool
 	pending        RefreshKind
 	pendingClock   bool
 	latest         uint64
@@ -109,7 +115,9 @@ func New(d Deps) *Controller {
 func (c *Controller) Snapshot() Dashboard {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.state
+	s := c.state
+	s.SelectionPending = c.selection != c.liveSelection
+	return s
 }
 
 func (c *Controller) Refresh(kind RefreshKind) <-chan struct{} {
@@ -124,8 +132,20 @@ func (c *Controller) Refresh(kind RefreshKind) <-chan struct{} {
 func (c *Controller) SetQuery(spec QuerySpec) <-chan struct{} {
 	c.mu.Lock()
 	c.spec = spec
+	return c.selectLocked(RefreshFilter)
+}
+
+// SetEventFilter changes only the drilldown. The existing summary and
+// pricing revision remain authoritative until a full refresh is requested.
+func (c *Controller) SetEventFilter(filter query.EventFilter) <-chan struct{} {
+	c.mu.Lock()
+	c.spec.Events, c.spec.LegacyModel = filter, false
+	return c.selectLocked(refreshDetails)
+}
+
+func (c *Controller) selectLocked(kind RefreshKind) <-chan struct{} {
 	c.selection++
-	c.queueLocked(RefreshFilter)
+	c.queueLocked(kind)
 	done := c.startLocked()
 	c.mu.Unlock()
 	c.changed()
@@ -190,8 +210,8 @@ func (c *Controller) LoadMore() <-chan struct{} {
 	return done
 }
 
-// RetryEvents retries a failed continuation in its own session unless the
-// session is gone. Expiry requires one new transaction, summary and first page.
+// RetryEvents retries a failed drill or continuation in its own session.
+// Expiry requires one new transaction, summary and first page.
 func (c *Controller) RetryEvents() <-chan struct{} {
 	c.mu.Lock()
 	if c.closed || c.inFlight != nil || (c.state.EventsError == nil && c.state.SummaryError == nil) {
@@ -202,7 +222,11 @@ func (c *Controller) RetryEvents() <-chan struct{} {
 	if c.failedAppend && !c.state.QueryExpired {
 		done = c.appendLocked(true)
 	} else {
-		c.queueLocked(RefreshFilter)
+		kind := RefreshFilter
+		if c.reusable && c.selection != c.liveSelection {
+			kind = refreshDetails
+		}
+		c.queueLocked(kind)
 		done = c.startLocked()
 	}
 	c.mu.Unlock()
@@ -228,16 +252,23 @@ func (c *Controller) nextLocked() (work, bool) {
 	c.pending, c.state.RefreshPending = 0, false
 	clock := c.pendingClock
 	c.pendingClock = false
-	if kind == RefreshAuto && c.paged {
+	if kind == RefreshAuto && c.paged && c.selection == c.liveSelection {
 		c.state.RefreshHint = true
 		c.state.ClockHint = c.state.ClockHint || clock
 		return work{}, false
+	}
+	w := work{spec: c.spec, selection: c.selection, kind: kind}
+	// A superseded full refresh may have changed the scope or prices.
+	// Only a successful batch can make its replacement reusable.
+	c.reusable = kind == refreshDetails && c.reusable && !c.state.RefreshHint && !c.state.QueryExpired
+	if c.reusable {
+		w.id, w.pricing = c.cachedID, c.state.Query.PricingRevision
 	}
 	c.state.Busy, c.state.LoadingMore, c.state.RefreshHint = true, false, false
 	c.state.ClockHint = false
 	c.state.SummaryError, c.state.EventsError = nil, nil
 	c.failedAppend = false
-	return work{spec: c.spec, selection: c.selection, kind: kind}, true
+	return w, true
 }
 
 func (c *Controller) startLocked() <-chan struct{} {
@@ -304,12 +335,20 @@ func (c *Controller) queryWork(w work) (r workResult) {
 	f := w.spec.Events
 	f.Before = nil
 	if w.id != "" {
-		f.Before = &w.before
+		if w.before != "" {
+			f.Before = &w.before
+		}
 		r.events, r.eventsError = c.query.QueryEvents(c.ctx, w.id, f)
 		if r.eventsError == nil && (r.events.QueryID != w.id || r.events.PricingRevision != w.pricing) {
 			r.eventsError = query.ErrQueryExpired
 		}
-		return
+		// An expired first page has no cursor or rows to preserve. Rebuild
+		// once. A continuation must still surface expiry for explicit retry.
+		if w.before != "" || !errors.Is(r.eventsError, query.ErrQueryExpired) {
+			r.reused = true
+			return
+		}
+		r = workResult{}
 	}
 
 	if w.kind == RefreshAuto {
@@ -343,8 +382,8 @@ func (c *Controller) applyLocked(w work, r workResult) (release string) {
 	s := &c.state
 	s.SummaryError, s.EventsError = r.summaryError, r.eventsError
 	s.QueryExpired = errors.Is(r.summaryError, query.ErrQueryExpired) || errors.Is(r.eventsError, query.ErrQueryExpired)
-	c.failedAppend = w.id != "" && r.eventsError != nil
-	if w.id != "" {
+	c.failedAppend = w.before != "" && r.eventsError != nil
+	if w.before != "" {
 		if r.eventsError == nil {
 			r.events.Rows = append(slices.Clone(s.Events.Rows), r.events.Rows...)
 			s.Events = r.events
@@ -353,13 +392,17 @@ func (c *Controller) applyLocked(w work, r workResult) (release string) {
 		return ""
 	}
 	if r.summaryError != nil || r.eventsError != nil {
+		c.reusable = r.reused && !s.QueryExpired
 		return r.handle.QueryID
 	}
-
+	c.liveSelection, c.paged = w.selection, false
+	s.Events = r.events
+	if r.reused {
+		return ""
+	}
 	release = c.cachedID
-	c.cachedID, c.liveSelection = r.handle.QueryID, w.selection
-	c.paged = false
-	s.Query, s.Summary, s.Events = r.handle, r.summary, r.events
+	c.cachedID, c.reusable = r.handle.QueryID, true
+	s.Query, s.Summary = r.handle, r.summary
 	if migration := r.events.ModelFilterMigration; c.spec.LegacyModel && migration != nil {
 		c.spec.Events.Model = migration.To
 		c.spec.LegacyModel = false

@@ -485,7 +485,9 @@ func (r *businessRuntime) QuerySummary(ctx context.Context, id string) (report.S
 	return r.service.QuerySummary(ctx, id)
 }
 func (r *businessRuntime) QueryEvents(ctx context.Context, id string, f query.EventFilter) (query.EventList, error) {
-	if r.probe != nil && r.probe.name == "expired-query" && (f.Before != nil || f.Model != nil) && r.probe.expired.CompareAndSwap(false, true) {
+	// Expire the reused query and its one automatic replacement. The
+	// acceptance scenario must then recover through the native Retry action.
+	if r.probe != nil && r.probe.name == "expired-query" && f.Model != nil && f.Before == nil && r.probe.expired.Add(1) <= 2 {
 		if !r.service.Release(id) {
 			return query.EventList{}, errors.New("isolated query probe lost its live snapshot")
 		}

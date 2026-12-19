@@ -208,7 +208,9 @@ func TestQueryEqualTimestampTiesContinueAcrossSQLBatches(t *testing.T) {
 
 func TestQueryQuotaHoldsBorrowedEvictedSnapshotsAndReleasesPrecisely(t *testing.T) {
 	db := queryTestDB(t)
-	m := NewManager(Config{MaxActive: 1})
+	// Both IDs must have the same byte length. A shared process sequence
+	// can cross a decimal boundary (9 to 10) between the two snapshots.
+	m := NewManager(Config{MaxActive: 1, Random: bytes.NewReader(make([]byte, 16))})
 	defer m.Close()
 	q1, err := m.Begin(context.Background(), queryTestPrepare(db, "p0", 1, 4096))
 	if err != nil {
