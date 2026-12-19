@@ -458,7 +458,7 @@ func (v *DashboardView) hero(c *ui.Context, p theme.Tokens, m locales.Messages, 
 			textMetric(c, p, m.Requests(), requestText, "")
 			metricDivider(c, p)
 			metricColumn(c, p, m.HitRate(), 1, func() {
-				helpPopover(c.Key("hit-rate"), p, rate, m.HitRateHelp(), 26, func() { ui.Text(c, m.HitRateHelp()).FontSize(13) })
+				helpPopover(c.Key("hit-rate"), p, rate, m.HitRateHelp(), 26, false, func() { ui.Text(c, m.HitRateHelp()).FontSize(13) })
 			})
 		})
 		if hasResult {
@@ -493,16 +493,24 @@ func metricDivider(c *ui.Context, p theme.Tokens) { ui.Box(c).Size(1, 42).Backgr
 
 type helpState struct{ pinned, open, ignoreHover, ignoreFocus bool }
 
-func helpPopover(c *ui.Context, p theme.Tokens, label, description string, size float32, body func()) {
-	anchor := ui.ButtonBase(c).Label(label).Description(description).KeepFocus().Padding(0).
+func helpPopover(c *ui.Context, p theme.Tokens, label, description string, size float32, selectable bool, body func()) {
+	anchor := ui.ButtonBase(c).Label(label).Description(description).Padding(0).
 		AlignSelf(ui.Start).FocusRingColor(p.Accent)
-	anchor.Children(func() { ui.Text(c, label).FontSize(size).FontWeight(600).FontFeatures("tnum") })
+	// Copy must target the selected label instead of the previous cell.
+	if !selectable {
+		anchor.KeepFocus()
+	}
+	var labelClick bool
+	anchor.Children(func() {
+		text := ui.Text(c, label).FontSize(size).FontWeight(600).FontFeatures("tnum")
+		labelClick = selectable && components.SelectableLabelClicked(text)
+	})
 	s := ui.Local(anchor, "help", func() helpState { return helpState{} })
 	h, f := anchor.Hovered(), anchor.Focused()
 	s.ignoreHover = s.ignoreHover && h
 	s.ignoreFocus = s.ignoreFocus && f
 	dismiss := func() { *s = helpState{ignoreHover: h, ignoreFocus: f} }
-	if anchor.Clicked() {
+	if anchor.Clicked() || labelClick {
 		if s.pinned {
 			dismiss()
 			return

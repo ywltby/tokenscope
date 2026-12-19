@@ -138,7 +138,9 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			return format.Money(groupCost(g, m, lang).Amount, format.Summary, displayLocale(lang))
 		}
 	}
-	draw := func(g aggregate.Group, col int, footer bool) {
+	// Only a click on a data label should activate the row. The row itself
+	// still handles the space between cells and keyboard navigation.
+	draw := func(g aggregate.Group, col int, footer bool) bool {
 		if col == 6 {
 			costKey := "footer-cost"
 			cost := groupCost(g, m, lang)
@@ -148,15 +150,17 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 				costKey = "data-cost/" + g.Key
 			}
 			components.CostPopover(c.Key(costKey), p, cost)
-			return
+			return false
 		}
-		text := ui.Text(c, cell(g, col)).FontFeatures("tnum").TextAlign(ui.Center)
-		if col == 1 {
+		text := ui.Text(c, cell(g, col)).FillWidth().FontFeatures("tnum").TextAlign(ui.Center)
+		if footer {
 			text.Selectable()
+			return false
 		}
+		return components.SelectableLabelClicked(text)
 	}
 	components.Card(c, p, components.CardOptions{Heading: func() {
-		helpPopover(c.Key("heading"), p, m.Aggregation(), m.AggregationHelp(), 17, func() {
+		helpPopover(c.Key("heading"), p, m.Aggregation(), m.AggregationHelp(), 17, false, func() {
 			ui.Text(c, m.CollectionStats()).FontWeight(600)
 			for _, s := range d.Summary.Sources {
 				ui.Text(c, m.CollectionCount(appName(s.Agent), count(s.Stats.FilesScanned), count(s.Stats.Events)))
@@ -170,10 +174,14 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			Dark: dark, MaxHeight: min(420, height*.58), ShowChevron: by != aggregate.ByModel, OnSelect: selectGroup,
 			RowKey: func(i int) string { return "data/" + groups[i].Key }, RowLabel: func(i int) string { return cell(groups[i], 0) },
 			CellText: func(row, col int) string { return cell(groups[row], col) },
-			Cell:     func(row, col int) { draw(groups[row], col, false) },
+			Cell: func(row, col int) {
+				if draw(groups[row], col, false) {
+					selectGroup(row)
+				}
+			},
 			Total: func(col int) {
 				if col == 0 {
-					ui.Text(c, m.AggregateTotal()).TextAlign(ui.Center)
+					ui.Text(c, m.AggregateTotal()).TextAlign(ui.Center).Selectable()
 					return
 				}
 				draw(d.Summary.Totals, col, true)
@@ -267,7 +275,7 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 				row := rows[i]
 				if col == 3 && row.Agent == model.MiMo && row.Rollup == nil {
 					detail := miMoWorkspace(row, m)
-					helpPopover(c.Key("workspace/"+row.RowID), p, cell(row, col), detail, 13, func() {
+					helpPopover(c.Key("workspace/"+row.RowID), p, cell(row, col), detail, 13, true, func() {
 						ui.Text(c, detail).FillWidth().Selectable()
 					})
 					return
@@ -276,10 +284,7 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 					components.CostPopover(c.Key(row.RowID), p, eventCost(row, m, lang))
 					return
 				}
-				text := ui.Text(c, cell(row, col)).FontFeatures("tnum").TextAlign(ui.Center)
-				if col == 4 {
-					text.Selectable()
-				}
+				ui.Text(c, cell(row, col)).FillWidth().FontFeatures("tnum").TextAlign(ui.Center).Selectable()
 			},
 		})
 	})

@@ -208,7 +208,7 @@ func (v *SettingsView) priceRows(c *ui.Context, m locales.Messages, lang string,
 		},
 		CellText: cell,
 		Cell: func(r, col int) {
-			ui.Text(c, cell(r, col))
+			ui.Text(c, cell(r, col)).Selectable()
 			if col == 0 && entries[r].HasTieredPricing {
 				priceRuleDetails(c.Key("rules"), p, m, lang, entries[r])
 			}
@@ -267,7 +267,7 @@ func priceRuleDetails(c *ui.Context, p theme.Tokens, m locales.Messages, lang st
 			rates(tier.Prices)
 		}
 	}
-	helpPopover(c, p, strings.Join(tags, " · "), m.PriceRuleDetails(e.Prefix), 11, func() {
+	helpPopover(c, p, strings.Join(tags, " · "), m.PriceRuleDetails(e.Prefix), 11, true, func() {
 		ui.Text(c, m.PriceRuleDetails(e.Prefix)).FontWeight(700)
 		ui.Text(c, m.UnitPrice()).TextColor(p.TextSecondary)
 		segments(e.Segments)

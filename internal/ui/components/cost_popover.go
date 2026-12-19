@@ -68,14 +68,25 @@ func CostPopover(c *ui.Context, p theme.Tokens, o CostPopoverOptions) ui.Element
 		size = 13
 	}
 	anchor := ui.ButtonBase(c).Role(ui.RoleButton).Label(amount).Cursor(ui.CursorPointer).
-		KeepFocus().Radius(4).FocusRing(true).FocusRingColor(p.Accent).FocusRingOffset(2)
-	anchor.Children(func() { ui.Text(c, amount).FontSize(size).TextColor(ink).FontFeatures("tnum") })
+		Radius(4).FocusRing(true).FocusRingColor(p.Accent).FocusRingOffset(2)
+	// A selectable table amount needs keyboard focus for Copy. The range
+	// button keeps its existing focus behavior.
+	if o.Scope == CostRange {
+		anchor.KeepFocus()
+	}
+	var labelClick bool
+	anchor.Children(func() {
+		label := ui.Text(c, amount).FontSize(size).TextColor(ink).FontFeatures("tnum")
+		if o.Scope != CostRange {
+			labelClick = SelectableLabelClicked(label)
+		}
+	})
 
 	s := ui.Local(anchor, costPopoverState{}, func() costPopoverState { return costPopoverState{} })
 	hovered, focused := anchor.Hovered(), anchor.Focused()
 	s.blockHover = s.blockHover && hovered
 	s.blockFocus = s.blockFocus && focused
-	if anchor.Clicked() {
+	if anchor.Clicked() || labelClick {
 		if s.pinned {
 			s.dismiss(hovered, focused)
 			return anchor
