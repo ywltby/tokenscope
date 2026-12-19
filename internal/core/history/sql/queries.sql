@@ -68,15 +68,54 @@ SELECT * FROM mimo_observations WHERE request_key = ? ORDER BY source_key;
 SELECT request_key, source_key, signature FROM mimo_observations
 WHERE state = 'import' AND request_key IN (sqlc.slice('request_keys'));
 
+-- name: MiMoExcludedSignatures :many
+SELECT request_key,signature FROM mimo_import_signatures WHERE request_key IN (sqlc.slice('keys'));
+
+-- name: RememberMiMoImport :exec
+INSERT OR IGNORE INTO mimo_import_signatures(request_key,signature) VALUES (?,?);
+
+-- name: MiMoPriorEvidence :many
+SELECT o.source_key, o.state, o.verified_usage, e.source_updated_ms, w.updated_ms AS zero_updated_ms
+FROM mimo_observations o
+LEFT JOIN usage_events e ON e.event_key=o.source_key AND e.app='mimo'
+LEFT JOIN mimo_workspaces w ON w.source_key=o.source_key AND w.zero_cwd<>''
+WHERE o.request_key IN (sqlc.slice('requests')) AND o.source_key IN (sqlc.slice('sources'));
+
+-- name: PutMiMoWorkspace :exec
+INSERT INTO mimo_workspaces(source_key,request_key,source_id,session_id,record_id,actor_scope,created_ms,updated_ms,zero_base,zero_cwd)
+VALUES (?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(source_key) DO UPDATE SET actor_scope=excluded.actor_scope,created_ms=excluded.created_ms, updated_ms=excluded.updated_ms, zero_base=excluded.zero_base, zero_cwd=excluded.zero_cwd
+WHERE (actor_scope,created_ms,updated_ms,zero_base,zero_cwd)
+<> (excluded.actor_scope,excluded.created_ms,excluded.updated_ms,excluded.zero_base,excluded.zero_cwd);
+
+-- name: MiMoWorkspace :one
+SELECT * FROM mimo_workspaces WHERE source_key=?;
+
+-- name: RemoveMiMoZero :exec
+DELETE FROM mimo_observations WHERE request_key=? AND source_key=? AND state='zero';
+
+-- name: RemoveMiMoWorkspace :exec
+DELETE FROM mimo_workspaces WHERE source_key=?;
+
+-- name: MiMoSessionWorkspaces :many
+SELECT w.*, o.cwd_message_id, o.root_message_id, e.id AS event_id, e.event_cwd, e.cwd_evidence
+FROM mimo_workspaces w JOIN mimo_observations o ON o.source_key=w.source_key AND o.request_key=w.request_key
+LEFT JOIN usage_events e ON e.event_key=w.source_key
+WHERE w.source_id=? AND w.session_id=? AND (w.created_ms,w.record_id) > (sqlc.arg(after_ms),CAST(sqlc.arg(after_id) AS TEXT))
+ORDER BY w.created_ms,w.record_id LIMIT 256;
+
 -- name: MiMoObservationSignature :one
 SELECT signature FROM mimo_observations WHERE request_key = ? AND source_key = ?;
 
 -- name: ReadMiMoDirectories :many
-SELECT o.request_key, o.signature, e.record_id, e.ts_seconds, e.ts_nanos, e.event_cwd
+SELECT o.request_key, o.signature, e.record_id, e.ts_seconds, e.ts_nanos, e.event_cwd,
+ w.record_id AS zero_id, w.created_ms AS zero_ms, w.zero_base, w.zero_cwd
 FROM mimo_observations o
-JOIN usage_events e ON e.event_key = o.source_key
+LEFT JOIN usage_events e ON e.event_key = o.source_key
+LEFT JOIN mimo_workspaces w ON w.source_key = o.source_key
 WHERE o.directory_scope = sqlc.arg(directory_scope) AND o.request_key > sqlc.arg(after_key)
-  AND o.state = 'native' AND e.app = 'mimo' AND e.cwd_evidence = 'direct'
+  AND ((o.state <> 'import' AND e.app = 'mimo' AND e.cwd_evidence = 'direct') OR
+       (o.state <> 'import' AND w.zero_cwd <> ''))
 ORDER BY o.request_key LIMIT 256;
 
 -- name: ReadMiMoSessionDirectory :one

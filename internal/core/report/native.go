@@ -239,6 +239,7 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 		w.MiMoUsageSignature = e.MiMoUsageSignature
 		w.MiMoSessionDirectory = e.MiMoSessionDirectory
 		w.MiMoDirectoryScope = e.MiMoDirectoryScope
+		w.MiMoPendingReason, w.MiMoZeroDirectory = e.MiMoPendingReason, e.MiMoZeroDirectory
 		w.MiMoCWDSource = e.MiMoCWDSource
 		w.MiMoRootSource = e.MiMoRootSource
 		w.ModelIdentity = modelid.MiMoIdentity(e.Model, e.ModelMissing)

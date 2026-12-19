@@ -84,3 +84,25 @@ func TestMiMoImportCorrectionIsAtomic(t *testing.T) {
 		})
 	}
 }
+
+func TestMiMoImportOfPendingZeroDirectoryNeedsBackup(t *testing.T) {
+	db, ctx := openFixtureHistory(t)
+	e := model.UsageEvent{Agent: model.MiMo, RecordID: "zero", SessionID: "session", MiMoSource: "volume-file"}
+	scheme, key, _ := e.NativeIdentity()
+	q := sqlcgen.New(db.db)
+	if err := q.PutMiMoObservation(ctx, sqlcgen.PutMiMoObservationParams{
+		RequestKey: key, SourceKey: e.NativeSourceKey(), State: "pending_step", PendingCount: 1, Signature: "prior",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.PutMiMoWorkspace(ctx, sqlcgen.PutMiMoWorkspaceParams{
+		RequestKey: key, SourceKey: e.NativeSourceKey(), SourceID: e.MiMoSource, SessionID: e.SessionID, RecordID: e.RecordID, ZeroCwd: "D:/accepted",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := EventWrite{EventKey: e.NativeSourceKey(), App: e.Agent, RecordID: &e.RecordID, SessionID: &e.SessionID, MiMoSource: e.MiMoSource, MiMoImported: true,
+		Aliases: []EventAlias{{App: e.Agent, Scheme: scheme, Value: key}}}
+	if backup, err := db.planMiMoImports(ctx, []EventWrite{w}); err != nil || !backup {
+		t.Fatalf("backup needed=%t err=%v", backup, err)
+	}
+}

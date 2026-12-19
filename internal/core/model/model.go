@@ -118,6 +118,8 @@ type UsageEvent struct {
 	MiMoUsageSignature   string
 	MiMoSessionDirectory string
 	MiMoDirectoryScope   string
+	MiMoPendingReason    string
+	MiMoZeroDirectory    bool
 	MiMoCWDSource        *MiMoDirectorySource
 	MiMoRootSource       *MiMoProjectSource
 	MiMoUpdated          int64
@@ -136,11 +138,24 @@ type MiMoDirectorySource struct {
 	CreatedMS int64
 }
 
+// MiMoPriorEvidence is specific to one file and request. A missing step
+// cannot clear a known conflict or change a previously corroborated usage.
+type MiMoPriorEvidence struct {
+	UpdatedMS     int64
+	PendingStep   bool
+	VerifiedUsage string
+}
+
+func (p MiMoPriorEvidence) RequiresStep(signature string) bool {
+	return p.PendingStep || p.VerifiedUsage != "" && p.VerifiedUsage != signature
+}
+
 // MiMoDirectoryObservation is a previously accepted direct observation.
 // It may supply context after pruning, never a new usage event.
 type MiMoDirectoryObservation struct {
 	MiMoDirectorySource
 	CWD, Signature string
+	ZeroBase       *string
 }
 
 // MiMoProjectSource records the switch that established the project root.

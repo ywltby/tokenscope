@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	ParseRevision        = "mimo-v1"
+	ParseRevision        = "mimo-v2"
 	MaxFileEvents        = 100_000
 	MaxFileBytes   int64 = 64 << 20
 	MaxRoundEvents       = 200_000
@@ -209,6 +209,7 @@ func Read(ctx context.Context, path, root string, events int, remainingBytes int
 // No history lookup holds a lock on an external database.
 type History interface {
 	MiMoSessionDirectory(ctx context.Context, sourceID, sessionID string) (string, error)
+	MiMoPriorEvidence(ctx context.Context, requests, sources []string) (map[string]model.MiMoPriorEvidence, error)
 	MiMoDirectories(ctx context.Context, scope string, visit func(model.MiMoDirectoryObservation) error) error
 	MiMoImportProofs(ctx context.Context, requests []string) (map[string][]model.MiMoImportProof, error)
 	MiMoObservationSignature(ctx context.Context, request, source string) (string, error)

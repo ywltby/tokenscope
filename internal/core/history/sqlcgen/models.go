@@ -98,6 +98,11 @@ type ImportRun struct {
 	ImportRevision      int64
 }
 
+type MimoImportSignature struct {
+	RequestKey string
+	Signature  string
+}
+
 type MimoObservation struct {
 	RequestKey     string
 	SourceKey      string
@@ -116,6 +121,19 @@ type MimoSessionDirectory struct {
 	SourceID  string
 	SessionID string
 	Directory string
+}
+
+type MimoWorkspace struct {
+	SourceKey  string
+	RequestKey string
+	SourceID   string
+	SessionID  string
+	RecordID   string
+	ActorScope string
+	CreatedMs  int64
+	UpdatedMs  int64
+	ZeroBase   string
+	ZeroCwd    string
 }
 
 type SourceFile struct {

@@ -16,12 +16,19 @@ import (
 
 type message struct {
 	key
-	agent, model, cwd, parent string
-	created, updated          int64
-	usage                     usage
-	issue                     usageIssue
-	failed, maxMode, user     bool
-	excluded, directoryOnly   bool
+	agent, model, cwd, parent                    string
+	created, updated                             int64
+	usage                                        usage
+	issue                                        usageIssue
+	failed, maxMode, user                        bool
+	excluded, directoryOnly, rollback, needsStep bool
+}
+
+func (m message) stepConflict(st step, has bool) bool {
+	if !has {
+		return m.needsStep
+	}
+	return m.issue != validUsage || st.session != m.session || st.invalid || st.multiple || st.value != m.usage
 }
 
 // Never materialize an error payload just to distinguish a failed zero.
@@ -152,9 +159,15 @@ func (l *ledger) resolve(batch *Batch) error {
 		if m.excluded {
 			continue
 		}
+		if m.rollback {
+			if err := l.deferMessage(m.key, "rollback"); err != nil {
+				return err
+			}
+			continue
+		}
 		if prefix && (m.created > 0 && copiedTime(m.id, m.created, l.sessions[m.session].created) || forks[m.key]) {
 			l.Forks++
-			if err := l.deferMessage(m.key); err != nil {
+			if err := l.deferMessage(m.key, "fork"); err != nil {
 				return err
 			}
 			continue
@@ -164,23 +177,36 @@ func (l *ledger) resolve(batch *Batch) error {
 			l.UsageIssues[m.issue]++
 			if has {
 				l.Pending++
-				if err := l.deferMessage(m.key); err != nil {
+				if err := l.deferMessage(m.key, "step"); err != nil {
 					return err
 				}
 			}
 			l.Stats.BadLines++
 			continue
 		}
-		v, evidence := l.observeDirectory(m, states)
-		if has && (st.session != m.session || st.invalid || st.multiple || st.value != m.usage) {
+		if m.stepConflict(st, has) {
 			l.Pending++
-			if err := l.deferMessage(m.key); err != nil {
+			if err := l.deferMessage(m.key, "step"); err != nil {
 				return err
 			}
 			continue
 		}
+		v, evidence := l.observeDirectory(m, states)
 		if m.usage == (usage{}) {
 			l.Stats.SkippedZeroUsage++
+			if m.cwd != "" && m.agent != "" && !strings.HasPrefix(l.identity, "path:") {
+				if err := l.reserveEvent(); err != nil {
+					return err
+				}
+				if err := l.charge(760 + len(m.cwd)); err != nil {
+					return err
+				}
+				e := model.UsageEvent{Agent: model.MiMo, SourcePath: l.path, MiMoSource: l.identity, SessionID: m.session, RecordID: m.id,
+					Model: model.UnknownModel, MiMoZeroDirectory: true, EventCWD: &m.cwd, TS: time.UnixMilli(m.created).UTC(),
+					MiMoSessionDirectory: l.sessions[m.session].directory, MiMoSignature: m.signature(), MiMoUpdated: m.updated}
+				l.setWorkspace(&e, m)
+				l.Deferred = append(l.Deferred, e)
+			}
 			if m.failed {
 				l.ZeroFailures++
 			}
@@ -201,26 +227,15 @@ func (l *ledger) resolve(batch *Batch) error {
 			SessionID: m.session, RecordID: m.id, Model: m.model, Project: model.UnknownProject,
 			InputTokens: t.Input, OutputTokens: t.Output, CacheReadTokens: t.CacheRead, CacheWriteTokens: t.CacheWrite,
 		}
+		l.setWorkspace(&e, m)
 		if m.model == "" {
 			e.ModelMissing = true
 			e.Model = model.UnknownModel
 			l.MissingModels++
 		}
-		if root, ok := v.paths.Root(); ok {
-			cwd, _ := v.paths.CWD()
-			e.Project = root
-			e.EventCWD = &cwd
-			e.SessionInitialCWD = &v.initial
-			e.CWDEvidence = evidence
-			e.MiMoRootSource = v.root
-			if evidence != "direct" {
-				e.MiMoCWDSource = v.observed
-			} else {
-				e.MiMoDirectoryScope = directoryScope(l.identity, key{m.session, m.agent})
-			}
-		} else {
+		v.assign(&e, evidence)
+		if e.EventCWD == nil {
 			l.MissingDirs++
-			e.CWDEvidence = "unknown"
 		}
 		if e.ValidateBuckets() != nil {
 			l.Stats.BadLines++
@@ -243,7 +258,7 @@ func (l *ledger) resolve(batch *Batch) error {
 			continue
 		}
 		l.Pending++
-		if err := l.deferMessage(k); err != nil {
+		if err := l.deferMessage(k, "step"); err != nil {
 			return err
 		}
 	}

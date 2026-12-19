@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 7
+	SchemaVersion    = 8
 	ParserRevision   = 3
 	IdentityRevision = 1
 )
@@ -224,7 +224,7 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, maxEventIDKey, strconv.For
 	return err
 }
 
-var schemaMigrations = [...]string{schemaV1, schemaV2, schemaV3, schemaV4, "", schemaV6, schemaV7}
+var schemaMigrations = [...]string{schemaV1, schemaV2, schemaV3, schemaV4, "", schemaV6, schemaV7, schemaV8}
 
 // The migration SQL follows the v0.11.0 Rust history.rs (566b266). Do
 // not collapse the data migrations into the final sqlc reference DDL.
@@ -499,6 +499,30 @@ WHERE NOT EXISTS (
 
 DROP TABLE v4_loser;
 DROP TABLE v4_keeper;
+`
+
+const schemaV8 = `
+CREATE TABLE IF NOT EXISTS mimo_import_signatures (
+    request_key TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    PRIMARY KEY(request_key, signature)
+);
+CREATE TABLE IF NOT EXISTS mimo_workspaces (
+    source_key TEXT PRIMARY KEY,
+    request_key TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    actor_scope TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL,
+    zero_base TEXT NOT NULL,
+    zero_cwd TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mimo_workspace_session
+    ON mimo_workspaces(source_id, session_id, created_ms, record_id);
+INSERT OR IGNORE INTO mimo_import_signatures(request_key,signature)
+SELECT request_key,signature FROM mimo_observations WHERE state='import' AND signature<>'';
 `
 
 const schemaV7 = `

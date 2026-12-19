@@ -55,6 +55,25 @@ CREATE TABLE IF NOT EXISTS usage_events (
     cwd_evidence TEXT NOT NULL DEFAULT '',
     source_updated_ms INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS mimo_import_signatures (
+    request_key TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    PRIMARY KEY(request_key, signature)
+);
+CREATE TABLE IF NOT EXISTS mimo_workspaces (
+    source_key TEXT PRIMARY KEY,
+    request_key TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    actor_scope TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL,
+    zero_base TEXT NOT NULL,
+    zero_cwd TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mimo_workspace_session
+    ON mimo_workspaces(source_id, session_id, created_ms, record_id);
 CREATE TABLE IF NOT EXISTS mimo_observations (
     request_key TEXT NOT NULL,
     source_key TEXT NOT NULL,

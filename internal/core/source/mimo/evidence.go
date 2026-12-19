@@ -22,22 +22,27 @@ func (b *Batch) includeImports(l *ledger) error {
 			l.imported[m.key] = m.signature()
 		}
 	}
+	var previous []mirror
 	if b.History != nil && !strings.HasPrefix(l.identity, "path:") {
-		for k, sig := range l.imported {
-			if sig != "" {
-				continue
-			}
+		for k, current := range l.imported {
 			ref := model.UsageEvent{Agent: model.MiMo, MiMoSource: l.identity, SessionID: k.session, RecordID: k.id}
 			_, request, _ := ref.NativeIdentity()
 			sig, err := b.History.MiMoObservationSignature(l.ctx, request, ref.NativeSourceKey())
 			if err != nil {
 				return err
 			}
-			l.imported[k] = sig
+			if current == "" {
+				l.imported[k] = sig
+			} else if sig != "" && sig != current {
+				previous = append(previous, mirror{k, sig})
+			}
 		}
 	}
 	if b.imports == nil {
 		b.imports = make(map[mirror]bool)
+	}
+	for _, m := range previous {
+		b.imports[m] = true
 	}
 	for k, sig := range l.imported {
 		if sig != "" {
@@ -56,12 +61,14 @@ func (b *Batch) excludeImports(l *ledger) error {
 			return err
 		}
 		keys := make([]string, 0, len(page))
+		sources := make([]string, 0, len(page))
 		for i, m := range page {
 			_, local := l.imported[m.key]
 			if local || (len(b.imports) != 0 && !m.user && m.issue == validUsage && b.imports[mirror{m.key, m.signature()}]) {
 				page[i].excluded = true
 			} else if b.History != nil && !m.user {
 				keys = append(keys, model.IdentityPair(m.session, m.id))
+				sources = append(sources, m.sourceKey(l.identity))
 			}
 		}
 		if len(keys) == 0 {
@@ -71,16 +78,25 @@ func (b *Batch) excludeImports(l *ledger) error {
 		if err != nil {
 			return err
 		}
-		if len(proofs) == 0 {
-			continue
+		prior, err := b.History.MiMoPriorEvidence(l.ctx, keys, sources)
+		if err != nil {
+			return err
 		}
 		for i, m := range page {
 			rows := proofs[model.IdentityPair(m.session, m.id)]
-			if m.excluded || m.user || len(rows) == 0 {
+			if m.excluded || m.user {
 				continue
 			}
-			ref := model.UsageEvent{Agent: model.MiMo, MiMoSource: l.identity, SessionID: m.session, RecordID: m.id}
-			source, signature := ref.NativeSourceKey(), ""
+			source := m.sourceKey(l.identity)
+			p := prior[source]
+			page[i].rollback = !strings.HasPrefix(l.identity, "path:") && p.UpdatedMS > m.updated
+			if _, has := l.steps[m.id]; !has && (p.PendingStep || p.VerifiedUsage != "") {
+				page[i].needsStep = p.RequiresStep(m.usage.signature())
+			}
+			if len(rows) == 0 {
+				continue
+			}
+			signature := ""
 			if m.issue == validUsage {
 				signature = m.signature()
 			}
@@ -93,6 +109,10 @@ func (b *Batch) excludeImports(l *ledger) error {
 		}
 	}
 	return nil
+}
+
+func (m message) sourceKey(identity string) string {
+	return (model.UsageEvent{Agent: model.MiMo, MiMoSource: identity, SessionID: m.session, RecordID: m.id}).NativeSourceKey()
 }
 
 // A projection signature is evidence for copies of a known identity. It
@@ -118,14 +138,14 @@ func (l *ledger) reserveEvent() error {
 	return nil
 }
 
-func (l *ledger) deferMessage(k key) error {
+func (l *ledger) deferMessage(k key, reason string) error {
 	if err := l.reserveEvent(); err != nil {
 		return err
 	}
 	if err := l.charge(512 + len(k.session) + len(k.id)); err != nil {
 		return err
 	}
-	l.Deferred = append(l.Deferred, model.UsageEvent{Agent: model.MiMo, SourcePath: l.path, MiMoSource: l.identity, SessionID: k.session, RecordID: k.id, MiMoPending: true, Model: model.UnknownModel})
+	l.Deferred = append(l.Deferred, model.UsageEvent{Agent: model.MiMo, SourcePath: l.path, MiMoSource: l.identity, SessionID: k.session, RecordID: k.id, MiMoPending: true, MiMoPendingReason: reason, Model: model.UnknownModel})
 	return nil
 }
 

@@ -20,7 +20,65 @@ type scope struct {
 	inherited bool
 }
 
+func (v scope) assign(e *model.UsageEvent, evidence string) {
+	root, ok := v.paths.Root()
+	if !ok {
+		e.CWDEvidence = "unknown"
+		return
+	}
+	cwd, _ := v.paths.CWD()
+	e.Project = root
+	e.EventCWD = &cwd
+	e.SessionInitialCWD = &v.initial
+	e.CWDEvidence = evidence
+	e.MiMoRootSource = v.root
+	if evidence != "direct" {
+		e.MiMoCWDSource = v.observed
+	}
+}
+
+// WorkspaceReplay reuses the adapter's directory rules when an import
+// invalidates a basis after the dependent messages have been pruned.
+// Actor identifiers are represented only by their scoped digests.
+type WorkspaceReplay struct {
+	data      ledger
+	sessionID string
+	states    map[string][]observation
+}
+
+func NewWorkspaceReplay(id, dir string) *WorkspaceReplay {
+	return &WorkspaceReplay{sessionID: id,
+		data: ledger{sessions: map[string]session{id: {directory: dir}}, actors: map[key]actor{}}, states: map[string][]observation{}}
+}
+
+// Observe consumes accepted observations in (creation time, record ID) order.
+func (r *WorkspaceReplay) Observe(id, scopeID string, created int64, cwd, lostScope string, lostMS int64, lostID string) model.UsageEvent {
+	// An inherited observation may have depended on a different stream.
+	// Use only evidence preceding the withdrawn message, never a later
+	// switch. No parent relationships are needed in the history database.
+	if lostScope != "" && lostScope != scopeID && len(r.states[scopeID]) == 0 {
+		prior := r.states[lostScope]
+		i, _ := slices.BinarySearchFunc(prior, lostMS, func(o observation, ms int64) int {
+			if o.at != ms {
+				return cmp.Compare(o.at, ms)
+			}
+			return strings.Compare(o.id, lostID)
+		})
+		if i > 0 {
+			v := prior[i-1].state
+			v.initial, _ = v.paths.CWD()
+			v.inherited = true
+			r.states[scopeID] = []observation{{at: lostMS, id: lostID, state: v}}
+		}
+	}
+	v, evidence := r.data.observeDirectory(message{key: key{r.sessionID, id}, agent: scopeID, created: created, cwd: cwd}, r.states)
+	var e model.UsageEvent
+	v.assign(&e, evidence)
+	return e
+}
+
 type observation struct {
+	id    string
 	at    int64
 	state scope
 }
@@ -108,8 +166,12 @@ func (l *ledger) observeDirectory(m message, states map[string][]observation) (s
 		v.observed, v.inherited = basis, false
 		evidence = "direct"
 	}
-	states[actor] = append(prior, observation{m.created, v})
+	states[actor] = append(prior, observation{m.id, m.created, v})
 	return v, evidence
+}
+
+func (l *ledger) setWorkspace(e *model.UsageEvent, m message) {
+	e.MiMoDirectoryScope = directoryScope(l.identity, key{m.session, m.agent})
 }
 
 // Index direct observations by the verified file, session and actor. The
@@ -139,7 +201,8 @@ func (l *ledger) restoreDirectories(b *Batch) error {
 	present := make(map[key]bool, n)
 	last := make(map[string]int64)
 	for _, m := range current {
-		present[m.key] = true
+		st, has := l.steps[m.id]
+		present[m.key] = !m.rollback && !m.stepConflict(st, has)
 		last[m.session] = m.created
 	}
 	scanned := make(map[key]bool)
@@ -159,6 +222,14 @@ func (l *ledger) restoreDirectories(b *Batch) error {
 				_, imported := l.imported[k]
 				if present[k] || imported || d.CreatedMS > last[k.session] || b.imports[mirror{k, d.Signature}] {
 					return nil
+				}
+				if d.ZeroBase != nil {
+					if err := l.sessionDirectory(k.session, b.History); err != nil {
+						return err
+					}
+					if *d.ZeroBase != l.sessions[k.session].directory {
+						return nil
+					}
 				}
 				cwd, ok := projectpath.Normalize(d.CWD)
 				if !ok {

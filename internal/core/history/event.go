@@ -41,6 +41,8 @@ type EventOrigin struct {
 }
 
 type EventWrite struct {
+	MiMoPendingReason                                            string
+	MiMoZeroDirectory                                            bool
 	MiMoCWDSource                                                *model.MiMoDirectorySource
 	MiMoRootSource                                               *model.MiMoProjectSource
 	miMoCWDDecision                                              miMoDirectoryDecision
