@@ -3,6 +3,7 @@ package views
 import (
 	"context"
 	"math"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -129,6 +130,74 @@ func TestDashboardDesktopIconsKeepTheirOwnColors(t *testing.T) {
 				t.Errorf("%s dark=%v offset=(%d,%d) got %v, want near %v", tc.app, dark, tc.dx, tc.dy, got, tc.want)
 			}
 		}
+	}
+}
+
+type pagedUsageFixture struct{ usageFixture }
+
+func (f *pagedUsageFixture) QueryEvents(_ context.Context, id string, filter query.EventFilter) (query.EventList, error) {
+	cursor := "first"
+	if filter.Before != nil {
+		cursor = "second"
+	}
+	row := query.EventRow{RowID: cursor, Cursor: cursor, Model: "test", Agent: model.Codex}
+	return query.EventList{QueryID: id, PricingRevision: "p1", Rows: []query.EventRow{row}, Total: 2}, nil
+}
+
+func TestDashboardPagedRefreshHasOneAction(t *testing.T) {
+	for _, tc := range []struct {
+		locale, status, refresh string
+		clock                   bool
+	}{
+		{"zh-Hans", "有新数据", "刷新", false},
+		{"zh-Hans", "时间范围已更新", "刷新", true},
+		{"en", "New data", "Refresh", false},
+		{"en", "Time range advanced", "Refresh", true},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			f := &pagedUsageFixture{}
+			f.r = report.SummaryReport{QueryID: "frozen", PricingRevision: "p1"}
+			c := controller.New(controller.Deps{Context: t.Context(), Query: f})
+			defer c.Close()
+			<-c.Refresh(controller.RefreshFilter)
+			done := c.LoadMore()
+			if done == nil {
+				t.Fatal("could not append the second page")
+			}
+			<-done
+			if tc.clock {
+				c.NotifyClockAdvanced()
+			} else {
+				c.NotifyUsageUpdated(1)
+			}
+			calls := 0
+			b := &Business{Dashboard: c, OnManualRefresh: func() { calls++ }}
+			tt := newViewTester(readyRoot(t, b).Render, 980, 620)
+			tt.SetLocale(tc.locale)
+			tt.Frame()
+			actions := 0
+			for _, n := range tt.AccessAll() {
+				if n.Role == ui.RoleButton && strings.Contains(n.Name, tc.refresh) {
+					actions++
+				}
+			}
+			if actions != 1 {
+				t.Fatalf("got %d refresh buttons, want one", actions)
+			}
+			status, ok := tt.AccessByRole(ui.RoleStatus, tc.status)
+			if !ok || status.Offscreen || status.Focusable {
+				t.Fatalf("missing non-interactive status %q", tc.status)
+			}
+			tt.ClickAt(status.Bounds.X+status.Bounds.W/2, status.Bounds.Y+status.Bounds.H/2)
+			if s := c.Snapshot(); calls != 0 || !s.RefreshHint || len(s.Events.Rows) != 2 {
+				t.Fatal("status click refreshed or discarded the appended page")
+			}
+			click(t, tt, tc.refresh)
+			eventuallyFrame(t, tt, func() bool { return !c.Snapshot().Busy })
+			if calls != 1 || c.Snapshot().RefreshHint {
+				t.Fatal("manual refresh should run once and clear the hint")
+			}
+		})
 	}
 }
 

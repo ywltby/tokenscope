@@ -1728,21 +1728,21 @@ func (msgs Messages) PartialRead() string {
 	return Catalog.Format(msgs.locale, "partialRead", nil)
 }
 
-// RefreshHint says "有新数据 · 刷新"
+// RefreshHint says "有新数据"
 // in the language the app shows.
 func RefreshHint() string { return In(i18n.Locale()).RefreshHint() }
 
-// RefreshHint says "有新数据 · 刷新"
+// RefreshHint says "有新数据"
 // in the language of msgs.
 func (msgs Messages) RefreshHint() string {
 	return Catalog.Format(msgs.locale, "refreshHint", nil)
 }
 
-// RangeHint says "时间范围已更新 · 刷新"
+// RangeHint says "时间范围已更新"
 // in the language the app shows.
 func RangeHint() string { return In(i18n.Locale()).RangeHint() }
 
-// RangeHint says "时间范围已更新 · 刷新"
+// RangeHint says "时间范围已更新"
 // in the language of msgs.
 func (msgs Messages) RangeHint() string {
 	return Catalog.Format(msgs.locale, "rangeHint", nil)

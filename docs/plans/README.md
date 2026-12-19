@@ -5,6 +5,8 @@
 
 ## 当前开发 · 0.15.0
 
+- **2026-12-20 汇总刷新。** 有新数据或时间范围变化时，左侧仅显示状态，右侧保留唯一的刷新按钮。见[交互规则与验证](archive/implemented/2026-12-20-dashboard-refresh.md)。
+
 - **2026-12-20 应用图标。** 汇总筛选栏已采用指定的 ZCode、DeepSeek Harness 和 Xiaomi MiMo 图标。见[图标来源与验证](archive/implemented/2026-12-20-source-app-icons.md)。
 
 - **2026-12-19 总费用颜色。** 部分缺价时顶部预估费用和表底合计保持普通文字色，浮层保留未计价用量。见[显示规则与验证](archive/implemented/2026-12-19-total-cost-color.md)。

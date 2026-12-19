@@ -208,12 +208,10 @@ func (v *DashboardView) capsule(c *ui.Context, p theme.Tokens, m locales.Message
 			label, ink = m.Stale(), p.Warning
 		}
 	case d.RefreshHint:
-		label = m.RefreshHint()
+		label, ink = m.RefreshHint(), p.Info
 		if d.ClockHint {
 			label = m.RangeHint()
 		}
-		components.Button(c, p, components.ButtonOptions{Label: label, Kind: components.Text, OnClick: func() { v.refresh(b) }})
-		return
 	case s.HasWarnings:
 		label, ink = m.PartialRead(), p.Warning
 	case b.Collection == nil || s.Phase == "":
