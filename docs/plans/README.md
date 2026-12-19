@@ -5,6 +5,8 @@
 
 ## 当前开发 · 0.15.0
 
+- **2026-12-20 分页失败与刷新。** 首次续页失败时保留原查询和重试入口，核对手动刷新实际发出的查询次数。见[复现与验证](archive/implemented/2026-12-20-paging-refresh-review.md)。
+
 - **2026-12-20 汇总刷新。** 有新数据或时间范围变化时，左侧仅显示状态，右侧保留唯一的刷新按钮。见[交互规则与验证](archive/implemented/2026-12-20-dashboard-refresh.md)。
 
 - **2026-12-20 应用图标。** 汇总筛选栏已采用指定的 ZCode、DeepSeek Harness 和 Xiaomi MiMo 图标。见[图标来源与验证](archive/implemented/2026-12-20-source-app-icons.md)。

@@ -2,6 +2,7 @@ package controller_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -140,6 +141,79 @@ func TestHiddenRefreshCoalescesWithoutDroppingRetainedView(t *testing.T) {
 	}
 	f.assertTrace(t, "begin 1 true", "summary 1", "events 1 first",
 		"begin 2 true", "summary 2", "events 2 first", "release 1")
+}
+
+type blockedContinuation struct {
+	queryCalls
+	started chan struct{}
+	result  chan error
+}
+
+func (f *blockedContinuation) QueryEvents(ctx context.Context, id string, filter query.EventFilter) (query.EventList, error) {
+	if filter.Before != nil && f.started != nil {
+		close(f.started)
+		f.started = nil
+		select {
+		case err := <-f.result:
+			return query.EventList{}, err
+		case <-ctx.Done():
+			return query.EventList{}, ctx.Err()
+		}
+	}
+	return f.queryCalls.QueryEvents(ctx, id, filter)
+}
+
+func TestFailedFirstContinuationKeepsRetryAcrossAutoRefresh(t *testing.T) {
+	for _, clock := range []bool{false, true} {
+		for _, failure := range []error{errors.New("read interrupted"), query.ErrQueryExpired} {
+			expired := errors.Is(failure, query.ErrQueryExpired)
+			t.Run(fmt.Sprintf("clock=%t/expired=%t", clock, expired), func(t *testing.T) {
+				started := make(chan struct{})
+				f := &blockedContinuation{started: started, result: make(chan error, 1)}
+				c := controller.New(controller.Deps{Context: t.Context(), Query: f})
+				t.Cleanup(c.Close)
+				awaitController(t, c.Refresh(controller.RefreshFilter))
+				initial := c.Snapshot()
+				work := c.LoadMore()
+				awaitController(t, started)
+				if clock {
+					c.NotifyClockAdvanced()
+				} else {
+					c.NotifyUsageUpdated(2)
+				}
+				f.result <- failure
+				awaitController(t, work)
+				s := c.Snapshot()
+				if !errors.Is(s.EventsError, failure) || s.QueryExpired != expired || !s.RefreshHint || s.ClockHint != clock ||
+					s.Query.QueryID != "1" || s.Events.QueryID != "1" || len(s.Events.Rows) != 1 ||
+					s.Events.Rows[0].Cursor != initial.Events.Rows[0].Cursor || s.Busy || s.RefreshPending {
+					t.Fatalf("continuation error lost: query=%s err=%v hint=%t clock=%t", s.Query.QueryID, s.EventsError, s.RefreshHint, s.ClockHint)
+				}
+				if c.LoadMore() != nil || c.NotifyUsageUpdated(3) != nil {
+					t.Fatal("failed continuation must wait for an explicit action")
+				}
+				awaitController(t, c.RetryEvents())
+				s = c.Snapshot()
+				if s.EventsError != nil || s.QueryExpired {
+					t.Fatal("explicit retry did not recover")
+				}
+				if expired {
+					if s.Query.QueryID != "2" || len(s.Events.Rows) != 1 || s.RefreshHint {
+						t.Fatal("expired cursor must restart from a fresh first page")
+					}
+					return
+				}
+				f.assertTrace(t, "begin 1 false", "summary 1", "events 1 first", "events 1 "+initial.Events.Rows[0].Cursor)
+				if len(s.Events.Rows) != 2 || !s.RefreshHint {
+					t.Fatal("retry must append within the retained query and preserve the hint")
+				}
+				awaitController(t, c.Refresh(controller.RefreshManual))
+				if s := c.Snapshot(); s.Query.QueryID != "2" || s.RefreshHint || len(s.Events.Rows) != 1 {
+					t.Fatal("manual refresh did not replace the paged view")
+				}
+			})
+		}
+	}
 }
 
 func TestPagedQueryUsesRefreshHintInsteadOfDiscardingRows(t *testing.T) {

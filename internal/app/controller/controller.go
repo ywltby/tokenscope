@@ -252,7 +252,9 @@ func (c *Controller) nextLocked() (work, bool) {
 	c.pending, c.state.RefreshPending = 0, false
 	clock := c.pendingClock
 	c.pendingClock = false
-	if kind == RefreshAuto && c.paged && c.selection == c.liveSelection {
+	// Even the first continuation can fail before any page is appended.
+	// Keep its cursor and retry state when a background update is queued.
+	if kind == RefreshAuto && (c.paged || c.failedAppend) && c.selection == c.liveSelection {
 		c.state.RefreshHint = true
 		c.state.ClockHint = c.state.ClockHint || clock
 		return work{}, false

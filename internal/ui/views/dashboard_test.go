@@ -3,6 +3,8 @@ package views
 import (
 	"context"
 	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -133,7 +135,30 @@ func TestDashboardDesktopIconsKeepTheirOwnColors(t *testing.T) {
 	}
 }
 
-type pagedUsageFixture struct{ usageFixture }
+type pagedUsageFixture struct {
+	usageFixture
+	collects []bool
+}
+
+func (f *pagedUsageFixture) QueryBegin(_ context.Context, _ report.SummaryOptions, collect bool) (query.QueryHandle, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.collects = append(f.collects, collect)
+	return query.QueryHandle{QueryID: strconv.Itoa(len(f.collects)), PricingRevision: "p1"}, nil
+}
+
+func (f *pagedUsageFixture) QuerySummary(_ context.Context, id string) (report.SummaryReport, error) {
+	return report.SummaryReport{QueryID: id, PricingRevision: "p1"}, nil
+}
+
+func (f *pagedUsageFixture) checkQueries(t *testing.T, want ...bool) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slices.Equal(f.collects, want) {
+		t.Fatalf("QueryBegin collect flags = %v, want %v", f.collects, want)
+	}
+}
 
 func (f *pagedUsageFixture) QueryEvents(_ context.Context, id string, filter query.EventFilter) (query.EventList, error) {
 	cursor := "first"
@@ -156,7 +181,6 @@ func TestDashboardPagedRefreshHasOneAction(t *testing.T) {
 	} {
 		t.Run(tc.status, func(t *testing.T) {
 			f := &pagedUsageFixture{}
-			f.r = report.SummaryReport{QueryID: "frozen", PricingRevision: "p1"}
 			c := controller.New(controller.Deps{Context: t.Context(), Query: f})
 			defer c.Close()
 			<-c.Refresh(controller.RefreshFilter)
@@ -189,13 +213,17 @@ func TestDashboardPagedRefreshHasOneAction(t *testing.T) {
 				t.Fatalf("missing non-interactive status %q", tc.status)
 			}
 			tt.ClickAt(status.Bounds.X+status.Bounds.W/2, status.Bounds.Y+status.Bounds.H/2)
-			if s := c.Snapshot(); calls != 0 || !s.RefreshHint || len(s.Events.Rows) != 2 {
+			if s := c.Snapshot(); calls != 0 || !s.RefreshHint || s.Query.QueryID != "1" || len(s.Events.Rows) != 2 {
 				t.Fatal("status click refreshed or discarded the appended page")
 			}
+			f.checkQueries(t, false)
 			click(t, tt, tc.refresh)
 			eventuallyFrame(t, tt, func() bool { return !c.Snapshot().Busy })
-			if calls != 1 || c.Snapshot().RefreshHint {
-				t.Fatal("manual refresh should run once and clear the hint")
+			f.checkQueries(t, false, true)
+			s := c.Snapshot()
+			if calls != 1 || s.RefreshHint || s.Query.QueryID != "2" || s.Summary.QueryID != "2" ||
+				s.Events.QueryID != "2" || len(s.Events.Rows) != 1 || s.Events.Rows[0].Cursor != "first" {
+				t.Fatal("manual refresh should publish one new summary and first page")
 			}
 		})
 	}
