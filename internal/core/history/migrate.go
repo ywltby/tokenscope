@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 8
+	SchemaVersion    = 9
 	ParserRevision   = 3
 	IdentityRevision = 1
 )
@@ -87,6 +87,10 @@ WHERE key IN ('generation','parser_revision','identity_revision','created_utc','
 			}
 		case 5:
 			err = ensureEventColumns(ctx, tx, "cache_write_5m TEXT", "cache_write_1h TEXT")
+		case 9:
+			if _, err = tx.ExecContext(ctx, ddl); err == nil && current >= 7 {
+				err = restoreMiMoWorkspaces(ctx, tx)
+			}
 		case 7:
 			err = ensureEventColumns(ctx, tx, "model_missing INTEGER NOT NULL DEFAULT 0", "cwd_evidence TEXT NOT NULL DEFAULT ''", "source_updated_ms INTEGER NOT NULL DEFAULT 0")
 			if err == nil {
@@ -224,7 +228,7 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, maxEventIDKey, strconv.For
 	return err
 }
 
-var schemaMigrations = [...]string{schemaV1, schemaV2, schemaV3, schemaV4, "", schemaV6, schemaV7, schemaV8}
+var schemaMigrations = [...]string{schemaV1, schemaV2, schemaV3, schemaV4, "", schemaV6, schemaV7, schemaV8, schemaV9}
 
 // The migration SQL follows the v0.11.0 Rust history.rs (566b266). Do
 // not collapse the data migrations into the final sqlc reference DDL.
@@ -499,6 +503,15 @@ WHERE NOT EXISTS (
 
 DROP TABLE v4_loser;
 DROP TABLE v4_keeper;
+`
+
+const schemaV9 = `
+CREATE TABLE IF NOT EXISTS mimo_source_signatures (
+    request_key TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    PRIMARY KEY(request_key, source_key, signature)
+);
 `
 
 const schemaV8 = `

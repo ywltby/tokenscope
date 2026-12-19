@@ -14,6 +14,9 @@ import (
 // signature can extend that evidence to another database. Do not publish
 // any evidence from a file whose capture could not be completed.
 func (b *Batch) includeImports(l *ledger) error {
+	if err := b.readHistory(l); err != nil {
+		return err
+	}
 	if len(l.imported) == 0 {
 		return nil
 	}
@@ -30,6 +33,16 @@ func (b *Batch) includeImports(l *ledger) error {
 			sig, err := b.History.MiMoObservationSignature(l.ctx, request, ref.NativeSourceKey())
 			if err != nil {
 				return err
+			}
+			past, err := b.History.MiMoPastSignatures(l.ctx, request, ref.NativeSourceKey())
+			if err != nil {
+				return err
+			}
+			if err := l.charge(len(past) * 160); err != nil {
+				return err
+			}
+			for _, v := range past {
+				previous = append(previous, mirror{k, v})
 			}
 			if current == "" {
 				l.imported[k] = sig
@@ -55,7 +68,7 @@ func (b *Batch) includeImports(l *ledger) error {
 // Exclude confirmed imports before any actor observes their cwd. Check
 // history in bounded pages so old mirrors cannot reintroduce a workspace
 // after the original import ledger disappears.
-func (b *Batch) excludeImports(l *ledger) error {
+func (b *Batch) readHistory(l *ledger) error {
 	for page := range slices.Chunk(l.messages, 256) {
 		if err := l.ctx.Err(); err != nil {
 			return err
@@ -64,7 +77,7 @@ func (b *Batch) excludeImports(l *ledger) error {
 		sources := make([]string, 0, len(page))
 		for i, m := range page {
 			_, local := l.imported[m.key]
-			if local || (len(b.imports) != 0 && !m.user && m.issue == validUsage && b.imports[mirror{m.key, m.signature()}]) {
+			if local {
 				page[i].excluded = true
 			} else if b.History != nil && !m.user {
 				keys = append(keys, model.IdentityPair(m.session, m.id))
@@ -103,7 +116,15 @@ func (b *Batch) excludeImports(l *ledger) error {
 			for _, p := range rows {
 				if p.Matches(source, signature) {
 					page[i].excluded = true
-					break
+					// A disappeared import ledger does not make the original
+					// source native again. Propagate its corrected signature
+					// before projecting any other database in this batch.
+					if p.SourceKey == source && !strings.HasPrefix(l.identity, "path:") && signature != "" && p.Signature != signature {
+						if err := l.charge(192 + len(m.session) + len(m.id)); err != nil {
+							return err
+						}
+						l.imported[m.key] = signature
+					}
 				}
 			}
 		}

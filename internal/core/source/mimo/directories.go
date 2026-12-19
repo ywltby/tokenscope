@@ -37,22 +37,73 @@ func (v scope) assign(e *model.UsageEvent, evidence string) {
 	}
 }
 
-// WorkspaceReplay reuses the adapter's directory rules when an import
-// invalidates a basis after the dependent messages have been pruned.
+// A changed parent can affect a child whose last request was pruned.
+// Forward just the current snapshot's verified creation boundaries.
+func (l *ledger) workspaceContexts() error {
+	if len(l.actors) == 0 || strings.HasPrefix(l.identity, "path:") {
+		return nil
+	}
+	contexts := make(map[string]*model.MiMoWorkspaceContext)
+	for k := range l.actors {
+		if err := l.ctx.Err(); err != nil {
+			return err
+		}
+		a, ok := l.verifiedParent(k)
+		if !ok {
+			continue
+		}
+		if err := l.charge(320); err != nil {
+			return err
+		}
+		c := contexts[k.session]
+		if c == nil {
+			c = &model.MiMoWorkspaceContext{Starts: make(map[string]model.MiMoActorStart)}
+			contexts[k.session] = c
+		}
+		c.Starts[directoryScope(l.identity, k)] = model.MiMoActorStart{ParentScope: directoryScope(l.identity, key{k.session, a.parent}), CreatedMS: a.started}
+	}
+	for _, events := range [][]model.UsageEvent{l.Events, l.Imported, l.Deferred} {
+		for i := range events {
+			events[i].MiMoWorkspace = contexts[events[i].SessionID]
+		}
+	}
+	return nil
+}
+
+// WorkspaceReplay reuses the adapter's directory rules when an earlier
+// observation changes after the dependent messages have been pruned.
 // Actor identifiers are represented only by their scoped digests.
 type WorkspaceReplay struct {
 	data      ledger
 	sessionID string
 	states    map[string][]observation
+	starts    map[string]model.MiMoActorStart
+	observed  map[string]scope // exact direct observations, before any subsequent switch
 }
 
-func NewWorkspaceReplay(id, dir string) *WorkspaceReplay {
-	return &WorkspaceReplay{sessionID: id,
-		data: ledger{sessions: map[string]session{id: {directory: dir}}, actors: map[key]actor{}}, states: map[string][]observation{}}
+func NewWorkspaceReplay(id, dir string, starts map[string]model.MiMoActorStart) *WorkspaceReplay {
+	return &WorkspaceReplay{sessionID: id, starts: starts,
+		data:   ledger{sessions: map[string]session{id: {directory: dir}}},
+		states: map[string][]observation{}, observed: map[string]scope{}}
 }
 
 // Observe consumes accepted observations in (creation time, record ID) order.
-func (r *WorkspaceReplay) Observe(id, scopeID string, created int64, cwd, lostScope string, lostMS int64, lostID string) model.UsageEvent {
+func (r *WorkspaceReplay) Observe(id, scopeID string, created int64, cwd, inheritedID, lostScope string, lostMS int64, lostID string) model.UsageEvent {
+	if scopeID == "" {
+		scopeID = "\x00" + id
+	}
+	if start, ok := r.starts[scopeID]; ok && start.CreatedMS <= created && len(r.states[scopeID]) == 0 {
+		if v, ok := inheritedScope(r.states[start.ParentScope], start.CreatedMS); ok {
+			r.states[scopeID] = []observation{{at: start.CreatedMS, state: v}}
+		}
+	}
+	// Losing a parent project root need not invalidate the more recent
+	// subdirectory that the child actually inherited at creation.
+	if v, ok := r.observed[inheritedID]; ok && len(r.states[scopeID]) == 0 {
+		v.initial, _ = v.paths.CWD()
+		v.inherited = true
+		r.states[scopeID] = []observation{{at: v.observed.CreatedMS, id: inheritedID, state: v}}
+	}
 	// An inherited observation may have depended on a different stream.
 	// Use only evidence preceding the withdrawn message, never a later
 	// switch. No parent relationships are needed in the history database.
@@ -72,6 +123,9 @@ func (r *WorkspaceReplay) Observe(id, scopeID string, created int64, cwd, lostSc
 		}
 	}
 	v, evidence := r.data.observeDirectory(message{key: key{r.sessionID, id}, agent: scopeID, created: created, cwd: cwd}, r.states)
+	if cwd != "" {
+		r.observed[id] = v
+	}
 	var e model.UsageEvent
 	v.assign(&e, evidence)
 	return e
@@ -83,29 +137,39 @@ type observation struct {
 	state scope
 }
 
-func (l *ledger) initial(k key, at int64, history map[string][]observation) scope {
+// Ignore cyclic or disconnected parent chains.
+func (l *ledger) verifiedParent(k key) (actor, bool) {
 	a := l.actors[k]
-	if k.id != "main" && a.parent != "" && a.parent != k.id && a.started > 0 && a.started <= at {
-		parent := history[a.parent]
-		// Ignore cyclic or disconnected parent chains.
-		id := a.parent
-		for n := 0; n < 64 && id != ""; n++ {
-			if id == k.id {
-				break
-			}
-			if id == "main" {
-				i, _ := slices.BinarySearchFunc(parent, a.started, func(o observation, t int64) int { return cmp.Compare(o.at, t) })
-				if i > 0 {
-					v := parent[i-1].state
-					// Keep the parent's project root, but this child's initial
-					// directory is the cwd at creation, not the parent's first cwd.
-					v.initial, _ = v.paths.CWD()
-					v.inherited = true
-					return v
-				}
-				break
-			}
-			id = l.actors[key{k.session, id}].parent
+	if k.id == "" || k.id == "main" || a.started <= 0 {
+		return actor{}, false
+	}
+	id := a.parent
+	for n := 0; n < 64 && id != "" && id != k.id; n++ {
+		if id == "main" {
+			return a, true
+		}
+		id = l.actors[key{k.session, id}].parent
+	}
+	return actor{}, false
+}
+
+func inheritedScope(parent []observation, started int64) (scope, bool) {
+	i, _ := slices.BinarySearchFunc(parent, started, func(o observation, t int64) int { return cmp.Compare(o.at, t) })
+	if i == 0 {
+		return scope{}, false
+	}
+	v := parent[i-1].state
+	// Keep the parent's project root, but use its cwd at creation as the
+	// child's initial directory. Later switches must not cross streams.
+	v.initial, _ = v.paths.CWD()
+	v.inherited = true
+	return v, true
+}
+
+func (l *ledger) initial(k key, at int64, history map[string][]observation) scope {
+	if a, ok := l.verifiedParent(k); ok && a.started <= at {
+		if v, ok := inheritedScope(history[a.parent], a.started); ok {
+			return v
 		}
 	}
 	var v scope

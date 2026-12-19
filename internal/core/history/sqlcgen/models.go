@@ -123,6 +123,12 @@ type MimoSessionDirectory struct {
 	Directory string
 }
 
+type MimoSourceSignature struct {
+	RequestKey string
+	SourceKey  string
+	Signature  string
+}
+
 type MimoWorkspace struct {
 	SourceKey  string
 	RequestKey string

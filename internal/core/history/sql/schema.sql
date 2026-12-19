@@ -55,6 +55,12 @@ CREATE TABLE IF NOT EXISTS usage_events (
     cwd_evidence TEXT NOT NULL DEFAULT '',
     source_updated_ms INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS mimo_source_signatures (
+    request_key TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    PRIMARY KEY(request_key, source_key, signature)
+);
 CREATE TABLE IF NOT EXISTS mimo_import_signatures (
     request_key TEXT NOT NULL,
     signature TEXT NOT NULL,

@@ -121,8 +121,11 @@ func messageOrder(a, b message) int {
 }
 
 func (l *ledger) resolve(batch *Batch) error {
-	if err := batch.excludeImports(l); err != nil {
-		return err
+	// All snapshots have now contributed their import evidence.
+	for i, m := range l.messages {
+		if !m.user && !m.excluded && m.issue == validUsage && len(batch.imports) > 0 && batch.imports[mirror{m.key, m.signature()}] {
+			l.messages[i].excluded = true
+		}
 	}
 	slices.SortFunc(l.messages, messageOrder)
 	forks, err := l.forkPrefixes()
@@ -160,7 +163,14 @@ func (l *ledger) resolve(batch *Batch) error {
 			continue
 		}
 		if m.rollback {
-			if err := l.deferMessage(m.key, "rollback"); err != nil {
+			reason := "rollback"
+			if has && m.stepConflict(st, has) {
+				// Ignore the regressed payload, but do not let removal of a
+				// conflicting end step later authorize an unverified change.
+				reason = "step"
+				l.Pending++
+			}
+			if err := l.deferMessage(m.key, reason); err != nil {
 				return err
 			}
 			continue
@@ -280,5 +290,5 @@ func (l *ledger) resolve(batch *Batch) error {
 			return cmp.Or(strings.Compare(a.SessionID, b.SessionID), strings.Compare(a.RecordID, b.RecordID))
 		})
 	}
-	return nil
+	return l.workspaceContexts()
 }

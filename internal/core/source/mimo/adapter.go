@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	ParseRevision        = "mimo-v2"
+	ParseRevision        = "mimo-v3"
 	MaxFileEvents        = 100_000
 	MaxFileBytes   int64 = 64 << 20
 	MaxRoundEvents       = 200_000
@@ -213,6 +213,7 @@ type History interface {
 	MiMoDirectories(ctx context.Context, scope string, visit func(model.MiMoDirectoryObservation) error) error
 	MiMoImportProofs(ctx context.Context, requests []string) (map[string][]model.MiMoImportProof, error)
 	MiMoObservationSignature(ctx context.Context, request, source string) (string, error)
+	MiMoPastSignatures(ctx context.Context, request, source string) ([]string, error)
 }
 
 type mirror struct {

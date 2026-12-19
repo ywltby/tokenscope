@@ -404,6 +404,22 @@ func (q *Queries) CountEventsForApp(ctx context.Context, app string) (int64, err
 	return count, err
 }
 
+const countMiMoWorkspaces = `-- name: CountMiMoWorkspaces :one
+SELECT COUNT(*) FROM mimo_workspaces WHERE source_id=? AND session_id=?
+`
+
+type CountMiMoWorkspacesParams struct {
+	SourceID  string
+	SessionID string
+}
+
+func (q *Queries) CountMiMoWorkspaces(ctx context.Context, arg CountMiMoWorkspacesParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countMiMoWorkspaces, arg.SourceID, arg.SessionID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPendingClaudeProxies = `-- name: CountPendingClaudeProxies :one
 SELECT COUNT(*) FROM history_meta AS p
 JOIN event_aliases AS a ON a.app='claude-code' AND a.identity_scheme='claude-message'
@@ -1648,6 +1664,38 @@ func (q *Queries) MiMoWorkspace(ctx context.Context, sourceKey string) (MimoWork
 	return i, err
 }
 
+const pastMiMoProjections = `-- name: PastMiMoProjections :many
+SELECT signature FROM mimo_source_signatures WHERE request_key=? AND source_key=?
+`
+
+type PastMiMoProjectionsParams struct {
+	RequestKey string
+	SourceKey  string
+}
+
+func (q *Queries) PastMiMoProjections(ctx context.Context, arg PastMiMoProjectionsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, pastMiMoProjections, arg.RequestKey, arg.SourceKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var signature string
+		if err := rows.Scan(&signature); err != nil {
+			return nil, err
+		}
+		items = append(items, signature)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const putMiMoObservation = `-- name: PutMiMoObservation :exec
 INSERT INTO mimo_observations(request_key, source_key, signature, state, verified_usage, directory_scope,
  cwd_message_id, cwd_created_ms, root_message_id, root_created_ms, pending_count)
@@ -1691,7 +1739,7 @@ func (q *Queries) PutMiMoObservation(ctx context.Context, arg PutMiMoObservation
 	return err
 }
 
-const putMiMoSessionDirectory = `-- name: PutMiMoSessionDirectory :exec
+const putMiMoSessionDirectory = `-- name: PutMiMoSessionDirectory :execrows
 INSERT INTO mimo_session_directories(source_id, session_id, directory) VALUES (?, ?, ?)
 ON CONFLICT(source_id, session_id) DO UPDATE SET directory = excluded.directory
 WHERE directory <> excluded.directory
@@ -1703,12 +1751,15 @@ type PutMiMoSessionDirectoryParams struct {
 	Directory string
 }
 
-func (q *Queries) PutMiMoSessionDirectory(ctx context.Context, arg PutMiMoSessionDirectoryParams) error {
-	_, err := q.db.ExecContext(ctx, putMiMoSessionDirectory, arg.SourceID, arg.SessionID, arg.Directory)
-	return err
+func (q *Queries) PutMiMoSessionDirectory(ctx context.Context, arg PutMiMoSessionDirectoryParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, putMiMoSessionDirectory, arg.SourceID, arg.SessionID, arg.Directory)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
-const putMiMoWorkspace = `-- name: PutMiMoWorkspace :exec
+const putMiMoWorkspace = `-- name: PutMiMoWorkspace :execrows
 INSERT INTO mimo_workspaces(source_key,request_key,source_id,session_id,record_id,actor_scope,created_ms,updated_ms,zero_base,zero_cwd)
 VALUES (?,?,?,?,?,?,?,?,?,?)
 ON CONFLICT(source_key) DO UPDATE SET actor_scope=excluded.actor_scope,created_ms=excluded.created_ms, updated_ms=excluded.updated_ms, zero_base=excluded.zero_base, zero_cwd=excluded.zero_cwd
@@ -1729,8 +1780,8 @@ type PutMiMoWorkspaceParams struct {
 	ZeroCwd    string
 }
 
-func (q *Queries) PutMiMoWorkspace(ctx context.Context, arg PutMiMoWorkspaceParams) error {
-	_, err := q.db.ExecContext(ctx, putMiMoWorkspace,
+func (q *Queries) PutMiMoWorkspace(ctx context.Context, arg PutMiMoWorkspaceParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, putMiMoWorkspace,
 		arg.SourceKey,
 		arg.RequestKey,
 		arg.SourceID,
@@ -1742,7 +1793,10 @@ func (q *Queries) PutMiMoWorkspace(ctx context.Context, arg PutMiMoWorkspacePara
 		arg.ZeroBase,
 		arg.ZeroCwd,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const readEventObservations = `-- name: ReadEventObservations :many
@@ -1943,6 +1997,21 @@ type RememberMiMoImportParams struct {
 
 func (q *Queries) RememberMiMoImport(ctx context.Context, arg RememberMiMoImportParams) error {
 	_, err := q.db.ExecContext(ctx, rememberMiMoImport, arg.RequestKey, arg.Signature)
+	return err
+}
+
+const rememberMiMoProjection = `-- name: RememberMiMoProjection :exec
+INSERT OR IGNORE INTO mimo_source_signatures(request_key,source_key,signature) VALUES (?,?,?)
+`
+
+type RememberMiMoProjectionParams struct {
+	RequestKey string
+	SourceKey  string
+	Signature  string
+}
+
+func (q *Queries) RememberMiMoProjection(ctx context.Context, arg RememberMiMoProjectionParams) error {
+	_, err := q.db.ExecContext(ctx, rememberMiMoProjection, arg.RequestKey, arg.SourceKey, arg.Signature)
 	return err
 }
 

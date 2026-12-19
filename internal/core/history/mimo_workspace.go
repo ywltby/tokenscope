@@ -6,20 +6,48 @@ import (
 	"errors"
 
 	"github.com/ywltby/tokenscope/internal/core/history/sqlcgen"
+	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/source/mimo"
 )
 
-func putMiMoWorkspace(ctx context.Context, q *sqlcgen.Queries, w EventWrite) error {
+// Group work by database and session. Only corrected or newly arrived
+// observations can change a pruned request; an incomplete scan cannot.
+type miMoRepairs map[sqlcgen.ReadMiMoSessionDirectoryParams]*miMoRepair
+type miMoRepair struct {
+	lost        map[string]sqlcgen.MimoWorkspace
+	from        map[string]int64
+	baseChanged bool
+	live        map[string]bool
+	starts      map[string]model.MiMoActorStart
+}
+
+func (r miMoRepairs) session(source, id string) *miMoRepair {
+	key := sqlcgen.ReadMiMoSessionDirectoryParams{SourceID: source, SessionID: id}
+	if r[key] == nil {
+		r[key] = &miMoRepair{lost: make(map[string]sqlcgen.MimoWorkspace), from: make(map[string]int64), live: make(map[string]bool)}
+	}
+	return r[key]
+}
+
+func (r miMoRepairs) put(ctx context.Context, q *sqlcgen.Queries, w EventWrite, wrote bool) error {
 	p := sqlcgen.PutMiMoWorkspaceParams{SourceKey: w.EventKey, RequestKey: w.Aliases[0].Value, SourceID: w.MiMoSource, SessionID: *w.SessionID, RecordID: *w.RecordID, ActorScope: w.MiMoDirectoryScope, CreatedMs: w.TS.UnixMilli(), UpdatedMs: w.SourceUpdatedMS}
 	if w.MiMoZeroDirectory {
 		p.ZeroCwd = *w.EventCWD
 		p.ZeroBase = w.MiMoSessionDirectory
 	}
-	return q.PutMiMoWorkspace(ctx, p)
+	n, err := q.PutMiMoWorkspace(ctx, p)
+	if err != nil {
+		return err
+	}
+	change := r.session(p.SourceID, p.SessionID)
+	change.live[w.EventKey] = true
+	if w.MiMoDirectoryScope != "" && (w.MiMoZeroDirectory && n > 0 || w.CWDEvidence == "direct" && (wrote || n > 0)) {
+		if start, ok := change.from[p.ActorScope]; !ok || p.CreatedMs < start {
+			change.from[p.ActorScope] = p.CreatedMs
+		}
+	}
+	return nil
 }
-
-// Group withdrawals so a long import only replays each affected session once.
-type miMoRepairs map[sqlcgen.ReadMiMoSessionDirectoryParams]map[string]sqlcgen.MimoWorkspace
 
 func (r miMoRepairs) withdraw(ctx context.Context, q *sqlcgen.Queries, source string) error {
 	w, err := q.MiMoWorkspace(ctx, source)
@@ -29,22 +57,53 @@ func (r miMoRepairs) withdraw(ctx context.Context, q *sqlcgen.Queries, source st
 	if err != nil {
 		return err
 	}
-	key := sqlcgen.ReadMiMoSessionDirectoryParams{SourceID: w.SourceID, SessionID: w.SessionID}
-	if r[key] == nil {
-		r[key] = make(map[string]sqlcgen.MimoWorkspace)
-	}
-	r[key][w.RecordID] = w
+	r.session(w.SourceID, w.SessionID).lost[w.RecordID] = w
 	return q.RemoveMiMoWorkspace(ctx, source)
+}
+
+// A child can only inherit changes before its creation, including through
+// a verified chain of actors. Do not rewrite unrelated pruned requests.
+func (c *miMoRepair) affected(scope string, at int64) bool {
+	if c.baseChanged {
+		return true
+	}
+	for n := 0; scope != "" && n < 64; n++ {
+		if from, ok := c.from[scope]; ok && from <= at {
+			return true
+		}
+		start, ok := c.starts[scope]
+		if !ok || start.CreatedMS > at {
+			break
+		}
+		scope, at = start.ParentScope, start.CreatedMS-1
+	}
+	return false
 }
 
 func (r miMoRepairs) apply(ctx context.Context, q *sqlcgen.Queries, summary *WriteSummary) (bool, error) {
 	changed := false
-	for key, lost := range r {
+	for key, change := range r {
+		lost := change.lost
+		if len(lost) == 0 && len(change.from) == 0 && !change.baseChanged {
+			continue
+		}
+		// No second pass is necessary for a complete session, including
+		// the first import. The session index also covers this count.
+		if len(change.live) > 0 {
+			count, err := q.CountMiMoWorkspaces(ctx, sqlcgen.CountMiMoWorkspacesParams(key))
+			if err != nil {
+				return false, err
+			}
+			if count == int64(len(change.live)) {
+				continue
+			}
+		}
+		changedBases := make(map[string]bool)
 		dir, err := q.ReadMiMoSessionDirectory(ctx, key)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false, err
 		}
-		replay := mimo.NewWorkspaceReplay(key.SessionID, dir)
+		replay := mimo.NewWorkspaceReplay(key.SessionID, dir, change.starts)
 		p := sqlcgen.MiMoSessionWorkspacesParams{SourceID: key.SourceID, SessionID: key.SessionID}
 		for {
 			rows, err := q.MiMoSessionWorkspaces(ctx, p)
@@ -58,6 +117,7 @@ func (r miMoRepairs) apply(ctx context.Context, q *sqlcgen.Queries, summary *Wri
 				p.AfterMs, p.AfterID = w.CreatedMs, w.RecordID
 				cwd := w.ZeroCwd
 				if cwd != "" && w.ZeroBase != dir {
+					lost[w.RecordID] = sqlcgen.MimoWorkspace{RecordID: w.RecordID, ActorScope: w.ActorScope, CreatedMs: w.CreatedMs}
 					continue
 				}
 				if w.EventID == nil && cwd == "" {
@@ -71,21 +131,37 @@ func (r miMoRepairs) apply(ctx context.Context, q *sqlcgen.Queries, summary *Wri
 				if !cwdLost {
 					basis = root
 				}
-				e := replay.Observe(w.RecordID, w.ActorScope, w.CreatedMs, cwd, basis.ActorScope, basis.CreatedMs, basis.RecordID)
-				if w.EventID == nil || (!cwdLost && !rootLost) {
+				inherited := ""
+				if w.CwdEvidence != nil && *w.CwdEvidence == "inherited" && !cwdLost {
+					inherited = w.CwdMessageID
+				}
+				e := replay.Observe(w.RecordID, w.ActorScope, w.CreatedMs, cwd, inherited, basis.ActorScope, basis.CreatedMs, basis.RecordID)
+				affected := cwdLost || rootLost || change.affected(w.ActorScope, w.CreatedMs) || changedBases[inherited]
+				if affected && cwd != "" {
+					changedBases[w.RecordID] = true
+				}
+				if w.EventID == nil || change.live[w.SourceKey] || !affected {
+					continue
+				}
+				if !cwdLost && !rootLost && (w.ActorScope == "" || e.Project == "") {
 					continue
 				}
 				row, err := q.GetEvent(ctx, *w.EventID)
 				if err != nil {
 					return false, err
 				}
+				before := row
 				row.ProjectKey = nil
 				if e.Project != "" {
 					row.ProjectKey = &e.Project
 				}
 				row.EventCwd, row.SessionInitialCwd, row.CwdEvidence = e.EventCWD, e.SessionInitialCWD, e.CWDEvidence
-				if err := updateEventRow(ctx, q, Row(row)); err != nil {
-					return false, err
+				if !sameText(before.ProjectKey, row.ProjectKey) || !sameText(before.EventCwd, row.EventCwd) || !sameText(before.SessionInitialCwd, row.SessionInitialCwd) || before.CwdEvidence != row.CwdEvidence {
+					if err := updateEventRow(ctx, q, Row(row)); err != nil {
+						return false, err
+					}
+					summary.Updated++
+					changed = true
 				}
 				obs, err := q.MiMoObservations(ctx, w.RequestKey)
 				if err != nil {
@@ -106,8 +182,6 @@ func (r miMoRepairs) apply(ctx context.Context, q *sqlcgen.Queries, summary *Wri
 						return false, err
 					}
 				}
-				summary.Updated++
-				changed = true
 			}
 			if len(rows) < 256 {
 				break

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -152,6 +153,19 @@ func (d *DB) MiMoObservationSignature(ctx context.Context, request, source strin
 	return sig, err
 }
 
+// The latest signature stays in mimo_observations. Archive an accepted
+// projection only when a different accepted projection replaces it.
+func rememberMiMoPrior(ctx context.Context, q *sqlcgen.Queries, old sqlcgen.MimoObservation, w EventWrite) error {
+	if old.Signature == "" || old.Signature == w.MiMoSignature || strings.HasPrefix(w.MiMoSource, "path:") {
+		return nil
+	}
+	return q.RememberMiMoProjection(ctx, sqlcgen.RememberMiMoProjectionParams{RequestKey: old.RequestKey, SourceKey: old.SourceKey, Signature: old.Signature})
+}
+
+func (d *DB) MiMoPastSignatures(ctx context.Context, request, source string) ([]string, error) {
+	return sqlcgen.New(d.reader).PastMiMoProjections(ctx, sqlcgen.PastMiMoProjectionsParams{RequestKey: request, SourceKey: source})
+}
+
 func miMoExcluded(rows []sqlcgen.MimoObservation, sourceKey, signature string) bool {
 	for _, o := range rows {
 		proof := model.MiMoImportProof{SourceKey: o.SourceKey, Signature: o.Signature}
@@ -193,6 +207,17 @@ func miMoLostBasis(ctx context.Context, q *sqlcgen.Queries, w EventWrite, record
 	}
 	if miMoExcluded(proof, source, signature) {
 		return miMoWithdrawDirectory, nil
+	}
+	// restoreDirectories ignores a pruned zero once its session base has
+	// changed. Do not undo that decision by restoring the previous row.
+	if w.MiMoSessionDirectory != "" {
+		prior, err := q.MiMoWorkspace(ctx, source)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return miMoKeepDirectory, err
+		}
+		if prior.ZeroCwd != "" && prior.ZeroBase != w.MiMoSessionDirectory {
+			return miMoWithdrawDirectory, nil
+		}
 	}
 	return miMoKeepDirectory, nil
 }
@@ -291,7 +316,7 @@ func miMoImportTarget(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (*R
 	if row.EventKey == w.EventKey && !strings.HasPrefix(w.MiMoSource, "path:") {
 		return &row, nil
 	}
-	if w.MiMoSignature != "" {
+	if w.MiMoSignature != "" || len(w.miMoPastSignatures) > 0 {
 		observations, err := q.MiMoObservations(ctx, a.Value)
 		if err != nil {
 			return nil, err
@@ -305,7 +330,7 @@ func miMoImportTarget(ctx context.Context, q *sqlcgen.Queries, w EventWrite) (*R
 				owner = o.Signature
 			}
 		}
-		if owner != "" && (owner == w.MiMoSignature || owner == prior) {
+		if owner != "" && (owner == w.MiMoSignature || owner == prior || slices.Contains(w.miMoPastSignatures, owner)) {
 			return &row, nil
 		}
 	}
@@ -329,6 +354,13 @@ func (d *DB) planMiMoImports(ctx context.Context, ws []EventWrite) (bool, error)
 				return false, err
 			}
 			w.MiMoSignature = sig
+		}
+		if !strings.HasPrefix(w.MiMoSource, "path:") {
+			past, err := d.MiMoPastSignatures(ctx, w.Aliases[0].Value, w.EventKey)
+			if err != nil {
+				return false, err
+			}
+			w.miMoPastSignatures = past
 		}
 		if !needsBackup {
 			row, err := miMoImportTarget(ctx, q, *w)
@@ -376,7 +408,7 @@ func miMoZeroTargets(ctx context.Context, q *sqlcgen.Queries, w EventWrite) ([]s
 	}
 	var targets []string
 	for _, o := range rows {
-		if o.SourceKey != w.EventKey && (o.Signature == "" || o.Signature != w.MiMoSignature && o.Signature != prior) {
+		if o.SourceKey != w.EventKey && (o.Signature == "" || o.Signature != w.MiMoSignature && o.Signature != prior && !slices.Contains(w.miMoPastSignatures, o.Signature)) {
 			continue
 		}
 		zero, err := miMoHasZero(ctx, q, o)
@@ -416,7 +448,7 @@ func excludeMiMo(ctx context.Context, q *sqlcgen.Queries, w EventWrite, backed b
 			}
 		}
 	}
-	for _, sig := range []string{old, w.MiMoSignature} {
+	for _, sig := range append(w.miMoPastSignatures, old, w.MiMoSignature) {
 		if sig != "" {
 			if err := q.RememberMiMoImport(ctx, sqlcgen.RememberMiMoImportParams{RequestKey: key, Signature: sig}); err != nil {
 				return err
@@ -488,6 +520,9 @@ func holdMiMo(ctx context.Context, q *sqlcgen.Queries, w EventWrite, old sqlcgen
 func writeMiMo(ctx context.Context, q *sqlcgen.Queries, ws []EventWrite, gen uint64, backed bool, summary *WriteSummary) (bool, error) {
 	repairs := make(miMoRepairs)
 	for _, w := range ws {
+		if c := w.MiMoWorkspace; c != nil {
+			repairs.session(w.MiMoSource, *w.SessionID).starts = c.Starts
+		}
 		if w.MiMoImported {
 			if err := excludeMiMo(ctx, q, w, backed, summary, repairs); err != nil {
 				return false, err
@@ -496,6 +531,24 @@ func writeMiMo(ctx context.Context, q *sqlcgen.Queries, ws []EventWrite, gen uin
 	}
 	changed := false
 	sessions := make(map[sqlcgen.PutMiMoSessionDirectoryParams]bool)
+	saveBase := func(w EventWrite) error {
+		if w.MiMoSessionDirectory == "" || strings.HasPrefix(w.MiMoSource, "path:") {
+			return nil
+		}
+		s := sqlcgen.PutMiMoSessionDirectoryParams{SourceID: w.MiMoSource, SessionID: *w.SessionID, Directory: w.MiMoSessionDirectory}
+		if sessions[s] {
+			return nil
+		}
+		n, err := q.PutMiMoSessionDirectory(ctx, s)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			repairs.session(s.SourceID, s.SessionID).baseChanged = true
+		}
+		sessions[s] = true
+		return nil
+	}
 	for _, w := range ws {
 		if w.MiMoImported {
 			continue
@@ -521,11 +574,6 @@ func writeMiMo(ctx context.Context, q *sqlcgen.Queries, ws []EventWrite, gen uin
 			continue
 		}
 		if w.MiMoZeroDirectory {
-			if w.MiMoSessionDirectory != "" {
-				if err := q.PutMiMoSessionDirectory(ctx, sqlcgen.PutMiMoSessionDirectoryParams{SourceID: w.MiMoSource, SessionID: *w.SessionID, Directory: w.MiMoSessionDirectory}); err != nil {
-					return false, err
-				}
-			}
 			zero, err := miMoHasZero(ctx, q, old)
 			if err != nil {
 				return false, err
@@ -535,7 +583,13 @@ func writeMiMo(ctx context.Context, q *sqlcgen.Queries, ws []EventWrite, gen uin
 			if !zero && (old.State == "native" || old.Signature != "") {
 				continue
 			}
-			if err := putMiMoWorkspace(ctx, q, w); err != nil {
+			if err := saveBase(w); err != nil {
+				return false, err
+			}
+			if err := repairs.put(ctx, q, w, false); err != nil {
+				return false, err
+			}
+			if err := rememberMiMoPrior(ctx, q, old, w); err != nil {
 				return false, err
 			}
 			if err := q.PutMiMoObservation(ctx, sqlcgen.PutMiMoObservationParams{
@@ -569,17 +623,11 @@ func writeMiMo(ctx context.Context, q *sqlcgen.Queries, ws []EventWrite, gen uin
 		if summary.Conflicts != before {
 			continue
 		}
-		if w.MiMoSessionDirectory != "" && !strings.HasPrefix(w.MiMoSource, "path:") {
-			s := sqlcgen.PutMiMoSessionDirectoryParams{SourceID: w.MiMoSource, SessionID: *w.SessionID, Directory: w.MiMoSessionDirectory}
-			if !sessions[s] {
-				if err := q.PutMiMoSessionDirectory(ctx, s); err != nil {
-					return false, err
-				}
-				sessions[s] = true
-			}
+		if err := saveBase(w); err != nil {
+			return false, err
 		}
 		if !strings.HasPrefix(w.MiMoSource, "path:") {
-			if err := putMiMoWorkspace(ctx, q, w); err != nil {
+			if err := repairs.put(ctx, q, w, wrote); err != nil {
 				return false, err
 			}
 		}
@@ -604,6 +652,9 @@ func writeMiMo(ctx context.Context, q *sqlcgen.Queries, ws []EventWrite, gen uin
 			next.VerifiedUsage = w.MiMoUsageSignature
 		}
 		if next != old {
+			if err := rememberMiMoPrior(ctx, q, old, w); err != nil {
+				return false, err
+			}
 			if err = q.PutMiMoObservation(ctx, sqlcgen.PutMiMoObservationParams(next)); err != nil {
 				return false, err
 			}

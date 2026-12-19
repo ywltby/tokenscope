@@ -41,11 +41,13 @@ type EventOrigin struct {
 }
 
 type EventWrite struct {
+	MiMoWorkspace                                                *model.MiMoWorkspaceContext `json:"-"`
 	MiMoPendingReason                                            string
 	MiMoZeroDirectory                                            bool
 	MiMoCWDSource                                                *model.MiMoDirectorySource
 	MiMoRootSource                                               *model.MiMoProjectSource
 	miMoCWDDecision                                              miMoDirectoryDecision
+	miMoPastSignatures                                           []string
 	MiMoSignature, MiMoUsageSignature                            string
 	MiMoSessionDirectory, MiMoDirectoryScope                     string
 	MiMoPending, MiMoStepVerified                                bool

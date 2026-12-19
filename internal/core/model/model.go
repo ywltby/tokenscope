@@ -118,6 +118,7 @@ type UsageEvent struct {
 	MiMoUsageSignature   string
 	MiMoSessionDirectory string
 	MiMoDirectoryScope   string
+	MiMoWorkspace        *MiMoWorkspaceContext `json:"-"`
 	MiMoPendingReason    string
 	MiMoZeroDirectory    bool
 	MiMoCWDSource        *MiMoDirectorySource
@@ -129,6 +130,16 @@ type UsageEvent struct {
 	DSHAttempt bool
 	// DSHAddOnly prevents partial input from changing existing observations.
 	DSHAddOnly bool
+}
+
+// MiMoWorkspaceContext is transient input for repairing pruned rows during
+// this collection only. Neither the registry nor its links enter history.
+type MiMoWorkspaceContext struct {
+	Starts map[string]MiMoActorStart
+}
+type MiMoActorStart struct {
+	ParentScope string
+	CreatedMS   int64
 }
 
 // MiMoDirectorySource identifies an observation supplying a working

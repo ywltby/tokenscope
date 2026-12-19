@@ -95,7 +95,7 @@ func TestMiMoImportOfPendingZeroDirectoryNeedsBackup(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := q.PutMiMoWorkspace(ctx, sqlcgen.PutMiMoWorkspaceParams{
+	if _, err := q.PutMiMoWorkspace(ctx, sqlcgen.PutMiMoWorkspaceParams{
 		RequestKey: key, SourceKey: e.NativeSourceKey(), SourceID: e.MiMoSource, SessionID: e.SessionID, RecordID: e.RecordID, ZeroCwd: "D:/accepted",
 	}); err != nil {
 		t.Fatal(err)
