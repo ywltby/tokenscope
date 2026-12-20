@@ -74,6 +74,7 @@ class InstallerHooks(HookSource):
             'StrCmp $TSAllowed "1"',
             "Abort",
             "Call TSPrepareLegacyCleanup",
+            "Call TSCloseNative",
             "Call TSCloseLegacy",
         )
         self.assertNotRegex(section, r"(?m)^\s*(?:File|WriteReg\w+|Delete\w*|RMDir|SetOutPath)\b")
@@ -144,19 +145,34 @@ class InstallerHooks(HookSource):
         self.assertNotRegex(self.code, r'(?im)^\s*Delete[^\n]*\*')
 
     def test_existing_legacy_process_gets_path_scoped_graceful_close(self):
-        find = self.block("Function TSFindLegacyProcess")
+        find = self.block("Function TSFindProcess")
         self.ordered(
             find, "CreateToolhelp32Snapshot", "Process32FirstW", '"tokenscope.exe"',
             "OpenProcess", "QueryFullProcessImageNameW", "CompareStringOrdinal",
-            r'"$OldTauriDir\tokenscope.exe"', "Process32NextW", "System::Free", "CloseHandle",
+            '"$TSProcessPath"', "ProcessIdToSessionId", "ProcessIdToSessionId",
+            "StrCmp $7 $8", "Process32NextW", "System::Free", "CloseHandle",
         )
         request = self.block("Function TSRequestLegacyClose")
         self.ordered(request, "FindWindowExW", "IsWindowVisible", "GetWindowThreadProcessId",
-                     "$TSLegacyPID", "WaitForSingleObject", "PostMessageW", "0x0010")
+                     "$TSProcessPID", "WaitForSingleObject", "PostMessageW", "0x0010")
         close = self.block("Function TSCloseLegacy")
-        self.ordered(close, "Call TSFindLegacyProcess", "Call TSRequestLegacyClose",
-                     "Call TSFindLegacyProcess", "Abort")
+        self.ordered(close, r'StrCpy $TSProcessPath "$OldTauriDir\tokenscope.exe"',
+                     "Call TSFindProcess", "Call TSRequestLegacyClose",
+                     "Call TSFindProcess", "Abort")
         self.assertNotRegex(find + request + close, r"(?i)TerminateProcess|Stop-Process|taskkill|Call CloseApp|powershell|nsExec")
+
+    def test_native_exit_waits_for_mygo_teardown_and_successful_process_exit(self):
+        request = self.block("Function TSRequestNativeExit")
+        self.ordered(request, 'FindWindowExW(p 0,p r0,w "MyGoApp"', "GetWindowThreadProcessId",
+                     "$TSProcessPID", "OpenThread", "GetProcessIdOfThread", "$TSProcessPID",
+                     "SendMessageTimeoutW(p r0,i 0x0011,p 0,p 1", 'StrCmp $5 "1"',
+                     "GetWindowThreadProcessId", "StrCmp $4 $2", "$TSProcessPID",
+                     "SendMessageTimeoutW(p r0,i 0x0016,p 1,p 1", "IsWindow(p r0)",
+                     "WaitForSingleObject(p r3", "PostThreadMessageW(i r2,i 0x0012",
+                     "WaitForSingleObject(p $TSProcessHandle,i 30000)", "GetExitCodeProcess",
+                     'StrCmp $5 "0"', 'StrCpy $TSProcessStatus "closed"', "CloseHandle(p r3)")
+        self.assertNotRegex(request + self.block("Function TSCloseNative"),
+                            r"(?i)0x0010|IsWindowVisible|TerminateProcess|Stop-Process|taskkill|Call CloseApp")
 
     def test_install_failure_codes_preserve_downgrade_and_distinguish_guard_stages(self):
         self.ordered(self.block("Function TSPreventDowngrade"), "SetErrorLevel 2\n", "Abort")
@@ -236,6 +252,9 @@ class GuardMachine:
         self.mutations = []
         self.reads = []
         self.errors = False
+        self.silent = False
+        self.confirm_exit = False
+        self.prompts = 0
 
     def value(self, arg):
         if arg[:1] in ("'", '"') and arg[-1] == arg[0]:
@@ -307,8 +326,14 @@ class GuardMachine:
                 raise ScriptAbort
             elif op == "SetErrorLevel":
                 self.exit_code = int(value(args[0]))
+            elif op == "IfSilent":
+                if self.silent:
+                    jump = args[0]
             elif op == "MessageBox":
-                pass
+                if "$(TSConfirmExit)" in line:
+                    self.prompts += 1
+                    if self.confirm_exit:
+                        jump = args[args.index("IDOK") + 1]
             elif op == "Return":
                 return
             else:
@@ -319,6 +344,59 @@ class GuardMachine:
 
 
 class InstallerGuardBehavior(HookSource):
+    def test_native_confirm_cancel_silent_and_relaunch(self):
+        directory = r"C:\Programs\TokenScope"
+        exe = directory + r"\tokenscope.exe"
+        for mode, states, expected, prompts in (
+            ("ok", ["none"], None, 0),
+            ("ok", ["error"], 2114, 0),
+            ("cancel", ["found"], 1, 1),
+            ("ok", ["found", "closed", "none"], None, 1),
+            ("silent", ["found", "closed", "none"], None, 0),
+            ("silent", ["found", "timeout"], 2113, 0),
+            ("ok", ["found", "error"], 2114, 1),
+            ("ok", ["found", "closed", "found"], 2112, 1),
+            ("ok", ["found", "closed", "error"], 2114, 1),
+        ):
+            with self.subTest(mode=mode, states=states):
+                m = GuardMachine(self, {exe: ("2", exe, exe)}, **{
+                    "$INSTDIR": directory, "$TSNewPathKey": directory, "$TSCandidateKey": directory,
+                })
+                m.silent, m.confirm_exit = mode == "silent", mode == "ok"
+                call, remaining, handles = m.call, list(states), []
+
+                def probe(name):
+                    if name == "TSInspectPath":
+                        return call(name)
+                    if name == "TSReleaseProcess":
+                        handles.pop()
+                        return
+                    status = remaining.pop(0)
+                    if name == "TSFindProcess":
+                        self.assertFalse(handles)
+                        self.assertEqual(m.values["$TSProcessPath"], exe)
+                        if status == "found":
+                            handles.append(exe)
+                    else:
+                        self.assertEqual(name, "TSRequestNativeExit")
+                        self.assertEqual(handles, [exe])
+                        self.assertEqual(m.prompts, prompts)
+                    m.values["$TSProcessStatus"] = status
+
+                m.call = probe
+                guard = self.block("Function TSCloseNative")
+                if expected is None:
+                    m.run(guard)
+                else:
+                    with self.assertRaises(ScriptAbort):
+                        m.run(guard)
+                    self.assertEqual(m.exit_code, expected)
+                self.assertEqual((remaining, handles, m.prompts), ([], [], prompts))
+        for registered in ("", r"C:\Other"):
+            m = GuardMachine(self, {}, **{"$TSNewPathKey": registered, "$TSCandidateKey": directory})
+            m.run(guard)
+            self.assertEqual(m.reads, [])
+
     def test_legacy_process_results_only_accept_clean_exit(self):
         # Only stub Win32 probes. Exercise the actual install guard, including
         # the second snapshot and ownership of every open process handle.
@@ -333,11 +411,11 @@ class InstallerGuardBehavior(HookSource):
                 handles = []
 
                 def probe(name):
-                    if name == "TSReleaseLegacyHandle":
+                    if name == "TSReleaseProcess":
                         handles.pop()
                         return
                     status = remaining.pop(0)
-                    if name == "TSFindLegacyProcess":
+                    if name == "TSFindProcess":
                         self.assertIn(status, ("none", "found", "error"))
                         if status == "found":
                             handles.append("verified process")

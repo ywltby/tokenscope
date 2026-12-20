@@ -59,6 +59,9 @@ function Get-InstallerFailureStage {
         2109 { 'startup-migration' }
         2110 { 'legacy-cleanup' }
         2111 { 'legacy-registration' }
+        2112 { 'native-process-restarted' }
+        2113 { 'native-process-timeout' }
+        2114 { 'native-process-check' }
         default { 'unclassified' }
     }
 }

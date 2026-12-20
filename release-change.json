@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
   "kind": "patch",
-  "summary": "修复旧版升级时进程检查超时，保留 MiMo 用量统计和价格同步代理设置"
+  "summary": "安装时确认一次即可退出正在运行的 TokenScope，保留日常关窗偏好。"
 }
