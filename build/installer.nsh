@@ -490,19 +490,35 @@ Function TSCloseLegacy
   Push $0
   StrCmp $TSLegacyState "1" 0 old_close_done
   Call TSLocatePowerShell
-  StrCmp $TSPowerShell "" old_close_blocked
+  StrCmp $TSPowerShell "" old_close_setup
   System::Call 'kernel32::SetEnvironmentVariableW(w "TOKENSCOPE_LEGACY_EXE",w "$OldTauriDir\tokenscope.exe")i.r0'
-  StrCmp $0 "0" old_close_blocked
+  StrCmp $0 "0" old_close_setup
   ; All arguments containing a user path travel through the environment,
   ; not through the PowerShell command line. Never stop a process by name.
   nsExec::Exec /TIMEOUT=15000 `"$TSPowerShell" -NoProfile -NonInteractive -Command "$$t=$$env:TOKENSCOPE_LEGACY_EXE; function matches { Get-Process -Name tokenscope -ErrorAction SilentlyContinue | Where-Object { [string]::Equals($$_.Path,$$t,[StringComparison]::OrdinalIgnoreCase) } }; $$a=@(matches); foreach($$p in $$a){ if(!$$p.HasExited){[void]$$p.CloseMainWindow()} }; $$w=[Diagnostics.Stopwatch]::StartNew(); foreach($$p in $$a){if(!$$p.WaitForExit([Math]::Max(0,8000-[int]$$w.ElapsedMilliseconds))){exit 2}}; if(@(matches).Count){exit 2}; exit 0"`
   Pop $0
   System::Call 'kernel32::SetEnvironmentVariableW(w "TOKENSCOPE_LEGACY_EXE",p 0)'
   StrCmp $0 "0" old_close_done
+  ; Keep nsExec failures distinct from the helper's positive process match.
+  StrCmp $0 "timeout" old_close_timeout
+  StrCmp $0 "error" old_close_launch
+  StrCmp $0 "2" old_close_running
+  SetErrorLevel 2108
+  Goto old_close_blocked
+old_close_setup:
+  SetErrorLevel 2104
+  Goto old_close_blocked
+old_close_launch:
+  SetErrorLevel 2105
+  Goto old_close_blocked
+old_close_timeout:
+  SetErrorLevel 2106
+  Goto old_close_blocked
+old_close_running:
+  SetErrorLevel 2107
 old_close_blocked:
   Pop $0
   MessageBox MB_OK|MB_ICONSTOP "$(TSStillRunning)" /SD IDOK
-  SetErrorLevel 2
   Abort
 old_close_done:
   Pop $0
@@ -527,7 +543,7 @@ cleanup_done:
   Return
 cleanup_failed:
   MessageBox MB_OK|MB_ICONSTOP "$(TSMigrationWriteFailed)" /SD IDOK
-  SetErrorLevel 2
+  SetErrorLevel 2110
   Abort
 FunctionEnd
 
@@ -587,7 +603,7 @@ run_failed:
   Pop $1
   Pop $0
   MessageBox MB_OK|MB_ICONSTOP "$(TSMigrationWriteFailed)" /SD IDOK
-  SetErrorLevel 2
+  SetErrorLevel 2109
   Abort
 FunctionEnd
 
@@ -635,7 +651,7 @@ FunctionEnd
   Call TSValidateInstallTarget
   StrCmp $TSAllowed "1" ts_init_done
   MessageBox MB_OK|MB_ICONSTOP "$(TSUnsafeDirectory)" /SD IDOK
-  SetErrorLevel 2
+  SetErrorLevel 2101
   Abort
 ts_init_done:
 !macroend
@@ -657,14 +673,14 @@ Section "-TokenScopeGuard"
   Call TSValidateInstallTarget
   StrCmp $TSAllowed "1" ts_final_candidate
   MessageBox MB_OK|MB_ICONSTOP "$(TSUnsafeDirectory)" /SD IDOK
-  SetErrorLevel 2
+  SetErrorLevel 2102
   Abort
 ts_final_candidate:
   StrCpy $INSTDIR "$TSCandidatePath"
   Call TSPrepareLegacyCleanup
   StrCmp $TSLegacyState "-1" 0 ts_final_close
   MessageBox MB_OK|MB_ICONSTOP "$(TSUnsafeLegacy)" /SD IDOK
-  SetErrorLevel 2
+  SetErrorLevel 2103
   Abort
 ts_final_close:
   Call TSCloseLegacy
@@ -690,7 +706,7 @@ SectionEnd
   Goto ts_install_done
 ts_install_failed:
   MessageBox MB_OK|MB_ICONSTOP "$(TSMigrationWriteFailed)" /SD IDOK
-  SetErrorLevel 2
+  SetErrorLevel 2111
   Abort
 ts_install_done:
 !macroend

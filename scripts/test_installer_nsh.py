@@ -152,6 +152,20 @@ class InstallerHooks(HookSource):
         self.assertIn("Abort", close)
         self.assertNotRegex(close, r"(?i)TerminateProcess|Stop-Process|taskkill|Call CloseApp")
 
+    def test_install_failure_codes_preserve_downgrade_and_distinguish_guard_stages(self):
+        self.ordered(self.block("Function TSPreventDowngrade"), "SetErrorLevel 2\n", "Abort")
+        self.ordered(self.block("!macro customInit", "!macroend"), "SetErrorLevel 2101", "Abort")
+        self.ordered(
+            self.block('Section "-TokenScopeGuard"', "SectionEnd"),
+            "SetErrorLevel 2102", "Abort", "Call TSPrepareLegacyCleanup", "SetErrorLevel 2103", "Abort",
+        )
+        close = self.block("Function TSCloseLegacy")
+        self.ordered(close, 'StrCmp $TSPowerShell "" old_close_setup', "nsExec::Exec /TIMEOUT=15000",
+                     "old_close_setup:", "SetErrorLevel 2104", "Goto old_close_blocked")
+        self.ordered(self.block("Function TSMigrateRun"), "SetErrorLevel 2109", "Abort")
+        self.ordered(self.block("Function TSCleanupLegacy"), "SetErrorLevel 2110", "Abort")
+        self.ordered(self.block("!macro customInstall", "!macroend"), "SetErrorLevel 2111", "Abort")
+
     def test_hidden_guard_preserves_single_visible_uninstall_entry(self):
         install = self.block("!macro customInstall", "!macroend")
         self.assertRegex(
@@ -288,7 +302,9 @@ class GuardMachine:
                 self.mutations.append((op, value(args[0])))
             elif op == "Abort":
                 raise ScriptAbort
-            elif op in ("MessageBox", "SetErrorLevel"):
+            elif op == "SetErrorLevel":
+                self.exit_code = int(value(args[0]))
+            elif op == "MessageBox":
                 pass
             elif op == "Return":
                 return
@@ -300,6 +316,23 @@ class GuardMachine:
 
 
 class InstallerGuardBehavior(HookSource):
+    def test_legacy_process_results_only_accept_clean_exit(self):
+        # Inject the nsExec result after the environment variable is cleared.
+        close = self.block("Function TSCloseLegacy")
+        result = close.rsplit("System::Call", 1)[1].split("\n", 1)[1]
+        for status, code in (("0", None), ("error", 2105), ("timeout", 2106), ("2", 2107), ("1", 2108)):
+            with self.subTest(status=status):
+                machine = GuardMachine(self, {}, **{"$0": status})
+                machine.stack.append("saved")
+                if code is None:
+                    machine.run(result)
+                else:
+                    with self.assertRaises(ScriptAbort):
+                        machine.run(result)
+                    self.assertEqual(machine.exit_code, code)
+                self.assertEqual(machine.stack, [])
+                self.assertEqual(machine.values["$0"], "saved")
+
     def test_final_target_matrix_uses_volume_key_and_never_reuses_old_path(self):
         root = r"\Device\HarddiskVolume4"
         old_key = root + r"\Legacy\TokenScope"

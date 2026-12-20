@@ -44,6 +44,25 @@ function Assert-CurrentInstallerIdentity {
     }
 }
 
+function Get-InstallerFailureStage {
+    param([int]$ExitCode)
+    # 对应 build/installer.nsh。旧包、NSIS 及 MyGo 都可能返回 2，不能据此推断防降级。
+    switch ($ExitCode) {
+        2101 { 'target-initial' }
+        2102 { 'target-final' }
+        2103 { 'legacy-directory' }
+        2104 { 'legacy-process-setup' }
+        2105 { 'legacy-process-launch' }
+        2106 { 'legacy-process-timeout' }
+        2107 { 'legacy-process-running' }
+        2108 { 'legacy-process-check' }
+        2109 { 'startup-migration' }
+        2110 { 'legacy-cleanup' }
+        2111 { 'legacy-registration' }
+        default { 'unclassified' }
+    }
+}
+
 function Invoke-SilentInstall {
     param([Parameter(Mandatory=$true)][string]$Path,
         [Parameter(Mandatory=$true)][string]$EvidenceRoot,[string]$InstallDirectory,
@@ -58,15 +77,27 @@ function Invoke-SilentInstall {
         # NSIS 要求 /D 最后、路径不可另加双引号。单一参数串保留路径内部空格。
         $argsText += " /D=$target"
     }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process -FilePath $Path -ArgumentList $argsText -Wait -PassThru -WindowStyle Hidden
-    $expected = if ($ExpectRejected) { $process.ExitCode -ne 0 } else { $process.ExitCode -eq 0 }
+    $timer.Stop()
+    $code = $process.ExitCode
+    $expected = if (-not $ExpectRejected) { $code -eq 0 }
+        elseif ($InstallDirectory) { $code -in 2101,2102 }
+        else { $code -eq 2 }
     if (-not $expected) {
+        $stage = Get-InstallerFailureStage -ExitCode $code
         New-Item -ItemType Directory -Path $EvidenceRoot -Force | Out-Null
-        "installer=$Path`nexit_code=$($process.ExitCode)`nexpected_rejection=$ExpectRejected`nutc=$([DateTime]::UtcNow.ToString('o'))" |
-            Set-Content -LiteralPath (Join-Path $EvidenceRoot 'install-failure.txt') -Encoding utf8NoBOM
-        throw "安装器退出码不符合预期：$($process.ExitCode)，预期主动拒绝=$ExpectRejected"
+        @(
+            "installer=$([IO.Path]::GetFileName($Path))"
+            "exit_code=$code"
+            "stage=$stage"
+            "elapsed_ms=$($timer.ElapsedMilliseconds)"
+            "expected_rejection=$ExpectRejected"
+            "utc=$([DateTime]::UtcNow.ToString('o'))"
+        ) | Set-Content -LiteralPath (Join-Path $EvidenceRoot 'install-failure.txt') -Encoding utf8NoBOM
+        throw "安装器退出码不符合预期，退出码=$code，阶段=$stage，耗时=$($timer.ElapsedMilliseconds)ms，预期主动拒绝=$ExpectRejected"
     }
-    if ($ExpectRejected) { return [int]$process.ExitCode }
+    if ($ExpectRejected) { return [int]$code }
 }
 
 function Invoke-HostedRecycle {
