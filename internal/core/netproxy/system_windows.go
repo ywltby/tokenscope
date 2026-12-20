@@ -119,6 +119,14 @@ func resolveSystem(ctx context.Context, target *url.URL) (*url.URL, error) {
 }
 
 func automaticProxy(ctx context.Context, target *url.URL, cfg userConfig) (*url.URL, error) {
+	if cfg.script != nil {
+		script, closeScript, err := preparePAC(ctx, windows.UTF16PtrToString(cfg.script))
+		if err != nil {
+			return nil, err
+		}
+		defer closeScript()
+		cfg.script = script
+	}
 	const (
 		noProxy    = 1
 		async      = 0x10000000
