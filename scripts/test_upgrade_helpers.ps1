@@ -407,7 +407,9 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         foreach ($source in @('present','deleted')) {
             foreach ($fault in @('none','alive','nonzero','changed')) {
                 $state = @{ Alive=$false; Live=$false; Pass=$false }
-                [IO.File]::WriteAllText($settings, 'close_action = "quit"')
+                $prefix = "privacy_policy_accepted = true`nprivacy_policy_revision = 10`nuser_agreement_accepted = true`nuser_agreement_revision = 10`n"
+                $suffix = "`n`n[sources.claude]`nenabled = true`n"
+                [IO.File]::WriteAllText($settings, $prefix + 'close_action = "quit"' + $suffix)
                 $case = [pscustomobject]@{ DataDir=$dir; EvidenceRoot=$contractRoot; SourceState=$source
                     AppVersion='0.15.2'; Origin='0.15.1'; SettingsHash=(Get-LiteralSha256 $settings)
                     InstalledExeHash='old'; OldExeHash='old' }
@@ -415,7 +417,8 @@ sys.exit(37 if "--fail" in sys.argv else 0)
                 if ($fault -eq 'none') {
                     & $invoke | Out-Null
                     $action = if ($source -eq 'present') { 'ask' } else { 'minimize' }
-                    Check ($state.Pass -and $state.Live -and $state.Text -ceq ('close_action = "' + $action + '"') -and
+                    $expectedText = if ($source -eq 'present') { $prefix + $suffix } else { $prefix + 'close_action = "minimize"' + $suffix }
+                    Check ($state.Pass -and $state.Live -and $state.Text -ceq $expectedText -and
                         (Get-LiteralSha256 $settings) -ceq $case.SettingsHash) "运行中升级 $action 保留关窗设置"
                 } else {
                     Expect-Failure $invoke "运行中升级拒绝 $source / $fault"

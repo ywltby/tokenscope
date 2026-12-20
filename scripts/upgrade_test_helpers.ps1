@@ -276,9 +276,11 @@ function Invoke-RunningUpgrade {
     if ((Get-LiteralSha256 $settings) -cne $Case.SettingsHash) { throw '启动前旧设置已变化' }
     $original = [IO.File]::ReadAllBytes($settings)
     $text = [Text.Encoding]::UTF8.GetString($original)
-    $pattern = '(?m)^close_action\s*=\s*"quit"(?=\s*$)'
+    $pattern = '(?m)^close_action[ \t]*=[ \t]*"quit"[ \t]*(?=\r?$)'
     if ([Regex]::Matches($text,$pattern).Count -ne 1) { throw '旧版关窗夹具不符合预期' }
-    [IO.File]::WriteAllText($settings,($text -replace $pattern,('close_action = "' + $action + '"')),[Text.UTF8Encoding]::new($false))
+    # 每次询问在 TOML 中省略 close_action，仅界面使用 ask。
+    $preference = if ($action -eq 'ask') { '' } else { 'close_action = "minimize"' }
+    [IO.File]::WriteAllText($settings,($text -replace $pattern,$preference),[Text.UTF8Encoding]::new($false))
     $expected = Get-LiteralSha256 $settings
     $exe = Join-Path (Get-UninstallEntry).InstallLocation 'tokenscope.exe'
     $context = Launch-AppOnce -ExePath $exe -Scenario $phase -RunId "$phase-1" -EvidenceDir $evidence -LiveLogsDir (Join-Path $Case.DataDir 'logs')
