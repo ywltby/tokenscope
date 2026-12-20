@@ -445,6 +445,36 @@ func (q *Queries) CountSourceFiles(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const coverageIdentities = `-- name: CoverageIdentities :many
+SELECT DISTINCT model_identity FROM usage_events
+WHERE (?1 IS NULL OR model_identity > ?1)
+ORDER BY model_identity
+LIMIT 256
+`
+
+func (q *Queries) CoverageIdentities(ctx context.Context, modelAfter interface{}) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, coverageIdentities, modelAfter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var model_identity string
+		if err := rows.Scan(&model_identity); err != nil {
+			return nil, err
+		}
+		items = append(items, model_identity)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteMeta = `-- name: DeleteMeta :exec
 DELETE FROM history_meta WHERE key = ?
 `
@@ -2277,17 +2307,19 @@ FROM usage_events
 WHERE (app = coalesce(?1, app))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND (ts_seconds, ts_nanos, id) > (?2, ?3, ?4)
-  AND model_identity IN (/*SLICE:model_identities*/?)
+  AND model_identity = ?5
+  AND ts_seconds < ?6
 ORDER BY ts_seconds, ts_nanos, id
 LIMIT 256
 `
 
 type ScanCoverageEventsParams struct {
-	AppFilter       *string
-	AfterSecond     int64
-	AfterNanos      int64
-	AfterID         int64
-	ModelIdentities []string
+	AppFilter     *string
+	AfterSecond   int64
+	AfterNanos    int64
+	AfterID       int64
+	ModelIdentity string
+	EndSecond     int64
 }
 
 type ScanCoverageEventsRow struct {
@@ -2305,21 +2337,14 @@ type ScanCoverageEventsRow struct {
 }
 
 func (q *Queries) ScanCoverageEvents(ctx context.Context, arg ScanCoverageEventsParams) ([]ScanCoverageEventsRow, error) {
-	query := scanCoverageEvents
-	var queryParams []interface{}
-	queryParams = append(queryParams, arg.AppFilter)
-	queryParams = append(queryParams, arg.AfterSecond)
-	queryParams = append(queryParams, arg.AfterNanos)
-	queryParams = append(queryParams, arg.AfterID)
-	if len(arg.ModelIdentities) > 0 {
-		for _, v := range arg.ModelIdentities {
-			queryParams = append(queryParams, v)
-		}
-		query = strings.Replace(query, "/*SLICE:model_identities*/?", strings.Repeat(",?", len(arg.ModelIdentities))[1:], 1)
-	} else {
-		query = strings.Replace(query, "/*SLICE:model_identities*/?", "NULL", 1)
-	}
-	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	rows, err := q.db.QueryContext(ctx, scanCoverageEvents,
+		arg.AppFilter,
+		arg.AfterSecond,
+		arg.AfterNanos,
+		arg.AfterID,
+		arg.ModelIdentity,
+		arg.EndSecond,
+	)
 	if err != nil {
 		return nil, err
 	}

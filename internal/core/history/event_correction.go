@@ -101,7 +101,14 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 			return WriteSummary{}, err
 		}
 	}
-	tx, err := d.db.BeginTx(ctx, nil)
+	conn, err := d.db.Conn(ctx)
+	if err != nil {
+		return WriteSummary{}, err
+	}
+	defer conn.Close()
+	batch := trackAppend(conn)
+	defer batch.stop(conn)
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return WriteSummary{}, err
 	}
@@ -202,9 +209,13 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 		if err := bumpGeneration(ctx, q); err != nil {
 			return WriteSummary{}, err
 		}
+		batch.generation = gen + 1
 	}
 	if err := tx.Commit(); err != nil {
 		return WriteSummary{}, err
+	}
+	if batch.generation != 0 && !batch.invalid && len(batch.ids) > 0 {
+		d.lastAppend.Store(batch)
 	}
 	return summary, nil
 }

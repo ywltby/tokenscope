@@ -57,6 +57,10 @@ func (b *detailBuilder) add(s *Snapshot, e model.UsageEvent, position int) {
 	case aggregate.ByDay:
 		key = civilDate(e.TS.In(s.Timezone()))
 	}
+	b.addKey(key, position)
+}
+
+func (b *detailBuilder) addKey(key string, position int) {
 	prev := b.positions[key]
 	if prev == nil {
 		b.charge.add(len(key), int(unsafe.Sizeof(detailGroup{})))
@@ -70,14 +74,19 @@ func (b *detailBuilder) add(s *Snapshot, e model.UsageEvent, position int) {
 	b.positions[key] = next
 }
 
-func (s *Snapshot) publishDetailIndex(b detailBuilder) {
-	if len(b.positions) == 0 {
-		return
-	}
+func (b *detailBuilder) groups() []detailGroup {
 	groups := make([]detailGroup, 0, len(b.positions))
 	for key, pos := range b.positions {
 		groups = append(groups, detailGroup{strings.Clone(key), pos})
 	}
+	return groups
+}
+
+func (s *Snapshot) publishDetailIndex(b detailBuilder) {
+	if len(b.positions) == 0 {
+		return
+	}
+	groups := b.groups()
 	slices.SortFunc(groups, func(a, b detailGroup) int { return strings.Compare(a.key, b.key) })
 	s.details.mu.Lock()
 	defer s.details.mu.Unlock()

@@ -115,7 +115,6 @@ type ServiceConfig struct {
 type preparedSummary struct {
 	historyOnly    bool
 	pendingProxies uint64
-	by             aggregate.GroupBy
 	agent          model.AgentKind
 	collection     *CollectionSnapshot
 	warningSources []warningOwners
@@ -311,7 +310,7 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 		return query.Prepared{Read: p.read, Pricing: p.collection.Pricing, PricingRevision: p.collection.PricingRevision,
 			MainFingerprint: p.collection.SourceFingerprint, AsOf: opts.AsOf, Timezone: loc, TZLabel: label, Range: rng, Agent: opts.Agent,
 			By: opts.By, Auto: opts.Trigger == Auto, Warnings: warnings, RollupSelection: selection,
-			Collection:              preparedSummary{by: opts.By, agent: collectionAgent(opts.Agent), collection: p.collection, warningSources: sources, pendingProxies: pending, historyOnly: p.historyOnly},
+			Collection:              preparedSummary{agent: collectionAgent(opts.Agent), collection: p.collection, warningSources: sources, pendingProxies: pending, historyOnly: p.historyOnly},
 			CollectionRetainedBytes: retained}, nil
 	})
 }
@@ -569,19 +568,8 @@ func (s *Service) QuerySummary(ctx context.Context, id string) (result SummaryRe
 		if !ok {
 			return errors.New("查询会话缺少汇总上下文")
 		}
-		p, zone := snapshot.Pricing(), snapshot.Timezone()
-		agg := aggregate.NewState(state.by, zone, p)
 		rollups := snapshot.RollupSelection()
-		agg.SetCoveredDetail(rollups.CoveredDetail)
-		if err := snapshot.ForEachSummary(ctx, agg.PushEvent); err != nil {
-			return err
-		}
-		for _, row := range rollups.Contributions {
-			if err := agg.PushRollup(row); err != nil {
-				return err
-			}
-		}
-		finished, err := agg.Finish()
+		finished, err := snapshot.Aggregate(ctx)
 		if err != nil {
 			return err
 		}

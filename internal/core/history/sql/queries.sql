@@ -531,6 +531,12 @@ WHERE app=sqlc.arg(app) AND root=sqlc.arg(root) AND path=sqlc.arg(path)
 -- name: DeleteSourceFingerprints :execrows
 DELETE FROM source_files;
 
+-- name: CoverageIdentities :many
+SELECT DISTINCT model_identity FROM usage_events
+WHERE (sqlc.narg(model_after) IS NULL OR model_identity > sqlc.narg(model_after))
+ORDER BY model_identity
+LIMIT 256;
+
 -- name: ScanCoverageEvents :many
 SELECT id, app, ts_seconds, ts_nanos, model_raw, input_tokens, output_tokens,
   cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
@@ -538,6 +544,7 @@ FROM usage_events
 WHERE (app = coalesce(sqlc.narg(app_filter), app))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND (ts_seconds, ts_nanos, id) > (sqlc.arg(after_second), sqlc.arg(after_nanos), sqlc.arg(after_id))
-  AND model_identity IN (sqlc.slice('model_identities'))
+  AND model_identity = sqlc.arg(model_identity)
+  AND ts_seconds < sqlc.arg(end_second)
 ORDER BY ts_seconds, ts_nanos, id
 LIMIT 256;
