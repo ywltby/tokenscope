@@ -18,6 +18,10 @@ LangString TSUnsafeLegacy ${LANG_ENGLISH} "The previous TokenScope directory is 
 LangString TSUnsafeLegacy ${LANG_SIMPCHINESE} "旧版 TokenScope 的目录不符合安全迁移条件，未移除其中的文件。"
 LangString TSStillRunning ${LANG_ENGLISH} "Close the previous TokenScope window and exit the app, then retry the upgrade."
 LangString TSStillRunning ${LANG_SIMPCHINESE} "请先退出仍在运行的旧版 TokenScope，再重试升级。"
+LangString TSConfirmExit ${LANG_ENGLISH} "TokenScope is running. Exit TokenScope and continue installing?"
+LangString TSConfirmExit ${LANG_SIMPCHINESE} "TokenScope 正在运行。是否退出 TokenScope 并继续安装？"
+LangString TSExitFailed ${LANG_ENGLISH} "Could not confirm that TokenScope exited safely. Choose Exit from the tray menu and try again."
+LangString TSExitFailed ${LANG_SIMPCHINESE} "无法确认 TokenScope 已安全退出。请在系统托盘菜单中选择「退出」后重试。"
 LangString TSNewerInstalled ${LANG_ENGLISH} "A newer TokenScope version is already installed. This installer cannot downgrade it."
 LangString TSNewerInstalled ${LANG_SIMPCHINESE} "已安装较新的 TokenScope，此安装程序不能降级。"
 LangString TSUnsafeUninstall ${LANG_ENGLISH} "The uninstall path does not match a safe registered TokenScope installation."
@@ -35,8 +39,9 @@ Var TSAllowed
 Var TSCandidatePath
 Var TSCandidateKey
 Var TSLegacyState
-Var TSLegacyPID
-Var TSLegacyHandle
+Var TSProcessPath
+Var TSProcessPID
+Var TSProcessHandle
 Var TSProcessStatus
 Var TSPath
 Var TSPathKey
@@ -495,13 +500,13 @@ FunctionEnd
   !error "Check PROCESSENTRY32W layout for this installer architecture"
 !endif
 
-; Only return a live handle for the exact image in the validated old directory.
+; Only return a live handle for the exact image in the validated directory.
 ; Keep it open through the window check, so an exiting process cannot have its
 ; PID recycled for another application while we send the close request.
-Function TSFindLegacyProcess
+Function TSFindProcess
   System::Store S
   StrCpy $TSProcessStatus "error"
-  StrCpy $TSLegacyHandle 0
+  StrCpy $TSProcessHandle 0
   System::Call 'kernel32::CreateToolhelp32Snapshot(i 2,i 0)p.r0'
   StrCmp $0 "-1" find_done
   System::Alloc 556
@@ -522,11 +527,17 @@ find_entry:
 find_path:
   System::Call 'kernel32::QueryFullProcessImageNameW(p r5,i 0,w .r4,*i ${NSIS_MAX_STRLEN})i.r2'
   StrCmp $2 "0" find_query_failed
-  System::Call 'kernel32::CompareStringOrdinal(w r4,i -1,w "$OldTauriDir\tokenscope.exe",i -1,i 1)i.r2'
+  System::Call 'kernel32::CompareStringOrdinal(w r4,i -1,w "$TSProcessPath",i -1,i 1)i.r2'
   StrCmp $2 "0" find_query_failed
   StrCmp $2 "2" 0 find_skip
-  StrCpy $TSLegacyPID $3
-  StrCpy $TSLegacyHandle $5
+  System::Call 'kernel32::GetCurrentProcessId()i.r6'
+  System::Call 'kernel32::ProcessIdToSessionId(i r6,*i .r7)i.r2'
+  StrCmp $2 "0" find_query_failed
+  System::Call 'kernel32::ProcessIdToSessionId(i r3,*i .r8)i.r2'
+  StrCmp $2 "0" find_query_failed
+  StrCmp $7 $8 0 find_query_failed
+  StrCpy $TSProcessPID $3
+  StrCpy $TSProcessHandle $5
   StrCpy $TSProcessStatus "found"
   Goto find_free
 find_query_failed:
@@ -551,9 +562,9 @@ find_done:
   System::Store L
 FunctionEnd
 
-Function TSReleaseLegacyHandle
-  System::Call 'kernel32::CloseHandle(p $TSLegacyHandle)'
-  StrCpy $TSLegacyHandle 0
+Function TSReleaseProcess
+  System::Call 'kernel32::CloseHandle(p $TSProcessHandle)'
+  StrCpy $TSProcessHandle 0
 FunctionEnd
 
 ; Match the visible, unowned main window of the verified process. A hidden
@@ -571,13 +582,13 @@ window_next:
   StrCmp $1 "0" 0 window_next
   System::Call 'user32::GetWindowThreadProcessId(p r0,*i .r1)i.r2'
   StrCmp $2 "0" window_next
-  StrCmp $1 $TSLegacyPID 0 window_next
-  System::Call 'kernel32::WaitForSingleObject(p $TSLegacyHandle,i 0)i.r2'
+  StrCmp $1 $TSProcessPID 0 window_next
+  System::Call 'kernel32::WaitForSingleObject(p $TSProcessHandle,i 0)i.r2'
   StrCmp $2 "0" window_closed
   StrCmp $2 "258" 0 window_done
   System::Call 'user32::PostMessageW(p r0,i 0x0010,p 0,p 0)'
 window_wait:
-  System::Call 'kernel32::WaitForSingleObject(p $TSLegacyHandle,i 8000)i.r2'
+  System::Call 'kernel32::WaitForSingleObject(p $TSProcessHandle,i 8000)i.r2'
   StrCmp $2 "0" window_closed
   StrCmp $2 "258" 0 window_done
   StrCpy $TSProcessStatus "timeout"
@@ -590,18 +601,19 @@ FunctionEnd
 
 Function TSCloseLegacy
   StrCmp $TSLegacyState "1" 0 old_close_done
-  Call TSFindLegacyProcess
+  StrCpy $TSProcessPath "$OldTauriDir\tokenscope.exe"
+  Call TSFindProcess
   StrCmp $TSProcessStatus "none" old_close_done
   StrCmp $TSProcessStatus "found" 0 old_close_error
   Call TSRequestLegacyClose
-  Call TSReleaseLegacyHandle
+  Call TSReleaseProcess
   StrCmp $TSProcessStatus "timeout" old_close_timeout
   StrCmp $TSProcessStatus "closed" 0 old_close_error
   ; A second instance or a relaunch is not permission to overwrite the files.
-  Call TSFindLegacyProcess
+  Call TSFindProcess
   StrCmp $TSProcessStatus "none" old_close_done
   StrCmp $TSProcessStatus "found" 0 old_close_error
-  Call TSReleaseLegacyHandle
+  Call TSReleaseProcess
   SetErrorLevel 2107
   Goto old_close_blocked
 old_close_timeout:
@@ -613,6 +625,101 @@ old_close_blocked:
   MessageBox MB_OK|MB_ICONSTOP "$(TSStillRunning)" /SD IDOK
   Abort
 old_close_done:
+FunctionEnd
+
+; MyGo v0.11.1's hidden application window handles ENDSESSION_CLOSEAPP
+; independently of the visible window, tray and normal close preference.
+; The session callback saves state and destroys MyGoApp, but leaves the
+; GetMessage loop running. Wake only that verified thread after teardown
+; so App.Run returns and TokenScope drains its workers and closes history.
+Function TSRequestNativeExit
+  System::Store S
+  StrCpy $TSProcessStatus "error"
+  StrCpy $0 0
+  StrCpy $3 0
+native_next:
+  System::Call 'user32::FindWindowExW(p 0,p r0,w "MyGoApp",p 0)p.r0'
+  StrCmp $0 "0" native_check
+  System::Call 'user32::GetWindowThreadProcessId(p r0,*i .r1)i.r2'
+  StrCmp $2 "0" native_next
+  StrCmp $1 $TSProcessPID 0 native_next
+  ; SYNCHRONIZE | THREAD_QUERY_LIMITED_INFORMATION
+  System::Call 'kernel32::OpenThread(i 0x100800,i 0,i r2)p.r3'
+  StrCmp $3 "0" native_check
+  System::Call 'kernel32::GetProcessIdOfThread(p r3)i.r4'
+  StrCmp $4 $TSProcessPID 0 native_check
+  System::Call 'kernel32::WaitForSingleObject(p $TSProcessHandle,i 0)i.r4'
+  StrCmp $4 "258" 0 native_check
+  ; WM_QUERYENDSESSION, then WM_ENDSESSION only on positive acknowledgement.
+  System::Call 'user32::SendMessageTimeoutW(p r0,i 0x0011,p 0,p 1,i 3,i 3000,*p .r5)p.r4'
+  StrCmp $4 "0" native_check
+  StrCmp $5 "1" 0 native_check
+  System::Call 'user32::GetWindowThreadProcessId(p r0,*i .r1)i.r4'
+  StrCmp $4 $2 0 native_check
+  StrCmp $1 $TSProcessPID 0 native_check
+  System::Call 'user32::SendMessageTimeoutW(p r0,i 0x0016,p 1,p 1,i 3,i 10000,*p .r5)p.r4'
+  StrCmp $4 "0" native_check
+  System::Call 'user32::IsWindow(p r0)i.r4'
+  StrCmp $4 "0" 0 native_check
+  System::Call 'kernel32::WaitForSingleObject(p r3,i 0)i.r4'
+  StrCmp $4 "0" native_wait
+  StrCmp $4 "258" 0 native_check
+  System::Call 'user32::PostThreadMessageW(i r2,i 0x0012,p 0,p 0)i.r4'
+  StrCmp $4 "0" native_check
+native_wait:
+  System::Call 'kernel32::WaitForSingleObject(p $TSProcessHandle,i 30000)i.r4'
+  StrCmp $4 "258" 0 native_check
+  StrCpy $TSProcessStatus "timeout"
+  Goto native_done
+native_check:
+  System::Call 'kernel32::WaitForSingleObject(p $TSProcessHandle,i 0)i.r4'
+  StrCmp $4 "0" 0 native_done
+  System::Call 'kernel32::GetExitCodeProcess(p $TSProcessHandle,*i .r5)i.r4'
+  StrCmp $4 "0" native_done
+  StrCmp $5 "0" 0 native_done
+  StrCpy $TSProcessStatus "closed"
+native_done:
+  StrCmp $3 "0" +2
+  System::Call 'kernel32::CloseHandle(p r3)'
+  System::Store L
+FunctionEnd
+
+Function TSCloseNative
+  StrCmp $TSNewPathKey "" native_exit_done
+  StrCmp $TSCandidateKey $TSNewPathKey 0 native_exit_done
+  StrCpy $TSPath "$INSTDIR\tokenscope.exe"
+  Call TSInspectPath
+  StrCmp $TSPathState "0" native_exit_done
+  StrCmp $TSPathState "2" 0 native_exit_error
+  StrCpy $TSProcessPath "$TSPath"
+  Call TSFindProcess
+  StrCmp $TSProcessStatus "none" native_exit_done
+  StrCmp $TSProcessStatus "found" 0 native_exit_error
+  IfSilent native_exit_confirmed
+  MessageBox MB_OKCANCEL|MB_ICONQUESTION "$(TSConfirmExit)" IDOK native_exit_confirmed
+  Call TSReleaseProcess
+  SetErrorLevel 1
+  Abort
+native_exit_confirmed:
+  Call TSRequestNativeExit
+  Call TSReleaseProcess
+  StrCmp $TSProcessStatus "timeout" native_exit_timeout
+  StrCmp $TSProcessStatus "closed" 0 native_exit_error
+  Call TSFindProcess
+  StrCmp $TSProcessStatus "none" native_exit_done
+  StrCmp $TSProcessStatus "found" 0 native_exit_error
+  Call TSReleaseProcess
+  SetErrorLevel 2112
+  Goto native_exit_blocked
+native_exit_timeout:
+  SetErrorLevel 2113
+  Goto native_exit_blocked
+native_exit_error:
+  SetErrorLevel 2114
+native_exit_blocked:
+  MessageBox MB_OK|MB_ICONSTOP "$(TSExitFailed)" /SD IDOK
+  Abort
+native_exit_done:
 FunctionEnd
 
 Function TSCleanupLegacy
@@ -774,6 +881,7 @@ ts_final_candidate:
   SetErrorLevel 2103
   Abort
 ts_final_close:
+  Call TSCloseNative
   Call TSCloseLegacy
 SectionEnd
 

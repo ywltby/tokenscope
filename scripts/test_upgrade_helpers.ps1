@@ -83,7 +83,8 @@ try {
             2='unclassified'; 2101='target-initial'; 2102='target-final'; 2103='legacy-directory'
             2104='legacy-process-setup'; 2105='legacy-process-launch'; 2106='legacy-process-timeout'
             2107='legacy-process-running'; 2108='legacy-process-check'; 2109='startup-migration'
-            2110='legacy-cleanup'; 2111='legacy-registration'; 9999='unclassified'
+            2110='legacy-cleanup'; 2111='legacy-registration'; 2112='native-process-restarted'
+            2113='native-process-timeout'; 2114='native-process-check'; 9999='unclassified'
         }
         foreach ($code in $stages.Keys) {
             $state.Code = $code
@@ -367,6 +368,64 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         $e1 = @(Get-HistorySnapshot $empty)
         $e2 = @(Get-HistorySnapshot $empty)
         Check ((Compare-PathSnapshot -Before $e1 -After $e2).Count -eq 0) "三文件都不存在不报变化"
+    }
+
+    # 真实运行中升级编排，安装器、进程和窗口使用替身。
+    & {
+        function Assert-HostedInstallRunner {}
+        function Assert-NoAliveTokenScope { if ($state.Alive) { throw '进程仍在运行' } }
+        function Prepare-LaunchEvidence { return $contractRoot }
+        function Get-UninstallEntry { return @{ InstallLocation=$contractRoot; DisplayVersion=$case.AppVersion } }
+        function Test-InstalledExecutable { return 'new' }
+        function Get-NativeExpectedRequests { return 3 }
+        function Wait-NativeSummary {}
+        function Launch-AppOnce {
+            $state.Alive = $true
+            $fake = [pscustomobject]@{ HasExited=$false; ExitCode=0; MainWindowHandle=[IntPtr]::Zero }
+            $fake | Add-Member ScriptMethod CloseMainWindow { return $true }
+            $fake | Add-Member ScriptMethod Refresh {}
+            $fake | Add-Member ScriptMethod WaitForExit { param($timeout) return $this.HasExited }
+            $state.Process = $fake
+            return @{ Process=$fake; Pid=42 }
+        }
+        function Get-InstalledNativeNodes { return @{ Name='记住本次选择' } }
+        function Save-ScenarioResult { param($Context,$Pass,$Stage,$Detail) $state.Pass=$Pass }
+        function Stop-ScenarioProcess {}
+        function Invoke-SilentInstall {
+            $state.Live = $state.Alive
+            $state.Text = [IO.File]::ReadAllText($settings)
+            if ($fault -ne 'alive') {
+                $state.Alive = $false
+                $state.Process.HasExited = $true
+            }
+            if ($fault -eq 'nonzero') { $state.Process.ExitCode = 3 }
+            if ($fault -eq 'changed') { [IO.File]::AppendAllText($settings,'# changed') }
+        }
+        $dir = Join-Path $contractRoot 'running-upgrade'
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $settings = Join-Path $dir 'settings.toml'
+        foreach ($source in @('present','deleted')) {
+            foreach ($fault in @('none','alive','nonzero','changed')) {
+                $state = @{ Alive=$false; Live=$false; Pass=$false }
+                $prefix = "privacy_policy_accepted = true`nprivacy_policy_revision = 10`nuser_agreement_accepted = true`nuser_agreement_revision = 10`n"
+                $suffix = "`n`n[sources.claude]`nenabled = true`n"
+                [IO.File]::WriteAllText($settings, $prefix + 'close_action = "quit"' + $suffix)
+                $case = [pscustomobject]@{ DataDir=$dir; EvidenceRoot=$contractRoot; SourceState=$source
+                    AppVersion='0.15.2'; Origin='0.15.1'; SettingsHash=(Get-LiteralSha256 $settings)
+                    InstalledExeHash='old'; OldExeHash='old' }
+                $invoke = { Install-UpgradePackage -Case $case -Origin $case.AppVersion -InstallerPath 'not-run.exe' }
+                if ($fault -eq 'none') {
+                    & $invoke | Out-Null
+                    $action = if ($source -eq 'present') { 'ask' } else { 'minimize' }
+                    $expectedText = if ($source -eq 'present') { $prefix + $suffix } else { $prefix + 'close_action = "minimize"' + $suffix }
+                    Check ($state.Pass -and $state.Live -and $state.Text -ceq $expectedText -and
+                        (Get-LiteralSha256 $settings) -ceq $case.SettingsHash) "运行中升级 $action 保留关窗设置"
+                } else {
+                    Expect-Failure $invoke "运行中升级拒绝 $source / $fault"
+                    Check ($state.Live -and -not $state.Pass) "失败发生在旧进程运行期间 $source / $fault"
+                }
+            }
+        }
     }
 
     # 真实生命周期路由，不启动安装器或窗口。old 的 3 条事实在删除来源之前生成。
@@ -841,10 +900,11 @@ sys.exit(37 if "--fail" in sys.argv else 0)
             @{ Version='0.12.1'; Prior='0.12.0'; PriorFrom=3; PriorRev=7; Revision=7; Format=4 },
             @{ Version='0.13.0'; Prior='0.12.1'; PriorFrom=3; PriorRev=7; Revision=8; Format=5 },
             @{ Version='0.13.1'; Prior='0.13.0'; PriorFrom=7; PriorRev=8; Revision=8; Format=5 },
-            @{ Version='0.14.0'; Prior='0.13.1'; PriorFrom=7; PriorRev=8; Revision=9; Format=6 }
+            @{ Version='0.14.0'; Prior='0.13.1'; PriorFrom=7; PriorRev=8; Revision=9; Format=6 },
+            @{ Version='0.15.1'; Prior='0.14.0'; PriorFrom=8; PriorRev=9; Revision=10; Format=8 }
         )
-        if ($appVersion -ne '0.14.0') {
-            $goTargets += @{ Version=$appVersion; Prior='0.14.0'; PriorFrom=8; PriorRev=9; Revision=$currentRevision; Format=7 }
+        if ($appVersion -ne '0.15.1') {
+            $goTargets += @{ Version=$appVersion; Prior='0.15.1'; PriorFrom=9; PriorRev=10; Revision=$currentRevision; Format=8 }
         }
         foreach ($state in @('present','deleted')) { foreach ($target in $goTargets) {
             $path = Join-Path $contractRoot ("go-chain-" + $target.Version + "-" + $state)
@@ -866,7 +926,7 @@ sys.exit(37 if "--fail" in sys.argv else 0)
             Check-GoUpgrade ($script:Trace.Contains('installer-identity') -and $script:Trace.Contains("ran:${version}:restart") -and
                 @($script:Trace | Where-Object { $_ -ceq "native:${version}:3" }).Count -eq 2 -and
                 ($clicks -join ',') -ceq $want -and -not $script:Trace.Contains("grant:$version") -and
-                -not (Test-ConsentGateApplies -Case $case)) "$state：$prior 到 $version 按目标修订重签，重启通过"
+                -not (Test-ConsentGateApplies -Case $case)) "$state：$prior 到 $version 仅在修订变化时重签，重启通过"
             foreach ($version in @($target.Prior,$target.Version)) {
                 Set-UpgradeJump -Case $case -Version $version | Out-Null
                 $denied = $false

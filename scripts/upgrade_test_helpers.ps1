@@ -239,12 +239,81 @@ function Invoke-UpgradeLifecycle {
     }
 }
 
+function Wait-RunningUpgradeWindow {
+    param($Context,[ValidateSet('ask','minimize')][string]$Action)
+    if (-not $Context.Process.CloseMainWindow()) { throw '无法触发运行中升级前的普通关窗' }
+    if ($Action -eq 'minimize' -and -not ('Win32.TokenScopeUpgradeWindow' -as [type])) {
+        Add-Type -Name TokenScopeUpgradeWindow -Namespace Win32 -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool IsIconic(System.IntPtr hWnd);
+'@
+    }
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Require-ProcessAlive -Context $Context
+        if ($Action -eq 'ask') {
+            $nodes = @(Get-InstalledNativeNodes -Context $Context)
+            if (@($nodes | Where-Object { $_.Name -cin @('记住本次选择','Remember this choice') }).Count -gt 0) { return }
+        } else {
+            $Context.Process.Refresh()
+            $handle = $Context.Process.MainWindowHandle
+            if ($handle -eq [IntPtr]::Zero -or [Win32.TokenScopeUpgradeWindow]::IsIconic($handle)) { return }
+        }
+        Start-Sleep -Milliseconds 150
+    } while ($wait.Elapsed.TotalSeconds -lt 10)
+    throw "未观察到预期的关窗行为 $Action"
+}
+
+function Invoke-RunningUpgrade {
+    # Only the hosted synthetic fixture changes preference. Verify its bytes
+    # before restoring the original quit fixture for subsequent launch tests.
+    param($Case,[string]$InstallerPath)
+    Assert-HostedInstallRunner
+    $action = if ($Case.SourceState -eq 'present') { 'ask' } else { 'minimize' }
+    $phase = "running-$action"
+    $evidence = Prepare-LaunchEvidence -DataDir $Case.DataDir -EvidenceRoot $Case.EvidenceRoot -Scenario $phase -RunId "$phase-1"
+    $settings = Join-Path $Case.DataDir 'settings.toml'
+    if ((Get-LiteralSha256 $settings) -cne $Case.SettingsHash) { throw '启动前旧设置已变化' }
+    $original = [IO.File]::ReadAllBytes($settings)
+    $text = [Text.Encoding]::UTF8.GetString($original)
+    $pattern = '(?m)^close_action[ \t]*=[ \t]*"quit"[ \t]*(?=\r?$)'
+    if ([Regex]::Matches($text,$pattern).Count -ne 1) { throw '旧版关窗夹具不符合预期' }
+    # 每次询问在 TOML 中省略 close_action，仅界面使用 ask。
+    $preference = if ($action -eq 'ask') { '' } else { 'close_action = "minimize"' }
+    [IO.File]::WriteAllText($settings,($text -replace $pattern,$preference),[Text.UTF8Encoding]::new($false))
+    $expected = Get-LiteralSha256 $settings
+    $exe = Join-Path (Get-UninstallEntry).InstallLocation 'tokenscope.exe'
+    $context = Launch-AppOnce -ExePath $exe -Scenario $phase -RunId "$phase-1" -EvidenceDir $evidence -LiveLogsDir (Join-Path $Case.DataDir 'logs')
+    try {
+        Wait-NativeSummary -Context $context -ExpectedRequests (Get-NativeExpectedRequests -Case $Case -OldStage)
+        Wait-RunningUpgradeWindow -Context $context -Action $action
+        Require-ProcessAlive -Context $context
+        Invoke-SilentInstall -Path $InstallerPath -EvidenceRoot $Case.EvidenceRoot
+        if (-not $context.Process.WaitForExit(1000) -or $context.Process.ExitCode -ne 0) {
+            throw '安装器未使旧进程正常退出'
+        }
+        Assert-NoAliveTokenScope
+        if ((Get-LiteralSha256 $settings) -cne $expected) { throw '安装器或旧版退出修改了关窗设置' }
+        [IO.File]::WriteAllBytes($settings,$original)
+        Save-ScenarioResult -Context $context -Pass $true -Stage "installer-exit-$action" -Detail 'exit=0, settings unchanged'
+    } catch {
+        Save-ScenarioResult -Context $context -Pass $false -Stage "installer-exit-$action" -Detail $_.Exception.Message
+        throw
+    } finally {
+        Stop-ScenarioProcess -Context $context
+    }
+}
+
 function Install-UpgradePackage {
     # 安装链路上的一个包，并核对注册版本与主程序哈希都换成这个包。
     param($Case,[Parameter(Mandatory=$true)][string]$Origin,[Parameter(Mandatory=$true)][string]$InstallerPath)
     Assert-NoAliveTokenScope
     $previous = if ($Case.InstalledExeHash) { $Case.InstalledExeHash } else { $Case.OldExeHash }
-    Invoke-SilentInstall -Path $InstallerPath -EvidenceRoot $Case.EvidenceRoot
+    if ($Origin -eq $Case.AppVersion -and [Version]$Case.Origin -ge [Version]'0.15.1') {
+        Invoke-RunningUpgrade -Case $Case -InstallerPath $InstallerPath
+    } else {
+        Invoke-SilentInstall -Path $InstallerPath -EvidenceRoot $Case.EvidenceRoot
+    }
     $entry = Get-UninstallEntry
     if ($null -eq $entry -or $entry.DisplayVersion -ne $Origin) {
         throw "覆盖升级后的注册版本不一致：期望 $Origin，实际 $($entry.DisplayVersion)"
