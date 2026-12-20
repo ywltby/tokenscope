@@ -144,13 +144,19 @@ class InstallerHooks(HookSource):
         self.assertNotRegex(self.code, r'(?im)^\s*Delete[^\n]*\*')
 
     def test_existing_legacy_process_gets_path_scoped_graceful_close(self):
+        find = self.block("Function TSFindLegacyProcess")
+        self.ordered(
+            find, "CreateToolhelp32Snapshot", "Process32FirstW", '"tokenscope.exe"',
+            "OpenProcess", "QueryFullProcessImageNameW", "CompareStringOrdinal",
+            r'"$OldTauriDir\tokenscope.exe"', "Process32NextW", "System::Free", "CloseHandle",
+        )
+        request = self.block("Function TSRequestLegacyClose")
+        self.ordered(request, "FindWindowExW", "IsWindowVisible", "GetWindowThreadProcessId",
+                     "$TSLegacyPID", "WaitForSingleObject", "PostMessageW", "0x0010")
         close = self.block("Function TSCloseLegacy")
-        self.assertIn("TOKENSCOPE_LEGACY_EXE", close)
-        self.assertIn("OrdinalIgnoreCase", close)
-        self.assertIn(".CloseMainWindow()", close)
-        self.assertIn(".WaitForExit(", close)
-        self.assertIn("Abort", close)
-        self.assertNotRegex(close, r"(?i)TerminateProcess|Stop-Process|taskkill|Call CloseApp")
+        self.ordered(close, "Call TSFindLegacyProcess", "Call TSRequestLegacyClose",
+                     "Call TSFindLegacyProcess", "Abort")
+        self.assertNotRegex(find + request + close, r"(?i)TerminateProcess|Stop-Process|taskkill|Call CloseApp|powershell|nsExec")
 
     def test_install_failure_codes_preserve_downgrade_and_distinguish_guard_stages(self):
         self.ordered(self.block("Function TSPreventDowngrade"), "SetErrorLevel 2\n", "Abort")
@@ -159,9 +165,6 @@ class InstallerHooks(HookSource):
             self.block('Section "-TokenScopeGuard"', "SectionEnd"),
             "SetErrorLevel 2102", "Abort", "Call TSPrepareLegacyCleanup", "SetErrorLevel 2103", "Abort",
         )
-        close = self.block("Function TSCloseLegacy")
-        self.ordered(close, 'StrCmp $TSPowerShell "" old_close_setup', "nsExec::Exec /TIMEOUT=15000",
-                     "old_close_setup:", "SetErrorLevel 2104", "Goto old_close_blocked")
         self.ordered(self.block("Function TSMigrateRun"), "SetErrorLevel 2109", "Abort")
         self.ordered(self.block("Function TSCleanupLegacy"), "SetErrorLevel 2110", "Abort")
         self.ordered(self.block("!macro customInstall", "!macroend"), "SetErrorLevel 2111", "Abort")
@@ -317,21 +320,42 @@ class GuardMachine:
 
 class InstallerGuardBehavior(HookSource):
     def test_legacy_process_results_only_accept_clean_exit(self):
-        # Inject the nsExec result after the environment variable is cleared.
-        close = self.block("Function TSCloseLegacy")
-        result = close.rsplit("System::Call", 1)[1].split("\n", 1)[1]
-        for status, code in (("0", None), ("error", 2105), ("timeout", 2106), ("2", 2107), ("1", 2108)):
-            with self.subTest(status=status):
-                machine = GuardMachine(self, {}, **{"$0": status})
-                machine.stack.append("saved")
+        # Only stub Win32 probes. Exercise the actual install guard, including
+        # the second snapshot and ownership of every open process handle.
+        for states, code in (
+            (["none"], None), (["error"], 2108), (["found", "timeout"], 2106),
+            (["found", "error"], 2108), (["found", "closed", "error"], 2108),
+            (["found", "closed", "found"], 2107), (["found", "closed", "none"], None),
+        ):
+            with self.subTest(states=states):
+                machine = GuardMachine(self, {}, **{"$TSLegacyState": "1"})
+                remaining = list(states)
+                handles = []
+
+                def probe(name):
+                    if name == "TSReleaseLegacyHandle":
+                        handles.pop()
+                        return
+                    status = remaining.pop(0)
+                    if name == "TSFindLegacyProcess":
+                        self.assertIn(status, ("none", "found", "error"))
+                        if status == "found":
+                            handles.append("verified process")
+                    else:
+                        self.assertEqual(name, "TSRequestLegacyClose")
+                        self.assertEqual(len(handles), 1)
+                    machine.values["$TSProcessStatus"] = status
+
+                machine.call = probe
+                guard = self.block("Function TSCloseLegacy")
                 if code is None:
-                    machine.run(result)
+                    machine.run(guard)
                 else:
                     with self.assertRaises(ScriptAbort):
-                        machine.run(result)
+                        machine.run(guard)
                     self.assertEqual(machine.exit_code, code)
-                self.assertEqual(machine.stack, [])
-                self.assertEqual(machine.values["$0"], "saved")
+                self.assertEqual(remaining, [])
+                self.assertEqual(handles, [])
 
     def test_final_target_matrix_uses_volume_key_and_never_reuses_old_path(self):
         root = r"\Device\HarddiskVolume4"

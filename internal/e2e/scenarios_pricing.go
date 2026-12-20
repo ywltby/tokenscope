@@ -170,9 +170,47 @@ func businessSnapshotHashes(data string) ([2]string, error) {
 }
 
 func businessWaitNotice(s *Session, fragment string) (Node, error) {
-	return uiWaitNode(s, fragment, func(n Node) bool {
-		return (n.Role == "status" || n.Role == "alert") && strings.Contains(n.Label, fragment)
+	var found Node
+	var expanding string
+	err := uiEventually(s.Case.Ctx, 8*time.Second, "find "+fragment, func() (bool, error) {
+		nodes, err := s.Tree()
+		if err != nil {
+			return false, err
+		}
+		// A higher-severity source warning can replace the headline. Only
+		// accept text inside the notice bar, never a matching table cell.
+		var expand Node
+		for _, bar := range nodes {
+			if !uiVisible(bar) || (bar.Role != "status" && bar.Role != "alert") {
+				continue
+			}
+			if strings.Contains(bar.Label, fragment) {
+				found = bar
+				return true, nil
+			}
+			for _, item := range nodes {
+				if item.Parent != bar.ID || !uiVisible(item) {
+					continue
+				}
+				if item.Role == "text" && strings.Contains(item.Label, fragment) {
+					found = item
+					return true, nil
+				}
+				if item.Label == "Expand notices" && item.Supports("press") {
+					expand = item
+				}
+			}
+		}
+		if expand.ID != "" && expand.ID != expanding {
+			expanding = expand.ID
+			return false, s.Client.Act(s.Case.Ctx, s.Window, expand.ID, "press", nil)
+		}
+		if expand.ID == "" {
+			expanding = ""
+		}
+		return false, nil
 	})
+	return found, err
 }
 
 func businessPricing(c *Case) error {
@@ -689,7 +727,7 @@ func businessLargePricing(c *Case) (err error) {
 		return fmt.Errorf("pricing view completed before navigation check: %w", err)
 	}
 	c.Prove("large_pricing_does_not_block_settings_navigation", "加载 480 行价格表的真实后台回调已开始且仍被明确挂起，原生界面仍能切到关于并显示运行版本")
-	if err = businessMoveFixture(c.Ctx, hold, filepath.Join(c.Root, "released-pricing-view-hold")); err != nil {
+	if err = mark(c, "pricing-view-hold-released"); err != nil {
 		return err
 	}
 	if err = s.Press("Pricing"); err != nil {
@@ -745,7 +783,9 @@ func businessRefreshLargePrices(s *Session, hold, phase, key string, y float64, 
 	if err != nil {
 		return err
 	}
-	if err := writeBusinessFixtureFile(hold, nil); err != nil {
+	// Re-arm only after the previous price read completed. Keep the hold
+	// marker stable while the app is checking it.
+	if err := businessMoveFixture(c.Ctx, hold+"-released", filepath.Join(c.Root, "released-pricing-"+phase)); err != nil {
 		return err
 	}
 	if err := businessPress(s, "Refresh"); err != nil {
@@ -757,7 +797,7 @@ func businessRefreshLargePrices(s *Session, hold, phase, key string, y float64, 
 	}); err != nil {
 		return err
 	}
-	if err := businessMoveFixture(c.Ctx, hold, filepath.Join(c.Root, "released-pricing-"+phase)); err != nil {
+	if err := mark(c, "pricing-view-hold-released"); err != nil {
 		return err
 	}
 	if _, err := uiWaitNode(s, "enabled price refresh after "+phase, func(n Node) bool {

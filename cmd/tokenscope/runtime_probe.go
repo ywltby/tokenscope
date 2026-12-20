@@ -46,6 +46,10 @@ func (p *runtimeProbe) wait(ctx context.Context, name, event string) error {
 	if err != nil || !has {
 		return err
 	}
+	release := name + "-released"
+	if released, err := p.marker(release); err != nil || released {
+		return err
+	}
 	if err := acceptance.Record(event, nil); err != nil {
 		return err
 	}
@@ -57,8 +61,10 @@ func (p *runtimeProbe) wait(ctx context.Context, name, event string) error {
 			return ctx.Err()
 		case <-ticker.C:
 		}
-		has, err = p.marker(name)
-		if err != nil || !has {
+		// Never rename the file being checked. On Windows that could
+		// remove it between Lstat and the single-link handle check.
+		released, err := p.marker(release)
+		if err != nil || released {
 			return err
 		}
 	}

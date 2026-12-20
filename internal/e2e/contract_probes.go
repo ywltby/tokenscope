@@ -167,13 +167,13 @@ func settingsLateRead(c *Case, fail bool) error {
 	if err = uiSettingsSection(s, "General"); err != nil {
 		return err
 	}
-	if err = mark(c, "settings-read-hold"); err != nil {
-		return err
-	}
 	if fail {
 		if err = mark(c, "settings-read-fail"); err != nil {
 			return err
 		}
+	}
+	if err = mark(c, "settings-read-hold"); err != nil {
+		return err
 	}
 	if err = s.Press("Summary"); err != nil {
 		return err
@@ -184,13 +184,18 @@ func settingsLateRead(c *Case, fail bool) error {
 	if err = awaitEvent(c, "settings_read_waiting", 1); err != nil {
 		return err
 	}
+	if fail {
+		if err = awaitEvent(c, "settings_read_rejected", 1); err != nil {
+			return err
+		}
+	}
 	if err = uiSelect(s, "Reporting time zone", "Asia/Tokyo"); err != nil {
 		return err
 	}
 	if err = waitForPersistedReportingZone(c, "Asia/Tokyo"); err != nil {
 		return err
 	}
-	if err = releaseMarker(c, "settings-read-hold"); err != nil {
+	if err = mark(c, "settings-read-hold-released"); err != nil {
 		return err
 	}
 	if fail {

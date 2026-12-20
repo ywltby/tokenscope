@@ -35,6 +35,9 @@ Var TSAllowed
 Var TSCandidatePath
 Var TSCandidateKey
 Var TSLegacyState
+Var TSLegacyPID
+Var TSLegacyHandle
+Var TSProcessStatus
 Var TSPath
 Var TSPathKey
 Var TSPathState
@@ -486,42 +489,130 @@ Function TSLocatePowerShell
 ts_ps_done:
 FunctionEnd
 
+; MyGo creates a 32-bit Unicode installer, even for an amd64 payload.
+; PROCESSENTRY32W has nine DWORD-sized fields followed by WCHAR[260].
+!if ${NSIS_PTR_SIZE} != 4
+  !error "Check PROCESSENTRY32W layout for this installer architecture"
+!endif
+
+; Only return a live handle for the exact image in the validated old directory.
+; Keep it open through the window check, so an exiting process cannot have its
+; PID recycled for another application while we send the close request.
+Function TSFindLegacyProcess
+  System::Store S
+  StrCpy $TSProcessStatus "error"
+  StrCpy $TSLegacyHandle 0
+  System::Call 'kernel32::CreateToolhelp32Snapshot(i 2,i 0)p.r0'
+  StrCmp $0 "-1" find_done
+  System::Alloc 556
+  Pop $1
+  StrCmp $1 "0" find_close
+  System::Call '*$1(i 556)'
+  System::Call 'kernel32::Process32FirstW(p r0,p r1)i.r2'
+  StrCmp $2 "0" find_free
+find_entry:
+  System::Call '*$1(i,i,i.r3,i,i,i,i,i,i,&w260.r4)'
+  StrCmp $4 "tokenscope.exe" 0 find_next
+  ; SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, never PROCESS_TERMINATE.
+  System::Call 'kernel32::OpenProcess(i 0x101000,i 0,i r3)p.r5 ?e'
+  Pop $6
+  StrCmp $5 "0" 0 find_path
+  ; ERROR_INVALID_PARAMETER: the PID vanished after taking the snapshot.
+  StrCmp $6 "87" find_next find_free
+find_path:
+  System::Call 'kernel32::QueryFullProcessImageNameW(p r5,i 0,w .r4,*i ${NSIS_MAX_STRLEN})i.r2'
+  StrCmp $2 "0" find_query_failed
+  System::Call 'kernel32::CompareStringOrdinal(w r4,i -1,w "$OldTauriDir\tokenscope.exe",i -1,i 1)i.r2'
+  StrCmp $2 "0" find_query_failed
+  StrCmp $2 "2" 0 find_skip
+  StrCpy $TSLegacyPID $3
+  StrCpy $TSLegacyHandle $5
+  StrCpy $TSProcessStatus "found"
+  Goto find_free
+find_query_failed:
+  System::Call 'kernel32::WaitForSingleObject(p r5,i 0)i.r2'
+  StrCmp $2 "0" find_skip
+  System::Call 'kernel32::CloseHandle(p r5)'
+  Goto find_free
+find_skip:
+  System::Call 'kernel32::CloseHandle(p r5)'
+find_next:
+  System::Call 'kernel32::Process32NextW(p r0,p r1)i.r2 ?e'
+  Pop $6
+  StrCmp $2 "0" 0 find_entry
+  ; Only ERROR_NO_MORE_FILES proves a complete scan.
+  StrCmp $6 "18" 0 find_free
+  StrCpy $TSProcessStatus "none"
+find_free:
+  System::Free $1
+find_close:
+  System::Call 'kernel32::CloseHandle(p r0)'
+find_done:
+  System::Store L
+FunctionEnd
+
+Function TSReleaseLegacyHandle
+  System::Call 'kernel32::CloseHandle(p $TSLegacyHandle)'
+  StrCpy $TSLegacyHandle 0
+FunctionEnd
+
+; Match the visible, unowned main window of the verified process. A hidden
+; tray app, a cancelled close or a failed check must still block replacement.
+Function TSRequestLegacyClose
+  System::Store S
+  StrCpy $TSProcessStatus "error"
+  StrCpy $0 0
+window_next:
+  System::Call 'user32::FindWindowExW(p 0,p r0,p 0,p 0)p.r0'
+  StrCmp $0 "0" window_wait
+  System::Call 'user32::IsWindowVisible(p r0)i.r1'
+  StrCmp $1 "0" window_next
+  System::Call 'user32::GetWindow(p r0,i 4)p.r1'
+  StrCmp $1 "0" 0 window_next
+  System::Call 'user32::GetWindowThreadProcessId(p r0,*i .r1)i.r2'
+  StrCmp $2 "0" window_next
+  StrCmp $1 $TSLegacyPID 0 window_next
+  System::Call 'kernel32::WaitForSingleObject(p $TSLegacyHandle,i 0)i.r2'
+  StrCmp $2 "0" window_closed
+  StrCmp $2 "258" 0 window_done
+  System::Call 'user32::PostMessageW(p r0,i 0x0010,p 0,p 0)'
+window_wait:
+  System::Call 'kernel32::WaitForSingleObject(p $TSLegacyHandle,i 8000)i.r2'
+  StrCmp $2 "0" window_closed
+  StrCmp $2 "258" 0 window_done
+  StrCpy $TSProcessStatus "timeout"
+  Goto window_done
+window_closed:
+  StrCpy $TSProcessStatus "closed"
+window_done:
+  System::Store L
+FunctionEnd
+
 Function TSCloseLegacy
-  Push $0
   StrCmp $TSLegacyState "1" 0 old_close_done
-  Call TSLocatePowerShell
-  StrCmp $TSPowerShell "" old_close_setup
-  System::Call 'kernel32::SetEnvironmentVariableW(w "TOKENSCOPE_LEGACY_EXE",w "$OldTauriDir\tokenscope.exe")i.r0'
-  StrCmp $0 "0" old_close_setup
-  ; All arguments containing a user path travel through the environment,
-  ; not through the PowerShell command line. Never stop a process by name.
-  nsExec::Exec /TIMEOUT=15000 `"$TSPowerShell" -NoProfile -NonInteractive -Command "$$t=$$env:TOKENSCOPE_LEGACY_EXE; function matches { Get-Process -Name tokenscope -ErrorAction SilentlyContinue | Where-Object { [string]::Equals($$_.Path,$$t,[StringComparison]::OrdinalIgnoreCase) } }; $$a=@(matches); foreach($$p in $$a){ if(!$$p.HasExited){[void]$$p.CloseMainWindow()} }; $$w=[Diagnostics.Stopwatch]::StartNew(); foreach($$p in $$a){if(!$$p.WaitForExit([Math]::Max(0,8000-[int]$$w.ElapsedMilliseconds))){exit 2}}; if(@(matches).Count){exit 2}; exit 0"`
-  Pop $0
-  System::Call 'kernel32::SetEnvironmentVariableW(w "TOKENSCOPE_LEGACY_EXE",p 0)'
-  StrCmp $0 "0" old_close_done
-  ; Keep nsExec failures distinct from the helper's positive process match.
-  StrCmp $0 "timeout" old_close_timeout
-  StrCmp $0 "error" old_close_launch
-  StrCmp $0 "2" old_close_running
-  SetErrorLevel 2108
-  Goto old_close_blocked
-old_close_setup:
-  SetErrorLevel 2104
-  Goto old_close_blocked
-old_close_launch:
-  SetErrorLevel 2105
+  Call TSFindLegacyProcess
+  StrCmp $TSProcessStatus "none" old_close_done
+  StrCmp $TSProcessStatus "found" 0 old_close_error
+  Call TSRequestLegacyClose
+  Call TSReleaseLegacyHandle
+  StrCmp $TSProcessStatus "timeout" old_close_timeout
+  StrCmp $TSProcessStatus "closed" 0 old_close_error
+  ; A second instance or a relaunch is not permission to overwrite the files.
+  Call TSFindLegacyProcess
+  StrCmp $TSProcessStatus "none" old_close_done
+  StrCmp $TSProcessStatus "found" 0 old_close_error
+  Call TSReleaseLegacyHandle
+  SetErrorLevel 2107
   Goto old_close_blocked
 old_close_timeout:
   SetErrorLevel 2106
   Goto old_close_blocked
-old_close_running:
-  SetErrorLevel 2107
+old_close_error:
+  SetErrorLevel 2108
 old_close_blocked:
-  Pop $0
   MessageBox MB_OK|MB_ICONSTOP "$(TSStillRunning)" /SD IDOK
   Abort
 old_close_done:
-  Pop $0
 FunctionEnd
 
 Function TSCleanupLegacy
