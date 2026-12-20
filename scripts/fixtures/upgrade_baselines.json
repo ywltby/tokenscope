@@ -2039,6 +2039,16 @@
       ],
       "privacy_revision": 9,
       "agreement_revision": 9
+    },
+    {
+      "version": "0.15.0",
+      "tag": "v0.15.0",
+      "commit": "885a082299a4cae6c4845ac980706068c22edcdf",
+      "origin_release": "v0.15.0",
+      "profile": "history",
+      "status": "unpublished",
+      "persistent_format": null,
+      "assets": []
     }
   ]
 }

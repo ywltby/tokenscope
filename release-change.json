@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
-  "kind": "minor",
-  "summary": "接入 Xiaomi MiMo 原生用量统计，新增跟随系统、直连和手动代理三种价格同步方式"
+  "kind": "patch",
+  "summary": "修复旧版升级时进程检查超时，保留 MiMo 用量统计和价格同步代理设置"
 }
