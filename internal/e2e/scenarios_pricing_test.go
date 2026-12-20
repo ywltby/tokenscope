@@ -22,6 +22,37 @@ import (
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
+func TestPricingNoticeExpandsGroupedWarnings(t *testing.T) {
+	const want = "models.dev is not ready. Existing prices are still used."
+	bounds := Rect{Width: 320, Height: 24}
+	expanded := false
+	s := costTestSession(t, func(req costTestRequest) (any, error) {
+		switch req.Method {
+		case "tree":
+			nodes := []Node{
+				{ID: "unrelated", Role: "text", Label: want, Bounds: bounds},
+				{ID: "bar", Role: "status", Label: "Source changed · 2 notices", Bounds: bounds},
+			}
+			if expanded {
+				nodes = append(nodes, Node{ID: "item", Parent: "bar", Role: "text", Label: want, Bounds: bounds})
+			} else {
+				nodes = append(nodes, Node{ID: "expand", Parent: "bar", Role: "button", Label: "Expand notices", Actions: []string{"press"}, Bounds: bounds})
+			}
+			return Tree{Window: 1, Nodes: nodes}, nil
+		case "act":
+			if req.Params.ID == "expand" && req.Params.Action == "press" && !expanded {
+				expanded = true
+				return struct{}{}, nil
+			}
+		}
+		return nil, fmt.Errorf("unexpected notice interaction: %s", req.Method)
+	})
+	got, err := businessWaitNotice(s, want)
+	if err != nil || got.ID != "item" {
+		t.Fatalf("wanted the actual notice inside the expanded bar, got %q, %v", got.ID, err)
+	}
+}
+
 // The list moves after the row is found. The old center misses the
 // button and a different row has the same rounded amount. Only the chosen
 // button can open its breakdown. Exercise both native cost probes.
