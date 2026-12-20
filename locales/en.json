@@ -161,6 +161,7 @@
   "byApp": "By app",
   "refresh": "Refresh",
   "refreshing": "Refreshing…",
+  "startupPreview": "Previous totals · Updating…",
   "updated": "Updated",
   "reading": "Reading",
   "readFailed": "Read failed",

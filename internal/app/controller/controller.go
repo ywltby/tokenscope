@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/ywltby/tokenscope/internal/core/aggregate"
 	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
 )
@@ -30,6 +31,8 @@ type Deps struct {
 	Query      QueryBackend
 	Initial    QuerySpec
 	Invalidate func()
+	// Published runs off the UI thread, only for accepted full queries.
+	Published func(QuerySpec, query.QueryHandle, report.SummaryReport)
 }
 
 type RefreshKind uint8
@@ -37,6 +40,7 @@ type RefreshKind uint8
 const (
 	refreshDetails RefreshKind = iota + 1
 	RefreshAuto
+	RefreshStartup
 	RefreshFilter
 	RefreshManual
 )
@@ -44,6 +48,7 @@ const (
 // Dashboard is an immutable snapshot. Its reports and their slices must not be
 // modified by the rendering code.
 type Dashboard struct {
+	Preview      *aggregate.Group
 	Summary      report.SummaryReport
 	Events       query.EventList
 	Query        query.QueryHandle
@@ -84,6 +89,7 @@ type Controller struct {
 	cancel         context.CancelFunc
 	query          QueryBackend
 	invalidate     func()
+	published      func(QuerySpec, query.QueryHandle, report.SummaryReport)
 	closed         bool
 	summaryVisible bool
 	hostVisible    bool
@@ -107,7 +113,7 @@ func New(d Deps) *Controller {
 	}
 	ctx, cancel := context.WithCancel(d.Context)
 	return &Controller{
-		ctx: ctx, cancel: cancel, query: d.Query, invalidate: d.Invalidate,
+		ctx: ctx, cancel: cancel, query: d.Query, invalidate: d.Invalidate, published: d.Published,
 		spec: d.Initial, summaryVisible: true, hostVisible: true,
 	}
 }
@@ -118,6 +124,48 @@ func (c *Controller) Snapshot() Dashboard {
 	s := c.state
 	s.SelectionPending = c.selection != c.liveSelection
 	return s
+}
+
+// ShowPreview cannot provide a session, event filter or continuation cursor.
+// Ignore slow disk reads once the user has changed the initial selection.
+func (c *Controller) ShowPreview(totals aggregate.Group) {
+	c.mu.Lock()
+	if c.closed || c.selection != 0 || c.state.Query.QueryID != "" || !c.state.Busy {
+		c.mu.Unlock()
+		return
+	}
+	c.state.Preview = &totals
+	c.mu.Unlock()
+	c.changed()
+}
+
+// FinishStartup preserves the current page when the background scan only
+// supplied source diagnostics. A newer query owns its own diagnostics.
+func (c *Controller) FinishStartup(id string, scan *report.CollectionSnapshot, err error) {
+	c.mu.Lock()
+	if c.closed || c.state.Query.QueryID != id || !c.state.Summary.HistoryOnly || c.selection != c.liveSelection {
+		c.mu.Unlock()
+		return
+	}
+	if err != nil {
+		c.state.SummaryError = err
+		c.mu.Unlock()
+		c.changed()
+		return
+	}
+	if scan.Generation != c.state.Query.Generation {
+		c.mu.Unlock()
+		c.NotifyUsageUpdated(scan.Generation)
+		return
+	}
+	if scan.PricingRevision != c.state.Query.PricingRevision {
+		c.mu.Unlock()
+		c.Refresh(RefreshAuto)
+		return
+	}
+	c.state.Summary = c.state.Summary.WithSources(scan, c.spec.Options.Agent)
+	c.mu.Unlock()
+	c.changed()
 }
 
 func (c *Controller) Refresh(kind RefreshKind) <-chan struct{} {
@@ -145,6 +193,7 @@ func (c *Controller) SetEventFilter(filter query.EventFilter) <-chan struct{} {
 
 func (c *Controller) selectLocked(kind RefreshKind) <-chan struct{} {
 	c.selection++
+	c.state.Preview = nil
 	c.queueLocked(kind)
 	done := c.startLocked()
 	c.mu.Unlock()
@@ -260,6 +309,9 @@ func (c *Controller) nextLocked() (work, bool) {
 		return work{}, false
 	}
 	w := work{spec: c.spec, selection: c.selection, kind: kind}
+	if kind == RefreshAuto && !clock && c.latest > c.state.Query.Generation {
+		w.spec.Options.CollectedGeneration = c.latest
+	}
 	// A superseded full refresh may have changed the scope or prices.
 	// Only a successful batch can make its replacement reusable.
 	c.reusable = kind == refreshDetails && c.reusable && !c.state.RefreshHint && !c.state.QueryExpired
@@ -316,6 +368,7 @@ func (c *Controller) run(w work, done chan struct{}) {
 		r := c.queryWork(w)
 		c.mu.Lock()
 		release := c.applyLocked(w, r)
+		publish := c.published != nil && r.handle.QueryID != "" && c.cachedID == r.handle.QueryID && !c.closed
 		next, again := c.nextLocked()
 		if !again {
 			c.inFlight = nil
@@ -326,6 +379,9 @@ func (c *Controller) run(w work, done chan struct{}) {
 			c.query.Release(release)
 		}
 		c.changed()
+		if publish {
+			c.published(w.spec, r.handle, r.summary)
+		}
 		if !again {
 			return
 		}
@@ -353,7 +409,9 @@ func (c *Controller) queryWork(w work) (r workResult) {
 		r = workResult{}
 	}
 
-	if w.kind == RefreshAuto {
+	if w.kind == RefreshStartup {
+		w.spec.Options.Trigger = report.Startup
+	} else if w.kind == RefreshAuto {
 		w.spec.Options.Trigger = report.Auto
 	}
 	r.handle, r.summaryError = c.query.QueryBegin(c.ctx, w.spec.Options, w.kind == RefreshManual)
@@ -382,6 +440,7 @@ func (c *Controller) applyLocked(w work, r workResult) (release string) {
 		return r.handle.QueryID
 	}
 	s := &c.state
+	s.Preview = nil
 	s.SummaryError, s.EventsError = r.summaryError, r.eventsError
 	s.QueryExpired = errors.Is(r.summaryError, query.ErrQueryExpired) || errors.Is(r.eventsError, query.ErrQueryExpired)
 	c.failedAppend = w.before != "" && r.eventsError != nil

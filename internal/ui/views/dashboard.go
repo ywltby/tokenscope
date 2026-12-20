@@ -196,9 +196,11 @@ func (v *DashboardView) capsule(c *ui.Context, p theme.Tokens, m locales.Message
 	label, ink := m.Updated(), p.Success
 	spinner := false
 	switch {
+	case d.Preview != nil:
+		label, ink, spinner = m.StartupPreview(), p.Info, true
 	case d.Busy && !d.LoadingMore:
 		label, ink, spinner = m.Refreshing(), p.Info, true
-	case reading:
+	case reading || (d.Summary.HistoryOnly && d.SummaryError == nil && s.Phase == collectionstatus.Idle):
 		label, ink, spinner = m.Reading(), p.Info, true
 	case s.Phase == collectionstatus.Failed:
 		label, ink = m.ReadFailed(), p.Error
@@ -426,6 +428,9 @@ func percentage(num, den bigint.BigUint) float64 {
 func (v *DashboardView) hero(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, d controller.Dashboard, colors [4]ui.Color) {
 	g := d.Summary.Totals
 	hasResult := len(d.Summary.DataGroups()) != 0
+	if d.Preview != nil {
+		g, hasResult = *d.Preview, true
+	}
 	tokenText, requestText, rate := "—", "—", "—"
 	var tokenUnit string
 	prompt := totalInput(g.Tokens.Input, g.Tokens.CacheWrite, g.Tokens.CacheRead)

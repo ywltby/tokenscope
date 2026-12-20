@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/ywltby/tokenscope/internal/app/controller"
+	"github.com/ywltby/tokenscope/internal/core/collectionstatus"
 	"github.com/ywltby/tokenscope/internal/core/modelsdev"
 	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
@@ -16,6 +18,39 @@ func signal(c chan struct{}) {
 	case c <- struct{}{}:
 	default:
 	}
+}
+
+func (r *businessRuntime) dashboardPublished(spec controller.QuerySpec, h query.QueryHandle, summary report.SummaryReport) {
+	if summary.HistoryOnly {
+		select {
+		case r.startupScan <- h.QueryID:
+		case <-r.ctx.Done():
+		}
+	}
+	if len(summary.DataGroups()) != 0 {
+		r.savePreview(spec.Options, h, summary.Totals)
+	}
+}
+
+func (r *businessRuntime) collectStartup(id string) {
+	o, err := r.options(r.base)
+	var scan *report.CollectionSnapshot
+	if err == nil {
+		o.Trigger = report.Startup
+		scan, err = r.service.CollectSnapshot(r.ctx, o)
+	}
+	if r.ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		r.logger.Logger.Warn("启动采集失败", "error", err)
+		// The tracker already supplies a retry for failures inside a run.
+		// Settings or path errors can occur before the tracker starts.
+		if r.business.Collection().Phase == collectionstatus.Failed {
+			return
+		}
+	}
+	r.business.Dashboard.FinishStartup(id, scan, err)
 }
 
 func (r *businessRuntime) collectLoop() {
@@ -34,6 +69,11 @@ func (r *businessRuntime) collectLoop() {
 			return
 		case <-r.collectWake:
 			timer.Stop()
+			first = false
+			continue
+		case id := <-r.startupScan:
+			timer.Stop()
+			r.collectStartup(id)
 			first = false
 			continue
 		case <-timer.C:

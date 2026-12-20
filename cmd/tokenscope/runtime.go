@@ -97,7 +97,8 @@ type businessRuntime struct {
 	restored                  *windowstate.State
 	stateSequence             uint64
 	clockOpts                 atomic.Pointer[report.SummaryOptions]
-	firstQuery                atomic.Bool
+	startupScan               chan string
+	previewMu                 sync.Mutex
 	started                   sync.Once
 	stopStatus                func()
 	sourceDiagnosticsRevision atomic.Uint64
@@ -128,6 +129,7 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 	}
 	work, stop := context.WithCancel(ctx)
 	r := &businessRuntime{probe: probe, ctx: work, cancel: stop, paths: p, collectWake: make(chan struct{}, 1), clockWake: make(chan struct{}, 1)}
+	r.startupScan = make(chan string, 1)
 	if err := acceptance.Record("business_init", nil); err != nil {
 		stop()
 		return nil, err
@@ -162,14 +164,14 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 		PricingPaths: pricing.SourcePaths{External: filepath.Join(p.dir, "pricing.toml"),
 			ModelsDev: filepath.Join(p.dir, "pricing-modelsdev.json"), OpenRouter: filepath.Join(p.dir, "pricing-openrouter.json")}}
 	tracker := collectionstatus.New()
-	r.service = report.NewService(report.ServiceConfig{Tracker: tracker})
+	r.service = report.NewService(report.ServiceConfig{Tracker: tracker, StartupHistory: r.showStartupPreview})
 	spec, label := initialQuery(r.base, s)
 	r.clockOpts.Store(&spec.Options)
 	r.business.Initial, r.business.DrillLabel = spec, label
 	r.business.Collection = tracker.Snapshot
 	r.business.StartupDiagnostics = r.diagnosticSnapshot
 	r.business.OnQueryChange = func(o report.SummaryOptions) { r.clockOpts.Store(&o) }
-	r.business.Dashboard = controller.New(controller.Deps{Context: work, Query: r, Initial: spec, Invalidate: invalidate})
+	r.business.Dashboard = controller.New(controller.Deps{Context: work, Query: r, Initial: spec, Invalidate: invalidate, Published: r.dashboardPublished})
 	r.business.Settings = controller.NewSettingsController(controller.SettingsDeps{
 		Load: probe.settingsLoad(work, r.load), Save: r.saveSettings, ResetSource: func(agent model.AgentKind) error {
 			if err := r.ctx.Err(); err != nil {
@@ -366,7 +368,7 @@ func (r *businessRuntime) start() {
 		r.business.Resources.ReadSourceStatus()
 		r.aux.LoadCache()
 		r.aux.LoadAutostart()
-		r.business.Dashboard.Refresh(controller.RefreshManual)
+		r.business.Dashboard.Refresh(controller.RefreshStartup)
 		r.background.Go(r.collectLoop)
 		r.background.Go(r.priceLoop)
 		r.background.Go(r.clockLoop)
@@ -380,6 +382,10 @@ func (r *businessRuntime) close() {
 		r.stopStatus()
 	}
 	r.business.Dashboard.Close()
+	// A preview replacement that started before cancellation owns its file
+	// until AtomicWrite has returned.
+	r.previewMu.Lock()
+	r.previewMu.Unlock()
 	r.aux.WaitForCache()
 	r.background.Wait()
 	r.importMu.Lock()
@@ -468,10 +474,8 @@ func (r *businessRuntime) QueryBegin(ctx context.Context, o report.SummaryOption
 	if err != nil {
 		return query.QueryHandle{}, err
 	}
-	if !r.firstQuery.Swap(true) {
-		o.Trigger = report.Startup
-	} else if collect {
-		// After startup only a dashboard refresh requests collection. A
+	if collect {
+		// Only a dashboard refresh requests forced collection. A
 		// scheduled run may have finished reading before the user clicked.
 		o.Trigger, o.RequireNewRound = report.Manual, true
 	}
@@ -578,11 +582,8 @@ func (r *businessRuntime) logSync(source string, count uint64, err error) {
 func initialQuery(base report.SummaryOptions, s settings.Settings) (controller.QuerySpec, string) {
 	base.By = aggregate.ByDay
 	base.Rollups = report.RollupsAuto
-	if s.Timezone != nil {
-		if _, _, err := timeutil.ResolveTZ(s.Timezone); err == nil {
-			base.Timezone = s.Timezone
-		}
-	}
+	tz := timeutil.EffectiveTimezone(s.Timezone)
+	base.Timezone = &tz
 	spec := controller.QuerySpec{Options: base}
 	limit := 200
 	spec.Events.Limit = &limit

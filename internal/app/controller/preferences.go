@@ -40,11 +40,7 @@ func (c *SettingsController) adoptPreferences(value settings.Settings, fence set
 		}
 		return *p
 	}
-	tz := get(value.Timezone, "Asia/Shanghai")
-	if _, _, err := timeutil.ResolveTZ(&tz); err != nil {
-		tz = "Asia/Shanghai"
-	}
-	c.timezone.adopt(tz, fence.timezone)
+	c.timezone.adopt(timeutil.EffectiveTimezone(value.Timezone), fence.timezone)
 	lang := get(value.Language, "")
 	switch lang {
 	case "zh-CN", "zh-Hans":

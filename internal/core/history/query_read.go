@@ -10,6 +10,12 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/model"
 )
 
+// HasStoredUsage checks both grains without counting or decoding rows.
+func (s *ReadSnapshot) HasStoredUsage(ctx context.Context) (bool, error) {
+	found, err := s.q.HasStoredUsage(ctx)
+	return found != nil && *found, err
+}
+
 // EventCountOf counts stored facts, including those excluded from report visibility.
 func (d *DB) EventCountOf(ctx context.Context, app model.AgentKind) (uint64, error) {
 	count, err := sqlcgen.New(d.reader).CountEventsForApp(ctx, app.String())

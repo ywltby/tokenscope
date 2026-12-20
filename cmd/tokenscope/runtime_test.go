@@ -36,6 +36,21 @@ func TestInitialQueryRestoresSavedLegacyDrill(t *testing.T) {
 	}
 }
 
+func TestInitialQueryUsesEffectiveTimezone(t *testing.T) {
+	for _, tc := range []struct{ stored, want string }{
+		{"", "Asia/Shanghai"}, {"Invalid/Zone", "Asia/Shanghai"}, {"UTC", "UTC"}, {"local", "local"},
+	} {
+		s := settings.Default()
+		if tc.stored != "" {
+			s.Timezone = &tc.stored
+		}
+		spec, _ := initialQuery(report.SummaryOptions{}, s)
+		if tz := spec.Options.Timezone; tz == nil || *tz != tc.want {
+			t.Errorf("stored %q: query timezone %v, want %q", tc.stored, tz, tc.want)
+		}
+	}
+}
+
 func TestClockRefreshFollowsRangeAndReportingTimezone(t *testing.T) {
 	day, hours := uint32(7), uint32(24)
 	zone := "Asia/Shanghai"

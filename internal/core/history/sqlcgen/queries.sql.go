@@ -958,6 +958,17 @@ func (q *Queries) GetRollupSnapshot(ctx context.Context, arg GetRollupSnapshotPa
 	return i, err
 }
 
+const hasStoredUsage = `-- name: HasStoredUsage :one
+SELECT EXISTS(SELECT 1 FROM usage_events) OR EXISTS(SELECT 1 FROM ccs_daily_usage)
+`
+
+func (q *Queries) HasStoredUsage(ctx context.Context) (*bool, error) {
+	row := q.db.QueryRowContext(ctx, hasStoredUsage)
+	var column_1 *bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertImportRun = `-- name: InsertImportRun :one
 INSERT INTO import_runs(logical_source, source_path, source_schema, started_utc, committed_utc,
   status, detail, import_revision)

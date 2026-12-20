@@ -42,6 +42,44 @@ func (f *usageFixture) QueryEvents(_ context.Context, _ string, filter query.Eve
 }
 func (f *usageFixture) Release(string) bool { return true }
 
+type pausedStartup struct {
+	*usageFixture
+	resume chan struct{}
+}
+
+func (f *pausedStartup) QueryBegin(ctx context.Context, o report.SummaryOptions, collect bool) (query.QueryHandle, error) {
+	select {
+	case <-f.resume:
+		return f.usageFixture.QueryBegin(ctx, o, collect)
+	case <-ctx.Done():
+		return query.QueryHandle{}, ctx.Err()
+	}
+}
+
+func TestDashboardStartupPreviewOnlyShowsHero(t *testing.T) {
+	b, f := testUsage(t)
+	backend := &pausedStartup{f, make(chan struct{})}
+	b.Dashboard = controller.New(controller.Deps{Query: backend, Initial: b.Initial})
+	defer b.Dashboard.Close()
+	done := b.Dashboard.Refresh(controller.RefreshStartup)
+	g := f.r.Totals
+	g.Requests = 9876
+	b.Dashboard.ShowPreview(g)
+	v := readyRoot(t, b)
+	tt := ui.NewTesterWith(v.Render, 980, 620, interactionTesterOptions(false))
+	tt.SetLocale("en")
+	present(t, tt, "9,876")
+	present(t, tt, "Previous totals · Updating…")
+	absent(t, tt, "Confirmed model")
+	absent(t, tt, "raw/model")
+	close(backend.resume)
+	<-done
+	tt.Frame()
+	absent(t, tt, "9,876")
+	absent(t, tt, "Previous totals · Updating…")
+	present(t, tt, "Confirmed model")
+}
+
 func testUsage(t *testing.T) (*Business, *usageFixture) {
 	t.Helper()
 	known, err := decimal.ParseInput("1.005000001")

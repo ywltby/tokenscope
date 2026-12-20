@@ -3,7 +3,9 @@
 > **用户明确要求 > 较新计划 > 较旧计划 > 未确认的设计建议。**
 > 常设待办见[剩余任务整合与验收计划](active/2026-10-11-consolidated-remaining-work.md)。其中旧栈命令和路径只代表原计划执行环境；当前开发和验收用 [CLAUDE.md](../../CLAUDE.md) 的纯 Go 入口。真实跨午夜、长时间休眠、跨显示器仍在[独立系统验收待办](system-acceptance-todo.md)跟踪，未排期或未测不写为通过。[审计索引](audits/README.md)保留历史时点结论。
 
-## 当前开发 · 0.15.2
+## 当前开发 · 0.15.3
+
+- **2026-12-21 退出后重启的汇总首屏。** 统一有效时区，先展示匹配的上次合计和已有历史，后台核对新增用量。见[启动修复与实窗计时](archive/implemented/2026-12-21-dashboard-startup.md)。
 
 - **2026-12-20 Windows 安装时退出。** 安装确认后等待目标进程正常退出，保留日常关窗偏好。运行中升级的真实安装待托管验收。见[安装退出与升级起点评审](archive/implemented/2026-12-20-installer-exit.md)。
 - **2026-12-20 旧版 Antigravity IDE 接入准备。** 已合入[格式研究](../research/2026-12-20-antigravity-ide-usage.md)，[实施计划](active/2026-12-20-antigravity-ide-usage.md)待确认，当前采集范围不变。

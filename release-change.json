@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
   "kind": "patch",
-  "summary": "安装时确认一次即可退出正在运行的 TokenScope，保留日常关窗偏好。"
+  "summary": "缩短重新启动后等待汇总的时间，先显示上次合计与本地历史，在后台检查新增用量。"
 }

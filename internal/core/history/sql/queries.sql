@@ -14,6 +14,9 @@ WHERE key > sqlc.arg(after_key)
 ORDER BY key
 LIMIT sqlc.arg(batch_size);
 
+-- name: HasStoredUsage :one
+SELECT EXISTS(SELECT 1 FROM usage_events) OR EXISTS(SELECT 1 FROM ccs_daily_usage);
+
 -- name: ScanEventsPage :many
 SELECT * FROM usage_events
 WHERE (app = coalesce(sqlc.narg(app_filter), app))

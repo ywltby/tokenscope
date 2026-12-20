@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ywltby/tokenscope/internal/app/controller"
+	"github.com/ywltby/tokenscope/internal/core/aggregate"
 	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
 )
@@ -115,6 +116,27 @@ func TestExpiredQueryRecoversAsOneNewBatch(t *testing.T) {
 	}
 	f.assertTrace(t, "begin 1 true", "summary 1", "events 1 first", "events 1 1:3",
 		"begin 2 false", "summary 2", "events 2 first", "release 1")
+}
+
+func TestStartupPreviewCannotFollowANewSelection(t *testing.T) {
+	hold := make(chan struct{})
+	c := controller.New(controller.Deps{Context: t.Context(), Query: &queryCalls{hold: hold}})
+	defer c.Close()
+	done := c.Refresh(controller.RefreshStartup)
+	c.ShowPreview(aggregate.Group{Requests: 7})
+	if d := c.Snapshot(); d.Preview == nil || d.Query.QueryID != "" || c.LoadMore() != nil {
+		t.Fatal("the temporary total must not supply a live page")
+	}
+	c.SetQuery(controller.QuerySpec{Options: report.SummaryOptions{By: aggregate.ByModel}})
+	c.ShowPreview(aggregate.Group{Requests: 8})
+	if d := c.Snapshot(); d.Preview != nil || !d.SelectionPending {
+		t.Fatal("late preview leaked into the new selection")
+	}
+	close(hold)
+	awaitController(t, done)
+	if d := c.Snapshot(); d.Preview != nil || d.Query.QueryID != "2" {
+		t.Fatalf("did not publish latest query: %+v", d)
+	}
 }
 
 func TestHiddenRefreshCoalescesWithoutDroppingRetainedView(t *testing.T) {
