@@ -54,6 +54,7 @@ type Prepared struct {
 	TZLabel                          string
 	Range                            timeutil.QueryRange
 	Agent                            *model.AgentKind
+	By                               aggregate.GroupBy
 	Auto                             bool
 	Warnings                         []string
 	RollupSelection                  aggregate.RollupSelection
@@ -89,6 +90,7 @@ type Snapshot struct {
 	generation   uint64
 	rows         []rowIndex
 	drill        []drillRow
+	details      detailIndex
 	manager      *Manager
 	refs, charge int // guarded by manager.mu
 	lastUsed     time.Time
@@ -106,18 +108,26 @@ func (s *Snapshot) Collection() any                            { return s.prepar
 func (s *Snapshot) RollupSelection() aggregate.RollupSelection { return s.prepared.RollupSelection }
 
 func (s *Snapshot) ForEachSummary(ctx context.Context, visit func(model.UsageEvent) error) error {
+	index := s.newDetailBuilder()
 	for start := 0; start < len(s.rows); start += pageBatch {
 		rows, err := s.prepared.Read.FetchQuerySummary(ctx, s.eventIDs(start, min(start+pageBatch, len(s.rows))))
 		if err != nil {
 			return err
 		}
-		for _, row := range rows {
+		for i, row := range rows {
 			if err = visit(row.Event); err != nil {
 				return err
 			}
+			if index.positions != nil {
+				index.add(s, row.Event, start+i)
+			}
 		}
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.publishDetailIndex(index)
+	return nil
 }
 
 func (s *Snapshot) eventIDs(start, end int) []int64 {

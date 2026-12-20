@@ -37,6 +37,7 @@ func TestPortSourceOverlapIncludesImplicitDefaultAndArchivedRoots(t *testing.T) 
 		model.CodeBuddyCLI:    {filepath.Join(home, ".codebuddy", "projects")},
 		model.DeepSeekHarness: {filepath.Join(home, ".dsh", "sessions")},
 		model.ZCode:           {filepath.Join(home, ".zcode", "cli", "db", "db.sqlite")},
+		model.MiMo:            {filepath.Join(home, ".local", "share", "mimocode", "mimocode.db")},
 	}
 	resolved := discovery.Resolve(d, settings.Settings{})
 	var enabled = make(map[model.AgentKind][]string)

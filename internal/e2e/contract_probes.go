@@ -394,24 +394,28 @@ func expiredQueryRecovery(c *Case) error {
 	if err = s.Client.Act(c.Ctx, s.Window, row.ID, "press", nil); err != nil {
 		return err
 	}
-	if err = awaitEvent(c, "query_expired", 1); err != nil {
+	if err = awaitEvent(c, "query_expired", 2); err != nil {
 		return err
 	}
 	if _, err = s.Wait("Clear drilldown"); err != nil {
 		return err
 	}
-	if err = uiWaitRequests(s, 1, 8*time.Second); err != nil {
-		return err
-	}
 	if err = s.Scroll(400, 200, 0, -1800); err != nil {
 		return err
 	}
-	if present, e := s.Has("Expand notices"); e == nil && present {
-		if err = s.Press("Expand notices"); err != nil {
-			return err
-		}
+	if err = uiWaitRequests(s, 1, 8*time.Second); err != nil {
+		return err
 	}
-	if err = s.Press("Retry"); err != nil {
+	if err = s.Scroll(40, 200, 0, 2400); err != nil {
+		return err
+	}
+	retry, err := uiWaitNode(s, "retry in request details", func(n Node) bool {
+		return n.Label == "Retry" && n.Supports("press")
+	})
+	if err != nil {
+		return err
+	}
+	if err = s.Client.Act(c.Ctx, s.Window, retry.ID, "press", nil); err != nil {
 		return err
 	}
 	if err = awaitEvent(c, "query_began", 3); err != nil {
@@ -421,23 +425,29 @@ func expiredQueryRecovery(c *Case) error {
 	if err != nil {
 		return err
 	}
-	idx, count := -1, 0
-	var freshID, expired string
-	for i, e := range events {
-		if e.Event == "query_expired" {
-			idx = i
-			expired = e.ID
-		}
-		if idx >= 0 && e.Event == "query_began" {
-			count++
-			freshID = e.ID
+	var began, expired []string
+	for _, e := range events {
+		switch e.Event {
+		case "query_began":
+			began = append(began, e.ID)
+		case "query_expired":
+			expired = append(expired, e.ID)
 		}
 	}
-	if idx < 0 || count != 1 || freshID == expired || freshID == "" {
-		return fmt.Errorf("expected one fresh query batch after expiry, expired=%q next=%q count=%d", expired, freshID, count)
+	if len(began) != 3 || !slices.Equal(expired, began[:2]) || slices.Contains(began, "") ||
+		began[0] == began[1] || slices.Contains(expired, began[2]) {
+		return fmt.Errorf("expected initial query, one automatic recovery and one native retry, began=%q expired=%q", began, expired)
+	}
+	if _, err = uiWaitNode(s, "recovered request table", func(n Node) bool {
+		return n.Role == "table" && n.Label == "Request details"
+	}); err != nil {
+		return err
+	}
+	if _, err = s.Wait("Clear drilldown"); err != nil {
+		return err
 	}
 	c.Record("query_recovery_trace", events)
-	c.Prove("expired_query_recovers_as_one_new_batch", "A scoped live query was released as the native model drill opened. Native Retry opened one distinct query ID and the reconstructed detail filter remained visible with Requests=1.")
+	c.Prove("expired_query_recovers_as_one_new_batch", "The model drill reused the initial query. Expiry rebuilt it once. On repeated expiry, native Retry opened one distinct query and restored the request table.")
 	return uiClose(s)
 }
 

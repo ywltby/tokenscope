@@ -61,6 +61,16 @@ type ScrollTableOptions struct {
 	Total    func(column int)
 }
 
+// SelectableLabelClicked lets text inside an action handle its own selection.
+// MyGo also reports a click when a drag ends inside the same paragraph.
+func SelectableLabelClicked(text ui.Element) bool {
+	if !text.Selectable().Clicked() {
+		return false
+	}
+	start, end := text.TextSelection()
+	return start == end
+}
+
 // ScrollTable displays wrapped, centered cells in a vertically bounded table.
 // Local batches are revealed as the user scrolls. A cursor-based caller can
 // append the rows obtained by OnLoadMore and use Status for loading and errors.
@@ -79,7 +89,7 @@ func ScrollTable(c *ui.Context, state *ScrollTableState, o ScrollTableOptions) u
 		chevron := o.ShowChevron && o.OnSelect != nil
 		scrollTableCells(c, header, weights, ui.RoleColumnHeader, chevron, false, func(col int) {
 			ui.Text(c, o.Columns[col]).FontSize(12).FontWeight(500).
-				FontFeatures("tnum").TextAlign(ui.Center).TextColor(p.TextSecondary)
+				FontFeatures("tnum").TextAlign(ui.Center).TextColor(p.TextSecondary).Selectable()
 		})
 
 		height := o.MaxHeight
@@ -131,7 +141,12 @@ func ScrollTable(c *ui.Context, state *ScrollTableState, o ScrollTableOptions) u
 				case o.Cell != nil:
 					o.Cell(i, col)
 				case o.CellText != nil:
-					ui.Text(r.Context, o.CellText(i, col))
+					text := ui.Text(r.Context, o.CellText(i, col))
+					if o.OnSelect == nil {
+						text.Selectable()
+					} else if SelectableLabelClicked(text) {
+						o.OnSelect(i)
+					}
 				}
 			})
 		})

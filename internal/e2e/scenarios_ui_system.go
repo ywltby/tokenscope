@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/ywltby/tokenscope/internal/core/settings"
 	"github.com/ywltby/tokenscope/internal/ui/components"
 	"github.com/ywltby/tokenscope/internal/ui/theme"
 )
@@ -30,7 +31,11 @@ func uiSystem(c *Case) error {
 	if err := uiSeedCharts(c); err != nil {
 		return err
 	}
-	s, err := c.Start(map[string]string{"TOKENSCOPE_ACCEPTANCE_TEST_CASE": "chart-transition"})
+	s, err := c.Start(map[string]string{
+		"TOKENSCOPE_ACCEPTANCE_TEST_CASE": "chart-transition",
+		"HTTPS_PROXY":                     "http://127.0.0.1:1",
+		"HTTP_PROXY":                      "http://127.0.0.1:2",
+	})
 	if err != nil {
 		return err
 	}
@@ -103,6 +108,20 @@ func uiSystem(c *Case) error {
 		return err
 	}
 	if _, err = s.Wait("界面语言"); err != nil {
+		return err
+	}
+	if err = s.Press("代理"); err != nil {
+		return err
+	}
+	for _, label := range []string{"跟随系统", "直连", "手动指定", "检测到环境变量 HTTPS_PROXY, HTTP_PROXY"} {
+		if _, err = s.Wait(label); err != nil {
+			return err
+		}
+	}
+	if err = uiVisualSettle(c); err != nil {
+		return err
+	}
+	if err = s.Capture("proxy-zh-dark"); err != nil {
 		return err
 	}
 	if err = s.Press("关于"); err != nil {
@@ -183,7 +202,7 @@ func uiFirstCanvas(c *Case) error {
 	if err != nil {
 		return err
 	}
-	if _, err = s.Wait("Read and accept both revision 9 legal documents to continue."); err != nil {
+	if _, err = s.Wait(fmt.Sprintf("Read and accept both revision %d legal documents to continue.", settings.PrivacyPolicyRevision)); err != nil {
 		return err
 	}
 	frame, err := uiReadFrameTheme(s)
@@ -653,12 +672,13 @@ func uiVerifyAbout(s *Session, chinese bool) error {
 		return fmt.Errorf("About runtime version %q differs from desktop build version %q: %v", n.Label, release.Version, err)
 	}
 	c.Record("about_runtime_version_"+suffix, n.Label)
+	revision := fmt.Sprintf("共同同意修订号：%d）", settings.PrivacyPolicyRevision)
 	for _, entry := range []struct{ label, file string }{{policy, "policy"}, {terms, "terms"}} {
 		if err = s.Press(entry.label); err != nil {
 			return err
 		}
-		if _, err = uiWaitNode(s, "embedded revision eight "+entry.file, func(n Node) bool {
-			return strings.Contains(n.Label, "共同同意修订号：9")
+		if _, err = uiWaitNode(s, "embedded "+entry.file+" "+revision, func(n Node) bool {
+			return strings.Contains(n.Label, revision)
 		}); err != nil {
 			return err
 		}

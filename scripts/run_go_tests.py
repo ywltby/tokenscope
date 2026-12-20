@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def test_command(*, race, acceptance, packages, environment):
     env = {**environment, "CGO_ENABLED": "1" if race else "0", "GOWORK": "off",
            "GOFLAGS": "-tags=mygo_nowebview" + (",acceptance" if acceptance else "")}
-    for key in ("CODEBUDDY_CONFIG_DIR", "DSH_HOME", "ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"):
+    for key in ("CODEBUDDY_CONFIG_DIR", "DSH_HOME", "MIMOCODE_HOME", "XDG_DATA_HOME", "MIMOCODE_DB", "ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"):
         env.pop(key, None)
     # 重型竞态包并跑会在同卷回收锁和磁盘上排队。只限制包调度，
     # 保留包内并发、竞态检测与每个包原有的超时。
@@ -46,14 +46,18 @@ def configured_temp_parent():
     candidate = candidate.resolve()
     profile = real_user_profile()
     protected = [profile / part for part in (".tokenscope", ".claude", ".codex", ".cc-switch",
-                                             ".workbuddy", ".workbuddy-ai", ".codebuddy", ".gemini", ".antigravity", ".zcode", ".dsh")]
+                                             ".workbuddy", ".workbuddy-ai", ".codebuddy", ".gemini", ".antigravity", ".zcode", ".dsh", ".local/share/mimocode")]
+    for name, child in (("MIMOCODE_HOME", "data"), ("XDG_DATA_HOME", "mimocode")):
+        base = Path(os.environ.get(name, "").strip())
+        if base.is_absolute():
+            protected.append(base / child)
     dsh = os.environ.get("DSH_HOME", "").strip()
     if dsh == "~" or dsh.startswith(("~/", "~\\")):
         protected.append(profile / dsh[1:].lstrip("/\\"))
     elif Path(dsh).is_absolute():
         protected.append(Path(dsh))
     for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR",
-                "ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"):
+                "ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB", "MIMOCODE_DB"):
         source = Path(os.environ.get(key, "").strip())
         if source.is_absolute():
             protected.append(source)

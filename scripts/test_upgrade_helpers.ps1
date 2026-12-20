@@ -70,6 +70,53 @@ try {
     Check $true "一次性 Runner 前提通过"
 
     & {
+        # 只模拟退出结果。使用现有的惰性脚本作为占位文件，不运行安装器。
+        function Assert-HostedInstallRunner {}
+        function Start-Process {
+            param($FilePath,$ArgumentList,[switch]$Wait,[switch]$PassThru,$WindowStyle)
+            $state.Calls++
+            return [pscustomobject]@{ ExitCode=$state.Code }
+        }
+        $state = @{ Code=0; Calls=0 }
+        $invoke = @{ Path=(Join-Path $PSScriptRoot 'installer_helpers.ps1'); EvidenceRoot=$contractRoot }
+        $stages = @{
+            2='unclassified'; 2101='target-initial'; 2102='target-final'; 2103='legacy-directory'
+            2104='legacy-process-setup'; 2105='legacy-process-launch'; 2106='legacy-process-timeout'
+            2107='legacy-process-running'; 2108='legacy-process-check'; 2109='startup-migration'
+            2110='legacy-cleanup'; 2111='legacy-registration'; 9999='unclassified'
+        }
+        foreach ($code in $stages.Keys) {
+            $state.Code = $code
+            $message = ''
+            try { Invoke-SilentInstall @invoke } catch { $message = $_.Exception.Message }
+            $report = Get-Content -LiteralPath (Join-Path $contractRoot 'install-failure.txt') -Encoding utf8
+            $stage = $stages[$code]
+            Check ($message.Contains($stage) -and $report -ccontains "exit_code=$code" -and
+                $report -ccontains "stage=$stage" -and $report -cmatch '^elapsed_ms=[0-9]+$' -and
+                $report -ccontains 'installer=installer_helpers.ps1') "失败回执保留退出码、阶段和耗时 $code"
+        }
+        Check ($state.Calls -eq $stages.Count) "安装失败不得自动重试"
+        $state.Code = 2
+        Check ((Invoke-SilentInstall @invoke -ExpectRejected) -eq 2) "预期防降级拒绝保留原退出码"
+        $state.Code = 0
+        Expect-Failure { Invoke-SilentInstall @invoke -ExpectRejected } "预期拒绝却返回成功必须失败"
+        $previousTemp = $env:RUNNER_TEMP
+        try {
+            $env:RUNNER_TEMP = $contractRoot
+            $target = Join-Path $contractRoot 'custom-dir\TokenScope'
+            foreach ($code in 2101,2102) {
+                $state.Code = $code
+                Check ((Invoke-SilentInstall @invoke -InstallDirectory $target -ExpectRejected) -eq $code) "接受目录保护拒绝 $code"
+            }
+            $state.Code = 2106
+            Expect-Failure { Invoke-SilentInstall @invoke -InstallDirectory $target -ExpectRejected } "进程检查超时不能冒充目录保护拒绝"
+            Expect-Failure { Invoke-SilentInstall @invoke -ExpectRejected } "进程检查超时不能冒充防降级拒绝"
+        } finally {
+            $env:RUNNER_TEMP = $previousTemp
+        }
+    }
+
+    & {
         # 原生表面指标按同列几何定位，不误认右侧其他数字或费用按钮。
         $nodes = @(
             [pscustomobject]@{ Name='请求数'; ControlType='ControlType.Text'; X=430; Y=322; Width=120; Height=16 },
@@ -793,10 +840,11 @@ sys.exit(37 if "--fail" in sys.argv else 0)
         $goTargets = @(
             @{ Version='0.12.1'; Prior='0.12.0'; PriorFrom=3; PriorRev=7; Revision=7; Format=4 },
             @{ Version='0.13.0'; Prior='0.12.1'; PriorFrom=3; PriorRev=7; Revision=8; Format=5 },
-            @{ Version='0.13.1'; Prior='0.13.0'; PriorFrom=7; PriorRev=8; Revision=8; Format=5 }
+            @{ Version='0.13.1'; Prior='0.13.0'; PriorFrom=7; PriorRev=8; Revision=8; Format=5 },
+            @{ Version='0.14.0'; Prior='0.13.1'; PriorFrom=7; PriorRev=8; Revision=9; Format=6 }
         )
-        if ($appVersion -ne '0.13.1') {
-            $goTargets += @{ Version=$appVersion; Prior='0.13.1'; PriorFrom=7; PriorRev=8; Revision=$currentRevision; Format=6 }
+        if ($appVersion -ne '0.14.0') {
+            $goTargets += @{ Version=$appVersion; Prior='0.14.0'; PriorFrom=8; PriorRev=9; Revision=$currentRevision; Format=7 }
         }
         foreach ($state in @('present','deleted')) { foreach ($target in $goTargets) {
             $path = Join-Path $contractRoot ("go-chain-" + $target.Version + "-" + $state)

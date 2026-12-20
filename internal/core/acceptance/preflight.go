@@ -186,6 +186,7 @@ type protectedLocations struct {
 	homes         []string
 	codeBuddyRoot string
 	dshRoots      []string
+	miMoRoots     []string
 }
 
 func loadProtectedLocations() (protectedLocations, error) {
@@ -226,6 +227,21 @@ func loadProtectedLocations() (protectedLocations, error) {
 			return protectedLocations{}, fmt.Errorf("protected DeepSeek Harness volume: %w", err)
 		}
 		locations.dshRoots = append(locations.dshRoots, id)
+	}
+	for _, entry := range []struct{ env, child string }{{"MIMOCODE_HOME", "data"}, {"XDG_DATA_HOME", "mimocode"}} {
+		base, err := cleanPath(strings.TrimSpace(os.Getenv(entry.env)))
+		if err != nil {
+			continue
+		}
+		physical, err := protectedSourcePath(filepath.Join(base, entry.child))
+		if err != nil {
+			return protectedLocations{}, fmt.Errorf("resolve protected MiMo path: %w", err)
+		}
+		id, err := volumeIdentity(physical)
+		if err != nil {
+			return protectedLocations{}, fmt.Errorf("protected MiMo volume: %w", err)
+		}
+		locations.miMoRoots = append(locations.miMoRoots, id)
 	}
 	if raw := strings.TrimSpace(os.Getenv("CODEBUDDY_CONFIG_DIR")); filepath.IsAbs(raw) {
 		physical, err := protectedSourcePath(filepath.Clean(raw))
@@ -279,6 +295,11 @@ func cleanPath(raw string) (string, error) {
 
 func denied(root string, locations protectedLocations) bool {
 	fold := runtime.GOOS == "windows"
+	for _, path := range locations.miMoRoots {
+		if contains(root, path, fold) || contains(path, root, fold) {
+			return true
+		}
+	}
 	for _, path := range locations.dshRoots {
 		if contains(root, path, fold) || contains(path, root, fold) {
 			return true
@@ -287,7 +308,7 @@ func denied(root string, locations protectedLocations) bool {
 	if extra := locations.codeBuddyRoot; extra != "" && (contains(root, extra, fold) || contains(extra, root, fold)) {
 		return true
 	}
-	for _, key := range []string{"ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB"} {
+	for _, key := range []string{"ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB", "MIMOCODE_DB"} {
 		// Match discovery's trimming of the environment value, not the target path.
 		path, err := cleanPath(strings.TrimSpace(os.Getenv(key)))
 		if err != nil {
@@ -305,7 +326,7 @@ func denied(root string, locations protectedLocations) bool {
 		}
 		for _, relative := range []string{
 			".tokenscope", ".claude", ".codex", ".cc-switch", ".workbuddy",
-			".workbuddy-ai", ".codebuddy", ".zcode", ".dsh", filepath.Join(".gemini", "antigravity-cli"),
+			".workbuddy-ai", ".codebuddy", ".zcode", ".dsh", filepath.Join(".local", "share", "mimocode"), filepath.Join(".gemini", "antigravity-cli"),
 		} {
 			protected := home + string(filepath.Separator) + relative
 			if contains(root, protected, fold) || contains(protected, root, fold) {

@@ -17,8 +17,10 @@ import (
 // ProtectedSnapshotInfo identifies the guarded source and its physical size.
 // The size is informational, not a bound on opening the database.
 type ProtectedSnapshotInfo struct {
-	Key       string
-	SizeBytes uint64
+	// FileIdentity belongs to the already protected main file, independent of WAL rotation. Empty if unavailable.
+	FileIdentity string
+	Key          string
+	SizeBytes    uint64
 }
 
 // WithProtectedSnapshot exposes an immutable page view during visit. It owns

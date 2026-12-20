@@ -98,6 +98,50 @@ type ImportRun struct {
 	ImportRevision      int64
 }
 
+type MimoImportSignature struct {
+	RequestKey string
+	Signature  string
+}
+
+type MimoObservation struct {
+	RequestKey     string
+	SourceKey      string
+	Signature      string
+	State          string
+	VerifiedUsage  string
+	DirectoryScope string
+	CwdMessageID   string
+	CwdCreatedMs   int64
+	RootMessageID  string
+	RootCreatedMs  int64
+	PendingCount   int64
+}
+
+type MimoSessionDirectory struct {
+	SourceID  string
+	SessionID string
+	Directory string
+}
+
+type MimoSourceSignature struct {
+	RequestKey string
+	SourceKey  string
+	Signature  string
+}
+
+type MimoWorkspace struct {
+	SourceKey  string
+	RequestKey string
+	SourceID   string
+	SessionID  string
+	RecordID   string
+	ActorScope string
+	CreatedMs  int64
+	UpdatedMs  int64
+	ZeroBase   string
+	ZeroCwd    string
+}
+
 type SourceFile struct {
 	ID                      int64
 	App                     string
@@ -147,4 +191,7 @@ type UsageEvent struct {
 	ParserRevision    int64
 	CacheWrite5m      *string
 	CacheWrite1h      *string
+	ModelMissing      int64
+	CwdEvidence       string
+	SourceUpdatedMs   int64
 }

@@ -15,6 +15,7 @@ import (
 // operations. Invalidate must be safe off the UI thread and may read snapshots.
 type ResourcesDeps struct {
 	Context           context.Context
+	PricingContext    func(context.Context) (context.Context, error)
 	ReadPricingStatus func(context.Context) (pricing.PricingStatus, error)
 	SyncModelsDev     func(context.Context) (modelsdev.SyncReport, error)
 	SyncOpenRouter    func(context.Context) (openrouter.SyncReport, error)
@@ -171,7 +172,17 @@ func (c *Resources) syncPricing(done chan struct{}) {
 	defer close(done)
 	ctx := c.deps.Context
 	var outcomes []PriceSyncOutcome
-	if ctx.Err() == nil {
+	var setupErr error
+	if ctx.Err() == nil && c.deps.PricingContext != nil {
+		var prepared context.Context
+		prepared, setupErr = c.deps.PricingContext(ctx)
+		if setupErr == nil {
+			ctx = prepared
+		}
+	}
+	if setupErr != nil {
+		outcomes = []PriceSyncOutcome{{Source: "models.dev", Err: setupErr}, {Source: "OpenRouter", Err: setupErr}}
+	} else if ctx.Err() == nil {
 		dev, devErr := c.deps.SyncModelsDev(ctx)
 		if ctx.Err() == nil {
 			router, routerErr := c.deps.SyncOpenRouter(ctx)

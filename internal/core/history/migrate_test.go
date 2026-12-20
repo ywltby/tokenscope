@@ -22,7 +22,7 @@ import (
 //go:embed sql/schema.sql
 var sqlcSchema string
 
-func TestFreshMigrationMatchesSQLcV6AndReopenDoesNotBackup(t *testing.T) {
+func TestFreshMigrationMatchesSQLcV9AndReopenDoesNotBackup(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	ctx := context.Background()
 	path := filepath.Join(root, "history.db")
@@ -30,7 +30,7 @@ func TestFreshMigrationMatchesSQLcV6AndReopenDoesNotBackup(t *testing.T) {
 	if err := migrate(ctx, db, path); err != nil {
 		t.Fatal(err)
 	}
-	assertFixtureVersion(t, db, 6)
+	assertFixtureVersion(t, db, 9)
 	assertMeta(t, db, "generation", "0")
 	assertMeta(t, db, "parser_revision", "3")
 	assertMeta(t, db, "identity_revision", "1")
@@ -44,15 +44,15 @@ func TestFreshMigrationMatchesSQLcV6AndReopenDoesNotBackup(t *testing.T) {
 	}
 
 	tables := []string{"ccs_daily_usage", "event_aliases", "event_file_observations", "event_origins",
-		"history_meta", "import_runs", "source_files", "usage_events"}
+		"history_meta", "import_runs", "source_files", "usage_events", "mimo_observations", "mimo_session_directories", "mimo_import_signatures", "mimo_workspaces", "mimo_source_signatures"}
 	ddl := schemaObjects(t, db)
 	for _, table := range tables {
 		if _, ok := ddl[table]; !ok {
-			t.Errorf("missing v6 table %s", table)
+			t.Errorf("missing v9 table %s", table)
 		}
 	}
-	if len(ddl) != 15 {
-		t.Errorf("expected 8 tables and 7 explicit indexes, got %v", ddl)
+	if len(ddl) != 22 {
+		t.Errorf("expected 13 tables and 9 explicit indexes, got %v", ddl)
 	}
 	schemaFixture := openMigrationFixture(t, filepath.Join(root, "sqlc.db"))
 	execFixture(t, schemaFixture, sqlcSchema)
@@ -78,11 +78,11 @@ func TestFreshMigrationMatchesSQLcV6AndReopenDoesNotBackup(t *testing.T) {
 	}
 }
 
-func TestMigrateRustV1V2V5PreservingFactsAndRecoverableBackup(t *testing.T) {
+func TestMigrateV1V2V5V6V7V8PreservingFactsAndRecoverableBackup(t *testing.T) {
 	for _, tc := range []struct {
 		version int
 		high    string
-	}{{1, "1"}, {2, "42"}, {5, "73"}} {
+	}{{1, "1"}, {2, "42"}, {5, "73"}, {6, "73"}, {7, "73"}, {8, "73"}} {
 		t.Run(fmt.Sprintf("v%d", tc.version), func(t *testing.T) {
 			root := testutil.RecycledTempDir(t)
 			path := filepath.Join(root, "有单引号's-history", "history.db")
@@ -90,14 +90,40 @@ func TestMigrateRustV1V2V5PreservingFactsAndRecoverableBackup(t *testing.T) {
 				t.Fatal(err)
 			}
 			db := openMigrationFixture(t, path)
-			seedLegacy(t, db, tc.version)
+			if tc.version >= 6 {
+				seedLegacy(t, db, 5)
+				execFixture(t, db, schemaV6+"; PRAGMA user_version=6")
+				if tc.version >= 7 {
+					execFixture(t, db, schemaV7+`
+                    ALTER TABLE usage_events ADD COLUMN model_missing INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE usage_events ADD COLUMN cwd_evidence TEXT NOT NULL DEFAULT '';
+                    ALTER TABLE usage_events ADD COLUMN source_updated_ms INTEGER NOT NULL DEFAULT 0;
+                    INSERT INTO mimo_observations VALUES ('req','owner','sig','import','','','',0,'',0,0);
+                    PRAGMA user_version=7;`)
+					if tc.version == 8 {
+						execFixture(t, db, schemaV8+"; PRAGMA user_version=8")
+					}
+				}
+			} else {
+				seedLegacy(t, db, tc.version)
+			}
 			if err := migrate(context.Background(), db, path); err != nil {
 				t.Fatal(err)
 			}
-			assertFixtureVersion(t, db, 6)
+			assertFixtureVersion(t, db, 9)
 			assertMeta(t, db, "generation", "41")
 			assertMeta(t, db, "parser_revision", "2")
 			assertMeta(t, db, "max_event_id", tc.high)
+			if tc.version >= 7 {
+				var sig string
+				if err := db.QueryRow("SELECT signature FROM mimo_import_signatures WHERE request_key='req'").Scan(&sig); err != nil || sig != "sig" {
+					t.Fatal(sig, err)
+				}
+			}
+			var marked int
+			if err := db.QueryRow("SELECT count(*) FROM usage_events WHERE model_missing<>0 OR cwd_evidence<>'' OR source_updated_ms<>0").Scan(&marked); err != nil || marked != 0 {
+				t.Fatalf("unexpected MiMo metadata on pre-existing rows: %d / %v", marked, err)
+			}
 
 			var count int
 			var survivor int64
@@ -218,7 +244,7 @@ func TestMigrationReusesGoodBackupAndRefusesCorruptOne(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				assertFixtureVersion(t, db, 6)
+				assertFixtureVersion(t, db, 9)
 			} else {
 				if err == nil {
 					t.Fatal("migration proceeded with corrupt recovery file")
@@ -250,7 +276,7 @@ func TestFailedMigrationRollsBackAllStepsButKeepsOldBackup(t *testing.T) {
 	checkBackup(t, path+".backup-v1", 1, 1)
 }
 
-func TestV6MetaRepairOnlyFillsMissingMetadata(t *testing.T) {
+func TestV9MetaRepairOnlyFillsMissingMetadata(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	path := filepath.Join(root, "history.db")
 	db := openMigrationFixture(t, path)
@@ -262,7 +288,7 @@ func TestV6MetaRepairOnlyFillsMissingMetadata(t *testing.T) {
 	if err := migrate(ctx, db, path); err != nil {
 		t.Fatal(err)
 	}
-	assertFixtureVersion(t, db, 6)
+	assertFixtureVersion(t, db, 9)
 	assertMeta(t, db, "generation", "27")
 	assertMeta(t, db, "max_event_id", "0")
 	var count int

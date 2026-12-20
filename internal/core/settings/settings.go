@@ -13,11 +13,12 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/ywltby/tokenscope/internal/core/fsutil"
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/netproxy"
 )
 
 const (
-	SettingsFormatRevision       = 6
-	PrivacyPolicyRevision  uint8 = 9
+	SettingsFormatRevision       = 8
+	PrivacyPolicyRevision  uint8 = 10
 )
 
 type AdditionalSourcePath struct {
@@ -47,6 +48,7 @@ type AgentSources struct {
 	CodeBuddyCLI    *SourceConfig
 	ZCode           *SourceConfig
 	DeepSeekHarness *SourceConfig
+	MiMo            *SourceConfig
 }
 
 var sources = []struct {
@@ -61,6 +63,7 @@ var sources = []struct {
 	{"codebuddy_cli", model.CodeBuddyCLI},
 	{"zcode", model.ZCode},
 	{"deepseek_harness", model.DeepSeekHarness},
+	{"mimo", model.MiMo},
 }
 
 func (s *AgentSources) slot(agent model.AgentKind) **SourceConfig {
@@ -81,6 +84,8 @@ func (s *AgentSources) slot(agent model.AgentKind) **SourceConfig {
 		return &s.ZCode
 	case model.DeepSeekHarness:
 		return &s.DeepSeekHarness
+	case model.MiMo:
+		return &s.MiMo
 	}
 	return nil
 }
@@ -91,6 +96,7 @@ type Settings struct {
 	UserAgreementAccepted bool
 	UserAgreementRevision *uint8
 	PriceAutoSync         bool
+	Proxy                 netproxy.Config
 	Sources               AgentSources
 	CloseAction           *string
 	Timezone              *string
@@ -129,7 +135,9 @@ type EventDrill struct {
 	Label string `toml:"label,omitempty" json:"label,omitempty"`
 }
 
-func Default() Settings { return Settings{PriceAutoSync: true} }
+func Default() Settings {
+	return Settings{PriceAutoSync: true, Proxy: netproxy.Config{Mode: netproxy.System}}
+}
 
 func (s Settings) SourceConfig(agent model.AgentKind) SourceConfig {
 	if p := s.Sources.slot(agent); p != nil && *p != nil {
@@ -246,8 +254,16 @@ func update(path, origin string, mutate func(*Settings) error) error {
 	if err != nil {
 		return err
 	}
+	before := s.Proxy
 	if err := mutate(&s); err != nil {
 		return err
+	}
+	if s.Proxy != before {
+		proxy, err := s.Proxy.Normalized()
+		if err != nil {
+			return err
+		}
+		s.Proxy = proxy
 	}
 	return saveLocked(path, origin, s)
 }

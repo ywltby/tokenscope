@@ -24,6 +24,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/modelsdev"
 	"github.com/ywltby/tokenscope/internal/core/openrouter"
 	"github.com/ywltby/tokenscope/internal/core/pricing"
+	"github.com/ywltby/tokenscope/internal/core/pricinghttp"
 	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
 	"github.com/ywltby/tokenscope/internal/core/settings"
@@ -203,6 +204,13 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 				}
 			}
 			return pricing.LoadStatus(r.base.PricingPaths), nil
+		},
+		PricingContext: func(ctx context.Context) (context.Context, error) {
+			s, err := r.load()
+			if err != nil {
+				return ctx, errors.New("无法读取代理设置，已跳过本次价格同步")
+			}
+			return pricinghttp.WithProxy(ctx, s.Proxy), nil
 		},
 		SyncModelsDev: func(ctx context.Context) (modelsdev.SyncReport, error) {
 			out, err := modelsdev.Sync(ctx, r.base.PricingPaths.ModelsDev)
@@ -477,7 +485,9 @@ func (r *businessRuntime) QuerySummary(ctx context.Context, id string) (report.S
 	return r.service.QuerySummary(ctx, id)
 }
 func (r *businessRuntime) QueryEvents(ctx context.Context, id string, f query.EventFilter) (query.EventList, error) {
-	if r.probe != nil && r.probe.name == "expired-query" && (f.Before != nil || f.Model != nil) && r.probe.expired.CompareAndSwap(false, true) {
+	// Expire the reused query and its one automatic replacement. The
+	// acceptance scenario must then recover through the native Retry action.
+	if r.probe != nil && r.probe.name == "expired-query" && f.Model != nil && f.Before == nil && r.probe.expired.Add(1) <= 2 {
 		if !r.service.Release(id) {
 			return query.EventList{}, errors.New("isolated query probe lost its live snapshot")
 		}

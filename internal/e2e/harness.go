@@ -317,8 +317,8 @@ func Run(ctx context.Context, opt Options) (result Result, err error) {
 		// Desktop capture needs an interactive Windows session. Keep the
 		// independent pixel matrix out of the ordinary scenarios.
 		selection = slices.DeleteFunc(selection, func(scene string) bool { return scene == desktopVisualScenario })
-		if len(selection) != 21 {
-			return result, fmt.Errorf("expected 21 native scenarios, got %d", len(selection))
+		if len(selection) != 22 {
+			return result, fmt.Errorf("expected 22 native scenarios, got %d", len(selection))
 		}
 	} else {
 		if !slices.Contains(selection, opt.Name) {

@@ -184,7 +184,7 @@ func uiVisualSize(s *Session, mode string, size [2]int) error {
 		return fmt.Errorf("%s off switch has contrast %.2f:1, want at least %.1f:1", tag, ratio, minimum)
 	}
 	if size[0] == 1280 {
-		for _, section := range []string{"General", "Usage data", "Pricing", "Appearance", "About"} {
+		for _, section := range []string{"General", "Usage data", "Pricing", "Proxy", "Appearance", "About"} {
 			if err = s.Press(section); err != nil {
 				return err
 			}
@@ -201,17 +201,39 @@ func uiVisualScroll(s *Session, label, role string, dy, boundary float64) error 
 	if err != nil {
 		return err
 	}
+	const barBottom = 53
+	var before businessScrollPos
+	var retryAfter time.Time
 	return uiEventually(s.Case.Ctx, 6*time.Second, "scroll to "+label, func() (bool, error) {
 		nodes, err := s.Tree()
 		if err != nil {
 			return false, err
 		}
-		if n, ok := uiNamedRole(nodes, label, role); ok {
-			if (dy > 0 && n.Bounds.Y <= boundary) || (dy < 0 && n.Bounds.Y >= boundary) {
-				return true, nil
+		// An offscreen heading can be above the viewport after a delayed
+		// frame. Use its position to steer, but never capture it as visible.
+		step := dy
+		for _, n := range nodes {
+			if n.Label != label || n.Role != role {
+				continue
 			}
+			y := n.Bounds.Y
+			if (dy > 0 && y >= barBottom && y <= boundary) || (dy < 0 && y >= boundary) {
+				return businessInWindow(n, win), nil
+			}
+			if dy > 0 {
+				step = y - (barBottom+boundary)/2
+			} else {
+				step = min(dy, y-boundary)
+			}
+			break
 		}
-		return false, s.Scroll(12, win.ContentBounds.Height/2, 0, dy)
+		// Wait for the previous precise step to paint before sending another.
+		pos := businessScrollSnapshot(nodes, "", win)
+		if pos == before && time.Now().Before(retryAfter) {
+			return false, nil
+		}
+		before, retryAfter = pos, time.Now().Add(400*time.Millisecond)
+		return false, s.scrollPrecise(12, win.ContentBounds.Height/2, 0, step)
 	})
 }
 
@@ -235,9 +257,24 @@ func uiAppIconPixels(c *Case, tag string, dark bool, nodes []Node, img image.Ima
 			return fmt.Errorf("%s icon %q missing its accessible label/tooltip", tag, app)
 		}
 		r := uiPixelRect(n.Bounds, content, img.Bounds())
+		// These desktop logos have their own tile. Check both colors so
+		// a plain monochrome glyph or the control background cannot pass.
+		var tile color.NRGBA
+		switch app {
+		case "ZCode":
+			tile = color.NRGBA{R: 11, G: 11, B: 11, A: 255}
+		case "Xiaomi MiMo":
+			tile = color.NRGBA{A: 255}
+		case "DeepSeek Harness":
+			tile = color.NRGBA{R: 250, G: 250, B: 250, A: 255}
+		}
+		tilePixels := 0
 		for y := r.Min.Y + r.Dy()/4; y < r.Max.Y-r.Dy()/4; y++ {
 			for x := r.Min.X + r.Dx()/4; x < r.Max.X-r.Dx()/4; x++ {
 				p := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+				if tile.A != 0 && uiSameColor(p, tile, 5) {
+					tilePixels++
+				}
 				switch app {
 				case "Codex":
 					if uiSameColor(p, color.NRGBA{R: ink.R, G: ink.G, B: ink.B, A: 255}, 4) {
@@ -256,12 +293,16 @@ func uiAppIconPixels(c *Case, tag string, dark bool, nodes []Node, img image.Ima
 					if int(p.B)-int(p.R) > 60 && p.B > 145 && p.R < 140 {
 						counts[app]++
 					}
+				case "Xiaomi MiMo":
+					if uiSameColor(p, color.NRGBA{R: 255, G: 242, B: 228, A: 255}, 5) {
+						counts[app]++
+					}
 				case "DeepSeek Harness":
-					if uiSameColor(p, color.NRGBA{R: 50, G: 122, B: 245, A: 255}, 5) {
+					if uiSameColor(p, color.NRGBA{R: 48, G: 52, B: 61, A: 255}, 5) {
 						counts[app]++
 					}
 				case "ZCode":
-					if uiSameColor(p, color.NRGBA{R: 64, G: 119, B: 187, A: 255}, 4) {
+					if uiSameColor(p, color.NRGBA{R: 255, G: 255, B: 255, A: 255}, 4) {
 						counts[app]++
 					}
 
@@ -271,6 +312,9 @@ func uiAppIconPixels(c *Case, tag string, dark bool, nodes []Node, img image.Ima
 					}
 				}
 			}
+		}
+		if tile.A != 0 && tilePixels < 5 {
+			return fmt.Errorf("%s %s icon has only %d expected background pixels", tag, app, tilePixels)
 		}
 		if counts[app] < 5 {
 			return fmt.Errorf("%s %s icon has only %d expected ink pixels", tag, app, counts[app])

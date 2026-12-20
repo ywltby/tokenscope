@@ -42,13 +42,13 @@ const addEvent = `-- name: AddEvent :exec
 INSERT INTO usage_events (id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision,
   session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens,
   cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds,
-  observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h)
+  observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms)
 VALUES (?1, ?2, ?3, ?4, ?5,
   ?6, ?7, ?8, ?9,
   ?10, ?11, ?12, ?13,
   ?14, ?15, ?16, ?17,
   ?18, ?19, ?20, ?21,
-  ?22, ?23, ?24)
+  ?22, ?23, ?24, ?25, ?26, ?27)
 `
 
 type AddEventParams struct {
@@ -76,6 +76,9 @@ type AddEventParams struct {
 	ParserRevision    int64
 	CacheWrite5m      *string
 	CacheWrite1h      *string
+	ModelMissing      int64
+	CwdEvidence       string
+	SourceUpdatedMs   int64
 }
 
 func (q *Queries) AddEvent(ctx context.Context, arg AddEventParams) error {
@@ -104,6 +107,9 @@ func (q *Queries) AddEvent(ctx context.Context, arg AddEventParams) error {
 		arg.ParserRevision,
 		arg.CacheWrite5m,
 		arg.CacheWrite1h,
+		arg.ModelMissing,
+		arg.CwdEvidence,
+		arg.SourceUpdatedMs,
 	)
 	return err
 }
@@ -398,6 +404,22 @@ func (q *Queries) CountEventsForApp(ctx context.Context, app string) (int64, err
 	return count, err
 }
 
+const countMiMoWorkspaces = `-- name: CountMiMoWorkspaces :one
+SELECT COUNT(*) FROM mimo_workspaces WHERE source_id=? AND session_id=?
+`
+
+type CountMiMoWorkspacesParams struct {
+	SourceID  string
+	SessionID string
+}
+
+func (q *Queries) CountMiMoWorkspaces(ctx context.Context, arg CountMiMoWorkspacesParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countMiMoWorkspaces, arg.SourceID, arg.SessionID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countPendingClaudeProxies = `-- name: CountPendingClaudeProxies :one
 SELECT COUNT(*) FROM history_meta AS p
 JOIN event_aliases AS a ON a.app='claude-code' AND a.identity_scheme='claude-message'
@@ -491,7 +513,7 @@ func (q *Queries) DistinctQueryModelIdentities(ctx context.Context, arg Distinct
 }
 
 const fetchQueryEvents = `-- name: FetchQueryEvents :many
-SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h FROM usage_events WHERE id IN (/*SLICE:ids*/?) LIMIT 256
+SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms FROM usage_events WHERE id IN (/*SLICE:ids*/?) LIMIT 256
 `
 
 func (q *Queries) FetchQueryEvents(ctx context.Context, ids []int64) ([]UsageEvent, error) {
@@ -538,6 +560,9 @@ func (q *Queries) FetchQueryEvents(ctx context.Context, ids []int64) ([]UsageEve
 			&i.ParserRevision,
 			&i.CacheWrite5m,
 			&i.CacheWrite1h,
+			&i.ModelMissing,
+			&i.CwdEvidence,
+			&i.SourceUpdatedMs,
 		); err != nil {
 			return nil, err
 		}
@@ -553,7 +578,7 @@ func (q *Queries) FetchQueryEvents(ctx context.Context, ids []int64) ([]UsageEve
 }
 
 const fetchQuerySummary = `-- name: FetchQuerySummary :many
-SELECT id, app, ts_seconds, ts_nanos, model_raw, project_key, input_tokens, output_tokens,
+SELECT id, app, ts_seconds, ts_nanos, model_raw, model_missing, project_key, input_tokens, output_tokens,
   cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
 FROM usage_events WHERE id IN (/*SLICE:ids*/?) LIMIT 256
 `
@@ -564,6 +589,7 @@ type FetchQuerySummaryRow struct {
 	TsSeconds        int64
 	TsNanos          int64
 	ModelRaw         string
+	ModelMissing     int64
 	ProjectKey       *string
 	InputTokens      string
 	OutputTokens     string
@@ -598,6 +624,7 @@ func (q *Queries) FetchQuerySummary(ctx context.Context, ids []int64) ([]FetchQu
 			&i.TsSeconds,
 			&i.TsNanos,
 			&i.ModelRaw,
+			&i.ModelMissing,
 			&i.ProjectKey,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -819,7 +846,7 @@ func (q *Queries) FinishImportRun(ctx context.Context, arg FinishImportRunParams
 }
 
 const getEvent = `-- name: GetEvent :one
-SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h FROM usage_events WHERE id = ?
+SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms FROM usage_events WHERE id = ?
 `
 
 func (q *Queries) GetEvent(ctx context.Context, id int64) (UsageEvent, error) {
@@ -850,6 +877,9 @@ func (q *Queries) GetEvent(ctx context.Context, id int64) (UsageEvent, error) {
 		&i.ParserRevision,
 		&i.CacheWrite5m,
 		&i.CacheWrite1h,
+		&i.ModelMissing,
+		&i.CwdEvidence,
+		&i.SourceUpdatedMs,
 	)
 	return i, err
 }
@@ -1331,6 +1361,444 @@ func (q *Queries) MaxEventID(ctx context.Context) (int64, error) {
 	return column_1, err
 }
 
+const miMoExcludedSignatures = `-- name: MiMoExcludedSignatures :many
+SELECT request_key,signature FROM mimo_import_signatures WHERE request_key IN (/*SLICE:keys*/?)
+`
+
+func (q *Queries) MiMoExcludedSignatures(ctx context.Context, keys []string) ([]MimoImportSignature, error) {
+	query := miMoExcludedSignatures
+	var queryParams []interface{}
+	if len(keys) > 0 {
+		for _, v := range keys {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:keys*/?", strings.Repeat(",?", len(keys))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:keys*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MimoImportSignature{}
+	for rows.Next() {
+		var i MimoImportSignature
+		if err := rows.Scan(&i.RequestKey, &i.Signature); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const miMoImportsForRequests = `-- name: MiMoImportsForRequests :many
+SELECT request_key, source_key, signature FROM mimo_observations
+WHERE state = 'import' AND request_key IN (/*SLICE:request_keys*/?)
+`
+
+type MiMoImportsForRequestsRow struct {
+	RequestKey string
+	SourceKey  string
+	Signature  string
+}
+
+func (q *Queries) MiMoImportsForRequests(ctx context.Context, requestKeys []string) ([]MiMoImportsForRequestsRow, error) {
+	query := miMoImportsForRequests
+	var queryParams []interface{}
+	if len(requestKeys) > 0 {
+		for _, v := range requestKeys {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:request_keys*/?", strings.Repeat(",?", len(requestKeys))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:request_keys*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MiMoImportsForRequestsRow{}
+	for rows.Next() {
+		var i MiMoImportsForRequestsRow
+		if err := rows.Scan(&i.RequestKey, &i.SourceKey, &i.Signature); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const miMoObservationSignature = `-- name: MiMoObservationSignature :one
+SELECT signature FROM mimo_observations WHERE request_key = ? AND source_key = ?
+`
+
+type MiMoObservationSignatureParams struct {
+	RequestKey string
+	SourceKey  string
+}
+
+func (q *Queries) MiMoObservationSignature(ctx context.Context, arg MiMoObservationSignatureParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, miMoObservationSignature, arg.RequestKey, arg.SourceKey)
+	var signature string
+	err := row.Scan(&signature)
+	return signature, err
+}
+
+const miMoObservations = `-- name: MiMoObservations :many
+SELECT request_key, source_key, signature, state, verified_usage, directory_scope, cwd_message_id, cwd_created_ms, root_message_id, root_created_ms, pending_count FROM mimo_observations WHERE request_key = ? ORDER BY source_key
+`
+
+func (q *Queries) MiMoObservations(ctx context.Context, requestKey string) ([]MimoObservation, error) {
+	rows, err := q.db.QueryContext(ctx, miMoObservations, requestKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MimoObservation{}
+	for rows.Next() {
+		var i MimoObservation
+		if err := rows.Scan(
+			&i.RequestKey,
+			&i.SourceKey,
+			&i.Signature,
+			&i.State,
+			&i.VerifiedUsage,
+			&i.DirectoryScope,
+			&i.CwdMessageID,
+			&i.CwdCreatedMs,
+			&i.RootMessageID,
+			&i.RootCreatedMs,
+			&i.PendingCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const miMoPriorEvidence = `-- name: MiMoPriorEvidence :many
+SELECT o.source_key, o.state, o.verified_usage, e.source_updated_ms, w.updated_ms AS zero_updated_ms
+FROM mimo_observations o
+LEFT JOIN usage_events e ON e.event_key=o.source_key AND e.app='mimo'
+LEFT JOIN mimo_workspaces w ON w.source_key=o.source_key AND w.zero_cwd<>''
+WHERE o.request_key IN (/*SLICE:requests*/?) AND o.source_key IN (/*SLICE:sources*/?)
+`
+
+type MiMoPriorEvidenceParams struct {
+	Requests []string
+	Sources  []string
+}
+
+type MiMoPriorEvidenceRow struct {
+	SourceKey       string
+	State           string
+	VerifiedUsage   string
+	SourceUpdatedMs *int64
+	ZeroUpdatedMs   *int64
+}
+
+func (q *Queries) MiMoPriorEvidence(ctx context.Context, arg MiMoPriorEvidenceParams) ([]MiMoPriorEvidenceRow, error) {
+	query := miMoPriorEvidence
+	var queryParams []interface{}
+	if len(arg.Requests) > 0 {
+		for _, v := range arg.Requests {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:requests*/?", strings.Repeat(",?", len(arg.Requests))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:requests*/?", "NULL", 1)
+	}
+	if len(arg.Sources) > 0 {
+		for _, v := range arg.Sources {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:sources*/?", strings.Repeat(",?", len(arg.Sources))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:sources*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MiMoPriorEvidenceRow{}
+	for rows.Next() {
+		var i MiMoPriorEvidenceRow
+		if err := rows.Scan(
+			&i.SourceKey,
+			&i.State,
+			&i.VerifiedUsage,
+			&i.SourceUpdatedMs,
+			&i.ZeroUpdatedMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const miMoSessionWorkspaces = `-- name: MiMoSessionWorkspaces :many
+SELECT w.source_key, w.request_key, w.source_id, w.session_id, w.record_id, w.actor_scope, w.created_ms, w.updated_ms, w.zero_base, w.zero_cwd, o.cwd_message_id, o.root_message_id, e.id AS event_id, e.event_cwd, e.cwd_evidence
+FROM mimo_workspaces w JOIN mimo_observations o ON o.source_key=w.source_key AND o.request_key=w.request_key
+LEFT JOIN usage_events e ON e.event_key=w.source_key
+WHERE w.source_id=? AND w.session_id=? AND (w.created_ms,w.record_id) > (?3,CAST(?4 AS TEXT))
+ORDER BY w.created_ms,w.record_id LIMIT 256
+`
+
+type MiMoSessionWorkspacesParams struct {
+	SourceID  string
+	SessionID string
+	AfterMs   int64
+	AfterID   string
+}
+
+type MiMoSessionWorkspacesRow struct {
+	SourceKey     string
+	RequestKey    string
+	SourceID      string
+	SessionID     string
+	RecordID      string
+	ActorScope    string
+	CreatedMs     int64
+	UpdatedMs     int64
+	ZeroBase      string
+	ZeroCwd       string
+	CwdMessageID  string
+	RootMessageID string
+	EventID       *int64
+	EventCwd      *string
+	CwdEvidence   *string
+}
+
+func (q *Queries) MiMoSessionWorkspaces(ctx context.Context, arg MiMoSessionWorkspacesParams) ([]MiMoSessionWorkspacesRow, error) {
+	rows, err := q.db.QueryContext(ctx, miMoSessionWorkspaces,
+		arg.SourceID,
+		arg.SessionID,
+		arg.AfterMs,
+		arg.AfterID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MiMoSessionWorkspacesRow{}
+	for rows.Next() {
+		var i MiMoSessionWorkspacesRow
+		if err := rows.Scan(
+			&i.SourceKey,
+			&i.RequestKey,
+			&i.SourceID,
+			&i.SessionID,
+			&i.RecordID,
+			&i.ActorScope,
+			&i.CreatedMs,
+			&i.UpdatedMs,
+			&i.ZeroBase,
+			&i.ZeroCwd,
+			&i.CwdMessageID,
+			&i.RootMessageID,
+			&i.EventID,
+			&i.EventCwd,
+			&i.CwdEvidence,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const miMoWorkspace = `-- name: MiMoWorkspace :one
+SELECT source_key, request_key, source_id, session_id, record_id, actor_scope, created_ms, updated_ms, zero_base, zero_cwd FROM mimo_workspaces WHERE source_key=?
+`
+
+func (q *Queries) MiMoWorkspace(ctx context.Context, sourceKey string) (MimoWorkspace, error) {
+	row := q.db.QueryRowContext(ctx, miMoWorkspace, sourceKey)
+	var i MimoWorkspace
+	err := row.Scan(
+		&i.SourceKey,
+		&i.RequestKey,
+		&i.SourceID,
+		&i.SessionID,
+		&i.RecordID,
+		&i.ActorScope,
+		&i.CreatedMs,
+		&i.UpdatedMs,
+		&i.ZeroBase,
+		&i.ZeroCwd,
+	)
+	return i, err
+}
+
+const pastMiMoProjections = `-- name: PastMiMoProjections :many
+SELECT signature FROM mimo_source_signatures WHERE request_key=? AND source_key=?
+`
+
+type PastMiMoProjectionsParams struct {
+	RequestKey string
+	SourceKey  string
+}
+
+func (q *Queries) PastMiMoProjections(ctx context.Context, arg PastMiMoProjectionsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, pastMiMoProjections, arg.RequestKey, arg.SourceKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var signature string
+		if err := rows.Scan(&signature); err != nil {
+			return nil, err
+		}
+		items = append(items, signature)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const putMiMoObservation = `-- name: PutMiMoObservation :exec
+INSERT INTO mimo_observations(request_key, source_key, signature, state, verified_usage, directory_scope,
+ cwd_message_id, cwd_created_ms, root_message_id, root_created_ms, pending_count)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(request_key, source_key) DO UPDATE SET
+ signature=excluded.signature, state=excluded.state, verified_usage=excluded.verified_usage,
+ directory_scope=excluded.directory_scope,
+ cwd_message_id=excluded.cwd_message_id, cwd_created_ms=excluded.cwd_created_ms,
+ root_message_id=excluded.root_message_id, root_created_ms=excluded.root_created_ms,
+ pending_count=excluded.pending_count
+`
+
+type PutMiMoObservationParams struct {
+	RequestKey     string
+	SourceKey      string
+	Signature      string
+	State          string
+	VerifiedUsage  string
+	DirectoryScope string
+	CwdMessageID   string
+	CwdCreatedMs   int64
+	RootMessageID  string
+	RootCreatedMs  int64
+	PendingCount   int64
+}
+
+func (q *Queries) PutMiMoObservation(ctx context.Context, arg PutMiMoObservationParams) error {
+	_, err := q.db.ExecContext(ctx, putMiMoObservation,
+		arg.RequestKey,
+		arg.SourceKey,
+		arg.Signature,
+		arg.State,
+		arg.VerifiedUsage,
+		arg.DirectoryScope,
+		arg.CwdMessageID,
+		arg.CwdCreatedMs,
+		arg.RootMessageID,
+		arg.RootCreatedMs,
+		arg.PendingCount,
+	)
+	return err
+}
+
+const putMiMoSessionDirectory = `-- name: PutMiMoSessionDirectory :execrows
+INSERT INTO mimo_session_directories(source_id, session_id, directory) VALUES (?, ?, ?)
+ON CONFLICT(source_id, session_id) DO UPDATE SET directory = excluded.directory
+WHERE directory <> excluded.directory
+`
+
+type PutMiMoSessionDirectoryParams struct {
+	SourceID  string
+	SessionID string
+	Directory string
+}
+
+func (q *Queries) PutMiMoSessionDirectory(ctx context.Context, arg PutMiMoSessionDirectoryParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, putMiMoSessionDirectory, arg.SourceID, arg.SessionID, arg.Directory)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const putMiMoWorkspace = `-- name: PutMiMoWorkspace :execrows
+INSERT INTO mimo_workspaces(source_key,request_key,source_id,session_id,record_id,actor_scope,created_ms,updated_ms,zero_base,zero_cwd)
+VALUES (?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(source_key) DO UPDATE SET actor_scope=excluded.actor_scope,created_ms=excluded.created_ms, updated_ms=excluded.updated_ms, zero_base=excluded.zero_base, zero_cwd=excluded.zero_cwd
+WHERE (actor_scope,created_ms,updated_ms,zero_base,zero_cwd)
+<> (excluded.actor_scope,excluded.created_ms,excluded.updated_ms,excluded.zero_base,excluded.zero_cwd)
+`
+
+type PutMiMoWorkspaceParams struct {
+	SourceKey  string
+	RequestKey string
+	SourceID   string
+	SessionID  string
+	RecordID   string
+	ActorScope string
+	CreatedMs  int64
+	UpdatedMs  int64
+	ZeroBase   string
+	ZeroCwd    string
+}
+
+func (q *Queries) PutMiMoWorkspace(ctx context.Context, arg PutMiMoWorkspaceParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, putMiMoWorkspace,
+		arg.SourceKey,
+		arg.RequestKey,
+		arg.SourceID,
+		arg.SessionID,
+		arg.RecordID,
+		arg.ActorScope,
+		arg.CreatedMs,
+		arg.UpdatedMs,
+		arg.ZeroBase,
+		arg.ZeroCwd,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const readEventObservations = `-- name: ReadEventObservations :many
 SELECT event_id, app, source_file, event_key, ts_seconds, ts_nanos, model_raw, model_identity, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h, parser_revision FROM event_file_observations WHERE event_id=? ORDER BY source_file
 `
@@ -1375,6 +1843,86 @@ func (q *Queries) ReadEventObservations(ctx context.Context, eventID int64) ([]E
 		return nil, err
 	}
 	return items, nil
+}
+
+const readMiMoDirectories = `-- name: ReadMiMoDirectories :many
+SELECT o.request_key, o.signature, e.record_id, e.ts_seconds, e.ts_nanos, e.event_cwd,
+ w.record_id AS zero_id, w.created_ms AS zero_ms, w.zero_base, w.zero_cwd
+FROM mimo_observations o
+LEFT JOIN usage_events e ON e.event_key = o.source_key
+LEFT JOIN mimo_workspaces w ON w.source_key = o.source_key
+WHERE o.directory_scope = ?1 AND o.request_key > ?2
+  AND ((o.state <> 'import' AND e.app = 'mimo' AND e.cwd_evidence = 'direct') OR
+       (o.state <> 'import' AND w.zero_cwd <> ''))
+ORDER BY o.request_key LIMIT 256
+`
+
+type ReadMiMoDirectoriesParams struct {
+	DirectoryScope string
+	AfterKey       string
+}
+
+type ReadMiMoDirectoriesRow struct {
+	RequestKey string
+	Signature  string
+	RecordID   *string
+	TsSeconds  *int64
+	TsNanos    *int64
+	EventCwd   *string
+	ZeroID     *string
+	ZeroMs     *int64
+	ZeroBase   *string
+	ZeroCwd    *string
+}
+
+func (q *Queries) ReadMiMoDirectories(ctx context.Context, arg ReadMiMoDirectoriesParams) ([]ReadMiMoDirectoriesRow, error) {
+	rows, err := q.db.QueryContext(ctx, readMiMoDirectories, arg.DirectoryScope, arg.AfterKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ReadMiMoDirectoriesRow{}
+	for rows.Next() {
+		var i ReadMiMoDirectoriesRow
+		if err := rows.Scan(
+			&i.RequestKey,
+			&i.Signature,
+			&i.RecordID,
+			&i.TsSeconds,
+			&i.TsNanos,
+			&i.EventCwd,
+			&i.ZeroID,
+			&i.ZeroMs,
+			&i.ZeroBase,
+			&i.ZeroCwd,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const readMiMoSessionDirectory = `-- name: ReadMiMoSessionDirectory :one
+SELECT directory FROM mimo_session_directories WHERE source_id = ? AND session_id = ?
+`
+
+type ReadMiMoSessionDirectoryParams struct {
+	SourceID  string
+	SessionID string
+}
+
+func (q *Queries) ReadMiMoSessionDirectory(ctx context.Context, arg ReadMiMoSessionDirectoryParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, readMiMoSessionDirectory, arg.SourceID, arg.SessionID)
+	var directory string
+	err := row.Scan(&directory)
+	return directory, err
 }
 
 const readSourceFile = `-- name: ReadSourceFile :one
@@ -1436,6 +1984,35 @@ func (q *Queries) ReanchorNativePair(ctx context.Context, arg ReanchorNativePair
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const rememberMiMoImport = `-- name: RememberMiMoImport :exec
+INSERT OR IGNORE INTO mimo_import_signatures(request_key,signature) VALUES (?,?)
+`
+
+type RememberMiMoImportParams struct {
+	RequestKey string
+	Signature  string
+}
+
+func (q *Queries) RememberMiMoImport(ctx context.Context, arg RememberMiMoImportParams) error {
+	_, err := q.db.ExecContext(ctx, rememberMiMoImport, arg.RequestKey, arg.Signature)
+	return err
+}
+
+const rememberMiMoProjection = `-- name: RememberMiMoProjection :exec
+INSERT OR IGNORE INTO mimo_source_signatures(request_key,source_key,signature) VALUES (?,?,?)
+`
+
+type RememberMiMoProjectionParams struct {
+	RequestKey string
+	SourceKey  string
+	Signature  string
+}
+
+func (q *Queries) RememberMiMoProjection(ctx context.Context, arg RememberMiMoProjectionParams) error {
+	_, err := q.db.ExecContext(ctx, rememberMiMoProjection, arg.RequestKey, arg.SourceKey, arg.Signature)
+	return err
 }
 
 const removeClaudeCopyAlias = `-- name: RemoveClaudeCopyAlias :execrows
@@ -1509,6 +2086,29 @@ DELETE FROM event_origins WHERE event_id = ?
 
 func (q *Queries) RemoveEventOrigins(ctx context.Context, eventID int64) error {
 	_, err := q.db.ExecContext(ctx, removeEventOrigins, eventID)
+	return err
+}
+
+const removeMiMoWorkspace = `-- name: RemoveMiMoWorkspace :exec
+DELETE FROM mimo_workspaces WHERE source_key=?
+`
+
+func (q *Queries) RemoveMiMoWorkspace(ctx context.Context, sourceKey string) error {
+	_, err := q.db.ExecContext(ctx, removeMiMoWorkspace, sourceKey)
+	return err
+}
+
+const removeMiMoZero = `-- name: RemoveMiMoZero :exec
+DELETE FROM mimo_observations WHERE request_key=? AND source_key=? AND state='zero'
+`
+
+type RemoveMiMoZeroParams struct {
+	RequestKey string
+	SourceKey  string
+}
+
+func (q *Queries) RemoveMiMoZero(ctx context.Context, arg RemoveMiMoZeroParams) error {
+	_, err := q.db.ExecContext(ctx, removeMiMoZero, arg.RequestKey, arg.SourceKey)
 	return err
 }
 
@@ -1743,7 +2343,7 @@ func (q *Queries) ScanCoverageEvents(ctx context.Context, arg ScanCoverageEvents
 }
 
 const scanEventsPage = `-- name: ScanEventsPage :many
-SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h FROM usage_events
+SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms FROM usage_events
 WHERE (app = coalesce(?1, app))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND ts_seconds >= ?2 AND ts_seconds <= ?3
@@ -1804,6 +2404,9 @@ func (q *Queries) ScanEventsPage(ctx context.Context, arg ScanEventsPageParams) 
 			&i.ParserRevision,
 			&i.CacheWrite5m,
 			&i.CacheWrite1h,
+			&i.ModelMissing,
+			&i.CwdEvidence,
+			&i.SourceUpdatedMs,
 		); err != nil {
 			return nil, err
 		}
@@ -2102,19 +2705,23 @@ func (q *Queries) UpdateCodexModelOnly(ctx context.Context, arg UpdateCodexModel
 }
 
 const updateEvent = `-- name: UpdateEvent :exec
-UPDATE usage_events SET event_key=?1, ts_seconds=?2, ts_nanos=?3,
-  model_raw=?4, model_identity=?5,
-  identity_revision=?6, session_id=?7,
-  record_id=?8, project_key=?9, session_initial_cwd=?10,
-  event_cwd=?11, input_tokens=?12, output_tokens=?13,
-  cache_write_tokens=?14, cache_read_tokens=?15,
-  cache_write_5m=?16, cache_write_1h=?17,
-  origin_rank=?18, observed_at_utc=?19, observed_at_seconds=?20,
-  observed_at_nanos=?21, parser_revision=?22
-WHERE id=?23
+UPDATE usage_events SET model_missing=?1, cwd_evidence=?2,
+  source_updated_ms=?3, event_key=?4, ts_seconds=?5, ts_nanos=?6,
+  model_raw=?7, model_identity=?8,
+  identity_revision=?9, session_id=?10,
+  record_id=?11, project_key=?12, session_initial_cwd=?13,
+  event_cwd=?14, input_tokens=?15, output_tokens=?16,
+  cache_write_tokens=?17, cache_read_tokens=?18,
+  cache_write_5m=?19, cache_write_1h=?20,
+  origin_rank=?21, observed_at_utc=?22, observed_at_seconds=?23,
+  observed_at_nanos=?24, parser_revision=?25
+WHERE id=?26
 `
 
 type UpdateEventParams struct {
+	ModelMissing      int64
+	CwdEvidence       string
+	SourceUpdatedMs   int64
 	EventKey          string
 	TsSeconds         int64
 	TsNanos           int64
@@ -2142,6 +2749,9 @@ type UpdateEventParams struct {
 
 func (q *Queries) UpdateEvent(ctx context.Context, arg UpdateEventParams) error {
 	_, err := q.db.ExecContext(ctx, updateEvent,
+		arg.ModelMissing,
+		arg.CwdEvidence,
+		arg.SourceUpdatedMs,
 		arg.EventKey,
 		arg.TsSeconds,
 		arg.TsNanos,

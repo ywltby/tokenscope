@@ -22,8 +22,11 @@ var antigravity []byte
 //go:embed codebuddy.svg
 var codebuddy []byte
 
-//go:embed deepseek-harness.svg
+//go:embed deepseek-harness.png
 var deepSeekHarness []byte
+
+//go:embed mimo.png
+var mimo []byte
 
 //go:embed zcode.svg
 var zcode []byte
@@ -35,5 +38,14 @@ var (
 	Antigravity     = ui.MustParseSVG(antigravity)
 	CodeBuddy       = ui.MustParseSVG(codebuddy)
 	ZCode           = ui.MustParseSVG(zcode)
-	DeepSeekHarness = ui.MustParseSVG(deepSeekHarness)
+	DeepSeekHarness = mustBitmap(deepSeekHarness)
+	MiMo            = mustBitmap(mimo)
 )
+
+func mustBitmap(data []byte) *ui.Bitmap {
+	icon, err := ui.DecodeBitmap(data)
+	if err != nil {
+		panic(err)
+	}
+	return icon
+}

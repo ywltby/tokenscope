@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/ywltby/tokenscope/internal/core/netproxy"
 )
 
 const maxBody = 10 << 20
@@ -21,16 +24,21 @@ var (
 	ErrBodyTooLarge     = errors.New("decoded pricing response exceeds 10 MiB")
 )
 
+type proxyKey struct{}
+
+// WithProxy freezes the settings chosen for both requests of a single sync.
+func WithProxy(ctx context.Context, c netproxy.Config) context.Context {
+	return context.WithValue(ctx, proxyKey{}, c)
+}
+
 // Fetch reads the decoded response with the locked source-specific timeout.
 // Only the acceptance path restricts the origin and disables environment proxy use.
 func Fetch(ctx context.Context, endpoint string, timeout time.Duration, acceptanceOnly bool) ([]byte, error) {
-	client, err := newClient(endpoint, timeout, acceptanceOnly)
+	client, err := newClient(ctx, endpoint, timeout, acceptanceOnly)
 	if err != nil {
 		return nil, err
 	}
-	if acceptanceOnly {
-		defer client.CloseIdleConnections()
-	}
+	defer client.CloseIdleConnections()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -54,21 +62,34 @@ func Fetch(ctx context.Context, endpoint string, timeout time.Duration, acceptan
 	return body, nil
 }
 
-func newClient(endpoint string, timeout time.Duration, acceptanceOnly bool) (*http.Client, error) {
+func newClient(ctx context.Context, endpoint string, timeout time.Duration, acceptanceOnly bool) (*http.Client, error) {
 	client := &http.Client{Timeout: timeout}
 	var origin string
+	transport := &http.Transport{}
+	if defaults, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = defaults.Clone()
+	}
+	transport.Proxy = nil
+	client.Transport = transport
 	if acceptanceOnly {
 		parsed, err := url.Parse(endpoint)
 		if err != nil || !loopbackOrigin(parsed) {
 			return nil, ErrAcceptanceOrigin
 		}
 		origin = parsed.Host
-		transport := &http.Transport{}
-		if defaults, ok := http.DefaultTransport.(*http.Transport); ok {
-			transport = defaults.Clone()
+	} else {
+		cfg, _ := ctx.Value(proxyKey{}).(netproxy.Config)
+		route, err := netproxy.New(cfg)
+		if err != nil {
+			return nil, err
 		}
-		transport.Proxy = nil
-		client.Transport = transport
+		if route != nil {
+			transport.Proxy = func(r *http.Request) (*url.URL, error) {
+				u, _ := r.Context().Value(endpointKey{}).(*url.URL)
+				return u, nil
+			}
+			client.Transport = &routedTransport{transport, route}
+		}
 	}
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if acceptanceOnly && (!loopbackOrigin(req.URL) || req.URL.Host != origin) {
@@ -80,6 +101,55 @@ func newClient(endpoint string, timeout time.Duration, acceptanceOnly bool) (*ht
 		return nil
 	}
 	return client, nil
+}
+
+// Avoid exposing the address or credentials from a failed proxy dial in
+// sync notifications and logs. Preserve cancellation and direct TLS errors.
+type endpointKey struct{}
+type routedTransport struct {
+	*http.Transport
+	route netproxy.Route
+}
+
+func (t *routedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	endpoint, err := t.route(req)
+	if err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, err
+	}
+	if endpoint == nil {
+		return t.Transport.RoundTrip(req)
+	}
+	response, err := t.Transport.RoundTrip(req.WithContext(context.WithValue(req.Context(), endpointKey{}, endpoint)))
+	if err == nil {
+		response.Body = proxyBody{response.Body}
+		return response, nil
+	}
+	if req.Context().Err() != nil {
+		return nil, req.Context().Err()
+	}
+	return nil, netproxy.ErrConnection
+}
+
+// A proxy may disconnect after sending headers. TCP errors can include
+// its address even when the initial RoundTrip completed successfully.
+type proxyBody struct{ io.ReadCloser }
+
+func (b proxyBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	var op *net.OpError
+	if err != nil && errors.As(err, &op) {
+		switch {
+		case errors.Is(err, context.Canceled):
+			return n, context.Canceled
+		case errors.Is(err, context.DeadlineExceeded):
+			return n, context.DeadlineExceeded
+		}
+		return n, netproxy.ErrConnection
+	}
+	return n, err
 }
 
 func loopbackOrigin(u *url.URL) bool {

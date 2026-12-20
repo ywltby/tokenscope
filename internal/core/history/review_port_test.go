@@ -61,7 +61,7 @@ func TestPortImportReviewUpgradeV2BackfillsReplayIdentityTerminalTimeAndDailyKey
 		t.Fatal(err)
 	}
 	defer h.Close()
-	assertFixtureVersion(t, h.db, 6)
+	assertFixtureVersion(t, h.db, SchemaVersion)
 	rollups, err := h.DailyRollups(ctx, nil)
 	if err != nil || len(rollups) != 1 || rollups[0].SourceTZ != "UTC" || rollups[0].RequestCount != 10 || rollups[0].SourceCostUSD == nil || rollups[0].SourceCostUSD.String() != "1.5" {
 		t.Fatalf("logical rollup key did not retain exactly first historic zone row: %+v, %v", rollups, err)

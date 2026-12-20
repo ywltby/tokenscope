@@ -3,6 +3,9 @@ package views
 import (
 	"context"
 	"math"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -80,7 +83,7 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 		if !ok {
 			t.Fatalf("no all-app icon: %v", tt.Texts())
 		}
-		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI", "ZCode", "DeepSeek Harness"} {
+		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo"} {
 			n, ok := tt.AccessByRole(ui.RoleRadio, app)
 			if !ok || n.Description != app || n.Bounds.Y != first.Bounds.Y || n.Bounds.H != 32 || n.Bounds.W < 32 || n.Bounds.X+n.Bounds.W > float32(tc.w) {
 				t.Fatalf("icon %q outside row: %+v", app, n)
@@ -94,6 +97,135 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 		present(t, tt, tc.scope)
 		present(t, tt, "$1.005000001")
 		absent(t, tt, "†")
+	}
+}
+
+func TestDashboardDesktopIconsKeepTheirOwnColors(t *testing.T) {
+	b, _ := testUsage(t)
+	near := func(a, b uint8) bool { return math.Abs(float64(a)-float64(b)) <= 18 }
+	for _, dark := range []bool{false, true} {
+		tt := ui.NewTesterWith(readyRoot(t, b).Render, 980, 620, interactionTesterOptions(dark))
+		tt.SetLocale("en")
+		tt.Frame()
+		img := tt.Image()
+		for _, tc := range []struct {
+			app    string
+			dx, dy int
+			want   ui.Color
+		}{
+			// Sample the interior of each mark and its background at 18 DIP.
+			{"ZCode", -6, 0, ui.Hex("#0b0b0b")},
+			{"ZCode", 0, 0, ui.Hex("#ffffff")},
+			{"DeepSeek Harness", 0, -6, ui.Hex("#fafafa")},
+			{"DeepSeek Harness", -3, -3, ui.Hex("#30343d")},
+			{"Xiaomi MiMo", 0, 0, ui.Hex("#000000")},
+			{"Xiaomi MiMo", 4, 3, ui.Hex("#fff2e4")},
+			{"Xiaomi MiMo", -3, -3, ui.Hex("#fff2e4")},
+		} {
+			n, ok := tt.AccessByRole(ui.RoleRadio, tc.app)
+			if !ok || n.Offscreen {
+				t.Fatalf("%s filter not visible", tc.app)
+			}
+			x, y := int(n.Bounds.X+n.Bounds.W/2)+tc.dx, int(n.Bounds.Y+n.Bounds.H/2)+tc.dy
+			got := img.RGBAAt(x, y)
+			if !near(got.R, tc.want.R) || !near(got.G, tc.want.G) || !near(got.B, tc.want.B) {
+				t.Errorf("%s dark=%v offset=(%d,%d) got %v, want near %v", tc.app, dark, tc.dx, tc.dy, got, tc.want)
+			}
+		}
+	}
+}
+
+type pagedUsageFixture struct {
+	usageFixture
+	collects []bool
+}
+
+func (f *pagedUsageFixture) QueryBegin(_ context.Context, _ report.SummaryOptions, collect bool) (query.QueryHandle, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.collects = append(f.collects, collect)
+	return query.QueryHandle{QueryID: strconv.Itoa(len(f.collects)), PricingRevision: "p1"}, nil
+}
+
+func (f *pagedUsageFixture) QuerySummary(_ context.Context, id string) (report.SummaryReport, error) {
+	return report.SummaryReport{QueryID: id, PricingRevision: "p1"}, nil
+}
+
+func (f *pagedUsageFixture) checkQueries(t *testing.T, want ...bool) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slices.Equal(f.collects, want) {
+		t.Fatalf("QueryBegin collect flags = %v, want %v", f.collects, want)
+	}
+}
+
+func (f *pagedUsageFixture) QueryEvents(_ context.Context, id string, filter query.EventFilter) (query.EventList, error) {
+	cursor := "first"
+	if filter.Before != nil {
+		cursor = "second"
+	}
+	row := query.EventRow{RowID: cursor, Cursor: cursor, Model: "test", Agent: model.Codex}
+	return query.EventList{QueryID: id, PricingRevision: "p1", Rows: []query.EventRow{row}, Total: 2}, nil
+}
+
+func TestDashboardPagedRefreshHasOneAction(t *testing.T) {
+	for _, tc := range []struct {
+		locale, status, refresh string
+		clock                   bool
+	}{
+		{"zh-Hans", "有新数据", "刷新", false},
+		{"zh-Hans", "时间范围已更新", "刷新", true},
+		{"en", "New data", "Refresh", false},
+		{"en", "Time range advanced", "Refresh", true},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			f := &pagedUsageFixture{}
+			c := controller.New(controller.Deps{Context: t.Context(), Query: f})
+			defer c.Close()
+			<-c.Refresh(controller.RefreshFilter)
+			done := c.LoadMore()
+			if done == nil {
+				t.Fatal("could not append the second page")
+			}
+			<-done
+			if tc.clock {
+				c.NotifyClockAdvanced()
+			} else {
+				c.NotifyUsageUpdated(1)
+			}
+			calls := 0
+			b := &Business{Dashboard: c, OnManualRefresh: func() { calls++ }}
+			tt := newViewTester(readyRoot(t, b).Render, 980, 620)
+			tt.SetLocale(tc.locale)
+			tt.Frame()
+			actions := 0
+			for _, n := range tt.AccessAll() {
+				if n.Role == ui.RoleButton && strings.Contains(n.Name, tc.refresh) {
+					actions++
+				}
+			}
+			if actions != 1 {
+				t.Fatalf("got %d refresh buttons, want one", actions)
+			}
+			status, ok := tt.AccessByRole(ui.RoleStatus, tc.status)
+			if !ok || status.Offscreen || status.Focusable {
+				t.Fatalf("missing non-interactive status %q", tc.status)
+			}
+			tt.ClickAt(status.Bounds.X+status.Bounds.W/2, status.Bounds.Y+status.Bounds.H/2)
+			if s := c.Snapshot(); calls != 0 || !s.RefreshHint || s.Query.QueryID != "1" || len(s.Events.Rows) != 2 {
+				t.Fatal("status click refreshed or discarded the appended page")
+			}
+			f.checkQueries(t, false)
+			click(t, tt, tc.refresh)
+			eventuallyFrame(t, tt, func() bool { return !c.Snapshot().Busy })
+			f.checkQueries(t, false, true)
+			s := c.Snapshot()
+			if calls != 1 || s.RefreshHint || s.Query.QueryID != "2" || s.Summary.QueryID != "2" ||
+				s.Events.QueryID != "2" || len(s.Events.Rows) != 1 || s.Events.Rows[0].Cursor != "first" {
+				t.Fatal("manual refresh should publish one new summary and first page")
+			}
+		})
 	}
 }
 
@@ -125,7 +257,7 @@ func TestDashboardCollectionClockAndStickyNavigation(t *testing.T) {
 	}
 }
 
-func TestDashboardCyclesAllEightAppFilters(t *testing.T) {
+func TestDashboardCyclesAllNineAppFilters(t *testing.T) {
 	b, _ := testUsage(t)
 	var options report.SummaryOptions
 	b.OnQueryChange = func(current report.SummaryOptions) { options = current }
@@ -143,6 +275,7 @@ func TestDashboardCyclesAllEightAppFilters(t *testing.T) {
 		{"CodeBuddy CLI", model.CodeBuddyCLI},
 		{"ZCode", model.ZCode},
 		{"DeepSeek Harness", model.DeepSeekHarness},
+		{"Xiaomi MiMo", model.MiMo},
 	} {
 		if i == 0 {
 			click(t, tt, app.name)

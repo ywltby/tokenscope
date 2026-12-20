@@ -41,6 +41,19 @@ type EventOrigin struct {
 }
 
 type EventWrite struct {
+	MiMoWorkspace                                                *model.MiMoWorkspaceContext `json:"-"`
+	MiMoPendingReason                                            string
+	MiMoZeroDirectory                                            bool
+	MiMoCWDSource                                                *model.MiMoDirectorySource
+	MiMoRootSource                                               *model.MiMoProjectSource
+	miMoCWDDecision                                              miMoDirectoryDecision
+	miMoPastSignatures                                           []string
+	MiMoSignature, MiMoUsageSignature                            string
+	MiMoSessionDirectory, MiMoDirectoryScope                     string
+	MiMoPending, MiMoStepVerified                                bool
+	ModelMissing, MiMoImported                                   bool
+	CWDEvidence, MiMoSource                                      string
+	SourceUpdatedMS                                              int64
 	EventKey                                                     string
 	App                                                          model.AgentKind
 	TS, ObservedAt                                               time.Time
@@ -87,6 +100,8 @@ type EventRetraction struct {
 }
 
 type WriteSummary struct {
+	MiMoConflicts              map[string]uint64
+	MiMoRepeated, MiMoRetained uint64
 	ImportCorrections
 	Inserted, Updated, Deleted, Unchanged, Conflicts, Stale, AliasesAdded, OriginsAdded, Merged, OverlapCandidates uint64
 	ModelsCorrected, AmbiguousModels, AmbiguousQuotaPairs                                                          uint64
@@ -143,6 +158,9 @@ func validateWrite(w EventWrite) error {
 	}
 	if len(w.CodeBuddyObservations) != 0 {
 		return validateCodeBuddyObservations(w)
+	}
+	if w.App == model.MiMo {
+		return validateMiMo(w)
 	}
 	if w.App == model.ZCode {
 		return validateZCodeWrite(w)
@@ -350,6 +368,9 @@ type storedWriteDecision struct {
 }
 
 func classifyStoredRow(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWrite, byCopy bool) (storedWriteDecision, error) {
+	if w.App == model.MiMo {
+		return classifyMiMo(row, w)
+	}
 	if w.App == model.ZCode && row.SessionID == nil && !nonempty(w.SessionID) {
 		return classifyNullableZCodeSession(ctx, q, row, w)
 	}
@@ -478,6 +499,10 @@ func eventParams(id int64, w EventWrite, parserRev int64) sqlcgen.AddEventParams
 		InputTokens: countText(t.Input), OutputTokens: countText(t.Output), CacheWriteTokens: countText(t.CacheWrite), CacheReadTokens: countText(t.CacheRead),
 		OriginRank: int64(w.Precedence), ObservedAtUtc: timeutil.FormatTimestampUTC(w.ObservedAt), ObservedAtSeconds: w.ObservedAt.Unix(),
 		ObservedAtNanos: int64(w.ObservedAt.Nanosecond()), ParserRevision: parserRev}
+	p.CwdEvidence, p.SourceUpdatedMs = w.CWDEvidence, w.SourceUpdatedMS
+	if w.ModelMissing {
+		p.ModelMissing = 1
+	}
 	if t.CacheWriteSplitKnown {
 		s, l := countText(t.CacheWrite5m), countText(t.CacheWrite1h)
 		p.CacheWrite5m, p.CacheWrite1h = &s, &l
@@ -534,7 +559,7 @@ func updateEvent(ctx context.Context, q *sqlcgen.Queries, id int64, w EventWrite
 }
 
 func updateEventRow(ctx context.Context, q *sqlcgen.Queries, p Row) error {
-	return q.UpdateEvent(ctx, sqlcgen.UpdateEventParams{ID: p.ID, EventKey: p.EventKey, TsSeconds: p.TsSeconds, TsNanos: p.TsNanos,
+	return q.UpdateEvent(ctx, sqlcgen.UpdateEventParams{ModelMissing: p.ModelMissing, CwdEvidence: p.CwdEvidence, SourceUpdatedMs: p.SourceUpdatedMs, ID: p.ID, EventKey: p.EventKey, TsSeconds: p.TsSeconds, TsNanos: p.TsNanos,
 		ModelRaw: p.ModelRaw, ModelIdentity: p.ModelIdentity, IdentityRevision: p.IdentityRevision, SessionID: p.SessionID, RecordID: p.RecordID,
 		ProjectKey: p.ProjectKey, SessionInitialCwd: p.SessionInitialCwd, EventCwd: p.EventCwd, InputTokens: p.InputTokens, OutputTokens: p.OutputTokens,
 		CacheWriteTokens: p.CacheWriteTokens, CacheReadTokens: p.CacheReadTokens, CacheWrite5m: p.CacheWrite5m, CacheWrite1h: p.CacheWrite1h,

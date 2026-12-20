@@ -124,7 +124,7 @@ func Events(input []model.UsageEvent) Result {
 		}
 		var wins func(model.UsageEvent, model.UsageEvent) bool
 		switch e.Agent {
-		case model.ZCode:
+		case model.ZCode, model.MiMo:
 			// The history transaction compares every physical ledger against
 			// the accepted owner, including mirrors seen together this round.
 			continue

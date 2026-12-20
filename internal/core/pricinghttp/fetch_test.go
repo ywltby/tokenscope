@@ -53,7 +53,7 @@ func TestAcceptanceRedirectsStayOnExactOrigin(t *testing.T) {
 	if n := forbiddenHits.Load(); n != 0 {
 		t.Fatalf("%d unauthorized requests reached the second server", n)
 	}
-	client, err := newClient(allowed.URL, time.Second, true)
+	client, err := newClient(context.Background(), allowed.URL, time.Second, true)
 	transport, ok := client.Transport.(*http.Transport)
 	if err != nil || !ok || transport.Proxy != nil {
 		t.Errorf("acceptance HTTP must never contact a proxy: %v", err)

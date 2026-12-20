@@ -106,6 +106,8 @@ func (s *ReadSnapshot) FetchQueryEvents(ctx context.Context, ids []int64) ([]Que
 		if err != nil {
 			return QueryEvent{}, err
 		}
+		item.Event.ModelMissing = r.ModelMissing != 0
+		item.Event.CWDEvidence = r.CwdEvidence
 		item.Event.RecordID = queryText(r.RecordID, "")
 		item.Event.SessionID = queryText(r.SessionID, "")
 		item.Event.ZCodeSessionPresent = item.Event.Agent == model.ZCode && r.SessionID != nil
@@ -116,8 +118,10 @@ func (s *ReadSnapshot) FetchQueryEvents(ctx context.Context, ids []int64) ([]Que
 
 func (s *ReadSnapshot) FetchQuerySummary(ctx context.Context, ids []int64) ([]QueryEvent, error) {
 	return fetchQueryEvents(ctx, ids, s.q.FetchQuerySummary, func(r sqlcgen.FetchQuerySummaryRow) (QueryEvent, error) {
-		return queryEventBase(r.ID, r.App, r.TsSeconds, r.TsNanos, r.ModelRaw, r.ProjectKey,
+		item, err := queryEventBase(r.ID, r.App, r.TsSeconds, r.TsNanos, r.ModelRaw, r.ProjectKey,
 			r.InputTokens, r.OutputTokens, r.CacheWriteTokens, r.CacheReadTokens, r.CacheWrite5m, r.CacheWrite1h)
+		item.Event.ModelMissing = r.ModelMissing != 0
+		return item, err
 	})
 }
 

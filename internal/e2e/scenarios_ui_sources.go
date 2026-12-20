@@ -40,7 +40,10 @@ func uiSourcePaths(c *Case) error {
 	if err := seedPrivacyDSH(c); err != nil {
 		return err
 	}
-	const seededRequests = 6 // Claude, two CodeBuddy steps, two ZCode requests and one DeepSeek Harness request.
+	if err := seedPrivacyMiMo(c); err != nil {
+		return err
+	}
+	const seededRequests = 7 // Claude, two CodeBuddy steps, two ZCode requests, DeepSeek Harness and MiMo.
 	s, err := c.Start()
 	if err != nil {
 		return err
@@ -55,6 +58,9 @@ func uiSourcePaths(c *Case) error {
 		return err
 	}
 	if err = uiAntigravityDefaultSource(s, "before_restart"); err != nil {
+		return err
+	}
+	if err = uiSourceToggle(s, "Xiaomi MiMo", false); err != nil {
 		return err
 	}
 	if err = uiSourceToggle(s, "DeepSeek Harness", false); err != nil {
@@ -84,6 +90,7 @@ func uiSourcePaths(c *Case) error {
 		disabled = prefs
 		return prefs.Sources.Claude != nil && !prefs.Sources.Claude.Enabled &&
 			prefs.Sources.CodeBuddyCLI != nil && !prefs.Sources.CodeBuddyCLI.Enabled &&
+			prefs.Sources.MiMo != nil && !prefs.Sources.MiMo.Enabled &&
 			prefs.Sources.DeepSeekHarness != nil && !prefs.Sources.DeepSeekHarness.Enabled && prefs.Sources.ZCode != nil && !prefs.Sources.ZCode.Enabled, err
 	}); err != nil {
 		return err
@@ -184,6 +191,9 @@ func uiSourcePaths(c *Case) error {
 	if err = uiAntigravityDefaultSource(s, "after_restart"); err != nil {
 		return err
 	}
+	if err = uiSourceToggle(s, "Xiaomi MiMo", true); err != nil {
+		return err
+	}
 	if err = uiSourceToggle(s, "DeepSeek Harness", true); err != nil {
 		return err
 	}
@@ -200,6 +210,9 @@ func uiSourcePaths(c *Case) error {
 		return err
 	}
 	if err = s.Press("Technical details"); err != nil {
+		return err
+	}
+	if err = uiRevealEffectiveSourcePath(s, "effective MiMo database file", privacyMiMoPath(c)); err != nil {
 		return err
 	}
 	if err = uiRevealEffectiveSourcePath(s, "effective ZCode database file", privacyZCodePath(c)); err != nil {
@@ -235,7 +248,7 @@ func uiSourcePaths(c *Case) error {
 	c.Record("source_cancel_settings_byte_count", len(canceled))
 	c.Record("source_cancel_file_identity_before_and_after", []uint64{originalFile.FileIndex, canceledFile.FileIndex})
 	c.Record("restored_effective_projects_path", expected)
-	c.Prove("source_paths_management_contract", "原生读取间隔置顶，八个应用各一个总开关。取消不写入设置，确认只恢复 Claude 发现规则。重启后保留旧请求和开关状态，重新启用 CodeBuddy CLI 后采集新增步骤。技术详情显示两个新来源的生效路径。")
+	c.Prove("source_paths_management_contract", "原生读取间隔置顶，九个应用各一个总开关。取消不写入设置，确认只恢复 Claude 发现规则。重启后保留旧请求和开关状态，重新启用 CodeBuddy CLI 后采集新增步骤。技术详情显示 MiMo 等来源的生效路径。")
 	if err := uiClose(s); err != nil {
 		return err
 	}
@@ -807,7 +820,7 @@ func uiValidateAntigravityDefault(toggle Node, details []Node, expected string) 
 
 func uiSourcesLayoutOnScreen(s *Session, custom bool) error {
 	var assertion error
-	err := uiEventually(s.Case.Ctx, 8*time.Second, "six compact data source controls", func() (bool, error) {
+	err := uiEventually(s.Case.Ctx, 8*time.Second, "nine compact data source controls", func() (bool, error) {
 		nodes, err := s.Tree()
 		if err != nil {
 			return false, err

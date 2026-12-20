@@ -8,6 +8,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/app/controller"
 	"github.com/ywltby/tokenscope/internal/core/aggregate"
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
 	"github.com/ywltby/tokenscope/internal/ui/components"
 	"github.com/ywltby/tokenscope/internal/ui/theme"
@@ -148,5 +149,53 @@ func TestDashboardDailyOnlyNoticeRequiresEntireRangeToBeRollups(t *testing.T) {
 				present(t, tt, m.DetailOnlyNote())
 			}
 		})
+	}
+}
+
+func TestMiMoWorkspaceEvidenceAndStatusRecovery(t *testing.T) {
+	for _, locale := range []string{"zh-Hans", "en"} {
+		m := locales.In(locale)
+		start, cwd := "C:/repo", "C:/repo/pkg"
+		for evidence, want := range map[string]string{"direct": m.MimoDirect(cwd), "inherited": m.MimoInherited(cwd), "previous": m.MimoPrevious(cwd)} {
+			row := query.EventRow{Agent: model.MiMo, SessionInitialCWD: &start, EventCWD: &cwd, CWDEvidence: evidence}
+			if got := miMoWorkspace(row, m); got != want+"\n"+m.MimoInitial(start) {
+				t.Fatal(locale, evidence, got)
+			}
+		}
+		if got := miMoWorkspace(query.EventRow{}, m); got != m.MimoNoDirectory() {
+			t.Fatal(got)
+		}
+		fault := report.SourceFault{Kind: report.FaultMiMoLimit, Path: "C:/test.db", Actual: 43, Limit: 42}
+		for _, unit := range []string{"events", "bytes", "row_bytes"} {
+			fault.Unit = unit
+			frozen := []report.SourceFault{fault}
+			rows := []report.SourceStatus{{Agent: model.MiMo, Enabled: true, MiMoRuntimeRevision: 1, Diagnostics: []report.SourceFault{{Kind: report.FaultMiMoPending, Actual: 6}, {Kind: report.FaultMiMoEnvIgnored, Path: "MIMOCODE_DB"}}}}
+			items := sourceNotices(m, withDatabaseFaults(rows, model.MiMo, frozen, 2))
+			if len(items) != 2 || !strings.Contains(items[0].Text, "MIMOCODE_DB") || !strings.Contains(items[1].Text, "43") || !strings.Contains(items[1].Text, "42") || !strings.Contains(items[1].Text, fault.Path) {
+				t.Fatal(items)
+			}
+			rows[0].MiMoRuntimeRevision = 3
+			rows[0].Diagnostics = nil
+			if got := sourceNotices(m, withDatabaseFaults(rows, model.MiMo, frozen, 2)); len(got) != 0 {
+				t.Fatal(got)
+			}
+			rows[0].Enabled = false
+			if got := sourceNotices(m, withDatabaseFaults(rows, model.MiMo, frozen, 4)); len(got) != 0 {
+				t.Fatal(got)
+			}
+		}
+	}
+}
+
+func TestMiMoBadUsageNoticesExplainRejection(t *testing.T) {
+	for _, locale := range []string{"zh-Hans", "en"} {
+		seen := map[string]bool{}
+		for _, k := range []report.SourceFaultKind{"mimo_usage_missing", "mimo_usage_negative", "mimo_usage_invalid", "mimo_usage_overflow", "mimo_usage_total"} {
+			items := sourceNotices(locales.In(locale), []report.SourceStatus{{Agent: model.MiMo, Enabled: true, Diagnostics: []report.SourceFault{{Kind: k, Actual: 41}}}})
+			if len(items) != 1 || !strings.Contains(items[0].Text, "41") || seen[items[0].Text] {
+				t.Fatal(locale, k, items)
+			}
+			seen[items[0].Text] = true
+		}
 	}
 }

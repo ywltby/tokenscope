@@ -200,7 +200,21 @@
       ]
     },
     {
-      "path": "resources/icons/deepseek-harness.svg",
+      "path": "resources/icons/deepseek-harness.png",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
+      "path": "resources/icons/mimo.png",
       "kind": "file",
       "consumers": [
         {

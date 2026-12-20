@@ -238,7 +238,7 @@ function New-AcceptanceDirectory([string]$Path) {
 
 $homeDir = [TokenScopeAcceptancePath]::Resolve($env:USERPROFILE)
 $protected = @('.tokenscope', '.claude', '.codex', '.cc-switch', '.workbuddy',
-    '.workbuddy-ai', '.codebuddy', '.zcode', '.dsh', '.gemini\antigravity-cli') | ForEach-Object {
+    '.workbuddy-ai', '.codebuddy', '.zcode', '.dsh', '.local\share\mimocode', '.gemini\antigravity-cli') | ForEach-Object {
     [TokenScopeAcceptancePath]::Resolve((Join-Path $homeDir $_))
 }
 $dshHome = ([string]$env:DSH_HOME).Trim()
@@ -251,7 +251,14 @@ $codeBuddyConfig = ([string]$env:CODEBUDDY_CONFIG_DIR).Trim()
 if ($codeBuddyConfig -match '^(?:[A-Za-z]:[\\/]|[\\/]{2})') {
     $protected += [TokenScopeAcceptancePath]::Resolve($codeBuddyConfig)
 }
-$protected += @(foreach ($zcodeOverride in @($env:ZCODE_SESSION_DB_PATH, $env:ZCODE_SESSION_DB)) {
+$mimoDataRoots = @{ MIMOCODE_HOME = 'data'; XDG_DATA_HOME = 'mimocode' }
+foreach ($name in $mimoDataRoots.Keys) {
+    $base = ([string][Environment]::GetEnvironmentVariable($name)).Trim()
+    if ($base -and [IO.Path]::IsPathFullyQualified($base)) {
+        $protected += [TokenScopeAcceptancePath]::Resolve((Join-Path $base $mimoDataRoots[$name]))
+    }
+}
+$protected += @(foreach ($zcodeOverride in @($env:ZCODE_SESSION_DB_PATH, $env:ZCODE_SESSION_DB, $env:MIMOCODE_DB)) {
     $zcodeFile = ([string]$zcodeOverride).Trim()
     if ($zcodeFile -and [IO.Path]::IsPathFullyQualified($zcodeFile)) {
         foreach ($suffix in @('', '-wal', '-shm', '-journal')) {

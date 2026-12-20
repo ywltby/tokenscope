@@ -2,10 +2,12 @@
 package dialogs
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/ywltby/tokenscope/internal/app/privacy"
+	"github.com/ywltby/tokenscope/internal/core/settings"
 	"github.com/ywltby/tokenscope/internal/ui/components"
 	"github.com/ywltby/tokenscope/internal/ui/theme"
 	"github.com/ywltby/tokenscope/locales"
@@ -57,9 +59,10 @@ func PrivacyConsent(c *ui.Context, p theme.Tokens, m locales.Messages, lang stri
 		Label(m.PrivacyPolicy()).Role(ui.RoleDialog).
 		Material(theme.GlassSurface(p.SurfaceElevated, 16)).Radius(12).Border(1, p.PopoverStroke).
 		Shadow(0, 12, 48, 0, p.CardShadow).Children(func() {
-		ui.Text(c, m.PairedConsent()).FontWeight(600).FontSize(16)
+		notice := m.PairedConsent(strconv.Itoa(int(settings.PrivacyPolicyRevision)))
+		ui.Text(c, notice).FontWeight(600).FontSize(16)
 		components.Segmented(c.Key("legal-tabs"), p, components.SegmentedOptions{
-			Selected: doc, Label: m.PairedConsent(),
+			Selected: doc, Label: notice,
 			Items: []components.Segment{{Label: m.PrivacyPolicy()}, {Label: m.LicenseAgreement()}},
 		})
 		LegalBody(c, p, m, lang, LegalDocument(*doc))

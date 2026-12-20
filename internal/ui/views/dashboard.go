@@ -13,6 +13,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/bigint"
 	"github.com/ywltby/tokenscope/internal/core/collectionstatus"
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/modelid"
 	"github.com/ywltby/tokenscope/internal/core/settings"
 	"github.com/ywltby/tokenscope/internal/core/timeutil"
 	"github.com/ywltby/tokenscope/internal/ui/charts"
@@ -22,10 +23,10 @@ import (
 	"github.com/ywltby/tokenscope/resources/icons"
 )
 
-var agentIDs = [...]model.AgentKind{"", model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness}
-var agentSVG = [len(agentIDs)]*ui.SVG{
+var agentIDs = [...]model.AgentKind{"", model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo}
+var agentIcons = [len(agentIDs)]ui.ImageSource{
 	lineIcon(`<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>`),
-	icons.Claude, icons.OpenAI, icons.WorkBuddy, icons.WorkBuddy, icons.Antigravity, icons.CodeBuddy, icons.ZCode, icons.DeepSeekHarness,
+	icons.Claude, icons.OpenAI, icons.WorkBuddy, icons.WorkBuddy, icons.Antigravity, icons.CodeBuddy, icons.ZCode, icons.DeepSeekHarness, icons.MiMo,
 }
 var dimensions = [4]aggregate.GroupBy{aggregate.ByDay, aggregate.ByModel, aggregate.ByProject, aggregate.ByAgent}
 
@@ -45,6 +46,8 @@ func appName(id model.AgentKind) string {
 		return "CodeBuddy CLI"
 	case model.DeepSeekHarness:
 		return "DeepSeek Harness"
+	case model.MiMo:
+		return "Xiaomi MiMo"
 	case model.ZCode:
 		return "ZCode"
 	default:
@@ -53,16 +56,16 @@ func appName(id model.AgentKind) string {
 }
 
 type DashboardView struct {
-	scroll                 pageScroll
-	trend                  charts.State
-	groupTable, eventTable components.ScrollTableState
-	date                   components.DatePickerState
-	spec                   controller.QuerySpec
-	drillLabel             string
-	selection              uint64
-	readUntil              time.Time
-	lastRead               collectionstatus.Status
-	lastTimezone           string
+	scroll                    pageScroll
+	trend                     charts.State
+	groupTable, eventTable    components.ScrollTableState
+	date                      components.DatePickerState
+	spec                      controller.QuerySpec
+	drillLabel                string
+	selection, groupSelection uint64
+	readUntil                 time.Time
+	lastRead                  collectionstatus.Status
+	lastTimezone              string
 }
 
 func (v *DashboardView) syncPreferences(b *Business, pref controller.SettingsSnapshot) {
@@ -148,8 +151,13 @@ func (v *DashboardView) render(c *ui.Context, p theme.Tokens, m locales.Messages
 					ui.Text(c, m.EmptyHint()).FontSize(12).TextAlign(ui.Center).FillWidth().TextColor(p.TextSecondary)
 				})
 			}
+			selection := v.selection
 			if len(dash.Summary.DataGroups()) != 0 {
 				v.aggregation(c.Key("aggregation"), p, m, lang, dark, dash, b, height)
+			}
+			if selection != v.selection && b.Dashboard != nil {
+				// Row callbacks can change the label in this same render pass.
+				dash = b.Dashboard.Snapshot()
 			}
 			if dash.Query.QueryID != "" || dash.EventsError != nil {
 				v.details(c.Key("details"), p, m, lang, dark, dash, b, height)
@@ -200,12 +208,10 @@ func (v *DashboardView) capsule(c *ui.Context, p theme.Tokens, m locales.Message
 			label, ink = m.Stale(), p.Warning
 		}
 	case d.RefreshHint:
-		label = m.RefreshHint()
+		label, ink = m.RefreshHint(), p.Info
 		if d.ClockHint {
 			label = m.RangeHint()
 		}
-		components.Button(c, p, components.ButtonOptions{Label: label, Kind: components.Text, OnClick: func() { v.refresh(b) }})
-		return
 	case s.HasWarnings:
 		label, ink = m.PartialRead(), p.Warning
 	case b.Collection == nil || s.Phase == "":
@@ -237,10 +243,10 @@ func (v *DashboardView) filters(c *ui.Context, p theme.Tokens, m locales.Message
 		if i == 0 {
 			label = m.AllApps()
 		}
-		symbol := agentSVG[i]
+		symbol := agentIcons[i]
 		appItems[i] = components.Segment{Label: label, Icon: func(c *ui.Context, ink ui.Color) {
-			if id == "" || id == model.Codex {
-				ui.Icon(c, symbol).Size(18, 18).TextColor(ink).AccessHidden(true)
+			if glyph, ok := symbol.(*ui.SVG); ok && (id == "" || id == model.Codex) {
+				ui.Icon(c, glyph).Size(18, 18).TextColor(ink).AccessHidden(true)
 			} else {
 				ui.Image(c, symbol).Size(18, 18).AccessHidden(true)
 			}
@@ -292,10 +298,22 @@ func (v *DashboardView) clearDrill() {
 }
 
 func (v *DashboardView) updateQuery(b *Business, save bool) {
-	v.selection++
+	v.groupSelection++
 	if b.Dashboard != nil {
 		b.Dashboard.SetQuery(v.spec)
 	}
+	v.queryChanged(b, save)
+}
+
+func (v *DashboardView) updateDrill(b *Business) {
+	if b.Dashboard != nil {
+		b.Dashboard.SetEventFilter(v.spec.Events)
+	}
+	v.queryChanged(b, true)
+}
+
+func (v *DashboardView) queryChanged(b *Business, save bool) {
+	v.selection++
 	if b.OnQueryChange != nil {
 		b.OnQueryChange(v.spec.Options)
 	}
@@ -354,7 +372,7 @@ func groupLabel(g aggregate.Group, by aggregate.GroupBy) string {
 // Persist the source label and localize only the placeholder at render time.
 // A real model named "unknown" has its own key, rates and drill-down.
 func displayModelLabel(key, label string, m locales.Messages) string {
-	if key == model.CodexUnknownModel && label == model.UnknownModel {
+	if key == modelid.MissingKey || key == model.CodexUnknownModel && label == model.UnknownModel {
 		return m.UnknownModel()
 	}
 	return label
@@ -440,7 +458,7 @@ func (v *DashboardView) hero(c *ui.Context, p theme.Tokens, m locales.Messages, 
 			textMetric(c, p, m.Requests(), requestText, "")
 			metricDivider(c, p)
 			metricColumn(c, p, m.HitRate(), 1, func() {
-				helpPopover(c.Key("hit-rate"), p, rate, m.HitRateHelp(), 26, func() { ui.Text(c, m.HitRateHelp()).FontSize(13) })
+				helpPopover(c.Key("hit-rate"), p, rate, m.HitRateHelp(), 26, false, func() { ui.Text(c, m.HitRateHelp()).FontSize(13) })
 			})
 		})
 		if hasResult {
@@ -475,16 +493,24 @@ func metricDivider(c *ui.Context, p theme.Tokens) { ui.Box(c).Size(1, 42).Backgr
 
 type helpState struct{ pinned, open, ignoreHover, ignoreFocus bool }
 
-func helpPopover(c *ui.Context, p theme.Tokens, label, description string, size float32, body func()) {
-	anchor := ui.ButtonBase(c).Label(label).Description(description).KeepFocus().Padding(0).
+func helpPopover(c *ui.Context, p theme.Tokens, label, description string, size float32, selectable bool, body func()) {
+	anchor := ui.ButtonBase(c).Label(label).Description(description).Padding(0).
 		AlignSelf(ui.Start).FocusRingColor(p.Accent)
-	anchor.Children(func() { ui.Text(c, label).FontSize(size).FontWeight(600).FontFeatures("tnum") })
+	// Copy must target the selected label instead of the previous cell.
+	if !selectable {
+		anchor.KeepFocus()
+	}
+	var labelClick bool
+	anchor.Children(func() {
+		text := ui.Text(c, label).FontSize(size).FontWeight(600).FontFeatures("tnum")
+		labelClick = selectable && components.SelectableLabelClicked(text)
+	})
 	s := ui.Local(anchor, "help", func() helpState { return helpState{} })
 	h, f := anchor.Hovered(), anchor.Focused()
 	s.ignoreHover = s.ignoreHover && h
 	s.ignoreFocus = s.ignoreFocus && f
 	dismiss := func() { *s = helpState{ignoreHover: h, ignoreFocus: f} }
-	if anchor.Clicked() {
+	if anchor.Clicked() || labelClick {
 		if s.pinned {
 			dismiss()
 			return

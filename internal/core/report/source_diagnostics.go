@@ -19,6 +19,8 @@ type checkedDiscovery struct {
 // discovery per application and runtime faults on their own revision so a
 // settings change never reorders diagnostics in a frozen usage query.
 type sourceDiagnostics struct {
+	mimoRuntimeRevision  uint64
+	mimoFaults           []SourceFault
 	round                uint64
 	collected            map[model.AgentKind]checkedDiscovery
 	observed             map[model.AgentKind]SourceStatus
@@ -45,6 +47,14 @@ func (s *Service) updateSourceDiagnostics(dataDir string, current *CollectionSna
 		}
 		state.collected[row.Agent] = checkedDiscovery{row, state.round}
 		delete(state.observed, row.Agent)
+		if row.Agent == model.MiMo {
+			if !known || !slices.Equal(state.mimoFaults, current.mimoFaults) {
+				changed = true
+				state.mimoRuntimeRevision++
+				state.mimoFaults = slices.Clone(current.mimoFaults)
+			}
+			current.mimoRuntimeRevision = state.mimoRuntimeRevision
+		}
 		if row.Agent == model.ZCode {
 			if !known || !slices.Equal(state.zcodeFaults, current.zcodeFaults) {
 				changed = true
@@ -108,9 +118,11 @@ func (s *Service) readSourceStatuses(ctx context.Context, opts SummaryOptions, c
 	// Pair this discovery walk with the runtime state at its start. A
 	// newer collection may know about a source this walk did not see.
 	var revision, noticeRevision, round uint64
-	var faults []SourceFault
+	var faults, miMoFaults []SourceFault
+	var miMoRevision uint64
 	s.mu.Lock()
 	if state := s.sourceStates[opts.DataDir]; state != nil {
+		miMoRevision, miMoFaults = state.mimoRuntimeRevision, slices.Clone(state.mimoFaults)
 		revision, faults = state.zcodeRuntimeRevision, slices.Clone(state.zcodeFaults)
 		noticeRevision, round = state.noticeRevision, state.round
 	}
@@ -123,20 +135,24 @@ func (s *Service) readSourceStatuses(ctx context.Context, opts SummaryOptions, c
 	if s.observeDiscovery(ctx, opts.DataDir, noticeRevision, round, rows, canRetry) {
 		return s.readSourceStatuses(ctx, opts, false)
 	}
-	if revision == 0 {
-		return rows, nil
-	}
 	for i := range rows {
-		if rows[i].Agent != model.ZCode {
+		var current []SourceFault
+		switch rows[i].Agent {
+		case model.ZCode:
+			rows[i].ZCodeRuntimeRevision = revision
+			current = faults
+		case model.MiMo:
+			rows[i].MiMoRuntimeRevision = miMoRevision
+			current = miMoFaults
+		default:
 			continue
 		}
-		rows[i].ZCodeRuntimeRevision = revision
 		if !rows[i].Enabled {
 			continue
 		}
-		for _, fault := range faults {
+		for _, fault := range current {
 			for _, root := range stage.Resolved.Roots {
-				if root.App == model.ZCode && root.SelectedForCollection() && strings.EqualFold(filepath.Clean(fault.Path), filepath.Clean(root.DiscoveryPath())) {
+				if root.App == rows[i].Agent && root.SelectedForCollection() && (fault.Path == "" || strings.EqualFold(filepath.Clean(fault.Path), filepath.Clean(root.DiscoveryPath()))) {
 					rows[i].Diagnostics = append(rows[i].Diagnostics, fault)
 					break
 				}

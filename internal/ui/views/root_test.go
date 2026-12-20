@@ -59,13 +59,16 @@ func eventuallyFrame(t *testing.T, tt *ui.Tester, ok func() bool) {
 	t.Fatalf("view did not reach expected state; visible text: %v", tt.Texts())
 }
 
-func TestRootPrivacyRevisionNineMountsNoBusiness(t *testing.T) {
-	for _, input := range []struct{ name, raw string }{
+func TestRootPrivacyRequiresCurrentConsentBeforeBusiness(t *testing.T) {
+	type fixture struct{ name, raw string }
+	inputs := []fixture{
 		{"missing", ""}, {"denied", "privacy_policy_accepted = false\n"},
 		{"corrupt", "[broken\n"},
-		{"revision1", oldConsent(1)}, {"revision2", oldConsent(2)}, {"revision3", oldConsent(3)},
-		{"revision4", oldConsent(4)}, {"revision5", oldConsent(5)}, {"revision6", oldConsent(6)}, {"revision7", oldConsent(7)}, {"revision8", oldConsent(8) + "\n[ui]\ntheme='light'\n"},
-	} {
+	}
+	for r := 1; r < int(settings.PrivacyPolicyRevision); r++ {
+		inputs = append(inputs, fixture{fmt.Sprintf("revision%d", r), oldConsent(r) + "\n[ui]\ntheme='light'\n"})
+	}
+	for _, input := range inputs {
 		t.Run(input.name, func(t *testing.T) {
 			dir := testutil.RecycledTempDir(t)
 			path := filepath.Join(dir, "settings.toml")
@@ -88,6 +91,10 @@ func TestRootPrivacyRevisionNineMountsNoBusiness(t *testing.T) {
 			tt := ui.NewTesterWith(v.Render, 980, 620, interactionTesterOptions(true))
 			tt.SetLocale("en")
 			present(t, tt, "Privacy Policy")
+			want := fmt.Sprintf("Read and accept both revision %d legal documents to continue.", settings.PrivacyPolicyRevision)
+			if _, ok := tt.Find(want); !ok {
+				t.Errorf("missing current English consent notice %q", want)
+			}
 			present(t, tt, "The Simplified Chinese legal text is authoritative.")
 			absent(t, tt, "Usage summary")
 			absent(t, tt, "Settings")
@@ -129,6 +136,10 @@ func TestRootAcceptanceAndCanvasFollowAppearance(t *testing.T) {
 	tt := ui.NewTesterWith(v.Render, 1280, 820, interactionTesterOptions(true))
 	tt.SetLocale("zh-Hans")
 	present(t, tt, "隐私政策")
+	want := fmt.Sprintf("请阅读并同意两份修订 %d 法律文档后继续。", settings.PrivacyPolicyRevision)
+	if _, ok := tt.Find(want); !ok {
+		t.Errorf("缺少当前修订的同意提示 %q", want)
+	}
 	click(t, tt, "同意并继续")
 	eventuallyFrame(t, tt, func() bool { _, ok := tt.Find("用量汇总"); return ok })
 	absent(t, tt, "同意并继续")

@@ -3,6 +3,7 @@
 package modelid
 
 import (
+	"encoding/hex"
 	"strings"
 	"unicode/utf8"
 )
@@ -54,6 +55,27 @@ func (id Identity) IdentityKey() string { return EquivalenceFragment(id.raw) }
 // IdentityKey normalizes the trimmed full ID while retaining every slash
 // and colon. It does not confirm aliases or strip channel or variant context.
 func IdentityKey(raw string) string { return EquivalenceFragment(strings.TrimSpace(raw)) }
+
+// IdentityKey strips every ASCII hyphen. Keep these tagged keys outside
+// its range so even a real model spelling the tag has a distinct identity.
+const MissingKey = "mimo:missing-model"
+const rawPrefix = "mimo:raw-model:"
+
+func MiMoIdentity(raw string, missing bool) string {
+	if missing {
+		return MissingKey
+	}
+	if key := IdentityKey(raw); key != "" {
+		return key
+	}
+	return MiMoLiteralKey(raw)
+}
+
+func MiMoLiteralKey(raw string) string {
+	return rawPrefix + hex.EncodeToString([]byte(raw))
+}
+
+func IsTaggedKey(key string) bool { return key == MissingKey || strings.HasPrefix(key, rawPrefix) }
 
 // EquivalenceFragment folds ASCII uppercase and removes ASCII "-", ".", and
 // "_". Other characters, including whitespace and Unicode case, stay intact.

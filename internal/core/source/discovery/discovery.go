@@ -18,7 +18,7 @@ import (
 )
 
 var orderedApps = [...]model.AgentKind{
-	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness,
+	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo,
 }
 
 type ProbeState uint8
@@ -38,6 +38,7 @@ type RootProbe struct {
 }
 
 type StartupEnv struct {
+	MiMoHome, MiMoDB, XDGDataHome    string
 	DSHHome                          string
 	ZCodeDBPath, ZCodeDB             string
 	ZCodeDBPathSet, ZCodeDBSet       bool
@@ -56,7 +57,7 @@ func CaptureStartupEnv() StartupEnv {
 	codebuddy, codebuddySet := os.LookupEnv("CODEBUDDY_CONFIG_DIR")
 	path, pathSet := os.LookupEnv("ZCODE_SESSION_DB_PATH")
 	legacy, legacySet := os.LookupEnv("ZCODE_SESSION_DB")
-	return StartupEnv{DSHHome: os.Getenv("DSH_HOME"), CodexHome: codex, CodexHomeSet: codexSet, ClaudeConfigDir: claude, ClaudeConfigDirSet: claudeSet,
+	return StartupEnv{MiMoHome: os.Getenv("MIMOCODE_HOME"), MiMoDB: os.Getenv("MIMOCODE_DB"), XDGDataHome: os.Getenv("XDG_DATA_HOME"), DSHHome: os.Getenv("DSH_HOME"), CodexHome: codex, CodexHomeSet: codexSet, ClaudeConfigDir: claude, ClaudeConfigDirSet: claudeSet,
 		CodeBuddyConfigDir: codebuddy, CodeBuddyConfigDirSet: codebuddySet,
 		ZCodeDBPath: path, ZCodeDBPathSet: pathSet, ZCodeDB: legacy, ZCodeDBSet: legacySet}
 }
@@ -84,6 +85,7 @@ func ContextForHome(home string, env StartupEnv) Context {
 			model.CodeBuddyCLI:    {filepath.Join(home, ".codebuddy", "projects")},
 			model.DeepSeekHarness: {filepath.Join(home, ".dsh", "sessions")},
 			model.ZCode:           {zcodeDB(filepath.Join(home, ".zcode"))},
+			model.MiMo:            {filepath.Join(home, ".local", "share", "mimocode", "mimocode.db")},
 		},
 	}
 }
@@ -106,6 +108,7 @@ func ContextForAcceptance(root string, env StartupEnv) Context {
 			model.CodeBuddyCLI:    {source("codebuddy-cli", "projects")},
 			model.DeepSeekHarness: {source("deepseek-harness", "sessions")},
 			model.ZCode:           {zcodeDB(source("zcode"))},
+			model.MiMo:            {source("mimocode", "mimocode.db")},
 		},
 	}
 }
@@ -202,7 +205,7 @@ func (r ResolvedRoot) SelectedForCollection() bool {
 	if !r.EffectiveEnabled || r.ConflictWith != "" {
 		return false
 	}
-	if r.App == model.ZCode {
+	if isDatabase(r.App) {
 		return r.State == Ready
 	}
 	for _, origin := range r.Origins {
@@ -214,6 +217,7 @@ func (r ResolvedRoot) SelectedForCollection() bool {
 }
 
 type ResolvedSources struct {
+	MiMoIgnoredEnv            []string
 	Roots                     []ResolvedRoot
 	Signature                 string
 	CodeBuddyIgnoredEnv       string
@@ -233,18 +237,21 @@ type sourceCandidate struct {
 }
 
 type resolver struct {
-	ctx          Context
-	scope        *acceptanceScope
-	isolated     bool
-	zcodeEnabled bool
-	dshEnabled   bool
-	candidates   []sourceCandidate
+	miMoIgnoredEnv []string
+	ctx            Context
+	scope          *acceptanceScope
+	isolated       bool
+	zcodeEnabled   bool
+	mimoEnabled    bool
+	dshEnabled     bool
+	candidates     []sourceCandidate
 }
 
 func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 	r := resolver{
 		ctx:          ctx,
 		isolated:     ctx.Env.AcceptanceIsolated || ctx.AcceptanceRoot != "",
+		mimoEnabled:  configured.SourceConfig(model.MiMo).Enabled,
 		zcodeEnabled: configured.SourceConfig(model.ZCode).Enabled,
 		dshEnabled:   configured.SourceConfig(model.DeepSeekHarness).Enabled,
 	}
@@ -265,6 +272,10 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 		defaults := r.ctx.DefaultRoots[app]
 		if cfg.LegacyFormat && (app == model.ClaudeCode || app == model.Codex) {
 			r.addLegacy(app, cfg, defaults)
+			continue
+		}
+		if app == model.MiMo {
+			r.addMiMo(cfg, defaults)
 			continue
 		}
 		var defaultDiagnostics []string
@@ -314,7 +325,7 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 		rows[i].EffectiveEnabled = rows[i].EffectiveEnabled && configured.SourceConfig(rows[i].App).Enabled
 	}
 	markOwnership(rows)
-	result := ResolvedSources{Roots: rows, Signature: signature, CodeBuddyIgnoredEnv: codeBuddyIgnoredEnv, DeepSeekHarnessIgnoredEnv: dshIgnoredEnv}
+	result := ResolvedSources{MiMoIgnoredEnv: r.miMoIgnoredEnv, Roots: rows, Signature: signature, CodeBuddyIgnoredEnv: codeBuddyIgnoredEnv, DeepSeekHarnessIgnoredEnv: dshIgnoredEnv}
 	if !r.isolated && configured.SourceConfig(model.ZCode).AutoDiscover {
 		name, value, set := r.appEnvironment(model.ZCode)
 		if set && !validDBPath(strings.TrimSpace(value)) {
@@ -327,10 +338,10 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 	return result
 }
 
-// ZCode checks the database file separately. Disabled DeepSeek Harness roots
+// Database sources check each file separately. Disabled DeepSeek Harness roots
 // stay visible as configured paths without probing or resolving aliases.
 func (r resolver) usesDirectoryProbe(app model.AgentKind) bool {
-	return app != model.ZCode && (app != model.DeepSeekHarness || r.dshEnabled)
+	return !isDatabase(app) && (app != model.DeepSeekHarness || r.dshEnabled)
 }
 
 func (r resolver) autoEnabled(app model.AgentKind, cfg settings.SourceConfig, path string) bool {
@@ -487,7 +498,7 @@ func (r *resolver) add(app model.AgentKind, origin RootOrigin, mapping string, m
 		path, allowed = r.allowed(display)
 	} else if r.isolated {
 		allowed = false
-		if r.scope != nil && (app != model.ZCode || validDBPath(display)) {
+		if r.scope != nil && (!isDatabase(app) || validDBPath(display)) {
 			_, err := r.scope.relativeParts(filepath.Clean(display))
 			allowed = err == nil
 		}
@@ -495,15 +506,27 @@ func (r *resolver) add(app model.AgentKind, origin RootOrigin, mapping string, m
 	info := RootProbe{State: Missing}
 	diag := append([]string(nil), diagnostics...)
 	if allowed {
-		if app == model.ZCode {
+		if isDatabase(app) {
 			if r.ctx.BlocksDatabasePath(path) {
-				info = RootProbe{State: NoPermission, Detail: "ZCode 来源必须是独立的本地数据库文件"}
-			} else if !origin.Enabled || !r.zcodeEnabled {
+				info = RootProbe{State: NoPermission, Detail: "来源必须是独立的本地数据库文件"}
+			} else if !origin.Enabled || app == model.ZCode && !r.zcodeEnabled || app == model.MiMo && !r.mimoEnabled {
 				info = RootProbe{State: Missing}
 			} else if r.ctx.Probe != nil {
 				info = r.ctx.Probe(path)
 			} else {
 				info = ProbeDatabaseFile(path, r.ctx.AcceptanceRoot)
+				// A manual path may be a directory or any named file. Only
+				// descend into a verified directory, never a link.
+				if app == model.MiMo && origin.Kind == ManualOrigin && info.State == NotAFile {
+					if _, release, err := openAcceptanceRoot(path); err == nil {
+						defer release()
+						display = filepath.Join(path, "mimocode.db")
+						path = display
+						if !r.ctx.BlocksDatabasePath(path) {
+							info = ProbeDatabaseFile(path, r.ctx.AcceptanceRoot)
+						}
+					}
+				}
 			}
 			if info.Detail != "" {
 				diag = append(diag, info.Detail)
@@ -592,7 +615,7 @@ func (r resolver) merge() []ResolvedRoot {
 		key := c.probe.Canonical
 		if key != "" {
 			key = unprefix(key)
-		} else if c.app == model.ZCode {
+		} else if isDatabase(c.app) {
 			key = filepath.Clean(c.displayPath)
 		} else if !r.usesDirectoryProbe(c.app) {
 			key = lexicalKey(c.displayPath)
@@ -600,7 +623,7 @@ func (r resolver) merge() []ResolvedRoot {
 			key = r.comparisonKey(c.origin.ConfigPath)
 		}
 		k := identity{c.app, key}
-		if c.app == model.ZCode {
+		if isDatabase(c.app) {
 			k.key = strings.ToLower(key)
 		}
 		if i, ok := positions[k]; ok {
@@ -611,7 +634,7 @@ func (r resolver) merge() []ResolvedRoot {
 				row.MappingPath = c.mapping
 			}
 			mappingDisabled[i] = mappingDisabled[i] || c.mappingDisabled
-			if c.app == model.ZCode && c.probe.State == Ready && row.State != Ready {
+			if isDatabase(c.app) && c.probe.State == Ready && row.State != Ready {
 				row.State, row.Detail, row.IdentityConfirmed = Ready, c.probe.Detail, true
 			}
 			if row.State != c.probe.State || row.Detail != c.probe.Detail {
@@ -718,11 +741,11 @@ func markOwnership(rows []ResolvedRoot) {
 		keys[i] = lexicalKey(rows[i].IdentityKey)
 	}
 	for i := range rows {
-		if !rows[i].EffectiveEnabled || rows[i].App == model.ZCode && rows[i].State != Ready {
+		if !rows[i].EffectiveEnabled || isDatabase(rows[i].App) && rows[i].State != Ready {
 			continue
 		}
 		for j := i + 1; j < len(rows); j++ {
-			if !rows[j].EffectiveEnabled || rows[j].App == model.ZCode && rows[j].State != Ready || rows[i].App == rows[j].App || !rootsNest(keys[i], keys[j]) {
+			if !rows[j].EffectiveEnabled || isDatabase(rows[j].App) && rows[j].State != Ready || rows[i].App == rows[j].App || !rootsNest(keys[i], keys[j]) {
 				continue
 			}
 			for _, pair := range [][2]int{{i, j}, {j, i}} {
@@ -749,10 +772,10 @@ func markOwnership(rows []ResolvedRoot) {
 }
 
 // MarkDatabaseOwnership applies the normal cross-app ownership rules to
-// explicit source plans whose ZCode candidates were probed.
+// explicit source plans whose database candidates were probed.
 func MarkDatabaseOwnership(rows []ResolvedRoot) {
 	for _, row := range rows {
-		if row.App == model.ZCode && row.SelectedForCollection() {
+		if isDatabase(row.App) && row.SelectedForCollection() {
 			markOwnership(rows)
 			return
 		}

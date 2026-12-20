@@ -91,6 +91,17 @@ func exportHistory(ctx context.Context, path, seed string, w nativeWitnesses) (o
 	if err != nil {
 		return nil, err
 	}
+	// The frozen v0.11 oracle exports schema 6. Prove the schema 7–9
+	// extension is empty for those sources before projecting that shape.
+	if out["user_version"] != int64(9) {
+		return nil, fmt.Errorf("unexpected replay schema %v", out["user_version"])
+	}
+	if err = f.ForEachRow("SELECT 1 FROM mimo_observations UNION ALL SELECT 1 FROM mimo_session_directories UNION ALL SELECT 1 FROM mimo_import_signatures UNION ALL SELECT 1 FROM mimo_workspaces UNION ALL SELECT 1 FROM mimo_source_signatures LIMIT 1", nil, func(*sqlite3.Stmt) error {
+		return errors.New("unexpected MiMo evidence in legacy replay")
+	}); err != nil {
+		return nil, err
+	}
+	out["user_version"] = int64(6)
 	tables := [...]struct{ table, order string }{
 		{"history_meta", "key"},
 		{"source_files", "id"},
@@ -120,6 +131,14 @@ func exportHistory(ctx context.Context, path, seed string, w nativeWitnesses) (o
 				default:
 					return fmt.Errorf("unexpected SQL storage class %v in %s.%s", st.ColumnType(i), tbl.table, col)
 				}
+			}
+			if tbl.table == "usage_events" {
+				if record["model_missing"] != int64(0) || record["cwd_evidence"] != "" || record["source_updated_ms"] != int64(0) {
+					return errors.New("unexpected schema 7 evidence in legacy request")
+				}
+				delete(record, "model_missing")
+				delete(record, "cwd_evidence")
+				delete(record, "source_updated_ms")
 			}
 			keyCol := ""
 			switch tbl.table {

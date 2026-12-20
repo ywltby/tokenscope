@@ -66,6 +66,8 @@ type SummaryOptions struct {
 }
 
 type SummaryReport struct {
+	MiMoDiagnostics        []SourceFault            `json:"-"`
+	MiMoRuntimeRevision    uint64                   `json:"-"`
 	QueryID                string                   `json:"query_id"`
 	PricingRevision        string                   `json:"pricing_revision"`
 	Timezone               string                   `json:"timezone"`
@@ -290,7 +292,7 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 		retained := collectionBytes(p.collection) + cap(sources)*int(unsafe.Sizeof(warningOwners{}))
 		return query.Prepared{Read: p.read, Pricing: p.collection.Pricing, PricingRevision: p.collection.PricingRevision,
 			MainFingerprint: p.collection.SourceFingerprint, AsOf: opts.AsOf, Timezone: loc, TZLabel: label, Range: rng, Agent: opts.Agent,
-			Auto: opts.Trigger == Auto, Warnings: warnings, RollupSelection: selection,
+			By: opts.By, Auto: opts.Trigger == Auto, Warnings: warnings, RollupSelection: selection,
 			Collection:              preparedSummary{by: opts.By, agent: collectionAgent(opts.Agent), collection: p.collection, warningSources: sources, pendingProxies: pending},
 			CollectionRetainedBytes: retained}, nil
 	})
@@ -465,7 +467,7 @@ func collectionKey(opts SummaryOptions, priceSignature string) (string, bool) {
 		fault, _ := activeRootConflict(row)
 		part(fault.Path)
 		part(fault.Peer)
-		if (row.App == model.AntigravityCLI || row.App == model.ZCode) && row.SelectedForCollection() && includeAgent(opts.Agent, row.App) {
+		if (row.App == model.AntigravityCLI || row.App == model.ZCode || row.App == model.MiMo) && row.SelectedForCollection() && includeAgent(opts.Agent, row.App) {
 			needsSourceCheck = true
 		}
 	}
@@ -483,6 +485,10 @@ func collectionBytes(c *CollectionSnapshot) int {
 	n := int(unsafe.Sizeof(*c)) + len(c.PricingRevision) + len(c.SourceFingerprint) + 64
 	n += cap(c.Sources) * int(unsafe.Sizeof(SourceReport{}))
 	n += cap(c.Warnings) * int(unsafe.Sizeof(CollectionWarning{}))
+	n += cap(c.mimoFaults) * int(unsafe.Sizeof(SourceFault{}))
+	for _, fault := range c.mimoFaults {
+		n += len(fault.Path) + len(fault.Peer) + len(fault.Unit)
+	}
 	n += cap(c.zcodeFaults) * int(unsafe.Sizeof(SourceFault{}))
 	for _, fault := range c.zcodeFaults {
 		n += len(fault.Path) + len(fault.Peer) + len(fault.Unit)
@@ -550,6 +556,10 @@ func (s *Service) QuerySummary(ctx context.Context, id string) (result SummaryRe
 		result = SummaryReport{ZCodeDiagnostics: zcodeDiagnostics, ZCodeRuntimeRevision: zcodeRuntimeRevision, QueryID: id, PricingRevision: state.collection.PricingRevision, Timezone: snapshot.TZLabel(), By: finished.By,
 			Groups: finished.Groups, Totals: finished.Totals, Sources: sources, Warnings: snapshot.Warnings(), warningSources: state.warningSources,
 			RollupCoverage: copyRollupCoverage(rollups.Coverage), GeneratedAt: snapshot.AsOfText(), Range: snapshot.RangeView()}
+		if state.agent == "" || state.agent == model.MiMo {
+			result.MiMoDiagnostics = slices.Clone(state.collection.mimoFaults)
+			result.MiMoRuntimeRevision = state.collection.mimoRuntimeRevision
+		}
 		result.AmbiguousClaudeProxies = state.pendingProxies
 		return nil
 	})

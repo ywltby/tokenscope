@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 6
+	SchemaVersion    = 9
 	ParserRevision   = 3
 	IdentityRevision = 1
 )
@@ -86,7 +86,16 @@ WHERE key IN ('generation','parser_revision','identity_revision','created_utc','
 				_, err = tx.ExecContext(ctx, ddl)
 			}
 		case 5:
-			err = migrateV5Columns(ctx, tx)
+			err = ensureEventColumns(ctx, tx, "cache_write_5m TEXT", "cache_write_1h TEXT")
+		case 9:
+			if _, err = tx.ExecContext(ctx, ddl); err == nil && current >= 7 {
+				err = restoreMiMoWorkspaces(ctx, tx)
+			}
+		case 7:
+			err = ensureEventColumns(ctx, tx, "model_missing INTEGER NOT NULL DEFAULT 0", "cwd_evidence TEXT NOT NULL DEFAULT ''", "source_updated_ms INTEGER NOT NULL DEFAULT 0")
+			if err == nil {
+				_, err = tx.ExecContext(ctx, ddl)
+			}
 		default:
 			_, err = tx.ExecContext(ctx, ddl)
 		}
@@ -159,7 +168,7 @@ func migrationBackupUsable(ctx context.Context, source, target string, version i
 		backup.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_schema").Scan(&objects) == nil
 }
 
-func migrateV5Columns(ctx context.Context, tx *sql.Tx) error {
+func ensureEventColumns(ctx context.Context, tx *sql.Tx, columns ...string) error {
 	rows, err := tx.QueryContext(ctx, "PRAGMA table_info(usage_events)")
 	if err != nil {
 		return err
@@ -181,9 +190,10 @@ func migrateV5Columns(ctx context.Context, tx *sql.Tx) error {
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	for _, column := range []string{"cache_write_5m", "cache_write_1h"} {
-		if !presence[column] {
-			if _, err := tx.ExecContext(ctx, "ALTER TABLE usage_events ADD COLUMN "+column+" TEXT"); err != nil {
+	for _, column := range columns {
+		name, _, _ := strings.Cut(column, " ")
+		if !presence[name] {
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE usage_events ADD COLUMN "+column); err != nil {
 				return err
 			}
 		}
@@ -218,7 +228,7 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, maxEventIDKey, strconv.For
 	return err
 }
 
-var schemaMigrations = [...]string{schemaV1, schemaV2, schemaV3, schemaV4, "", schemaV6}
+var schemaMigrations = [...]string{schemaV1, schemaV2, schemaV3, schemaV4, "", schemaV6, schemaV7, schemaV8, schemaV9}
 
 // The migration SQL follows the v0.11.0 Rust history.rs (566b266). Do
 // not collapse the data migrations into the final sqlc reference DDL.
@@ -493,6 +503,64 @@ WHERE NOT EXISTS (
 
 DROP TABLE v4_loser;
 DROP TABLE v4_keeper;
+`
+
+const schemaV9 = `
+CREATE TABLE IF NOT EXISTS mimo_source_signatures (
+    request_key TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    PRIMARY KEY(request_key, source_key, signature)
+);
+`
+
+const schemaV8 = `
+CREATE TABLE IF NOT EXISTS mimo_import_signatures (
+    request_key TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    PRIMARY KEY(request_key, signature)
+);
+CREATE TABLE IF NOT EXISTS mimo_workspaces (
+    source_key TEXT PRIMARY KEY,
+    request_key TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    actor_scope TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL,
+    zero_base TEXT NOT NULL,
+    zero_cwd TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mimo_workspace_session
+    ON mimo_workspaces(source_id, session_id, created_ms, record_id);
+INSERT OR IGNORE INTO mimo_import_signatures(request_key,signature)
+SELECT request_key,signature FROM mimo_observations WHERE state='import' AND signature<>'';
+`
+
+const schemaV7 = `
+CREATE TABLE IF NOT EXISTS mimo_observations (
+    request_key TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    state TEXT NOT NULL,
+    verified_usage TEXT NOT NULL,
+    directory_scope TEXT NOT NULL,
+    cwd_message_id TEXT NOT NULL,
+    cwd_created_ms INTEGER NOT NULL,
+    root_message_id TEXT NOT NULL,
+    root_created_ms INTEGER NOT NULL,
+    pending_count INTEGER NOT NULL,
+    PRIMARY KEY (request_key, source_key)
+);
+CREATE INDEX IF NOT EXISTS idx_mimo_directory_scope
+    ON mimo_observations(directory_scope, request_key);
+CREATE TABLE IF NOT EXISTS mimo_session_directories (
+    source_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    directory TEXT NOT NULL,
+    PRIMARY KEY (source_id, session_id)
+);
 `
 
 const schemaV6 = `

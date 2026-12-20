@@ -105,6 +105,8 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			if kind, err := model.ParseAgentKind(key); err == nil {
 				v.spec.Options.Agent = &kind
 			}
+			v.updateQuery(b, true)
+			return
 		case aggregate.ByModel:
 			v.spec.Events.Model = &key
 			v.drillLabel = groupLabel(g, by)
@@ -115,7 +117,7 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			v.spec.Events.Day = &key
 			v.drillLabel = groupLabel(g, by)
 		}
-		v.updateQuery(b, true)
+		v.updateDrill(b)
 	}
 	columns := []string{title, m.Input(), m.Output(), m.CacheWrite(), m.CacheRead(), m.Requests(), m.Cost()}
 	cell := func(g aggregate.Group, col int) string {
@@ -136,22 +138,29 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			return format.Money(groupCost(g, m, lang).Amount, format.Summary, displayLocale(lang))
 		}
 	}
-	draw := func(g aggregate.Group, col int, footer bool) {
+	// Only a click on a data label should activate the row. The row itself
+	// still handles the space between cells and keyboard navigation.
+	draw := func(g aggregate.Group, col int, footer bool) bool {
 		if col == 6 {
 			costKey := "footer-cost"
-			if !footer {
+			cost := groupCost(g, m, lang)
+			if footer {
+				cost.Scope = components.CostTableTotal
+			} else {
 				costKey = "data-cost/" + g.Key
 			}
-			components.CostPopover(c.Key(costKey), p, groupCost(g, m, lang))
-			return
+			components.CostPopover(c.Key(costKey), p, cost)
+			return false
 		}
-		text := ui.Text(c, cell(g, col)).FontFeatures("tnum").TextAlign(ui.Center)
-		if col == 1 {
+		text := ui.Text(c, cell(g, col)).FillWidth().FontFeatures("tnum").TextAlign(ui.Center)
+		if footer {
 			text.Selectable()
+			return false
 		}
+		return components.SelectableLabelClicked(text)
 	}
 	components.Card(c, p, components.CardOptions{Heading: func() {
-		helpPopover(c.Key("heading"), p, m.Aggregation(), m.AggregationHelp(), 17, func() {
+		helpPopover(c.Key("heading"), p, m.Aggregation(), m.AggregationHelp(), 17, false, func() {
 			ui.Text(c, m.CollectionStats()).FontWeight(600)
 			for _, s := range d.Summary.Sources {
 				ui.Text(c, m.CollectionCount(appName(s.Agent), count(s.Stats.FilesScanned), count(s.Stats.Events)))
@@ -161,14 +170,18 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 		})
 	}}, func() {
 		components.ScrollTable(c.Key("groups"), &v.groupTable, components.ScrollTableOptions{
-			Key: fmt.Sprintf("groups/%d", v.selection), Label: m.Aggregation(), Revision: d.Query.QueryID, Columns: columns, Rows: len(groups),
+			Key: fmt.Sprintf("groups/%d", v.groupSelection), Label: m.Aggregation(), Revision: d.Query.QueryID, Columns: columns, Rows: len(groups),
 			Dark: dark, MaxHeight: min(420, height*.58), ShowChevron: by != aggregate.ByModel, OnSelect: selectGroup,
 			RowKey: func(i int) string { return "data/" + groups[i].Key }, RowLabel: func(i int) string { return cell(groups[i], 0) },
 			CellText: func(row, col int) string { return cell(groups[row], col) },
-			Cell:     func(row, col int) { draw(groups[row], col, false) },
+			Cell: func(row, col int) {
+				if draw(groups[row], col, false) {
+					selectGroup(row)
+				}
+			},
 			Total: func(col int) {
 				if col == 0 {
-					ui.Text(c, m.AggregateTotal()).TextAlign(ui.Center)
+					ui.Text(c, m.AggregateTotal()).TextAlign(ui.Center).Selectable()
 					return
 				}
 				draw(d.Summary.Totals, col, true)
@@ -196,6 +209,9 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			}
 			return appName(row.Agent)
 		case 2:
+			if row.ModelMissing {
+				return m.UnknownModel()
+			}
 			return row.Model
 		case 3:
 			if row.Rollup != nil {
@@ -221,9 +237,26 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 				label = displayModelLabel(*key, label, m)
 			}
 			ui.Text(c, label).MaxWidth(260).SingleLine().Tooltip(label)
-			components.Button(c, p, components.ButtonOptions{Label: m.ClearFilter(), Kind: components.Text, OnClick: func() { v.clearDrill(); v.updateQuery(b, true) }})
+			components.Button(c, p, components.ButtonOptions{Label: m.ClearFilter(), Kind: components.Text, OnClick: func() { v.clearDrill(); v.updateDrill(b) }})
 		}
 	}}, func() {
+		maxHeight := min(420, height*.58)
+		if d.SelectionPending {
+			// Keep the space occupied by the old table while hiding its rows.
+			pendingHeight := 32 + min(maxHeight, float32(len(rows))*40)
+			ui.Row(c.Key("pending")).FillWidth().MinHeight(pendingHeight).Justify(ui.Center).AlignItems(ui.Center).Gap(8).Children(func() {
+				if !d.Busy && (d.EventsError != nil || d.SummaryError != nil) {
+					ui.Text(c, m.RefreshFailed()).Role(ui.RoleStatus).TextColor(p.Error)
+					components.Button(c, p, components.ButtonOptions{Label: m.Retry(), OnClick: func() { b.Dashboard.RetryEvents() }})
+					return
+				}
+				if !c.Preferences().ReduceMotion {
+					ui.Spinner(c).Size(18, 18).TextColor(p.Info).AccessHidden(true)
+				}
+				ui.Text(c, m.Loading()).Role(ui.RoleStatus).Label(m.Loading()).TextColor(p.TextSecondary)
+			})
+			return
+		}
 		if len(rows) == 0 && !d.Busy {
 			ui.Text(c, m.EmptyDetail()).TextColor(p.TextSecondary)
 			return
@@ -234,23 +267,45 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 		}
 		components.ScrollTable(c.Key("events"), &v.eventTable, components.ScrollTableOptions{
 			Key: fmt.Sprintf("events/%d", v.selection), Label: m.Detail(), Revision: d.Query.QueryID, Status: status,
-			Columns: columns, Rows: len(rows), Dark: dark, MaxHeight: min(420, height*.58), RemoteMore: uint64(len(rows)) < d.Events.Total,
+			Columns: columns, Rows: len(rows), Dark: dark, MaxHeight: maxHeight, RemoteMore: uint64(len(rows)) < d.Events.Total,
 			RemoteBusy: d.Busy, RemoteBlocked: d.EventsError != nil, OnLoadMore: func() bool { return b.Dashboard != nil && b.Dashboard.LoadMore() != nil },
 			RowKey:   func(i int) string { return rows[i].RowID },
 			CellText: func(row, col int) string { return cell(rows[row], col) },
 			Cell: func(i, col int) {
 				row := rows[i]
+				if col == 3 && row.Agent == model.MiMo && row.Rollup == nil {
+					detail := miMoWorkspace(row, m)
+					helpPopover(c.Key("workspace/"+row.RowID), p, cell(row, col), detail, 13, true, func() {
+						ui.Text(c, detail).FillWidth().Selectable()
+					})
+					return
+				}
 				if col == 8 {
 					components.CostPopover(c.Key(row.RowID), p, eventCost(row, m, lang))
 					return
 				}
-				text := ui.Text(c, cell(row, col)).FontFeatures("tnum").TextAlign(ui.Center)
-				if col == 4 {
-					text.Selectable()
-				}
+				ui.Text(c, cell(row, col)).FillWidth().FontFeatures("tnum").TextAlign(ui.Center).Selectable()
 			},
 		})
 	})
+}
+
+func miMoWorkspace(row query.EventRow, m locales.Messages) string {
+	detail := m.MimoNoDirectory()
+	if row.EventCWD != nil {
+		switch row.CWDEvidence {
+		case "direct":
+			detail = m.MimoDirect(*row.EventCWD)
+		case "previous":
+			detail = m.MimoPrevious(*row.EventCWD)
+		case "inherited":
+			detail = m.MimoInherited(*row.EventCWD)
+		}
+	}
+	if row.SessionInitialCWD != nil {
+		detail += "\n" + m.MimoInitial(*row.SessionInitialCWD)
+	}
+	return detail
 }
 
 func eventCost(row query.EventRow, m locales.Messages, lang string) components.CostPopoverOptions {
