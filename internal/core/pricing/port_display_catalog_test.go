@@ -24,6 +24,26 @@ func displaySyncMD(t *testing.T, path, body string) {
 	}
 }
 
+func TestRoutedModelIdentityBoundaries(t *testing.T) {
+	const target = "deepseek/deepseek-v4.1-flash"
+	const key = "deepseek/deepseekv41flash"
+	p := New()
+	p.catalog = catalog.FromSnapshots(catalog.Snapshot{Availability: catalog.Available, Entries: []catalog.Entry{
+		{ID: "private/" + target, Name: "Private Model"},
+		{ID: "different/" + target, CanonicalID: "other/deepseek-v4.1-flash"},
+		{ID: "conflict/" + target, CanonicalID: target},
+		{ID: "conflict/" + target, CanonicalID: "other/deepseek-v4.1-flash"},
+	}}, catalog.Snapshot{})
+	for _, prefix := range []string{"private/", "different/", "conflict/", "outer/private/", "~dynamic/", "outer//", "/"} {
+		if got := p.StatsModelKey(prefix + target); got == key {
+			t.Errorf("unsafe route %q joined %s", prefix, key)
+		}
+	}
+	if got := p.StatsModelKey("relay/" + target); got != key {
+		t.Fatalf("qualified route = %q", got)
+	}
+}
+
 func displaySyncOR(t *testing.T, path, body string) openrouter.SyncReport {
 	t.Helper()
 	result, err := openrouter.SyncWithBody(path, []byte(body), "2026-11-26T00:00:00Z")

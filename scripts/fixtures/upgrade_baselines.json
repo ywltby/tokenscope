@@ -2169,6 +2169,46 @@
       ],
       "privacy_revision": 10,
       "agreement_revision": 10
+    },
+    {
+      "version": "0.15.4",
+      "tag": "v0.15.4",
+      "commit": "bcd86f7bc04eb750fbdc7bb0a2fd56e8ac9f0ab7",
+      "origin_release": "v0.15.4",
+      "profile": "history",
+      "status": "published",
+      "persistent_format": {
+        "cache_schema": "12",
+        "history_schema": "9",
+        "parser_revision": "3",
+        "identity_revision": "1",
+        "pricing_index": "13",
+        "settings_format": "8"
+      },
+      "assets": [
+        {
+          "name": "build-metadata.json",
+          "url": "https://github.com/ywltby/tokenscope/releases/download/v0.15.4/build-metadata.json",
+          "sha256": "afbc46274ded25a77f1e2758cbb429628e5c5ce214f88e1a1c2181f6635b06e0"
+        },
+        {
+          "name": "provenance.sigstore.json",
+          "url": "https://github.com/ywltby/tokenscope/releases/download/v0.15.4/provenance.sigstore.json",
+          "sha256": "1c35ad6e232c2e2135ba4089368df9150800590eee1f93b6343b950f403d0f74"
+        },
+        {
+          "name": "SHA256SUMS.txt",
+          "url": "https://github.com/ywltby/tokenscope/releases/download/v0.15.4/SHA256SUMS.txt",
+          "sha256": "da3224d52c5f587f780cd83c84ec4fe173cc4035104ad4be900709c418f9aa11"
+        },
+        {
+          "name": "tokenscope-setup-0.15.4-amd64.exe",
+          "url": "https://github.com/ywltby/tokenscope/releases/download/v0.15.4/tokenscope-setup-0.15.4-amd64.exe",
+          "sha256": "1ea0fac10f90c9254ed5ccf8e2b59e1e5cae11446699209c32670d0e8e0cbce6"
+        }
+      ],
+      "privacy_revision": 10,
+      "agreement_revision": 10
     }
   ]
 }

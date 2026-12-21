@@ -162,6 +162,8 @@ func confirmedStatsBase(key string) (string, bool) {
 		return "tencent/hy3", true
 	case "claudeopus47", "anthropic/claudeopus47":
 		return "anthropic/claudeopus47", true
+	case "deepseekv41flash", "deepseek/deepseekv41flash":
+		return "deepseek/deepseekv41flash", true
 	default:
 		return ConfirmedCoverageBase(key)
 	}

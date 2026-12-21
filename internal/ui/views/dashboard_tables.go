@@ -190,6 +190,25 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 	})
 }
 
+func (v *DashboardView) detailLabel(d controller.Dashboard, m locales.Messages) string {
+	key := v.spec.Events.Model
+	if key == nil {
+		return v.drillLabel
+	}
+	if d.Summary.By == aggregate.ByModel && !d.SelectionPending && d.Events.QueryID == d.Summary.QueryID {
+		current := d.Events.ModelKey
+		if current == "" {
+			current = *key
+		}
+		for _, g := range d.Summary.DataGroups() {
+			if g.Key == current {
+				return displayGroupLabel(g, aggregate.ByModel, m)
+			}
+		}
+	}
+	return displayModelLabel(*key, v.drillLabel, m)
+}
+
 func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, dark bool, d controller.Dashboard, b *Business, height float32) {
 	rows := d.Events.Rows
 	columns := []string{m.Time(), m.App(), m.Model(), m.Project(), m.Input(), m.Output(), m.CacheWrite(), m.CacheRead(), m.Cost()}
@@ -212,6 +231,9 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			if row.ModelMissing {
 				return m.UnknownModel()
 			}
+			if row.Rollup != nil && row.Rollup.Label != "" {
+				return displayModelLabel(row.Model, row.Rollup.Label, m)
+			}
 			return row.Model
 		case 3:
 			if row.Rollup != nil {
@@ -232,10 +254,7 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 	}
 	components.Card(c, p, components.CardOptions{Title: m.Detail(), Actions: func() {
 		if v.drillLabel != "" {
-			label := v.drillLabel
-			if key := v.spec.Events.Model; key != nil {
-				label = displayModelLabel(*key, label, m)
-			}
+			label := v.detailLabel(d, m)
 			ui.Text(c, label).MaxWidth(260).SingleLine().Tooltip(label)
 			components.Button(c, p, components.ButtonOptions{Label: m.ClearFilter(), Kind: components.Text, OnClick: func() { v.clearDrill(); v.updateDrill(b) }})
 		}

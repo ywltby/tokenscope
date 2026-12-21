@@ -38,6 +38,39 @@ func aliasDrillOnlyRollups(t *testing.T, rows []query.EventRow, want int) {
 	}
 }
 
+func TestRoutedModelDrillAndPricing(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	const official = "deepseek/deepseek-v4.1-flash"
+	const route = "commandcode-plan/" + official
+	const bare = "deepseek-v4.1-flash"
+	const key = "deepseek/deepseekv41flash"
+	aliasDrillRawMD(t, root, `[{"id":"deepseek/deepseek-v4.1-flash","input":2,"output":5}]`)
+	var events []history.EventWrite
+	for i, raw := range []string{route, bare, official, "other/" + bare} {
+		events = append(events, aliasReviewWriteEvent(t, i, fmt.Sprintf("2026-05-28T0%d:00:00Z", i), raw, 1000, nil))
+	}
+	aliasReviewWrite(t, root, events, aliasReviewRollup(t, "2026-05-27", route, "1.5", 7, model.TokenCounts{Input: 3000}))
+	opts := aliasReviewOptions(root, aggregate.ByModel)
+	s := portModelService(t, opts)
+	view, groups := aliasReviewGroups(t, s, opts)
+	g := groups[key]
+	if len(groups) != 2 || g.Label == nil || *g.Label != "DeepSeek V4.1 Flash" || g.Requests != 10 ||
+		g.Tokens.Input.String() != "6000" || portFeeValue(g.TotalCostUSD) != "1.506" || view.Totals.Requests != 11 {
+		t.Fatalf("unexpected model groups: %+v", groups)
+	}
+	for _, filter := range []string{key, route, bare, official, modelid.IdentityKey(route)} {
+		page, err := s.QueryEvents(t.Context(), view.QueryID, query.EventFilter{Model: &filter})
+		if err != nil || page.Total != 4 || len(page.Rows) != 4 || page.ModelKey != key {
+			t.Fatalf("filter %q resolved to %q, total %d: %v", filter, page.ModelKey, page.Total, err)
+		}
+		rows := page.Rows
+		if rows[0].Model != official || rows[1].Model != bare || rows[2].Model != route || aliasReviewCostSum(t, rows[:3]) != "0.006" ||
+			rows[3].Rollup == nil || rows[3].Rollup.Label != *g.Label || !slices.Equal(rows[3].Rollup.Models, []string{route}) {
+			t.Fatalf("lost raw model, fee or rollup label for %q: %+v", filter, rows)
+		}
+	}
+}
+
 // model_alias_rollup_drilldown.rs:252/368/430. Distinct versions, empty
 // variants, unexplained channels and ambiguous bare IDs all keep their rows.
 func TestPortAliasDrillNamedVersusConfirmedIdentity(t *testing.T) {

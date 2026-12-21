@@ -182,12 +182,11 @@ func FromSnapshots(modelsDev, openRouter Snapshot) *NameCatalog {
 		}
 	}
 	for key, target := range candidates {
-		if target != "" {
-			if c.claims == nil {
-				c.claims = make(map[string]string)
-			}
-			c.claims[strings.Clone(key)] = strings.Clone(target)
+		if c.claims == nil {
+			c.claims = make(map[string]string)
 		}
+		// A discarded conflict must also block inference from an inner route.
+		c.claims[strings.Clone(key)] = strings.Clone(target)
 	}
 	return c
 }
@@ -273,6 +272,8 @@ func (c *NameCatalog) resolveNamespaced(key, base string) Resolution {
 		mdTarget = explicit
 	} else if explicit := c.claims[key]; explicit != "" {
 		mdTarget = explicit
+	} else if route, ok := c.QualifiedRoute(key); ok {
+		mdTarget = route
 	} else if _, exists := c.modelsDev.ids[key]; exists {
 		mdTarget = key
 	}

@@ -12,7 +12,18 @@ func (p *Pricing) CanonicalModelIdentity(raw string) string {
 	return p.coverage.CanonicalIdentityKey(raw)
 }
 
-func (p *Pricing) StatsModelKey(raw string) string { return p.stats.KeyFor(raw) }
+func (p *Pricing) StatsModelKey(raw string) string {
+	key := p.stats.KeyFor(raw)
+	if base, ok := p.nameCatalog().QualifiedRoute(key); ok && p.stats.KeyFor(base) == base {
+		return base
+	}
+	return key
+}
+
+// FallbackModelLabel is intentionally independent of the statistics key.
+func (p *Pricing) FallbackModelLabel(raw string) string {
+	return p.nameCatalog().RouteLabel(raw)
+}
 
 func (p *Pricing) UsageModelKey(agent model.AgentKind, raw string, missing bool) string {
 	if agent == model.MiMo && missing {
