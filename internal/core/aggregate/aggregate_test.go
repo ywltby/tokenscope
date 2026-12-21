@@ -30,6 +30,32 @@ func withPrice(t *testing.T, p *pricing.Pricing, model string, rate string) {
 	}})
 }
 
+func TestRoutedModelLabels(t *testing.T) {
+	p := pricing.New()
+	for _, tc := range []struct{ raw, label, key string }{
+		{"commandcode-plan/deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "deepseek/deepseekv41flash"},
+		{"outer/relay/deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "deepseek/deepseekv41flash"},
+		{"deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "deepseek/deepseekv41flash"},
+		{"deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "deepseek/deepseekv41flash"},
+		{"relay/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "relay/deepseekv41flash"},
+		{"relay/deepseek/deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash 1017", "deepseek/deepseekv41flash1017"},
+		{"relay/deepseek/deepseek-v4.1-flash:thinking", "deepseek-v4.1-flash:thinking", "relay/deepseek/deepseekv41flash:thinking"},
+		{"relay/vendor/X-y_Z.1-preview:free", "X-y_Z.1-preview:free", "relay/vendor/xyz1preview:free"},
+		{"a/private-model", "private-model", "a/privatemodel"},
+		{"b/private-model", "private-model", "b/privatemodel"},
+		{"relay/", "relay/", "relay/"},
+	} {
+		key := p.StatsModelKey(tc.raw)
+		label := ModelLabel(key, tc.raw, p)
+		if label != tc.label || key != tc.key || p.StatsModelKey(key) != key {
+			t.Errorf("model %q: key=%q label=%q, want %q %q", tc.raw, key, label, tc.key, tc.label)
+		}
+	}
+	if p.CanonicalModelIdentity("commandcode-plan/deepseek/deepseek-v4.1-flash") == p.CanonicalModelIdentity("deepseek-v4.1-flash") {
+		t.Fatal("stats mapping changed coverage identity")
+	}
+}
+
 func TestAggregateFourDimensionsKeepExactUnroundedCosts(t *testing.T) {
 	p := pricing.New()
 	withPrice(t, p, "v/adjacent-a", "0.1234567890123456789")

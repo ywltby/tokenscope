@@ -71,8 +71,7 @@ func modelCatalogLabel(t *testing.T, groups map[string]aggregate.Group, key, lab
 	return group
 }
 
-// model_display_name_catalog.rs:505/1350. Compare offline raw-ID
-// preservation against independently verified current claims and official IDs.
+// Weak evidence keeps the full statistical identity but displays the raw leaf.
 func TestPortDisplayCatalogAggregateOfficialAndWeakEvidence(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	paths := modelCatalogPaths(root)
@@ -83,7 +82,7 @@ func TestPortDisplayCatalogAggregateOfficialAndWeakEvidence(t *testing.T) {
 		if r.Name != "" || r.Reason != catalog.SourceUnavailable {
 			t.Fatalf("retired weak evidence must not be usable: %+v", r)
 		}
-		modelCatalogLabel(t, modelCatalogGroups(t, p, tc.raw), tc.key, tc.raw)
+		modelCatalogLabel(t, modelCatalogGroups(t, p, tc.raw), tc.key, "kimi-k3-spot")
 	}
 	for _, tc := range []struct{ target, name string }{{"moonshotai/kimi-k3", "Kimi K3"}, {"moonshotai/kimi-k3.1-pro", "Kimi K3.1 Pro"}} {
 		md := `{"fireworks-ai":{"models":{"accounts/fireworks/routers/kimi-k3-spot":{"name":"Kimi Spot","canonical_model_id":"` +
@@ -225,9 +224,37 @@ func TestPortDisplayCatalogAggregateUnusableCurrentClaims(t *testing.T) {
 			}
 		}
 		const raw = "relay/present-m"
-		g := modelCatalogLabel(t, modelCatalogGroups(t, p, raw), p.StatsModelKey(raw), raw)
+		g := modelCatalogLabel(t, modelCatalogGroups(t, p, raw), "relay/presentm", "present-m")
 		if g.CostUSD.String() != "0.0002" {
 			t.Errorf("unusable declaration %q changed billing: %+v", claim, g)
+		}
+	}
+}
+
+func TestRoutedModelFallbackHonorsFullNamesAndConflicts(t *testing.T) {
+	paths := modelCatalogPaths(testutil.RecycledTempDir(t))
+	modelCatalogFixture(t, paths, `{
+		"gateway":{"models":{
+			"deepseek/deepseek-v4.1-flash":{"name":"Private Flash"},
+			"copy-one":{"name":"gateway/copy-one"},
+			"deepseek-v4.1-flash":{"name":"deepseek-v4.1-flash"}
+		}},
+		"alpha":{"models":{"x-sample":{"name":"Alpha sample"},"custom-42":{"name":"Custom 42"}}},
+		"beta":{"models":{"x-sample":{"name":"Beta sample"}}}
+	}`, "")
+	p := pricing.Load(paths).Pricing
+	for raw, label := range map[string]string{
+		"gateway/deepseek/deepseek-v4.1-flash": "Private Flash",
+		"gateway/copy-one":                     "copy-one",
+		"outer/gateway/copy-one":               "copy-one",
+		"gateway/deepseek-v4.1-flash":          "DeepSeek V4.1 Flash",
+		"relay/alpha/x-sample":                 "Alpha sample",
+		"relay/x-sample":                       "x-sample",
+		"relay/custom-42":                      "Custom 42",
+		"~router/custom-42":                    "custom-42",
+	} {
+		if got := aggregate.ModelLabel(p.StatsModelKey(raw), raw, p); got != label {
+			t.Errorf("label %q = %q, want %q", raw, got, label)
 		}
 	}
 }

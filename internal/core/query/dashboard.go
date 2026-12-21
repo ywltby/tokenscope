@@ -40,7 +40,7 @@ func (s *Snapshot) dashboardChecksum(ctx context.Context, d savedDashboard) (str
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal([]any{"dashboard-summary-v1", s.generation, count, highest, p.Agent, p.PricingRevision,
+	raw, err := json.Marshal([]any{"dashboard-summary-v2", s.generation, count, highest, p.Agent, p.PricingRevision,
 		p.TZLabel, p.Timezone.String(), p.RollupSelection, d.Rows, d.RecordBytes, d.Groups})
 	if err != nil {
 		return "", err

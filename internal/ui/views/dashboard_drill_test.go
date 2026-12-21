@@ -20,6 +20,33 @@ type delayedDrill struct {
 	begins  int
 }
 
+func TestRoutedModelDetailLabels(t *testing.T) {
+	label := "DeepSeek V4.1 Flash"
+	key := "deepseek/deepseekv41flash"
+	const raw = "commandcode-plan/deepseek/deepseek-v4.1-flash"
+	f := &usageFixture{
+		r: report.SummaryReport{QueryID: "frozen", PricingRevision: "p1", By: aggregate.ByModel,
+			Groups: []aggregate.Group{{Key: key, Label: &label, Requests: 2}}, Totals: aggregate.Group{Requests: 2}},
+		events: []query.EventRow{
+			{Agent: model.ClaudeCode, Model: raw, RowID: "native", TS: "2026-11-03"},
+			{Agent: model.ClaudeCode, Model: key, RowID: "daily", Rollup: &query.RollupRowMeta{Day: "2026-11-02", Label: label}},
+		},
+	}
+	spec := controller.QuerySpec{Options: report.SummaryOptions{By: aggregate.ByModel}, Events: query.EventFilter{Model: &key}}
+	c := controller.New(controller.Deps{Context: t.Context(), Query: f, Initial: spec})
+	defer c.Close()
+	<-c.Refresh(controller.RefreshFilter)
+	v := readyRoot(t, &Business{Dashboard: c, Initial: spec, DrillLabel: "previous-channel-label"})
+	tt := newViewTester(v.Render, 1280, 820)
+	tt.SetLocale("en")
+	tt.Scroll(40, 700, 0, 4000)
+	tt.Frame()
+	absent(t, tt, "previous-channel-label")
+	if rows := dashboardColumn(t, tt, "Request details", 3); len(rows) != 2 || rows[0] != raw || rows[1] != label {
+		t.Fatalf("native and daily labels: %v", rows)
+	}
+}
+
 func (f *delayedDrill) QueryBegin(ctx context.Context, opts report.SummaryOptions, collect bool) (query.QueryHandle, error) {
 	f.begins++
 	return f.usageFixture.QueryBegin(ctx, opts, collect)

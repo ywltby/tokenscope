@@ -30,6 +30,7 @@ func TestEmbeddedFrozenCatalog(t *testing.T) {
 		{"ANTHROPIC/Claude_Opus_5_5", "Claude Opus 5.5", "anthropic/claude-opus-5-5"},
 		{"openrouter/z-ai/glm-5-2", "GLM-5.2", "zhipuai/glm-5.2"},
 		{"tencent-token-plan/glm-5-2", "GLM-5.2", "zhipuai/glm-5.2"},
+		{"commandcode-plan/deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "deepseek/deepseek-v4.1-flash"},
 	} {
 		got := c.Resolve(tc.raw, "")
 		want := Resolution{tc.name, tc.canonical, "models.json", ResolvedCatalog, Matched, UnavailableNotSynced}

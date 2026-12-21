@@ -102,6 +102,9 @@ type EventFilter struct {
 }
 
 type EventList struct {
+	// ModelKey lets a restored drill use the current summary label even
+	// when its saved filter predates a new grouping rule.
+	ModelKey             string                `json:"-"`
 	QueryID              string                `json:"query_id"`
 	PricingRevision      string                `json:"pricing_revision"`
 	Rows                 []EventRow            `json:"rows"`
@@ -351,6 +354,7 @@ func (s *Snapshot) events(ctx context.Context, filter EventFilter) (EventList, e
 		if !modelid.IsTaggedKey(key) {
 			key = s.Pricing().StatsModelKey(key)
 		}
+		out.ModelKey = key
 		modelKey = &key
 	}
 	drill, after, limit := drillFingerprint(filter, modelKey), 0, 200

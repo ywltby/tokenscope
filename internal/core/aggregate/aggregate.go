@@ -434,7 +434,7 @@ func dateKey(t time.Time) string {
 }
 
 // ModelLabel resolves group labels from trusted model-name evidence and keeps
-// the stable raw representative as the final display fallback.
+// the stable representative's original leaf as the final display fallback.
 func ModelLabel(key, representative string, p *pricing.Pricing) string {
 	if modelid.IsTaggedKey(key) {
 		return representative
@@ -464,11 +464,11 @@ func ModelLabel(key, representative string, p *pricing.Pricing) string {
 		return label
 	}
 	for _, candidate := range []string{key, representative} {
-		if got := p.DisplayNameResolutionFor(candidate); got.Source != "none" {
+		if got := p.DisplayNameResolutionFor(candidate); got.HasLabelFor(representative) {
 			return got.Name
 		}
 	}
-	return representative
+	return p.FallbackModelLabel(representative)
 }
 
 func (s *State) Finish() (Aggregated, error) {
