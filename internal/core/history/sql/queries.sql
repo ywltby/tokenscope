@@ -14,6 +14,9 @@ WHERE key > sqlc.arg(after_key)
 ORDER BY key
 LIMIT sqlc.arg(batch_size);
 
+-- name: HasStoredUsage :one
+SELECT EXISTS(SELECT 1 FROM usage_events) OR EXISTS(SELECT 1 FROM ccs_daily_usage);
+
 -- name: ScanEventsPage :many
 SELECT * FROM usage_events
 WHERE (app = coalesce(sqlc.narg(app_filter), app))
@@ -45,6 +48,16 @@ SELECT * FROM usage_events WHERE id IN (sqlc.slice('ids')) LIMIT 256;
 SELECT id, app, ts_seconds, ts_nanos, model_raw, model_missing, project_key, input_tokens, output_tokens,
   cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
 FROM usage_events WHERE id IN (sqlc.slice('ids')) LIMIT 256;
+
+-- name: ScanDashboard :many
+SELECT id, app, ts_seconds, ts_nanos, record_id, model_raw, model_missing, project_key,
+  input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
+FROM usage_events
+WHERE (app = coalesce(sqlc.narg(app_filter), app))
+  AND (app = 'claude-code' OR origin_rank >= 1)
+  AND (ts_seconds, ts_nanos, id) < (sqlc.arg(before_second), sqlc.arg(before_nanos), sqlc.arg(before_id))
+ORDER BY ts_seconds DESC, ts_nanos DESC, id DESC
+LIMIT 256;
 
 -- name: DistinctQueryModelIdentities :many
 SELECT DISTINCT model_identity FROM usage_events
@@ -528,6 +541,12 @@ WHERE app=sqlc.arg(app) AND root=sqlc.arg(root) AND path=sqlc.arg(path)
 -- name: DeleteSourceFingerprints :execrows
 DELETE FROM source_files;
 
+-- name: CoverageIdentities :many
+SELECT DISTINCT model_identity FROM usage_events
+WHERE (sqlc.narg(model_after) IS NULL OR model_identity > sqlc.narg(model_after))
+ORDER BY model_identity
+LIMIT 256;
+
 -- name: ScanCoverageEvents :many
 SELECT id, app, ts_seconds, ts_nanos, model_raw, input_tokens, output_tokens,
   cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
@@ -535,6 +554,7 @@ FROM usage_events
 WHERE (app = coalesce(sqlc.narg(app_filter), app))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND (ts_seconds, ts_nanos, id) > (sqlc.arg(after_second), sqlc.arg(after_nanos), sqlc.arg(after_id))
-  AND model_identity IN (sqlc.slice('model_identities'))
+  AND model_identity = sqlc.arg(model_identity)
+  AND ts_seconds < sqlc.arg(end_second)
 ORDER BY ts_seconds, ts_nanos, id
 LIMIT 256;

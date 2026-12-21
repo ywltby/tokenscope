@@ -61,11 +61,18 @@ type SummaryOptions struct {
 	Refresh                                                                 bool
 	// RequireNewRound waits for the collection gate without joining an older
 	// flight. Unlike Refresh, it still reuses unchanged file checkpoints.
-	RequireNewRound   bool
+	RequireNewRound bool
+	// CollectedGeneration identifies a just-completed scan that requested
+	// this automatic refresh. A timer tick or a filter change has no receipt.
+	CollectedGeneration uint64
+	// RegroupFrom identifies the displayed generation on a dimension-only
+	// change. A successful scan of an empty database can have generation 0.
+	RegroupFrom       *uint64
 	resetFingerprints bool
 }
 
 type SummaryReport struct {
+	HistoryOnly            bool                     `json:"-"`
 	MiMoDiagnostics        []SourceFault            `json:"-"`
 	MiMoRuntimeRevision    uint64                   `json:"-"`
 	QueryID                string                   `json:"query_id"`
@@ -103,11 +110,14 @@ type ServiceConfig struct {
 	Queries query.Config
 	Tracker *collectionstatus.Tracker
 	Clock   func() time.Time
+	// StartupHistory runs before indexing, outside the collection gate. The
+	// handle describes the frozen inputs, with no live ID or cursor yet.
+	StartupHistory func(SummaryOptions, query.QueryHandle)
 }
 
 type preparedSummary struct {
+	historyOnly    bool
 	pendingProxies uint64
-	by             aggregate.GroupBy
 	agent          model.AgentKind
 	collection     *CollectionSnapshot
 	warningSources []warningOwners
@@ -127,11 +137,12 @@ type collectionFlight struct {
 }
 
 type Service struct {
-	queries *query.Manager
-	tracker *collectionstatus.Tracker
-	prices  pricing.Loader
-	now     func() time.Time
-	resolve func(*string) (*time.Location, string, error)
+	startupHistory func(SummaryOptions, query.QueryHandle)
+	queries        *query.Manager
+	tracker        *collectionstatus.Tracker
+	prices         pricing.Loader
+	now            func() time.Time
+	resolve        func(*string) (*time.Location, string, error)
 
 	mu       sync.Mutex
 	history  map[string]*history.DB
@@ -155,7 +166,7 @@ func NewService(cfg ServiceConfig) *Service {
 	if cfg.Tracker == nil {
 		cfg.Tracker = collectionstatus.Global()
 	}
-	return &Service{queries: query.NewManager(cfg.Queries), tracker: cfg.Tracker, now: cfg.Clock, resolve: timeutil.ResolveTZ,
+	return &Service{queries: query.NewManager(cfg.Queries), tracker: cfg.Tracker, now: cfg.Clock, resolve: timeutil.ResolveTZ, startupHistory: cfg.StartupHistory,
 		history: make(map[string]*history.DB), sourceStates: make(map[string]*sourceDiagnostics), flights: make(map[string]*collectionFlight)}
 }
 
@@ -270,15 +281,29 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 		if err != nil {
 			return query.Prepared{}, err
 		}
+		if p.historyOnly && s.startupHistory != nil {
+			gen, err := p.read.Generation(call)
+			if err != nil {
+				_ = p.read.Close()
+				return query.Prepared{}, err
+			}
+			s.startupHistory(opts, query.QueryHandle{Generation: gen, PricingRevision: p.collection.PricingRevision,
+				Timezone: label, Range: query.NewRangeView(rng)})
+		}
 		rollups, err := p.read.DailyRollups(call, opts.Agent)
 		if err != nil {
 			_ = p.read.Close()
 			return query.Prepared{}, err
 		}
-		selection, err := selectRollups(call, p.read, rollups, opts.By, rng, label, opts.Agent, opts.Rollups, p.collection.Pricing)
-		if err != nil {
-			_ = p.read.Close()
-			return query.Prepared{}, err
+		var selectCoverage func() (aggregate.RollupSelection, error)
+		reuseCoverage := false
+		if len(rollups) > 0 && opts.Rollups != DetailOnly {
+			selectCoverage = func() (aggregate.RollupSelection, error) {
+				return selectRollups(call, p.read, rollups, opts.By, rng, label, opts.Agent, opts.Rollups, p.collection.Pricing)
+			}
+			// A day grouping excludes foreign source zones even when an
+			// all-time model/project grouping accepts them.
+			reuseCoverage = rng.Kind() == timeutil.RangeUnbounded && !slices.ContainsFunc(rollups, func(r history.StoredRollup) bool { return r.SourceTZ != label })
 		}
 		var pending uint64
 		if includeAgent(opts.Agent, model.ClaudeCode) {
@@ -292,15 +317,17 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 		retained := collectionBytes(p.collection) + cap(sources)*int(unsafe.Sizeof(warningOwners{}))
 		return query.Prepared{Read: p.read, Pricing: p.collection.Pricing, PricingRevision: p.collection.PricingRevision,
 			MainFingerprint: p.collection.SourceFingerprint, AsOf: opts.AsOf, Timezone: loc, TZLabel: label, Range: rng, Agent: opts.Agent,
-			By: opts.By, Auto: opts.Trigger == Auto, Warnings: warnings, RollupSelection: selection,
-			Collection:              preparedSummary{by: opts.By, agent: collectionAgent(opts.Agent), collection: p.collection, warningSources: sources, pendingProxies: pending},
+			By: opts.By, Auto: opts.Trigger == Auto, Warnings: warnings, PrefetchSummary: true,
+			SelectRollups: selectCoverage, ReuseRollups: reuseCoverage,
+			Collection:              preparedSummary{agent: collectionAgent(opts.Agent), collection: p.collection, warningSources: sources, pendingProxies: pending, historyOnly: p.historyOnly},
 			CollectionRetainedBytes: retained}, nil
 	})
 }
 
 type pinnedCollection struct {
-	read       *history.ReadSnapshot
-	collection *CollectionSnapshot
+	read        *history.ReadSnapshot
+	collection  *CollectionSnapshot
+	historyOnly bool
 }
 
 func (s *Service) pinCollection(ctx context.Context, opts SummaryOptions, collect bool) (pinnedCollection, error) {
@@ -407,6 +434,26 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 		}
 	}
 	prices := s.prices.LoadCached(opts.PricingPaths, opts.PricingIndexPath)
+	// Only a cold dashboard read may precede discovery. Keep empty databases
+	// on the regular collection path, including first-time legacy migration.
+	if opts.Trigger == Startup && !collect && !opts.Refresh {
+		read, err := db.ReadSnapshot(context.WithoutCancel(ctx))
+		if err != nil {
+			return pinnedCollection{}, err
+		}
+		found, err := read.HasStoredUsage(ctx)
+		if err == nil && found {
+			current := &CollectionSnapshot{Pricing: prices.Pricing, PricingRevision: prices.Signature}
+			for _, w := range prices.Warnings() {
+				current.Warnings = append(current.Warnings, CollectionWarning{Message: w})
+			}
+			return pinnedCollection{read: read, collection: current, historyOnly: true}, nil
+		}
+		if err = errors.Join(err, read.Close()); err != nil {
+			return pinnedCollection{}, err
+		}
+		collect = true
+	}
 	key, needsSourceCheck := collectionKey(opts, prices.Signature)
 	gen, err := db.Generation(ctx)
 	if err != nil {
@@ -416,6 +463,12 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 	current := s.recent.value
 	requestedAgent := collectionAgent(opts.Agent)
 	covered := s.recent.agent == "" || s.recent.agent == requestedAgent
+	// Do not reopen live WAL sources just to display the round that read
+	// them. A changed root, price, generation or incomplete scan still wins.
+	if (opts.Trigger == Auto && opts.CollectedGeneration != 0 && opts.CollectedGeneration == gen) ||
+		(opts.Trigger == Manual && !opts.RequireNewRound && opts.RegroupFrom != nil && *opts.RegroupFrom == gen) {
+		needsSourceCheck = false
+	}
 	if collect || opts.Refresh || current == nil || key != s.recent.key || !covered || gen != current.Generation || current.RetryRequired || needsSourceCheck || !prices.Cacheable {
 		tracker := start()
 		if err := acceptance.Record("collect_round_start", nil); err != nil {
@@ -525,45 +578,45 @@ func (s *Service) QuerySummary(ctx context.Context, id string) (result SummaryRe
 		if !ok {
 			return errors.New("查询会话缺少汇总上下文")
 		}
-		p, zone := snapshot.Pricing(), snapshot.Timezone()
-		agg := aggregate.NewState(state.by, zone, p)
 		rollups := snapshot.RollupSelection()
-		agg.SetCoveredDetail(rollups.CoveredDetail)
-		if err := snapshot.ForEachSummary(ctx, agg.PushEvent); err != nil {
-			return err
-		}
-		for _, row := range rollups.Contributions {
-			if err := agg.PushRollup(row); err != nil {
-				return err
-			}
-		}
-		finished, err := agg.Finish()
+		finished, err := snapshot.Aggregate(ctx)
 		if err != nil {
 			return err
 		}
-		sources := []SourceReport{}
-		for _, source := range state.collection.Sources {
-			if state.agent == "" || source.Agent == state.agent {
-				sources = append(sources, source)
-			}
-		}
-		var zcodeDiagnostics []SourceFault
-		var zcodeRuntimeRevision uint64
-		if state.agent == "" || state.agent == model.ZCode {
-			zcodeDiagnostics = slices.Clone(state.collection.zcodeFaults)
-			zcodeRuntimeRevision = state.collection.zcodeRuntimeRevision
-		}
-		result = SummaryReport{ZCodeDiagnostics: zcodeDiagnostics, ZCodeRuntimeRevision: zcodeRuntimeRevision, QueryID: id, PricingRevision: state.collection.PricingRevision, Timezone: snapshot.TZLabel(), By: finished.By,
-			Groups: finished.Groups, Totals: finished.Totals, Sources: sources, Warnings: snapshot.Warnings(), warningSources: state.warningSources,
+		result = SummaryReport{HistoryOnly: state.historyOnly, QueryID: id, PricingRevision: state.collection.PricingRevision, Timezone: snapshot.TZLabel(), By: finished.By,
+			Groups: finished.Groups, Totals: finished.Totals, Warnings: snapshot.Warnings(), warningSources: state.warningSources,
 			RollupCoverage: copyRollupCoverage(rollups.Coverage), GeneratedAt: snapshot.AsOfText(), Range: snapshot.RangeView()}
-		if state.agent == "" || state.agent == model.MiMo {
-			result.MiMoDiagnostics = slices.Clone(state.collection.mimoFaults)
-			result.MiMoRuntimeRevision = state.collection.mimoRuntimeRevision
-		}
+		result.setSources(state.collection, state.agent)
 		result.AmbiguousClaudeProxies = state.pendingProxies
 		return nil
 	})
 	return result, err
+}
+
+func (r *SummaryReport) setSources(c *CollectionSnapshot, agent model.AgentKind) {
+	r.Sources = []SourceReport{}
+	for _, source := range c.Sources {
+		if agent == "" || source.Agent == agent {
+			r.Sources = append(r.Sources, source)
+		}
+	}
+	if agent == "" || agent == model.ZCode {
+		r.ZCodeDiagnostics = slices.Clone(c.zcodeFaults)
+		r.ZCodeRuntimeRevision = c.zcodeRuntimeRevision
+	}
+	if agent == "" || agent == model.MiMo {
+		r.MiMoDiagnostics = slices.Clone(c.mimoFaults)
+		r.MiMoRuntimeRevision = c.mimoRuntimeRevision
+	}
+}
+
+// WithSources fills in startup diagnostics without replacing an unchanged
+// transaction. The caller checks the query ID, generation and pricing revision.
+func (r SummaryReport) WithSources(c *CollectionSnapshot, agent *model.AgentKind) SummaryReport {
+	r.setSources(c, collectionAgent(agent))
+	r.Warnings, r.warningSources = c.warningMessages(agent)
+	r.HistoryOnly = false
+	return r
 }
 
 func (s *Service) Summary(ctx context.Context, opts SummaryOptions) (SummaryReport, error) {
@@ -584,10 +637,23 @@ func (s *Service) QueryEventsWithLegacyModel(ctx context.Context, id string, f q
 
 func (s *Service) Release(id string) bool { return s.queries.Release(id) }
 
+func (s *Service) WarmGroups(ctx context.Context, id string) <-chan struct{} {
+	return s.queries.WarmGroups(ctx, id)
+}
+
 func (s *Service) CollectOnly(ctx context.Context, opts SummaryOptions) (uint64, bool, error) {
+	c, err := s.CollectSnapshot(ctx, opts)
+	if c == nil {
+		return 0, false, err
+	}
+	return c.Generation, c.Changed, err
+}
+
+// CollectSnapshot returns the read-only metadata of this exact round.
+func (s *Service) CollectSnapshot(ctx context.Context, opts SummaryOptions) (*CollectionSnapshot, error) {
 	resolved, err := opts.withPaths()
 	if err != nil {
-		return 0, false, err
+		return nil, err
 	}
 	if resolved.AsOf.IsZero() {
 		resolved.AsOf = s.now().UTC()
@@ -597,7 +663,7 @@ func (s *Service) CollectOnly(ctx context.Context, opts SummaryOptions) (uint64,
 	}
 	p, err := s.pinCollection(ctx, resolved, true)
 	if err != nil {
-		return 0, false, err
+		return nil, err
 	}
-	return p.collection.Generation, p.collection.Changed, p.read.Close()
+	return p.collection, p.read.Close()
 }

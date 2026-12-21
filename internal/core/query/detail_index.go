@@ -34,22 +34,31 @@ type detailBuilder struct {
 const maxDetailIndexBytes = MaxRetainedQueryBytes / 16
 
 func (s *Snapshot) newDetailBuilder() detailBuilder {
-	switch s.prepared.By {
-	case aggregate.ByDay, aggregate.ByModel, aggregate.ByProject:
-	default:
-		return detailBuilder{}
-	}
 	s.details.mu.Lock()
 	defer s.details.mu.Unlock()
-	if s.details.groups != nil || len(s.rows) > maxDetailIndexBytes/int(unsafe.Sizeof(int(0))) {
+	if s.details.groups != nil {
 		return detailBuilder{}
 	}
-	return detailBuilder{positions: make(map[string][]int)}
+	return indexFor(s.prepared.By, len(s.rows))
+}
+
+func indexFor(by aggregate.GroupBy, n int) detailBuilder {
+	if n <= maxDetailIndexBytes/int(unsafe.Sizeof(int(0))) {
+		switch by {
+		case aggregate.ByDay, aggregate.ByModel, aggregate.ByProject:
+			return detailBuilder{positions: make(map[string][]int)}
+		}
+	}
+	return detailBuilder{}
 }
 
 func (b *detailBuilder) add(s *Snapshot, e model.UsageEvent, position int) {
+	b.addFor(s, s.prepared.By, aggregate.Event{TS: e.TS, Agent: e.Agent, Model: e.Model, Project: e.Project, ModelMissing: e.ModelMissing}, position)
+}
+
+func (b *detailBuilder) addFor(s *Snapshot, by aggregate.GroupBy, e aggregate.Event, position int) {
 	var key string
-	switch s.prepared.By {
+	switch by {
 	case aggregate.ByModel:
 		key = s.Pricing().UsageModelKey(e.Agent, e.Model, e.ModelMissing)
 	case aggregate.ByProject:
@@ -57,6 +66,10 @@ func (b *detailBuilder) add(s *Snapshot, e model.UsageEvent, position int) {
 	case aggregate.ByDay:
 		key = civilDate(e.TS.In(s.Timezone()))
 	}
+	b.addKey(key, position)
+}
+
+func (b *detailBuilder) addKey(key string, position int) {
 	prev := b.positions[key]
 	if prev == nil {
 		b.charge.add(len(key), int(unsafe.Sizeof(detailGroup{})))
@@ -70,14 +83,19 @@ func (b *detailBuilder) add(s *Snapshot, e model.UsageEvent, position int) {
 	b.positions[key] = next
 }
 
-func (s *Snapshot) publishDetailIndex(b detailBuilder) {
-	if len(b.positions) == 0 {
-		return
-	}
+func (b *detailBuilder) groups() []detailGroup {
 	groups := make([]detailGroup, 0, len(b.positions))
 	for key, pos := range b.positions {
 		groups = append(groups, detailGroup{strings.Clone(key), pos})
 	}
+	return groups
+}
+
+func (s *Snapshot) publishDetailIndex(b detailBuilder) {
+	if len(b.positions) == 0 {
+		return
+	}
+	groups := b.groups()
 	slices.SortFunc(groups, func(a, b detailGroup) int { return strings.Compare(a.key, b.key) })
 	s.details.mu.Lock()
 	defer s.details.mu.Unlock()

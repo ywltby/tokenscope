@@ -1678,6 +1678,16 @@ func (msgs Messages) Refreshing() string {
 	return Catalog.Format(msgs.locale, "refreshing", nil)
 }
 
+// StartupPreview says "上次汇总 · 正在更新…"
+// in the language the app shows.
+func StartupPreview() string { return In(i18n.Locale()).StartupPreview() }
+
+// StartupPreview says "上次汇总 · 正在更新…"
+// in the language of msgs.
+func (msgs Messages) StartupPreview() string {
+	return Catalog.Format(msgs.locale, "startupPreview", nil)
+}
+
 // Updated says "已更新"
 // in the language the app shows.
 func Updated() string { return In(i18n.Locale()).Updated() }

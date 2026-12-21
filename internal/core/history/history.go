@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ncruces/go-sqlite3"
@@ -28,10 +29,11 @@ const legacyMigrationKey = "legacy_cache_migration"
 // DB owns the app-managed writer and a separate reader pool. A frozen reader
 // can coexist with a writer in WAL mode without pinning the sole writer slot.
 type DB struct {
-	db     *sql.DB
-	reader *sql.DB
-	path   string
-	clock  func() time.Time
+	lastAppend atomic.Pointer[appendBatch]
+	db         *sql.DB
+	reader     *sql.DB
+	path       string
+	clock      func() time.Time
 }
 
 func Open(ctx context.Context, path string) (*DB, error) {
@@ -257,9 +259,10 @@ func (d *DB) LegacyMigrated(ctx context.Context) (bool, error) {
 }
 
 type ReadSnapshot struct {
-	tx   *sql.Tx
-	q    *sqlcgen.Queries
-	path string
+	owner *DB
+	tx    *sql.Tx
+	q     *sqlcgen.Queries
+	path  string
 }
 
 func (d *DB) ReadSnapshot(ctx context.Context) (*ReadSnapshot, error) {
@@ -267,7 +270,7 @@ func (d *DB) ReadSnapshot(ctx context.Context) (*ReadSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ReadSnapshot{tx: tx, q: sqlcgen.New(d.reader).WithTx(tx), path: d.path}, nil
+	return &ReadSnapshot{tx: tx, q: sqlcgen.New(d.reader).WithTx(tx), path: d.path, owner: d}, nil
 }
 
 func (s *ReadSnapshot) Close() error {

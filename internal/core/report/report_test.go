@@ -71,6 +71,58 @@ func TestCollectorMovedClaudeCopyRemainsOneFact(t *testing.T) {
 	}
 }
 
+func TestPrecomputeDoesNotMixDayAndForeignRollups(t *testing.T) {
+	ctx, root := t.Context(), testutil.RecycledTempDir(t)
+	service := NewService(ServiceConfig{Tracker: collectionstatus.New(), Queries: query.Config{PrecomputeGroups: true}})
+	defer service.Close()
+	db, err := service.openHistory(ctx, filepath.Join(root, "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := rollupTestInstant(t, "2026-05-11T00:30:00Z")
+	if _, err = db.WriteCollected(ctx, []history.EventWrite{rollupTestEvent("only", "sample", "sample", at, 1, 1)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	row := rollupTestRow("test", "sample", "Asia/Shanghai", 4, 20, 20, nil, false).DailyRollupWrite
+	row.LogicalSource = "ccs"
+	row.InputSemantics = 2
+	run := history.ImportRunRecord{LogicalSource: "ccs", SourcePath: filepath.Join(root, "fixture.db"), SourceSchema: "daily",
+		StartedUTC: "2026-05-12T00:00:00Z", Status: "committed", ImportRevision: history.ImportRunRevisionDecimalCost}
+	if _, err = db.ApplyRollupImport(ctx, []history.DailyRollupWrite{row}, history.KeepExisting, run, nil); err != nil {
+		t.Fatal(err)
+	}
+	zone := "UTC"
+	opts := SummaryOptions{DataDir: root, AsOf: at.AddDate(0, 0, 2), Timezone: &zone, SourcePlans: []SourcePlan{}}
+	var prev string
+	for _, step := range []struct {
+		by       aggregate.GroupBy
+		mode     RollupsMode
+		requests uint64
+		mismatch bool
+	}{
+		{aggregate.ByModel, RollupsAuto, 4, false},
+		{aggregate.ByDay, RollupsAuto, 1, true},
+		{aggregate.ByProject, RollupsAuto, 4, false},
+		{aggregate.ByAgent, DetailOnly, 1, false},
+		{aggregate.ByAgent, RollupsAuto, 4, false},
+	} {
+		opts.By, opts.Rollups = step.by, step.mode
+		h, err := service.QueryBegin(ctx, opts, prev == "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prev != "" {
+			service.Release(prev)
+		}
+		prev = h.QueryID
+		got, err := service.QuerySummary(ctx, h.QueryID)
+		if err != nil || got.Totals.Requests != step.requests || (got.RollupCoverage.TimezoneMismatch != nil) != step.mismatch {
+			t.Fatalf("%s %s: requests=%d coverage=%+v err=%v", step.by, step.mode, got.Totals.Requests, got.RollupCoverage, err)
+		}
+		<-service.WarmGroups(ctx, h.QueryID)
+	}
+}
+
 func TestWindowsChinaLocalAndExplicitShanghaiYieldEqualCCSRollups(t *testing.T) {
 	ctx := context.Background()
 	root := testutil.RecycledTempDir(t)

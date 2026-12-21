@@ -38,7 +38,12 @@ func (r RangeView) MarshalJSON() ([]byte, error) {
 }
 
 func (s *Snapshot) RangeView() *RangeView {
-	r := s.Range()
+	return NewRangeView(s.Range())
+}
+
+// NewRangeView describes already frozen boundaries, including the end of a
+// rolling range. It never consults the system clock.
+func NewRangeView(r timeutil.QueryRange) *RangeView {
 	switch r.Kind() {
 	case timeutil.RangeDay:
 		from, to := r.DateBounds()

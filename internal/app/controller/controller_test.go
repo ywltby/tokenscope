@@ -4,14 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/ywltby/tokenscope/internal/app/controller"
+	"github.com/ywltby/tokenscope/internal/core/aggregate"
+	"github.com/ywltby/tokenscope/internal/core/collectionstatus"
+	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
+	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
 type queryCalls struct {
@@ -92,6 +98,47 @@ func awaitController(t *testing.T, done <-chan struct{}) {
 	}
 }
 
+func TestRegroupReusesCompletedScanOnlyForSameFilters(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	source := filepath.Join(root, "profile")
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	tracker := collectionstatus.New()
+	service := report.NewService(report.ServiceConfig{Tracker: tracker, Queries: query.Config{PrecomputeGroups: true}})
+	defer service.Close()
+	spec := controller.QuerySpec{Options: report.SummaryOptions{
+		DataDir: filepath.Join(root, "state"), By: aggregate.ByModel,
+		SourcePlans: []report.SourcePlan{{Agent: model.AntigravityCLI, Root: source}},
+	}}
+	c := controller.New(controller.Deps{Context: t.Context(), Query: service, Initial: spec})
+	defer c.Close()
+	var previous string
+	check := func(done <-chan struct{}, rounds uint64) {
+		t.Helper()
+		awaitController(t, done)
+		s := c.Snapshot()
+		if s.SummaryError != nil || s.EventsError != nil || s.Query.QueryID == previous {
+			t.Fatalf("expected fresh query, got %q, %v / %v", s.Query.QueryID, s.SummaryError, s.EventsError)
+		}
+		previous = s.Query.QueryID
+		if status := tracker.Snapshot(); status.RunID != rounds || status.Phase != collectionstatus.Succeeded {
+			t.Fatalf("scan count = %d, want %d, phase %v", status.RunID, rounds, status.Phase)
+		}
+	}
+	check(c.Refresh(controller.RefreshManual), 1)
+	spec.Options.By = aggregate.ByProject
+	check(c.SetQuery(spec), 1)
+	spec.Options.By = aggregate.ByAgent
+	days := uint32(7)
+	spec.Options.Range.Days = &days
+	check(c.SetQuery(spec), 2)
+	spec.Options.By = aggregate.ByDay
+	check(c.SetQuery(spec), 2)
+	check(c.Refresh(controller.RefreshManual), 3)
+	check(c.Refresh(controller.RefreshAuto), 4)
+}
+
 func TestExpiredQueryRecoversAsOneNewBatch(t *testing.T) {
 	f := &queryCalls{expire: true}
 	c := controller.New(controller.Deps{Context: t.Context(), Query: f})
@@ -115,6 +162,27 @@ func TestExpiredQueryRecoversAsOneNewBatch(t *testing.T) {
 	}
 	f.assertTrace(t, "begin 1 true", "summary 1", "events 1 first", "events 1 1:3",
 		"begin 2 false", "summary 2", "events 2 first", "release 1")
+}
+
+func TestStartupPreviewCannotFollowANewSelection(t *testing.T) {
+	hold := make(chan struct{})
+	c := controller.New(controller.Deps{Context: t.Context(), Query: &queryCalls{hold: hold}})
+	defer c.Close()
+	done := c.Refresh(controller.RefreshStartup)
+	c.ShowPreview(aggregate.Group{Requests: 7})
+	if d := c.Snapshot(); d.Preview == nil || d.Query.QueryID != "" || c.LoadMore() != nil {
+		t.Fatal("the temporary total must not supply a live page")
+	}
+	c.SetQuery(controller.QuerySpec{Options: report.SummaryOptions{By: aggregate.ByModel}})
+	c.ShowPreview(aggregate.Group{Requests: 8})
+	if d := c.Snapshot(); d.Preview != nil || !d.SelectionPending {
+		t.Fatal("late preview leaked into the new selection")
+	}
+	close(hold)
+	awaitController(t, done)
+	if d := c.Snapshot(); d.Preview != nil || d.Query.QueryID != "2" {
+		t.Fatalf("did not publish latest query: %+v", d)
+	}
 }
 
 func TestHiddenRefreshCoalescesWithoutDroppingRetainedView(t *testing.T) {

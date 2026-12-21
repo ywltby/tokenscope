@@ -2,6 +2,7 @@ package report
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -197,7 +198,7 @@ func TestRollupSelectionKeepsSameDayModelSeparateAcrossSourceZones(t *testing.T)
 	}
 	a := aggregate.NewState(aggregate.ByModel, time.UTC, p)
 	a.SetCoveredDetail(got.CoveredDetail)
-	if err := read.ScanCoverageEvents(ctx, &w.App, []string{modelRaw, modelRaw}, a.PushEvent); err != nil {
+	if err := read.ScanCoverageEvents(ctx, &w.App, modelRaw, detailAt.Unix(), detailAt.Unix()+1, a.PushEvent); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.PushRollup(got.Contributions[0]); err != nil {
@@ -247,5 +248,31 @@ func TestRollupSelectionTimeBoundsAndScope(t *testing.T) {
 	got, err = selectRollups(ctx, nil, rows[3:], aggregate.ByModel, r, "UTC", nil, RollupsAuto, p)
 	if err != nil || got.Coverage.RollupsExcludedForInstantRange {
 		t.Fatalf("instant scope without intersecting date must not warn = %+v: %v", got, err)
+	}
+}
+
+func TestRollupSelectionPagesIdentitiesAndMergesOverlappingWindows(t *testing.T) {
+	// Same timestamp page ties, plus enough distinct models to put the
+	// requested one on the second page of the covering index.
+	at := rollupTestInstant(t, "2026-05-10T16:00:00Z")
+	var writes []history.EventWrite
+	for i := range 257 {
+		key := fmt.Sprintf("other%03d", i)
+		writes = append(writes, rollupTestEvent(key, key, key, at, 1, 1),
+			rollupTestEvent("wanted"+key, "z-model", "zmodel", at, 1, 1))
+	}
+	for _, offset := range []int{1, 8} {
+		writes = append(writes, rollupTestEvent(fmt.Sprint(offset), "z-model", "zmodel", at.AddDate(0, 0, offset), 1, 1))
+	}
+	read := rollupTestRead(t, rollupTestHistory(t, writes))
+	var rows []history.StoredRollup
+	for _, day := range []string{"2026-05-11", "2026-05-12", "2026-05-19"} {
+		row := rollupTestRow(day, "z-model", "Asia/Shanghai", 300, 300, 300, nil, false)
+		row.Day = day
+		rows = append(rows, row)
+	}
+	got, err := selectRollups(t.Context(), read, rows, aggregate.ByModel, rollupTestRange(t, timeutil.QueryRangeOptions{}, time.UTC), "UTC", nil, RollupsAuto, pricing.New())
+	if err != nil || len(got.CoveredDetail) != 3 || got.Coverage.CoveredDetailTokens.Input.String() != "259" {
+		t.Fatalf("lost or duplicated covered detail: %+v, %v", got.Coverage, err)
 	}
 }

@@ -161,6 +161,7 @@
   "byApp": "按应用",
   "refresh": "刷新",
   "refreshing": "刷新中…",
+  "startupPreview": "上次汇总 · 正在更新…",
   "updated": "已更新",
   "reading": "正在读取",
   "readFailed": "读取失败",

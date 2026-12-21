@@ -901,10 +901,16 @@ sys.exit(37 if "--fail" in sys.argv else 0)
             @{ Version='0.13.0'; Prior='0.12.1'; PriorFrom=3; PriorRev=7; Revision=8; Format=5 },
             @{ Version='0.13.1'; Prior='0.13.0'; PriorFrom=7; PriorRev=8; Revision=8; Format=5 },
             @{ Version='0.14.0'; Prior='0.13.1'; PriorFrom=7; PriorRev=8; Revision=9; Format=6 },
-            @{ Version='0.15.1'; Prior='0.14.0'; PriorFrom=8; PriorRev=9; Revision=10; Format=8 }
+            @{ Version='0.15.1'; Prior='0.14.0'; PriorFrom=8; PriorRev=9; Revision=10; Format=8 },
+            @{ Version='0.15.2'; Prior='0.15.1'; PriorFrom=9; PriorRev=10; Revision=10; Format=8 }
         )
-        if ($appVersion -ne '0.15.1') {
-            $goTargets += @{ Version=$appVersion; Prior='0.15.1'; PriorFrom=9; PriorRev=10; Revision=$currentRevision; Format=8 }
+        if ($appVersion -notin $goTargets.Version) {
+            # 同一持久格式只保留最新发布包。独立核对上一版，避免把旧补丁号固定到后续升级链。
+            $previous = Get-UpgradeBaselines -RepoRoot $repoRoot |
+                Where-Object { $_.status -eq 'published' -and [version]$_.version -lt [version]$appVersion } |
+                Sort-Object { [version]$_.version } -Descending | Select-Object -First 1
+            if (-not $previous) { throw "找不到 $appVersion 的上一已发布版本" }
+            $goTargets += @{ Version=$appVersion; Prior=$previous.version; PriorFrom=9; PriorRev=10; Revision=$currentRevision; Format=8 }
         }
         foreach ($state in @('present','deleted')) { foreach ($target in $goTargets) {
             $path = Join-Path $contractRoot ("go-chain-" + $target.Version + "-" + $state)

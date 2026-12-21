@@ -445,6 +445,36 @@ func (q *Queries) CountSourceFiles(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const coverageIdentities = `-- name: CoverageIdentities :many
+SELECT DISTINCT model_identity FROM usage_events
+WHERE (?1 IS NULL OR model_identity > ?1)
+ORDER BY model_identity
+LIMIT 256
+`
+
+func (q *Queries) CoverageIdentities(ctx context.Context, modelAfter interface{}) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, coverageIdentities, modelAfter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var model_identity string
+		if err := rows.Scan(&model_identity); err != nil {
+			return nil, err
+		}
+		items = append(items, model_identity)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteMeta = `-- name: DeleteMeta :exec
 DELETE FROM history_meta WHERE key = ?
 `
@@ -956,6 +986,17 @@ func (q *Queries) GetRollupSnapshot(ctx context.Context, arg GetRollupSnapshotPa
 		&i.JoinedImportRevision,
 	)
 	return i, err
+}
+
+const hasStoredUsage = `-- name: HasStoredUsage :one
+SELECT EXISTS(SELECT 1 FROM usage_events) OR EXISTS(SELECT 1 FROM ccs_daily_usage)
+`
+
+func (q *Queries) HasStoredUsage(ctx context.Context) (*bool, error) {
+	row := q.db.QueryRowContext(ctx, hasStoredUsage)
+	var column_1 *bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const insertImportRun = `-- name: InsertImportRun :one
@@ -2266,17 +2307,19 @@ FROM usage_events
 WHERE (app = coalesce(?1, app))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND (ts_seconds, ts_nanos, id) > (?2, ?3, ?4)
-  AND model_identity IN (/*SLICE:model_identities*/?)
+  AND model_identity = ?5
+  AND ts_seconds < ?6
 ORDER BY ts_seconds, ts_nanos, id
 LIMIT 256
 `
 
 type ScanCoverageEventsParams struct {
-	AppFilter       *string
-	AfterSecond     int64
-	AfterNanos      int64
-	AfterID         int64
-	ModelIdentities []string
+	AppFilter     *string
+	AfterSecond   int64
+	AfterNanos    int64
+	AfterID       int64
+	ModelIdentity string
+	EndSecond     int64
 }
 
 type ScanCoverageEventsRow struct {
@@ -2294,21 +2337,14 @@ type ScanCoverageEventsRow struct {
 }
 
 func (q *Queries) ScanCoverageEvents(ctx context.Context, arg ScanCoverageEventsParams) ([]ScanCoverageEventsRow, error) {
-	query := scanCoverageEvents
-	var queryParams []interface{}
-	queryParams = append(queryParams, arg.AppFilter)
-	queryParams = append(queryParams, arg.AfterSecond)
-	queryParams = append(queryParams, arg.AfterNanos)
-	queryParams = append(queryParams, arg.AfterID)
-	if len(arg.ModelIdentities) > 0 {
-		for _, v := range arg.ModelIdentities {
-			queryParams = append(queryParams, v)
-		}
-		query = strings.Replace(query, "/*SLICE:model_identities*/?", strings.Repeat(",?", len(arg.ModelIdentities))[1:], 1)
-	} else {
-		query = strings.Replace(query, "/*SLICE:model_identities*/?", "NULL", 1)
-	}
-	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	rows, err := q.db.QueryContext(ctx, scanCoverageEvents,
+		arg.AppFilter,
+		arg.AfterSecond,
+		arg.AfterNanos,
+		arg.AfterID,
+		arg.ModelIdentity,
+		arg.EndSecond,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -2322,6 +2358,84 @@ func (q *Queries) ScanCoverageEvents(ctx context.Context, arg ScanCoverageEvents
 			&i.TsSeconds,
 			&i.TsNanos,
 			&i.ModelRaw,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.CacheWriteTokens,
+			&i.CacheReadTokens,
+			&i.CacheWrite5m,
+			&i.CacheWrite1h,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const scanDashboard = `-- name: ScanDashboard :many
+SELECT id, app, ts_seconds, ts_nanos, record_id, model_raw, model_missing, project_key,
+  input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
+FROM usage_events
+WHERE (app = coalesce(?1, app))
+  AND (app = 'claude-code' OR origin_rank >= 1)
+  AND (ts_seconds, ts_nanos, id) < (?2, ?3, ?4)
+ORDER BY ts_seconds DESC, ts_nanos DESC, id DESC
+LIMIT 256
+`
+
+type ScanDashboardParams struct {
+	AppFilter    *string
+	BeforeSecond int64
+	BeforeNanos  int64
+	BeforeID     int64
+}
+
+type ScanDashboardRow struct {
+	ID               int64
+	App              string
+	TsSeconds        int64
+	TsNanos          int64
+	RecordID         *string
+	ModelRaw         string
+	ModelMissing     int64
+	ProjectKey       *string
+	InputTokens      string
+	OutputTokens     string
+	CacheWriteTokens string
+	CacheReadTokens  string
+	CacheWrite5m     *string
+	CacheWrite1h     *string
+}
+
+func (q *Queries) ScanDashboard(ctx context.Context, arg ScanDashboardParams) ([]ScanDashboardRow, error) {
+	rows, err := q.db.QueryContext(ctx, scanDashboard,
+		arg.AppFilter,
+		arg.BeforeSecond,
+		arg.BeforeNanos,
+		arg.BeforeID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ScanDashboardRow{}
+	for rows.Next() {
+		var i ScanDashboardRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.App,
+			&i.TsSeconds,
+			&i.TsNanos,
+			&i.RecordID,
+			&i.ModelRaw,
+			&i.ModelMissing,
+			&i.ProjectKey,
 			&i.InputTokens,
 			&i.OutputTokens,
 			&i.CacheWriteTokens,

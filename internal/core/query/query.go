@@ -2,6 +2,7 @@
 package query
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -10,7 +11,6 @@ import (
 	"io"
 	"math"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,10 +37,11 @@ var (
 )
 
 type Config struct {
-	MaxActive   int
-	BudgetBytes int
-	Clock       func() time.Time
-	Random      io.Reader
+	MaxActive        int
+	BudgetBytes      int
+	Clock            func() time.Time
+	Random           io.Reader
+	PrecomputeGroups bool
 }
 
 // Prepared transfers ownership of Read and immutable pricing/collection
@@ -56,10 +57,15 @@ type Prepared struct {
 	Agent                            *model.AgentKind
 	By                               aggregate.GroupBy
 	Auto                             bool
+	PrefetchSummary                  bool
 	Warnings                         []string
 	RollupSelection                  aggregate.RollupSelection
-	Collection                       any
-	CollectionRetainedBytes          int
+	// SelectRollups defers coverage work until Begin has verified the
+	// preceding transaction. ReuseRollups requires group-independent coverage.
+	SelectRollups           func() (aggregate.RollupSelection, error)
+	ReuseRollups            bool
+	Collection              any
+	CollectionRetainedBytes int
 }
 
 type QueryHandle struct {
@@ -91,6 +97,9 @@ type Snapshot struct {
 	rows         []rowIndex
 	drill        []drillRow
 	details      detailIndex
+	partsMu      sync.Mutex
+	parts        []summaryPart
+	other        groupParts
 	manager      *Manager
 	refs, charge int // guarded by manager.mu
 	lastUsed     time.Time
@@ -109,8 +118,16 @@ func (s *Snapshot) RollupSelection() aggregate.RollupSelection { return s.prepar
 
 func (s *Snapshot) ForEachSummary(ctx context.Context, visit func(model.UsageEvent) error) error {
 	index := s.newDetailBuilder()
-	for start := 0; start < len(s.rows); start += pageBatch {
-		rows, err := s.prepared.Read.FetchQuerySummary(ctx, s.eventIDs(start, min(start+pageBatch, len(s.rows))))
+	if err := s.forSummaryRange(ctx, 0, len(s.rows), visit, &index); err != nil {
+		return err
+	}
+	s.publishDetailIndex(index)
+	return nil
+}
+
+func (s *Snapshot) forSummaryRange(ctx context.Context, first, end int, visit func(model.UsageEvent) error, index *detailBuilder) error {
+	for start := first; start < end; start += pageBatch {
+		rows, err := s.prepared.Read.FetchQuerySummary(ctx, s.eventIDs(start, min(start+pageBatch, end)))
 		if err != nil {
 			return err
 		}
@@ -119,15 +136,11 @@ func (s *Snapshot) ForEachSummary(ctx context.Context, visit func(model.UsageEve
 				return err
 			}
 			if index.positions != nil {
-				index.add(s, row.Event, start+i)
+				index.add(s, row.Event, start+i-first)
 			}
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	s.publishDetailIndex(index)
-	return nil
+	return ctx.Err()
 }
 
 func (s *Snapshot) eventIDs(start, end int) []int64 {
@@ -176,6 +189,8 @@ func (f *identityFactory) next() (string, uint64, error) {
 type Manager struct {
 	mu       sync.Mutex
 	sessions map[string]*Snapshot
+	latest   string
+	warming  *groupJob
 	used     int
 	config   Config
 	factory  *identityFactory
@@ -208,6 +223,10 @@ func (m *Manager) Begin(ctx context.Context, prepare func(context.Context) (Prep
 		return QueryHandle{}, expired("查询注册表已经关闭")
 	}
 	m.work.Add(1)
+	previous := m.latest
+	if m.warming != nil {
+		m.warming.cancel()
+	}
 	m.mu.Unlock()
 	defer m.work.Done()
 	namespace, sequence, err := m.factory.next()
@@ -245,7 +264,7 @@ func (m *Manager) Begin(ctx context.Context, prepare func(context.Context) (Prep
 		id:         fmt.Sprintf("q%s-%d-g%d", namespace, sequence, generation),
 		generation: generation, prepared: p, manager: m,
 	}
-	if err = s.buildRows(ctx); err != nil {
+	if err = s.prepareRows(ctx, previous); err != nil {
 		return QueryHandle{}, err
 	}
 	if err = s.buildDrill(); err != nil {
@@ -268,6 +287,16 @@ func (m *Manager) Begin(ctx context.Context, prepare func(context.Context) (Prep
 func (m *Manager) admit(s *Snapshot, charge int) error {
 	now := m.config.Clock()
 	m.mu.Lock()
+	// A canceled background lease must not turn an otherwise reclaimable
+	// session into a foreground quota failure. Only join it under pressure.
+	if job := m.warming; job != nil {
+		job.cancel()
+		if charge <= m.config.BudgetBytes && charge > m.config.BudgetBytes-m.used {
+			m.mu.Unlock()
+			<-job.done
+			m.mu.Lock()
+		}
+	}
 	if m.closed {
 		m.mu.Unlock()
 		return expired("查询注册表已经关闭")
@@ -292,9 +321,22 @@ func (m *Manager) admit(s *Snapshot, charge int) error {
 	for len(m.sessions) >= m.config.MaxActive {
 		released = appendReleased(released, m.detachLocked(m.oldestLocked(false)))
 	}
+	if extra := partsBytes(s.parts); extra <= m.config.BudgetBytes-m.used-charge {
+		charge += extra
+	} else {
+		s.parts = nil
+	}
+	for i, parts := range s.other {
+		if extra := partsBytes(parts); extra <= m.config.BudgetBytes-m.used-charge {
+			charge += extra
+		} else {
+			s.other[i] = nil
+		}
+	}
 	s.refs, s.charge, s.lastUsed = 1, charge, now
 	m.used += charge
 	m.sessions[s.id] = s
+	m.latest = s.id
 	m.work.Add(1)
 	m.mu.Unlock()
 	m.finishAll(released)
@@ -373,6 +415,9 @@ func (m *Manager) detachLocked(id string) *Snapshot {
 		return nil
 	}
 	delete(m.sessions, id)
+	if m.warming != nil && m.warming.id == id {
+		m.warming.cancel()
+	}
 	return m.unrefLocked(s)
 }
 
@@ -407,13 +452,19 @@ func (m *Manager) recordClose(err error) {
 }
 
 func (m *Manager) WithSnapshot(id string, visit func(*Snapshot) error) error {
+	return m.withSnapshot(id, true, visit)
+}
+
+func (m *Manager) withSnapshot(id string, touch bool, visit func(*Snapshot) error) error {
 	now := m.config.Clock()
 	m.mu.Lock()
 	released := m.expireLocked(now)
 	s := m.sessions[id]
 	if s != nil {
 		s.refs++
-		s.lastUsed = now
+		if touch {
+			s.lastUsed = now
+		}
 	}
 	m.mu.Unlock()
 	m.finishAll(released)
@@ -512,23 +563,29 @@ func (s *Snapshot) buildRows(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	sort.Slice(s.rows, func(i, j int) bool {
-		a, b := s.rows[i], s.rows[j]
-		if c := a.TS.Compare(b.TS); c != 0 {
-			return c > 0
-		}
-		if c := strings.Compare(a.RecordID, b.RecordID); c != 0 {
-			return c > 0
-		}
-		return a.ID < b.ID
-	})
+	slices.SortFunc(s.rows, compareIndex)
+	s.numberTies()
+	return ctx.Err()
+}
+
+func compareIndex(a, b rowIndex) int {
+	if c := b.TS.Compare(a.TS); c != 0 {
+		return c
+	}
+	if c := strings.Compare(b.RecordID, a.RecordID); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.ID, b.ID)
+}
+
+func (s *Snapshot) numberTies() {
 	for i := 1; i < len(s.rows); i++ {
 		a, b := &s.rows[i], s.rows[i-1]
+		a.sequence = 0
 		if a.TS.Equal(b.TS) && a.RecordID == b.RecordID {
 			a.sequence = b.sequence + 1
 		}
 	}
-	return ctx.Err()
 }
 
 func copyPointer[T any](p *T) *T {

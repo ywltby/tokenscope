@@ -255,14 +255,40 @@ func (s *State) detailCovered(e Event) bool {
 }
 
 func (s *State) PushEvent(e model.UsageEvent) error {
-	return s.Push(Event{TS: e.TS, Agent: e.Agent, Model: e.Model, Project: e.Project, Tokens: e.TokenCounts(), ModelMissing: e.ModelMissing})
+	return s.PushPriced(s.PriceEvent(e))
 }
 
-func (s *State) Push(e Event) error {
+// PricedEvent is transient and can be folded into several dimensions of the
+// same frozen selection. Discard candidate explanations and per-line costs.
+type PricedEvent struct {
+	Event
+	cost                                              decimal.Decimal
+	unknown                                           model.TokenCounts
+	covered, priced, complete, estimated, split, zero bool
+}
+
+func (s *State) PriceEvent(e model.UsageEvent) PricedEvent {
+	return s.price(Event{TS: e.TS, Agent: e.Agent, Model: e.Model, Project: e.Project, Tokens: e.TokenCounts(), ModelMissing: e.ModelMissing})
+}
+
+func (s *State) price(e Event) PricedEvent {
+	v := PricedEvent{Event: e, covered: s.detailCovered(e)}
+	if !v.covered && !e.ModelMissing {
+		if est := s.pricing.EstimateForAgent(e.Agent, e.Model, e.Tokens, e.TS); est != nil {
+			v.priced, v.cost, v.unknown, v.complete = true, est.Cost, est.Unknown, est.Complete
+			v.estimated, v.split, v.zero = est.CoversUsedTokens(e.Tokens), est.CacheWriteSplitEstimated, est.CachePriceZeroEstimated
+		}
+	}
+	return v
+}
+
+func (s *State) Push(e Event) error { return s.PushPriced(s.price(e)) }
+
+func (s *State) PushPriced(e PricedEvent) error {
 	if !s.by.valid() {
 		return fmt.Errorf("未知聚合维度 %q", s.by)
 	}
-	if s.detailCovered(e) {
+	if e.covered {
 		return nil
 	}
 	var key string
@@ -282,25 +308,21 @@ func (s *State) Push(e Event) error {
 	if err != nil {
 		return fmt.Errorf("分组 %s 的请求数累计超出可表示范围", key)
 	}
-	var estimate *pricing.CostEstimate
-	if !e.ModelMissing {
-		estimate = s.pricing.EstimateForAgent(e.Agent, e.Model, e.Tokens, e.TS)
-	}
-	if estimate == nil {
+	if !e.priced {
 		g.addUnpriced(e.Tokens, "detail")
 		g.UnknownPricing = true // A missing price applies even to a zero-usage request.
 	} else {
-		cost, err := checkedCostSum(g.CostUSD, estimate.Cost)
+		cost, err := checkedCostSum(g.CostUSD, e.cost)
 		if err != nil {
 			return err
 		}
 		g.CostUSD = cost
-		if !estimate.Complete {
-			g.addUnpriced(estimate.Unknown, "detail")
+		if !e.complete {
+			g.addUnpriced(e.unknown, "detail")
 		}
-		g.HasEstimatedCost = g.HasEstimatedCost || estimate.CoversUsedTokens(e.Tokens)
-		g.CacheWriteSplitEstimated = g.CacheWriteSplitEstimated || estimate.CacheWriteSplitEstimated
-		g.CachePriceZeroEstimated = g.CachePriceZeroEstimated || estimate.CachePriceZeroEstimated
+		g.HasEstimatedCost = g.HasEstimatedCost || e.estimated
+		g.CacheWriteSplitEstimated = g.CacheWriteSplitEstimated || e.split
+		g.CachePriceZeroEstimated = g.CachePriceZeroEstimated || e.zero
 	}
 	g.Key, g.Requests = key, requests
 	g.Tokens = g.Tokens.AddCounts(e.Tokens)

@@ -12,6 +12,17 @@ import (
 
 const defaultTZ = "Asia/Shanghai"
 
+// EffectiveTimezone preserves the user's "local" choice for future queries.
+// Both the initial dashboard and settings must use the same fallback.
+func EffectiveTimezone(saved *string) string {
+	if saved != nil {
+		if _, _, err := ResolveTZ(saved); err == nil {
+			return *saved
+		}
+	}
+	return defaultTZ
+}
+
 // ResolveTZ implements the explicit zone, local override, default priority.
 // The explicit spelling is retained in the public label, even for an alias.
 func ResolveTZ(explicit *string) (*time.Location, string, error) {

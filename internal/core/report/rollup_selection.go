@@ -42,7 +42,7 @@ type rollupZone struct {
 	loc     *time.Location
 	buckets map[rollupDetailKey]*rollupBucket
 	apps    map[model.AgentKind]struct{}
-	models  map[string]struct{}
+	days    map[string][]int64
 }
 
 // selectRollups freezes day-level source choices independently of the summary,
@@ -94,7 +94,7 @@ func selectRollups(ctx context.Context, read *history.ReadSnapshot, rows []histo
 				continue
 			}
 			zone = &rollupZone{loc: loc, buckets: make(map[rollupDetailKey]*rollupBucket),
-				apps: make(map[model.AgentKind]struct{}), models: make(map[string]struct{})}
+				apps: make(map[model.AgentKind]struct{}), days: make(map[string][]int64)}
 			zones[r.SourceTZ] = zone
 		}
 		identity := prices.CanonicalModelIdentity(r.Model)
@@ -104,8 +104,11 @@ func selectRollups(ctx context.Context, read *history.ReadSnapshot, rows []histo
 		if bucket == nil {
 			bucket = &rollupBucket{}
 			buckets[key], zone.buckets[detailKey] = bucket, bucket
+			if date, err := timeutil.ParseCivilDate(r.Day); err == nil {
+				zone.days[identity] = append(zone.days[identity], date.Unix())
+			}
 		}
-		zone.apps[r.App], zone.models[identity] = struct{}{}, struct{}{}
+		zone.apps[r.App] = struct{}{}
 		if err := bucket.addRow(i, r); err != nil {
 			return aggregate.RollupSelection{}, err
 		}
@@ -219,19 +222,7 @@ func (z *rollupZone) collectDetail(ctx context.Context, read *history.ReadSnapsh
 			scanApp = &a
 		}
 	}
-	// Storage identities are structural. Expand the SQL allow-list through
-	// the same frozen pricing alias map that defines the bucket identity.
-	stored, err := read.DistinctQueryModelIdentities(ctx, scanApp)
-	if err != nil {
-		return err
-	}
-	keys := slices.Collect(maps.Keys(z.models))
-	for _, id := range stored {
-		if _, ok := z.models[prices.CanonicalModelIdentity(id)]; ok {
-			keys = append(keys, id)
-		}
-	}
-	return read.ScanCoverageEvents(ctx, scanApp, keys, func(e model.UsageEvent) error {
+	visit := func(e model.UsageEvent) error {
 		if _, ok := z.apps[e.Agent]; !ok {
 			return nil
 		}
@@ -251,6 +242,34 @@ func (z *rollupZone) collectDetail(ctx context.Context, read *history.ReadSnapsh
 		}
 		b.detailSnapshotCount = n
 		b.detailSnapshotTokens = b.detailSnapshotTokens.AddCounts(e.TokenCounts())
+		return nil
+	}
+	// Bound the scan by each model's civil days. Padding covers UTC offsets
+	// and midnight transitions. The exact source day is still checked above.
+	const day = 86400
+	for _, days := range z.days {
+		slices.Sort(days)
+	}
+	return read.CoverageIdentities(ctx, func(id string) error {
+		identity := prices.CanonicalModelIdentity(id)
+		days := z.days[identity]
+		// Keep direct matches as well as aliases, including identities
+		// persisted under a previous naming rule.
+		if direct := z.days[id]; identity != id && len(direct) != 0 {
+			days = slices.Concat(days, direct)
+			slices.Sort(days)
+		}
+		for len(days) > 0 {
+			first, end := days[0]-day, days[0]+2*day
+			days = days[1:]
+			for len(days) > 0 && days[0]-day <= end {
+				end = days[0] + 2*day
+				days = days[1:]
+			}
+			if err := read.ScanCoverageEvents(ctx, scanApp, id, first, end, visit); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 }
