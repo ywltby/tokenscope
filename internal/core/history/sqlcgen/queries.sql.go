@@ -2378,6 +2378,84 @@ func (q *Queries) ScanCoverageEvents(ctx context.Context, arg ScanCoverageEvents
 	return items, nil
 }
 
+const scanDashboard = `-- name: ScanDashboard :many
+SELECT id, app, ts_seconds, ts_nanos, record_id, model_raw, model_missing, project_key,
+  input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
+FROM usage_events
+WHERE (app = coalesce(?1, app))
+  AND (app = 'claude-code' OR origin_rank >= 1)
+  AND (ts_seconds, ts_nanos, id) < (?2, ?3, ?4)
+ORDER BY ts_seconds DESC, ts_nanos DESC, id DESC
+LIMIT 256
+`
+
+type ScanDashboardParams struct {
+	AppFilter    *string
+	BeforeSecond int64
+	BeforeNanos  int64
+	BeforeID     int64
+}
+
+type ScanDashboardRow struct {
+	ID               int64
+	App              string
+	TsSeconds        int64
+	TsNanos          int64
+	RecordID         *string
+	ModelRaw         string
+	ModelMissing     int64
+	ProjectKey       *string
+	InputTokens      string
+	OutputTokens     string
+	CacheWriteTokens string
+	CacheReadTokens  string
+	CacheWrite5m     *string
+	CacheWrite1h     *string
+}
+
+func (q *Queries) ScanDashboard(ctx context.Context, arg ScanDashboardParams) ([]ScanDashboardRow, error) {
+	rows, err := q.db.QueryContext(ctx, scanDashboard,
+		arg.AppFilter,
+		arg.BeforeSecond,
+		arg.BeforeNanos,
+		arg.BeforeID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ScanDashboardRow{}
+	for rows.Next() {
+		var i ScanDashboardRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.App,
+			&i.TsSeconds,
+			&i.TsNanos,
+			&i.RecordID,
+			&i.ModelRaw,
+			&i.ModelMissing,
+			&i.ProjectKey,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.CacheWriteTokens,
+			&i.CacheReadTokens,
+			&i.CacheWrite5m,
+			&i.CacheWrite1h,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const scanEventsPage = `-- name: ScanEventsPage :many
 SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms FROM usage_events
 WHERE (app = coalesce(?1, app))

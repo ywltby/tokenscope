@@ -49,6 +49,16 @@ SELECT id, app, ts_seconds, ts_nanos, model_raw, model_missing, project_key, inp
   cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
 FROM usage_events WHERE id IN (sqlc.slice('ids')) LIMIT 256;
 
+-- name: ScanDashboard :many
+SELECT id, app, ts_seconds, ts_nanos, record_id, model_raw, model_missing, project_key,
+  input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
+FROM usage_events
+WHERE (app = coalesce(sqlc.narg(app_filter), app))
+  AND (app = 'claude-code' OR origin_rank >= 1)
+  AND (ts_seconds, ts_nanos, id) < (sqlc.arg(before_second), sqlc.arg(before_nanos), sqlc.arg(before_id))
+ORDER BY ts_seconds DESC, ts_nanos DESC, id DESC
+LIMIT 256;
+
 -- name: DistinctQueryModelIdentities :many
 SELECT DISTINCT model_identity FROM usage_events
 WHERE (app = coalesce(sqlc.narg(app_filter), app))

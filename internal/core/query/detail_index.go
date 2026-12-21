@@ -34,22 +34,31 @@ type detailBuilder struct {
 const maxDetailIndexBytes = MaxRetainedQueryBytes / 16
 
 func (s *Snapshot) newDetailBuilder() detailBuilder {
-	switch s.prepared.By {
-	case aggregate.ByDay, aggregate.ByModel, aggregate.ByProject:
-	default:
-		return detailBuilder{}
-	}
 	s.details.mu.Lock()
 	defer s.details.mu.Unlock()
-	if s.details.groups != nil || len(s.rows) > maxDetailIndexBytes/int(unsafe.Sizeof(int(0))) {
+	if s.details.groups != nil {
 		return detailBuilder{}
 	}
-	return detailBuilder{positions: make(map[string][]int)}
+	return indexFor(s.prepared.By, len(s.rows))
+}
+
+func indexFor(by aggregate.GroupBy, n int) detailBuilder {
+	if n <= maxDetailIndexBytes/int(unsafe.Sizeof(int(0))) {
+		switch by {
+		case aggregate.ByDay, aggregate.ByModel, aggregate.ByProject:
+			return detailBuilder{positions: make(map[string][]int)}
+		}
+	}
+	return detailBuilder{}
 }
 
 func (b *detailBuilder) add(s *Snapshot, e model.UsageEvent, position int) {
+	b.addFor(s, s.prepared.By, aggregate.Event{TS: e.TS, Agent: e.Agent, Model: e.Model, Project: e.Project, ModelMissing: e.ModelMissing}, position)
+}
+
+func (b *detailBuilder) addFor(s *Snapshot, by aggregate.GroupBy, e aggregate.Event, position int) {
 	var key string
-	switch s.prepared.By {
+	switch by {
 	case aggregate.ByModel:
 		key = s.Pricing().UsageModelKey(e.Agent, e.Model, e.ModelMissing)
 	case aggregate.ByProject:

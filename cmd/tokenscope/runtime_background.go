@@ -29,6 +29,7 @@ func (r *businessRuntime) dashboardPublished(spec controller.QuerySpec, h query.
 	}
 	if len(summary.DataGroups()) != 0 {
 		r.savePreview(spec.Options, h, summary.Totals)
+		r.service.WarmGroups(r.ctx, h.QueryID)
 	}
 }
 

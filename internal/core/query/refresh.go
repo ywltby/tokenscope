@@ -16,7 +16,7 @@ import (
 // namespace, source diagnostics, prices, and rollup selection.
 func (s *Snapshot) prepareRows(ctx context.Context, previous string) error {
 	if previous == "" {
-		return s.buildRows(ctx)
+		return s.initialRows(ctx)
 	}
 	reused := false
 	err := s.manager.withSnapshot(previous, false, func(old *Snapshot) error {
@@ -26,6 +26,9 @@ func (s *Snapshot) prepareRows(ctx context.Context, previous string) error {
 		}
 		added, ok, err := p.Read.AddedRows(ctx, prior.Read, old.generation, s.generation, p.Agent)
 		if err != nil || !ok {
+			return err
+		}
+		if err := s.resolveRollups(old); err != nil {
 			return err
 		}
 		if p.Range.Kind() == timeutil.RangeUnbounded && prior.Range.Kind() == timeutil.RangeUnbounded {
@@ -39,6 +42,9 @@ func (s *Snapshot) prepareRows(ctx context.Context, previous string) error {
 			if err := s.buildRows(ctx); err != nil {
 				return err
 			}
+			if slices.EqualFunc(s.rows, old.rows, func(a, b rowIndex) bool { return a.ID == b.ID }) {
+				s.rows = old.rows
+			}
 		}
 		s.inheritParts(old)
 		reused = true
@@ -48,8 +54,36 @@ func (s *Snapshot) prepareRows(ctx context.Context, previous string) error {
 		return err
 	}
 	if !reused {
-		return s.buildRows(ctx)
+		return s.initialRows(ctx)
 	}
+	return nil
+}
+
+func (s *Snapshot) samePricingZone(old *Snapshot) bool {
+	return s.PricingRevision() != "" && s.PricingRevision() == old.PricingRevision() &&
+		s.TZLabel() == old.TZLabel() && reflect.DeepEqual(s.Timezone(), old.Timezone())
+}
+
+// old is supplied only for the same database and app. A single insert can
+// change the winner of a coverage bucket, so require an identical generation.
+func (s *Snapshot) resolveRollups(old *Snapshot) error {
+	p := &s.prepared
+	resolve := p.SelectRollups
+	p.SelectRollups = nil // never retain the source rows or preparation context
+	if resolve == nil {
+		p.ReuseRollups = false
+		return nil
+	}
+	if old != nil && p.ReuseRollups && old.prepared.ReuseRollups && s.generation == old.generation &&
+		s.Range().Kind() == timeutil.RangeUnbounded && old.Range().Kind() == timeutil.RangeUnbounded && s.samePricingZone(old) {
+		p.RollupSelection = cloneSelection(old.RollupSelection())
+		return nil
+	}
+	selection, err := resolve()
+	if err != nil {
+		return err
+	}
+	p.RollupSelection = cloneSelection(selection)
 	return nil
 }
 
@@ -106,20 +140,38 @@ func (s *Snapshot) summaryParts() []summaryPart {
 // A late insertion can split a block, but blocks on both sides remain usable.
 func (s *Snapshot) inheritParts(old *Snapshot) {
 	p, prior := s.prepared, old.prepared
-	if p.By != prior.By || p.PricingRevision == "" || p.PricingRevision != prior.PricingRevision ||
-		p.TZLabel != prior.TZLabel || !reflect.DeepEqual(p.Timezone, prior.Timezone) ||
+	if !s.samePricingZone(old) ||
 		!reflect.DeepEqual(p.RollupSelection.CoveredDetail, prior.RollupSelection.CoveredDetail) {
 		return
 	}
-	parts := old.summaryParts()
+	old.partsMu.Lock()
+	other, current := old.other, old.parts
+	old.partsMu.Unlock()
+	// The core API accepts an empty dimension (the implicit day grouping).
+	if p.By == "" && prior.By == "" {
+		s.parts = s.matchParts(old, current)
+	}
+	for i, by := range dimensions {
+		parts := other[i]
+		if by == prior.By {
+			parts = current
+		}
+		if by == p.By {
+			s.parts = s.matchParts(old, parts)
+		} else {
+			s.other[i] = s.matchParts(old, parts)
+		}
+	}
+}
+
+func (s *Snapshot) matchParts(old *Snapshot, parts []summaryPart) []summaryPart {
 	if len(parts) == 0 {
-		return
+		return nil
 	}
 	if len(s.rows) > 0 && &s.rows[0] == &old.rows[0] {
-		s.parts = parts
-		return
+		return parts
 	}
-	s.parts = make([]summaryPart, 0, len(parts))
+	kept := make([]summaryPart, 0, len(parts))
 	for _, part := range parts {
 		// Coalesce short tails as the history grows instead of keeping one
 		// tiny block per refresh indefinitely.
@@ -133,9 +185,10 @@ func (s *Snapshot) inheritParts(old *Snapshot) {
 		}
 		if slices.EqualFunc(before, s.rows[at:at+part.count], func(a, b rowIndex) bool { return a.ID == b.ID }) {
 			part.first = at
-			s.parts = append(s.parts, part)
+			kept = append(kept, part)
 		}
 	}
+	return kept
 }
 
 func (s *Snapshot) readPart(ctx context.Context, state *aggregate.State, first, end int) (summaryPart, error) {
@@ -144,13 +197,17 @@ func (s *Snapshot) readPart(ctx context.Context, state *aggregate.State, first, 
 	if err := s.forSummaryRange(ctx, first, end, block.PushEvent, &index); err != nil {
 		return summaryPart{}, err
 	}
+	return freezePart(block, index, first, end-first), nil
+}
+
+func freezePart(block *aggregate.State, index detailBuilder, first, count int) summaryPart {
 	totals, n := block.FreezeDetails()
 	var groups []detailGroup
 	if index.positions != nil {
 		groups = index.groups()
 		n += index.charge.n
 	}
-	return summaryPart{first, end - first, totals, groups, n}, nil
+	return summaryPart{first, count, totals, groups, n}
 }
 
 func (b *detailBuilder) merge(part summaryPart) {

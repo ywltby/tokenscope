@@ -164,7 +164,8 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 		PricingPaths: pricing.SourcePaths{External: filepath.Join(p.dir, "pricing.toml"),
 			ModelsDev: filepath.Join(p.dir, "pricing-modelsdev.json"), OpenRouter: filepath.Join(p.dir, "pricing-openrouter.json")}}
 	tracker := collectionstatus.New()
-	r.service = report.NewService(report.ServiceConfig{Tracker: tracker, StartupHistory: r.showStartupPreview})
+	r.service = report.NewService(report.ServiceConfig{Tracker: tracker, StartupHistory: r.showStartupPreview,
+		Queries: query.Config{PrecomputeGroups: true}})
 	spec, label := initialQuery(r.base, s)
 	r.clockOpts.Store(&spec.Options)
 	r.business.Initial, r.business.DrillLabel = spec, label

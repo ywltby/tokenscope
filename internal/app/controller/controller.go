@@ -5,6 +5,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"sync"
 
@@ -97,6 +98,7 @@ type Controller struct {
 	spec           QuerySpec
 	selection      uint64
 	liveSelection  uint64
+	liveOptions    report.SummaryOptions
 	paged          bool
 	failedAppend   bool
 	cachedID       string
@@ -309,6 +311,16 @@ func (c *Controller) nextLocked() (work, bool) {
 		return work{}, false
 	}
 	w := work{spec: c.spec, selection: c.selection, kind: kind}
+	// Compare with the last published batch, not a superseded click. The
+	// report service still verifies the generation, sources and prices.
+	prev, next := c.liveOptions, w.spec.Options
+	if kind == RefreshFilter && c.cachedID != "" && !clock && !c.state.RefreshHint && !c.state.QueryExpired &&
+		c.latest <= c.state.Query.Generation && c.state.SummaryError == nil && c.state.EventsError == nil &&
+		prev.By != next.By && prev.Rollups == next.Rollups && prev.AsOf.Equal(next.AsOf) &&
+		reflect.DeepEqual(prev.Range, next.Range) && reflect.DeepEqual(prev.Agent, next.Agent) && reflect.DeepEqual(prev.Timezone, next.Timezone) {
+		gen := c.state.Query.Generation
+		w.spec.Options.RegroupFrom = &gen
+	}
 	if kind == RefreshAuto && !clock && c.latest > c.state.Query.Generation {
 		w.spec.Options.CollectedGeneration = c.latest
 	}
@@ -463,6 +475,7 @@ func (c *Controller) applyLocked(w work, r workResult) (release string) {
 	}
 	release = c.cachedID
 	c.cachedID, c.reusable = r.handle.QueryID, true
+	c.liveOptions = w.spec.Options
 	s.Query, s.Summary = r.handle, r.summary
 	if migration := r.events.ModelFilterMigration; c.spec.LegacyModel && migration != nil {
 		c.spec.Events.Model = migration.To

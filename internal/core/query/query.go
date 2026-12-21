@@ -37,10 +37,11 @@ var (
 )
 
 type Config struct {
-	MaxActive   int
-	BudgetBytes int
-	Clock       func() time.Time
-	Random      io.Reader
+	MaxActive        int
+	BudgetBytes      int
+	Clock            func() time.Time
+	Random           io.Reader
+	PrecomputeGroups bool
 }
 
 // Prepared transfers ownership of Read and immutable pricing/collection
@@ -56,10 +57,15 @@ type Prepared struct {
 	Agent                            *model.AgentKind
 	By                               aggregate.GroupBy
 	Auto                             bool
+	PrefetchSummary                  bool
 	Warnings                         []string
 	RollupSelection                  aggregate.RollupSelection
-	Collection                       any
-	CollectionRetainedBytes          int
+	// SelectRollups defers coverage work until Begin has verified the
+	// preceding transaction. ReuseRollups requires group-independent coverage.
+	SelectRollups           func() (aggregate.RollupSelection, error)
+	ReuseRollups            bool
+	Collection              any
+	CollectionRetainedBytes int
 }
 
 type QueryHandle struct {
@@ -93,6 +99,7 @@ type Snapshot struct {
 	details      detailIndex
 	partsMu      sync.Mutex
 	parts        []summaryPart
+	other        groupParts
 	manager      *Manager
 	refs, charge int // guarded by manager.mu
 	lastUsed     time.Time
@@ -183,6 +190,7 @@ type Manager struct {
 	mu       sync.Mutex
 	sessions map[string]*Snapshot
 	latest   string
+	warming  *groupJob
 	used     int
 	config   Config
 	factory  *identityFactory
@@ -216,6 +224,9 @@ func (m *Manager) Begin(ctx context.Context, prepare func(context.Context) (Prep
 	}
 	m.work.Add(1)
 	previous := m.latest
+	if m.warming != nil {
+		m.warming.cancel()
+	}
 	m.mu.Unlock()
 	defer m.work.Done()
 	namespace, sequence, err := m.factory.next()
@@ -276,6 +287,16 @@ func (m *Manager) Begin(ctx context.Context, prepare func(context.Context) (Prep
 func (m *Manager) admit(s *Snapshot, charge int) error {
 	now := m.config.Clock()
 	m.mu.Lock()
+	// A canceled background lease must not turn an otherwise reclaimable
+	// session into a foreground quota failure. Only join it under pressure.
+	if job := m.warming; job != nil {
+		job.cancel()
+		if charge <= m.config.BudgetBytes && charge > m.config.BudgetBytes-m.used {
+			m.mu.Unlock()
+			<-job.done
+			m.mu.Lock()
+		}
+	}
 	if m.closed {
 		m.mu.Unlock()
 		return expired("查询注册表已经关闭")
@@ -304,6 +325,13 @@ func (m *Manager) admit(s *Snapshot, charge int) error {
 		charge += extra
 	} else {
 		s.parts = nil
+	}
+	for i, parts := range s.other {
+		if extra := partsBytes(parts); extra <= m.config.BudgetBytes-m.used-charge {
+			charge += extra
+		} else {
+			s.other[i] = nil
+		}
 	}
 	s.refs, s.charge, s.lastUsed = 1, charge, now
 	m.used += charge
@@ -387,6 +415,9 @@ func (m *Manager) detachLocked(id string) *Snapshot {
 		return nil
 	}
 	delete(m.sessions, id)
+	if m.warming != nil && m.warming.id == id {
+		m.warming.cancel()
+	}
 	return m.unrefLocked(s)
 }
 

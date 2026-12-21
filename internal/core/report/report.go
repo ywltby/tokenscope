@@ -65,7 +65,10 @@ type SummaryOptions struct {
 	// CollectedGeneration identifies a just-completed scan that requested
 	// this automatic refresh. A timer tick or a filter change has no receipt.
 	CollectedGeneration uint64
-	resetFingerprints   bool
+	// RegroupFrom identifies the displayed generation on a dimension-only
+	// change. A successful scan of an empty database can have generation 0.
+	RegroupFrom       *uint64
+	resetFingerprints bool
 }
 
 type SummaryReport struct {
@@ -292,10 +295,15 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 			_ = p.read.Close()
 			return query.Prepared{}, err
 		}
-		selection, err := selectRollups(call, p.read, rollups, opts.By, rng, label, opts.Agent, opts.Rollups, p.collection.Pricing)
-		if err != nil {
-			_ = p.read.Close()
-			return query.Prepared{}, err
+		var selectCoverage func() (aggregate.RollupSelection, error)
+		reuseCoverage := false
+		if len(rollups) > 0 && opts.Rollups != DetailOnly {
+			selectCoverage = func() (aggregate.RollupSelection, error) {
+				return selectRollups(call, p.read, rollups, opts.By, rng, label, opts.Agent, opts.Rollups, p.collection.Pricing)
+			}
+			// A day grouping excludes foreign source zones even when an
+			// all-time model/project grouping accepts them.
+			reuseCoverage = rng.Kind() == timeutil.RangeUnbounded && !slices.ContainsFunc(rollups, func(r history.StoredRollup) bool { return r.SourceTZ != label })
 		}
 		var pending uint64
 		if includeAgent(opts.Agent, model.ClaudeCode) {
@@ -309,7 +317,8 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 		retained := collectionBytes(p.collection) + cap(sources)*int(unsafe.Sizeof(warningOwners{}))
 		return query.Prepared{Read: p.read, Pricing: p.collection.Pricing, PricingRevision: p.collection.PricingRevision,
 			MainFingerprint: p.collection.SourceFingerprint, AsOf: opts.AsOf, Timezone: loc, TZLabel: label, Range: rng, Agent: opts.Agent,
-			By: opts.By, Auto: opts.Trigger == Auto, Warnings: warnings, RollupSelection: selection,
+			By: opts.By, Auto: opts.Trigger == Auto, Warnings: warnings, PrefetchSummary: true,
+			SelectRollups: selectCoverage, ReuseRollups: reuseCoverage,
 			Collection:              preparedSummary{agent: collectionAgent(opts.Agent), collection: p.collection, warningSources: sources, pendingProxies: pending, historyOnly: p.historyOnly},
 			CollectionRetainedBytes: retained}, nil
 	})
@@ -456,7 +465,8 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 	covered := s.recent.agent == "" || s.recent.agent == requestedAgent
 	// Do not reopen live WAL sources just to display the round that read
 	// them. A changed root, price, generation or incomplete scan still wins.
-	if opts.Trigger == Auto && opts.CollectedGeneration != 0 && opts.CollectedGeneration == gen {
+	if (opts.Trigger == Auto && opts.CollectedGeneration != 0 && opts.CollectedGeneration == gen) ||
+		(opts.Trigger == Manual && !opts.RequireNewRound && opts.RegroupFrom != nil && *opts.RegroupFrom == gen) {
 		needsSourceCheck = false
 	}
 	if collect || opts.Refresh || current == nil || key != s.recent.key || !covered || gen != current.Generation || current.RetryRequired || needsSourceCheck || !prices.Cacheable {
@@ -626,6 +636,10 @@ func (s *Service) QueryEventsWithLegacyModel(ctx context.Context, id string, f q
 }
 
 func (s *Service) Release(id string) bool { return s.queries.Release(id) }
+
+func (s *Service) WarmGroups(ctx context.Context, id string) <-chan struct{} {
+	return s.queries.WarmGroups(ctx, id)
+}
 
 func (s *Service) CollectOnly(ctx context.Context, opts SummaryOptions) (uint64, bool, error) {
 	c, err := s.CollectSnapshot(ctx, opts)

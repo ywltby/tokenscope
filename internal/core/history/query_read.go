@@ -105,6 +105,40 @@ type QueryEvent struct {
 	Event model.UsageEvent
 }
 
+// StreamDashboard reads the index and pricing inputs together for an
+// unbounded summary. Equal instants are ordered by the query layer.
+func (s *ReadSnapshot) StreamDashboard(ctx context.Context, app *model.AgentKind, visit func([]QueryEvent) error) error {
+	p := sqlcgen.ScanDashboardParams{AppFilter: queryAppFilter(app),
+		BeforeSecond: math.MaxInt64, BeforeNanos: 1_000_000_000, BeforeID: math.MaxInt64}
+	for {
+		rows, err := s.q.ScanDashboard(ctx, p)
+		if err != nil {
+			return err
+		}
+		batch := make([]QueryEvent, len(rows))
+		for i, r := range rows {
+			item, err := queryEventBase(r.ID, r.App, r.TsSeconds, r.TsNanos, r.ModelRaw, r.ProjectKey,
+				r.InputTokens, r.OutputTokens, r.CacheWriteTokens, r.CacheReadTokens, r.CacheWrite5m, r.CacheWrite1h)
+			if err != nil {
+				return err
+			}
+			item.Event.ModelMissing = r.ModelMissing != 0
+			item.Event.RecordID = queryText(r.RecordID, "")
+			batch[i] = item
+		}
+		if len(batch) > 0 {
+			if err := visit(batch); err != nil {
+				return err
+			}
+		}
+		if len(rows) < queryReadBatch {
+			return ctx.Err()
+		}
+		last := rows[len(rows)-1]
+		p.BeforeSecond, p.BeforeNanos, p.BeforeID = last.TsSeconds, last.TsNanos, last.ID
+	}
+}
+
 func (s *ReadSnapshot) FetchQueryEvents(ctx context.Context, ids []int64) ([]QueryEvent, error) {
 	return fetchQueryEvents(ctx, ids, s.q.FetchQueryEvents, func(r *sqlcgen.UsageEvent) int64 { return r.ID }, func(r sqlcgen.UsageEvent) (QueryEvent, error) {
 		item, err := queryEventBase(r.ID, r.App, r.TsSeconds, r.TsNanos, r.ModelRaw, r.ProjectKey,
