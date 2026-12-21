@@ -333,6 +333,17 @@ func (m *Manager) EventsWithLegacyModel(ctx context.Context, id string, filter E
 }
 
 func (s *Snapshot) events(ctx context.Context, filter EventFilter) (EventList, error) {
+	if !s.indexReady() {
+		if filter.Day == nil && filter.Project == nil && filter.Model == nil &&
+			(filter.Limit == nil || *filter.Limit >= 0 && *filter.Limit <= pageBatch) {
+			if page, ok, err := s.earlyPage(ctx, filter); ok {
+				return page, err
+			}
+		}
+		if err := s.ensureIndex(ctx); err != nil {
+			return EventList{}, err
+		}
+	}
 	out := EventList{QueryID: s.id, PricingRevision: s.PricingRevision(), Warnings: s.Warnings()}
 	var modelKey *string
 	if filter.Model != nil {

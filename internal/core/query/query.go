@@ -58,6 +58,7 @@ type Prepared struct {
 	By                               aggregate.GroupBy
 	Auto                             bool
 	PrefetchSummary                  bool
+	CacheDashboard                   bool
 	Warnings                         []string
 	RollupSelection                  aggregate.RollupSelection
 	// SelectRollups defers coverage work until Begin has verified the
@@ -94,6 +95,7 @@ type Snapshot struct {
 	prepared     Prepared
 	id           string
 	generation   uint64
+	resume       *dashboardResume
 	rows         []rowIndex
 	drill        []drillRow
 	details      detailIndex
@@ -117,6 +119,9 @@ func (s *Snapshot) Collection() any                            { return s.prepar
 func (s *Snapshot) RollupSelection() aggregate.RollupSelection { return s.prepared.RollupSelection }
 
 func (s *Snapshot) ForEachSummary(ctx context.Context, visit func(model.UsageEvent) error) error {
+	if err := s.ensureIndex(ctx); err != nil {
+		return err
+	}
 	index := s.newDetailBuilder()
 	if err := s.forSummaryRange(ctx, 0, len(s.rows), visit, &index); err != nil {
 		return err
@@ -694,6 +699,13 @@ func (s *Snapshot) retainedBytes() (int, error) {
 		r.add(len(warning))
 	}
 	r.slice(cap(s.rows), unsafe.Sizeof(rowIndex{}))
+	if s.resume != nil {
+		// Reserve the eventual index at admission. Promotion must not fail
+		// because other optional caches consumed the remaining budget.
+		r.add(int(unsafe.Sizeof(dashboardResume{})), cap(s.resume.payload), s.resume.recordBytes,
+			int(unsafe.Sizeof(rowIndex{})), maxTailRecordBytes)
+		r.slice(s.resume.count, unsafe.Sizeof(rowIndex{}))
+	}
 	for _, row := range s.rows {
 		r.add(len(row.RecordID))
 	}

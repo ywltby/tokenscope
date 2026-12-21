@@ -98,6 +98,44 @@ func awaitController(t *testing.T, done <-chan struct{}) {
 	}
 }
 
+type slowFirstPage struct {
+	queryCalls
+	entered, resume chan struct{}
+}
+
+func (f *slowFirstPage) QueryEvents(ctx context.Context, id string, filter query.EventFilter) (query.EventList, error) {
+	if id == "1" {
+		close(f.entered)
+		select {
+		case <-f.resume:
+		case <-ctx.Done():
+			return query.EventList{}, ctx.Err()
+		}
+	}
+	return f.queryCalls.QueryEvents(ctx, id, filter)
+}
+
+func TestSummaryBeforeFirstPage(t *testing.T) {
+	f := &slowFirstPage{entered: make(chan struct{}), resume: make(chan struct{})}
+	c := controller.New(controller.Deps{Context: t.Context(), Query: f})
+	defer c.Close()
+	done := c.Refresh(controller.RefreshStartup)
+	awaitController(t, f.entered)
+	d := c.Snapshot()
+	if d.Query.QueryID != "1" || d.Summary.QueryID != "1" || !d.Busy || !d.SelectionPending || d.Events.QueryID != "" {
+		t.Fatalf("summary blocked on first page: query=%s summary=%s", d.Query.QueryID, d.Summary.QueryID)
+	}
+	c.SetQuery(controller.QuerySpec{Options: report.SummaryOptions{By: aggregate.ByProject}})
+	if c.Snapshot().Query.QueryID == "1" {
+		t.Fatal("superseded summary still visible")
+	}
+	close(f.resume)
+	awaitController(t, done)
+	if d = c.Snapshot(); d.Summary.QueryID != "2" || d.Events.QueryID != "2" || d.SelectionPending {
+		t.Fatal("stale page replaced latest selection")
+	}
+}
+
 func TestRegroupReusesCompletedScanOnlyForSameFilters(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	source := filepath.Join(root, "profile")

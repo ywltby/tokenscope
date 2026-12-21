@@ -17,6 +17,28 @@ LIMIT sqlc.arg(batch_size);
 -- name: HasStoredUsage :one
 SELECT EXISTS(SELECT 1 FROM usage_events) OR EXISTS(SELECT 1 FROM ccs_daily_usage);
 
+-- name: LoadDashboard :one
+SELECT value FROM history_meta
+WHERE key = 'dashboard_summary' AND length(CAST(value AS BLOB)) <= CAST(sqlc.arg(max_bytes) AS INTEGER);
+
+-- name: StoreDashboard :exec
+INSERT INTO history_meta(key, value)
+SELECT 'dashboard_summary', sqlc.arg(payload) FROM history_meta AS current_gen
+WHERE current_gen.key = 'generation' AND current_gen.value = sqlc.arg(generation)
+ON CONFLICT(key) DO UPDATE SET value = excluded.value
+WHERE history_meta.value <> excluded.value;
+
+-- name: DashboardPage :many
+SELECT id, ts_seconds, ts_nanos, record_id FROM usage_events
+WHERE (app = coalesce(sqlc.narg(app_filter), app))
+  AND (app = 'claude-code' OR origin_rank >= 1)
+  AND (ts_seconds, ts_nanos) <= (sqlc.arg(before_second), sqlc.arg(before_nanos))
+  AND ((ts_seconds, ts_nanos) < (sqlc.arg(before_second), sqlc.arg(before_nanos))
+    OR coalesce(record_id, '') < CAST(sqlc.arg(last_record) AS TEXT)
+    OR (coalesce(record_id, '') = CAST(sqlc.arg(last_record) AS TEXT) AND id > sqlc.arg(last_id)))
+ORDER BY ts_seconds DESC, ts_nanos DESC, coalesce(record_id, '') DESC, id ASC
+LIMIT sqlc.arg(page_size);
+
 -- name: ScanEventsPage :many
 SELECT * FROM usage_events
 WHERE (app = coalesce(sqlc.narg(app_filter), app))
@@ -31,6 +53,9 @@ SELECT * FROM usage_events WHERE id = ?;
 
 -- name: CountEventsForApp :one
 SELECT COUNT(*) FROM usage_events WHERE app = ?;
+
+-- name: CountStoredEvents :one
+SELECT COUNT(*) FROM usage_events;
 
 -- name: ScanQueryRowIndex :many
 SELECT id, ts_seconds, ts_nanos, record_id FROM usage_events

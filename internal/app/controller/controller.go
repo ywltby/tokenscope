@@ -95,6 +95,7 @@ type Controller struct {
 	summaryVisible bool
 	hostVisible    bool
 	state          Dashboard
+	firstPage      *Dashboard
 	spec           QuerySpec
 	selection      uint64
 	liveSelection  uint64
@@ -125,6 +126,10 @@ func (c *Controller) Snapshot() Dashboard {
 	defer c.mu.Unlock()
 	s := c.state
 	s.SelectionPending = c.selection != c.liveSelection
+	if p := c.firstPage; p != nil {
+		s.Query, s.Summary = p.Query, p.Summary
+		s.Preview, s.Events, s.SelectionPending = nil, query.EventList{}, true
+	}
 	return s
 }
 
@@ -195,6 +200,7 @@ func (c *Controller) SetEventFilter(filter query.EventFilter) <-chan struct{} {
 
 func (c *Controller) selectLocked(kind RefreshKind) <-chan struct{} {
 	c.selection++
+	c.firstPage = nil
 	c.state.Preview = nil
 	c.queueLocked(kind)
 	done := c.startLocked()
@@ -432,6 +438,20 @@ func (c *Controller) queryWork(w work) (r workResult) {
 	}
 	id := r.handle.QueryID
 	r.summary, r.summaryError = c.query.QuerySummary(c.ctx, id)
+	if r.summaryError == nil && r.summary.QueryID == id && r.summary.PricingRevision == r.handle.PricingRevision {
+		// The first page can still be resolving a saved drill. Display the
+		// matching chart immediately, without lending an unfinished query
+		// to pagination or pairing it with the previous selection's rows.
+		c.mu.Lock()
+		show := !c.closed && w.selection == c.selection && (c.cachedID == "" || c.liveSelection != w.selection)
+		if show {
+			c.firstPage = &Dashboard{Query: r.handle, Summary: r.summary}
+		}
+		c.mu.Unlock()
+		if show {
+			c.changed()
+		}
+	}
 	legacy, ok := c.query.(interface {
 		QueryEventsWithLegacyModel(context.Context, string, query.EventFilter) (query.EventList, error)
 	})
@@ -448,6 +468,7 @@ func (c *Controller) queryWork(w work) (r workResult) {
 }
 
 func (c *Controller) applyLocked(w work, r workResult) (release string) {
+	c.firstPage = nil
 	if c.closed || w.selection != c.selection {
 		return r.handle.QueryID
 	}
@@ -490,6 +511,7 @@ func (c *Controller) applyLocked(w work, r workResult) (release string) {
 func (c *Controller) Close() {
 	c.mu.Lock()
 	c.closed = true
+	c.firstPage = nil
 	c.pending, c.state.RefreshPending = 0, false
 	id := c.cachedID
 	c.cachedID = ""

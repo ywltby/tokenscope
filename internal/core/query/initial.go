@@ -17,6 +17,13 @@ func (s *Snapshot) initialRows(ctx context.Context) error {
 	if err := s.resolveRollups(nil); err != nil {
 		return err
 	}
+	return s.startRows(ctx)
+}
+
+func (s *Snapshot) startRows(ctx context.Context) error {
+	if s.loadDashboard(ctx) {
+		return ctx.Err()
+	}
 	if s.prepared.PrefetchSummary && s.Range().Kind() == timeutil.RangeUnbounded {
 		if s.prefetch(ctx) {
 			return ctx.Err()
