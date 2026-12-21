@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strconv"
 	"time"
 
 	"github.com/ywltby/tokenscope/internal/core/history/sqlcgen"
@@ -58,6 +59,50 @@ type QueryRow struct {
 }
 
 const queryReadBatch = 256
+
+// The single derived summary lives alongside the facts that produced it.
+// An older reader may finish after a collection, so check the generation
+// in the write statement. Updating the cache never advances the generation.
+func (s *ReadSnapshot) StoreDashboard(ctx context.Context, generation uint64, payload string) error {
+	return sqlcgen.New(s.owner.db).StoreDashboard(ctx, sqlcgen.StoreDashboardParams{
+		Generation: strconv.FormatUint(generation, 10), Payload: payload,
+	})
+}
+
+func (s *ReadSnapshot) LoadDashboard(ctx context.Context, maxBytes int64) (string, error) {
+	return s.q.LoadDashboard(ctx, maxBytes)
+}
+
+// Check the physical extent as well as the logical generation, including
+// histories populated outside the collection writer.
+func (s *ReadSnapshot) DashboardExtent(ctx context.Context) (count, highest int64, err error) {
+	count, err = s.q.CountStoredEvents(ctx)
+	if err == nil {
+		highest, err = s.q.MaxEventID(ctx)
+	}
+	return
+}
+
+// DashboardPage follows the exact unbounded row-index order, including ties.
+func (s *ReadSnapshot) DashboardPage(ctx context.Context, app *model.AgentKind, after *QueryRow, n int) ([]QueryRow, error) {
+	if n < 0 || n > queryReadBatch {
+		return nil, fmt.Errorf("明细查询条数无效: %d", n)
+	}
+	p := sqlcgen.DashboardPageParams{AppFilter: queryAppFilter(app), PageSize: int64(n), BeforeSecond: math.MaxInt64, BeforeNanos: 1_000_000_000}
+	if after != nil {
+		p.BeforeSecond, p.BeforeNanos = after.TS.Unix(), int64(after.TS.Nanosecond())
+		p.LastRecord, p.LastID = after.RecordID, after.ID
+	}
+	rows, err := s.q.DashboardPage(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]QueryRow, len(rows))
+	for i, r := range rows {
+		out[i] = QueryRow{ID: r.ID, TS: time.Unix(r.TsSeconds, r.TsNanos).UTC(), RecordID: queryText(r.RecordID, "")}
+	}
+	return out, nil
+}
 
 // StreamQueryRows reads just the row key, timestamp and sort tie-breaker.
 func (s *ReadSnapshot) StreamQueryRows(ctx context.Context, window RowWindow, visit func(QueryRow) error) error {

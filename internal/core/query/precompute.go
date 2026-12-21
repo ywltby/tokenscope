@@ -98,6 +98,9 @@ func (b *groupBlocks) push(s *Snapshot, e aggregate.PricedEvent, position int) e
 }
 
 func (s *Snapshot) warm(ctx context.Context) error {
+	if err := s.ensureIndex(ctx); err != nil {
+		return err
+	}
 	parts := s.summaryParts()
 	if len(parts) == 0 || s.PricingRevision() == "" {
 		return nil
@@ -136,7 +139,7 @@ func (s *Snapshot) warm(ctx context.Context) error {
 			}
 		}
 	}
-	return nil
+	return s.saveDashboard(ctx, parts)
 }
 
 func overlaps(parts []summaryPart, span summaryPart) bool {

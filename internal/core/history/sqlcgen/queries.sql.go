@@ -445,6 +445,17 @@ func (q *Queries) CountSourceFiles(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const countStoredEvents = `-- name: CountStoredEvents :one
+SELECT COUNT(*) FROM usage_events
+`
+
+func (q *Queries) CountStoredEvents(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countStoredEvents)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const coverageIdentities = `-- name: CoverageIdentities :many
 SELECT DISTINCT model_identity FROM usage_events
 WHERE (?1 IS NULL OR model_identity > ?1)
@@ -465,6 +476,69 @@ func (q *Queries) CoverageIdentities(ctx context.Context, modelAfter interface{}
 			return nil, err
 		}
 		items = append(items, model_identity)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const dashboardPage = `-- name: DashboardPage :many
+SELECT id, ts_seconds, ts_nanos, record_id FROM usage_events
+WHERE (app = coalesce(?1, app))
+  AND (app = 'claude-code' OR origin_rank >= 1)
+  AND (ts_seconds, ts_nanos) <= (?2, ?3)
+  AND ((ts_seconds, ts_nanos) < (?2, ?3)
+    OR coalesce(record_id, '') < CAST(?4 AS TEXT)
+    OR (coalesce(record_id, '') = CAST(?4 AS TEXT) AND id > ?5))
+ORDER BY ts_seconds DESC, ts_nanos DESC, coalesce(record_id, '') DESC, id ASC
+LIMIT ?6
+`
+
+type DashboardPageParams struct {
+	AppFilter    *string
+	BeforeSecond int64
+	BeforeNanos  int64
+	LastRecord   string
+	LastID       int64
+	PageSize     int64
+}
+
+type DashboardPageRow struct {
+	ID        int64
+	TsSeconds int64
+	TsNanos   int64
+	RecordID  *string
+}
+
+func (q *Queries) DashboardPage(ctx context.Context, arg DashboardPageParams) ([]DashboardPageRow, error) {
+	rows, err := q.db.QueryContext(ctx, dashboardPage,
+		arg.AppFilter,
+		arg.BeforeSecond,
+		arg.BeforeNanos,
+		arg.LastRecord,
+		arg.LastID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DashboardPageRow{}
+	for rows.Next() {
+		var i DashboardPageRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TsSeconds,
+			&i.TsNanos,
+			&i.RecordID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -1389,6 +1463,18 @@ func (q *Queries) ListStatsRollups(ctx context.Context) ([]ListStatsRollupsRow, 
 		return nil, err
 	}
 	return items, nil
+}
+
+const loadDashboard = `-- name: LoadDashboard :one
+SELECT value FROM history_meta
+WHERE key = 'dashboard_summary' AND length(CAST(value AS BLOB)) <= CAST(?1 AS INTEGER)
+`
+
+func (q *Queries) LoadDashboard(ctx context.Context, maxBytes int64) (string, error) {
+	row := q.db.QueryRowContext(ctx, loadDashboard, maxBytes)
+	var value string
+	err := row.Scan(&value)
+	return value, err
 }
 
 const maxEventID = `-- name: MaxEventID :one
@@ -2745,6 +2831,24 @@ func (q *Queries) SetSourceFileUnreadable(ctx context.Context, arg SetSourceFile
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const storeDashboard = `-- name: StoreDashboard :exec
+INSERT INTO history_meta(key, value)
+SELECT 'dashboard_summary', ?1 FROM history_meta AS current_gen
+WHERE current_gen.key = 'generation' AND current_gen.value = ?2
+ON CONFLICT(key) DO UPDATE SET value = excluded.value
+WHERE history_meta.value <> excluded.value
+`
+
+type StoreDashboardParams struct {
+	Payload    string
+	Generation string
+}
+
+func (q *Queries) StoreDashboard(ctx context.Context, arg StoreDashboardParams) error {
+	_, err := q.db.ExecContext(ctx, storeDashboard, arg.Payload, arg.Generation)
+	return err
 }
 
 const transferAlias = `-- name: TransferAlias :exec

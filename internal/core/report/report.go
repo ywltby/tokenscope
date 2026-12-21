@@ -107,9 +107,10 @@ func (r *SummaryReport) UnmarshalJSON(raw []byte) error {
 }
 
 type ServiceConfig struct {
-	Queries query.Config
-	Tracker *collectionstatus.Tracker
-	Clock   func() time.Time
+	Queries        query.Config
+	Tracker        *collectionstatus.Tracker
+	Clock          func() time.Time
+	CacheDashboard bool
 	// StartupHistory runs before indexing, outside the collection gate. The
 	// handle describes the frozen inputs, with no live ID or cursor yet.
 	StartupHistory func(SummaryOptions, query.QueryHandle)
@@ -138,6 +139,7 @@ type collectionFlight struct {
 
 type Service struct {
 	startupHistory func(SummaryOptions, query.QueryHandle)
+	cacheDashboard bool
 	queries        *query.Manager
 	tracker        *collectionstatus.Tracker
 	prices         pricing.Loader
@@ -167,7 +169,7 @@ func NewService(cfg ServiceConfig) *Service {
 		cfg.Tracker = collectionstatus.Global()
 	}
 	return &Service{queries: query.NewManager(cfg.Queries), tracker: cfg.Tracker, now: cfg.Clock, resolve: timeutil.ResolveTZ, startupHistory: cfg.StartupHistory,
-		history: make(map[string]*history.DB), sourceStates: make(map[string]*sourceDiagnostics), flights: make(map[string]*collectionFlight)}
+		cacheDashboard: cfg.CacheDashboard, history: make(map[string]*history.DB), sourceStates: make(map[string]*sourceDiagnostics), flights: make(map[string]*collectionFlight)}
 }
 
 func (s *Service) Tracker() *collectionstatus.Tracker { return s.tracker }
@@ -318,16 +320,18 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 		return query.Prepared{Read: p.read, Pricing: p.collection.Pricing, PricingRevision: p.collection.PricingRevision,
 			MainFingerprint: p.collection.SourceFingerprint, AsOf: opts.AsOf, Timezone: loc, TZLabel: label, Range: rng, Agent: opts.Agent,
 			By: opts.By, Auto: opts.Trigger == Auto, Warnings: warnings, PrefetchSummary: true,
-			SelectRollups: selectCoverage, ReuseRollups: reuseCoverage,
+			CacheDashboard: s.cacheDashboard && p.cacheablePrices && opts.Rollups != DetailOnly,
+			SelectRollups:  selectCoverage, ReuseRollups: reuseCoverage,
 			Collection:              preparedSummary{agent: collectionAgent(opts.Agent), collection: p.collection, warningSources: sources, pendingProxies: pending, historyOnly: p.historyOnly},
 			CollectionRetainedBytes: retained}, nil
 	})
 }
 
 type pinnedCollection struct {
-	read        *history.ReadSnapshot
-	collection  *CollectionSnapshot
-	historyOnly bool
+	read            *history.ReadSnapshot
+	collection      *CollectionSnapshot
+	historyOnly     bool
+	cacheablePrices bool
 }
 
 func (s *Service) pinCollection(ctx context.Context, opts SummaryOptions, collect bool) (pinnedCollection, error) {
@@ -447,7 +451,7 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 			for _, w := range prices.Warnings() {
 				current.Warnings = append(current.Warnings, CollectionWarning{Message: w})
 			}
-			return pinnedCollection{read: read, collection: current, historyOnly: true}, nil
+			return pinnedCollection{read: read, collection: current, historyOnly: true, cacheablePrices: prices.Cacheable}, nil
 		}
 		if err = errors.Join(err, read.Close()); err != nil {
 			return pinnedCollection{}, err
@@ -499,7 +503,7 @@ func (s *Service) pinCollectionAlone(ctx context.Context, opts SummaryOptions, c
 	if err != nil {
 		return pinnedCollection{}, err
 	}
-	return pinnedCollection{read: read, collection: current}, nil
+	return pinnedCollection{read: read, collection: current, cacheablePrices: prices.Cacheable}, nil
 }
 
 func collectionKey(opts SummaryOptions, priceSignature string) (string, bool) {

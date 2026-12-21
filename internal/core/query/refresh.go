@@ -31,6 +31,12 @@ func (s *Snapshot) prepareRows(ctx context.Context, previous string) error {
 		if err := s.resolveRollups(old); err != nil {
 			return err
 		}
+		if !old.indexReady() {
+			// A regroup during startup can reuse coverage, but must not
+			// access an index that is still being built.
+			reused = true
+			return s.startRows(ctx)
+		}
 		if p.Range.Kind() == timeutil.RangeUnbounded && prior.Range.Kind() == timeutil.RangeUnbounded {
 			s.rows = mergeRows(old.rows, added)
 			if len(added) > 0 {
@@ -230,6 +236,9 @@ func (b *detailBuilder) merge(part summaryPart) {
 // Aggregate reuses only runs of unchanged request facts. Reapply the current
 // rollups and produce a new result, including labels and totals, every time.
 func (s *Snapshot) Aggregate(ctx context.Context) (aggregate.Aggregated, error) {
+	if s.resume != nil && !s.indexReady() {
+		return s.resume.summary(ctx)
+	}
 	state := aggregate.NewState(s.prepared.By, s.Timezone(), s.Pricing())
 	selection := s.RollupSelection()
 	state.SetCoveredDetail(selection.CoveredDetail)
@@ -266,12 +275,7 @@ func (s *Snapshot) Aggregate(ctx context.Context) (aggregate.Aggregated, error) 
 		}
 		i += part.count
 	}
-	for _, row := range selection.Contributions {
-		if err := state.PushRollup(row); err != nil {
-			return aggregate.Aggregated{}, err
-		}
-	}
-	result, err := state.Finish()
+	result, err := s.finishAggregate(state)
 	if err != nil {
 		return aggregate.Aggregated{}, err
 	}
@@ -287,4 +291,13 @@ func (s *Snapshot) Aggregate(ctx context.Context) (aggregate.Aggregated, error) 
 		s.partsMu.Unlock()
 	}
 	return result, nil
+}
+
+func (s *Snapshot) finishAggregate(state *aggregate.State) (aggregate.Aggregated, error) {
+	for _, row := range s.RollupSelection().Contributions {
+		if err := state.PushRollup(row); err != nil {
+			return aggregate.Aggregated{}, err
+		}
+	}
+	return state.Finish()
 }

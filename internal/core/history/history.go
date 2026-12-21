@@ -243,6 +243,11 @@ func bumpGeneration(ctx context.Context, q *sqlcgen.Queries) error {
 	if err != nil {
 		return err
 	}
+	// Drop derived labels and totals in the same transaction as any
+	// correction or removal of the underlying facts.
+	if err := q.DeleteMeta(ctx, "dashboard_summary"); err != nil {
+		return err
+	}
 	return q.UpsertMeta(ctx, sqlcgen.UpsertMetaParams{Key: generationKey, Value: strconv.FormatUint(next, 10)})
 }
 
