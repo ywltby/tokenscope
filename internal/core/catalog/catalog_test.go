@@ -10,15 +10,46 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/model"
 )
 
+func TestOfficialIDCannotBeRetargeted(t *testing.T) {
+	const own = "deepseek/deepseek-v4-flash"
+	const dated = "deepseek/deepseek-v4.1-flash-1017"
+	or := available(Entry{ID: own, Name: "DeepSeek: DeepSeek V4 Flash 0423"})
+	for _, md := range []Snapshot{{}, available(
+		Entry{ID: "DeepSeek/DeepSeek_V4.Flash", CanonicalID: dated},
+		Entry{ID: "openrouter/" + own, CanonicalID: dated},
+	)} {
+		c := FromSnapshots(md, or)
+		for _, raw := range []string{own, "DeepSeek-V4-Flash", "openrouter/" + own, "group/deepseek-v4-flash"} {
+			if r := c.Resolve(raw, ""); r.CanonicalID != own || r.Name != "DeepSeek V4 Flash" {
+				t.Errorf("%s: %+v", raw, r)
+			}
+		}
+	}
+}
+
+func TestCanonicalModelKeyRejectsAmbiguousPublishers(t *testing.T) {
+	c := &NameCatalog{embedded: portSyntheticDisplayIndex([]Entry{
+		{ID: "a/demo-1", Name: "Demo"}, {ID: "b/demo_1", Name: "Demo"},
+	}, nil)}
+	for _, key := range []string{"demo1", "relay/demo1", "outer/relay/demo1"} {
+		if got, ok := c.CanonicalModelKey(key); ok {
+			t.Errorf("ambiguous %q merged into %q", key, got)
+		}
+	}
+	if got, ok := c.CanonicalModelKey("outer/a/demo1"); !ok || got != "a/demo1" {
+		t.Fatalf("lost qualified publisher: %q", got)
+	}
+}
+
 func TestEmbeddedFrozenCatalog(t *testing.T) {
-	const sha = "b87d0967a01ed1c8554763959b5f1a035f47434bf7ae0339ba689e6ff55680d1"
-	if got := fmt.Sprintf("%x", sha256.Sum256(embeddedCatalogJSON)); got != sha || len(embeddedCatalogJSON) != 988553 {
-		t.Fatalf("frozen v0.11.0 catalog size/hash = %d/%s", len(embeddedCatalogJSON), got)
+	const sha = "74dea527b3a4887ade168483b683e796ea151d2307a1ce4ace2f05d0b2f40632"
+	if got := fmt.Sprintf("%x", sha256.Sum256(embeddedCatalogJSON)); got != sha || len(embeddedCatalogJSON) != 987553 {
+		t.Fatalf("frozen catalog size/hash = %d/%s", len(embeddedCatalogJSON), got)
 	}
 	var frozen struct {
 		Models, Aliases []json.RawMessage
 	}
-	if err := json.Unmarshal(embeddedCatalogJSON, &frozen); err != nil || len(frozen.Models) != 648 || len(frozen.Aliases) != 8696 {
+	if err := json.Unmarshal(embeddedCatalogJSON, &frozen); err != nil || len(frozen.Models) != 648 || len(frozen.Aliases) != 8687 {
 		t.Fatalf("embedded artifact models=%d aliases=%d error=%v", len(frozen.Models), len(frozen.Aliases), err)
 	}
 	if a, b := Offline(), Offline(); a.embedded != b.embedded || a.RetainedBytes() != 0 {

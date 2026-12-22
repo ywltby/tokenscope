@@ -704,12 +704,13 @@ func businessIdentityHistory(c *Case) (err error) {
 		return err
 	}
 	if err = businessCheck(c, "model_variants_merge_with_friendly_name", !slices.Contains(opus.Text, "›") &&
-		!slices.Contains(opus.Text, "Synthetic Opus 5.5") && !slices.Contains(opus.Text, "claudeopus55"),
+		!slices.Contains(opus.Text, "Synthetic Opus 5.5") && !slices.Contains(opus.Text, "claudeopus55") &&
+		!slices.Contains(opus.Text, "anthropic/claudeopus55"),
 		fmt.Sprint(opus.Text)); err != nil {
 		return err
 	}
 	c.Prove("confirmed_model_stats_grouping", "真实按模型聚合中，跨应用两种原始拼写合并为 Claude Opus 5.5 的 6 条请求，模型行没有箭头或渠道展示名")
-	if err = businessExerciseDrill(s, opus, "model", "claudeopus55", "Claude_Opus_5.5", "claude-opus-5-5"); err != nil {
+	if err = businessExerciseDrill(s, opus, "model", "anthropic/claudeopus55", "Claude_Opus_5.5", "claude-opus-5-5"); err != nil {
 		return err
 	}
 	c.check("model_detail_keeps_raw_names", true, "真实模型下钻保留 Claude_Opus_5.5 和 claude-opus-5-5")
@@ -914,7 +915,7 @@ func businessIdentityLegacy(c *Case) (err error) {
 	if err = uiWaitRequests(s, 219, 15*time.Second); err != nil {
 		return err
 	}
-	if err = businessWaitDrill(c, "model", "claudeopus55"); err != nil {
+	if err = businessWaitDrill(c, "model", "anthropic/claudeopus55"); err != nil {
 		return err
 	}
 	row, err := businessFindRow(s, "Request details", "migrated Opus request past row 200", func(r businessTableRow) bool {
@@ -928,7 +929,7 @@ func businessIdentityLegacy(c *Case) (err error) {
 	if err = s.Capture("migrated-model-second-page"); err != nil {
 		return err
 	}
-	c.Prove("saved_model_drill_migration", "v1 模型过滤 DTO 在实窗改写为 claudeopus55，滚动到明细第 2 页仍沿用新键，筛中的最早第 216 条保留原拼写")
+	c.Prove("saved_model_drill_migration", "v1 模型过滤 DTO 在实窗改写为 anthropic/claudeopus55，滚动到明细第 2 页仍沿用新键，筛中的最早第 216 条保留原拼写")
 	return uiClose(s)
 }
 

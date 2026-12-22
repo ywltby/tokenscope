@@ -276,7 +276,7 @@ func TestPortCCSSourceFeeMixedAndPureRollupGroupsSurfaceDistinctBasis(t *testing
 	s := portService(t)
 	v := portCCSFeeView(t, s, opts)
 	defer s.Release(v.QueryID)
-	if len(v.Groups) != 3 || v.Groups[0].Key != "anthropic/claudeopus47" || v.Groups[1].Key != "mimov25" || v.Totals.Requests != 15 {
+	if len(v.Groups) != 3 || v.Groups[0].Key != "anthropic/claudeopus47" || v.Groups[1].Key != "xiaomi/mimov25" || v.Totals.Requests != 15 {
 		t.Fatalf("mixed contribution groups: %+v / %+v", v.Groups, v.Totals)
 	}
 	portCCSFeeAssert(t, v.Groups[0], "7.25", "full", "rollup_only", false)

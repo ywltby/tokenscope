@@ -1,5 +1,5 @@
-// Package catalog resolves trustworthy display names without changing model
-// grouping, billing, request identity, or evidence for import coverage.
+// Package catalog resolves model names and canonical statistics identities.
+// Billing, request identity and import coverage use separate evidence.
 package catalog
 
 import (
@@ -137,7 +137,11 @@ var sharedEmbedded = sync.OnceValue(func() *embeddedIndex {
 		if id.IsEmptyKey() || target == "" {
 			continue
 		}
-		index.aliases[id.IdentityKey()] = target
+		key := id.IdentityKey()
+		if index.redirectsOfficialID(key, target) || key == target {
+			continue
+		}
+		index.aliases[key] = target
 		addLeaf(index.aliasLeaf, id.LeafKey(), target)
 	}
 	return index
@@ -156,6 +160,7 @@ type NameCatalog struct {
 	embedded              *embeddedIndex
 	modelsDev, openRouter sourceIndex
 	claims                map[string]string
+	routerLeaves          map[string]routerIdentity
 }
 
 func Offline() *NameCatalog { return &NameCatalog{embedded: sharedEmbedded()} }
@@ -169,7 +174,7 @@ func FromSnapshots(modelsDev, openRouter Snapshot) *NameCatalog {
 	var candidates map[string]string
 	for _, row := range modelsDev.Entries {
 		key, target := identityKey(row.ID), identityKey(row.CanonicalID)
-		if key == "" || target == "" {
+		if key == "" || target == "" || c.embedded.redirectsOfficialID(key, target) {
 			continue
 		}
 		if candidates == nil {
@@ -188,6 +193,7 @@ func FromSnapshots(modelsDev, openRouter Snapshot) *NameCatalog {
 		// A discarded conflict must also block inference from an inner route.
 		c.claims[strings.Clone(key)] = strings.Clone(target)
 	}
+	c.indexRouterLeaves()
 	return c
 }
 
@@ -272,7 +278,7 @@ func (c *NameCatalog) resolveNamespaced(key, base string) Resolution {
 		mdTarget = explicit
 	} else if explicit := c.claims[key]; explicit != "" {
 		mdTarget = explicit
-	} else if route, ok := c.QualifiedRoute(key); ok {
+	} else if route, ok := c.CanonicalModelKey(key); ok {
 		mdTarget = route
 	} else if _, exists := c.modelsDev.ids[key]; exists {
 		mdTarget = key
@@ -307,7 +313,8 @@ func (c *NameCatalog) resolveBare(leaf, base string) Resolution {
 	if mdTarget == "" {
 		mdTarget, mdAmbiguous = c.modelsDevBare(leaf)
 	}
-	orTarget, orExplicit, orAmbiguous := c.openRouterBare(leaf)
+	router := c.routerLeaves[leaf]
+	orTarget, orExplicit, orAmbiguous := router.target, router.explicit, router.ambiguous
 	if mdAmbiguous {
 		status := c.openRouter.availability.noMatch()
 		if orAmbiguous {
@@ -366,24 +373,34 @@ func (c *NameCatalog) modelsDevBare(leaf string) (string, bool) {
 	return uniqueKey(raw)
 }
 
-func (c *NameCatalog) openRouterBare(leaf string) (target string, explicit, ambiguous bool) {
+type routerIdentity struct {
+	target              string
+	explicit, ambiguous bool
+}
+
+// Freeze the same conflicts for name resolution and per-request grouping.
+// A grouping lookup must never scan the complete OpenRouter snapshot.
+func (c *NameCatalog) indexRouterLeaves() {
 	if c.openRouter.availability != Available {
-		return "", false, false
+		return
 	}
-	keys := make(keySet)
+	c.routerLeaves = make(map[string]routerIdentity)
 	for key := range c.openRouter.ids {
-		if strings.HasPrefix(key, "~") || modelid.Parse(key).LeafKey() != leaf {
+		if strings.HasPrefix(key, "~") {
 			continue
 		}
+		leaf := key[strings.LastIndexByte(key, '/')+1:]
+		r := c.routerLeaves[leaf]
+		target := key
 		if canon := c.openRouterCanonical(key); canon != "" {
-			keys[canon] = struct{}{}
-			explicit = true
-		} else {
-			keys[key] = struct{}{}
+			target, r.explicit = canon, true
 		}
+		if r.target != "" && r.target != target {
+			r.ambiguous = true
+		}
+		r.target = target
+		c.routerLeaves[leaf] = r
 	}
-	target, ambiguous = uniqueKey(keys)
-	return target, explicit, ambiguous
 }
 
 func uniqueKey(keys keySet) (string, bool) {
@@ -397,6 +414,9 @@ func uniqueKey(keys keySet) (string, bool) {
 }
 
 func (c *NameCatalog) openRouterCanonical(key string) string {
+	if _, own := c.canonicalIndex().canonical[key]; own {
+		return key
+	}
 	prefixed := "openrouter/" + key
 	aliases := c.canonicalIndex().aliases
 	for _, source := range []map[string]string{aliases, c.claims} {
@@ -554,6 +574,11 @@ func (c *NameCatalog) RetainedBytes() uint64 {
 	if c.claims != nil {
 		add(256)
 		count(len(c.claims), 128)
+	}
+	if c.routerLeaves != nil {
+		// Keys and targets share text with the already charged indexes.
+		add(256)
+		count(len(c.routerLeaves), 128)
 	}
 	for from, to := range c.claims {
 		add(uint64(len(from)))

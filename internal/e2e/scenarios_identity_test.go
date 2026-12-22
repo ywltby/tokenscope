@@ -273,7 +273,7 @@ func TestLegacyDrillFixtureCrossesNativePageBoundary(t *testing.T) {
 	filter := query.EventFilter{Model: &old, Limit: &limit}
 	first, err := service.QueryEventsWithLegacyModel(t.Context(), handle.QueryID, filter)
 	if err != nil || first.Total != 216 || len(first.Rows) != 200 || first.Rows[199].Cursor == "" ||
-		first.ModelFilterMigration == nil || first.ModelFilterMigration.To == nil || *first.ModelFilterMigration.To != "claudeopus55" {
+		first.ModelFilterMigration == nil || first.ModelFilterMigration.To == nil || *first.ModelFilterMigration.To != "anthropic/claudeopus55" {
 		t.Fatalf("migration must resolve a canonical key and a first cursor: total=%d, rows=%d, migration=%+v, err=%v",
 			first.Total, len(first.Rows), first.ModelFilterMigration, err)
 	}

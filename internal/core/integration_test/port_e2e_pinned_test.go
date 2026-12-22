@@ -125,7 +125,7 @@ func TestPortPinnedClaudePipelineDimensions(t *testing.T) {
 	}
 	m := portPinnedGroupView(t, s, o, aggregate.ByModel)
 	ids, names := portLabels(m.Groups)
-	if !slices.Equal(ids, []string{"claudesonnet4520250929", "tencent/hy3", "合计"}) ||
+	if !slices.Equal(ids, []string{"anthropic/claudesonnet4520250929", "tencent/hy3", "合计"}) ||
 		!slices.Equal(names, []string{"Claude Sonnet 4.5", "Hy3", ""}) ||
 		m.Groups[0].Requests != 3 || m.Groups[0].Tokens.Input.String() != "2099" || !m.Groups[1].UnknownPricing {
 		t.Fatalf("Claude model table: %v %v %+v", ids, names, m.Groups)
@@ -184,7 +184,7 @@ func TestPortPinnedCodexPipelineDimensionsAndMixedAgents(t *testing.T) {
 	}
 	m := portPinnedGroupView(t, s, o, aggregate.ByModel)
 	ids, names := portLabels(m.Groups)
-	if !slices.Equal(ids, []string{"gpt54", "gpt55", "gpt56sol", "合计"}) ||
+	if !slices.Equal(ids, []string{"openai/gpt54", "openai/gpt55", "openai/gpt56sol", "合计"}) ||
 		!slices.Equal(names, []string{"GPT-5.4", "GPT-5.5", "GPT-5.6 Sol", ""}) ||
 		m.Groups[2].Requests != 3 || m.Groups[2].Tokens.Input.String() != "761" || m.Groups[2].Tokens.CacheRead.String() != "200" {
 		t.Fatalf("Codex model table: %v %v %+v", ids, names, m.Groups)

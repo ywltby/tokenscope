@@ -233,8 +233,8 @@ func aliasReviewRollup(t *testing.T, day, raw, fee string, requests uint64, toke
 		RequestCount: requests, Tokens: tokens, InputSemantics: 2, SourceCostUSD: &amount}
 }
 
-// model_alias_rollup_review.rs:472/538. The fixed alias alone may cover
-// either spelling. A suffix, variant, unrelated channel or name cannot.
+// model_alias_rollup_review.rs:472/538. Exact channel spellings group together.
+// Import coverage remains independent of the statistics key.
 func TestPortModelAliasReviewFableBoundariesAndBidirectionalCoverage(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	aliasReviewMD(t, root, aliasReviewChannels, true, true)
@@ -248,10 +248,13 @@ func TestPortModelAliasReviewFableBoundariesAndBidirectionalCoverage(t *testing.
 	opt := aliasReviewOptions(root, aggregate.ByModel)
 	s := portModelService(t, opt)
 	_, groups := aliasReviewGroups(t, s, opt)
-	if len(groups) != 7 || groups[aliasReviewFableKey].Requests != 1 {
-		t.Fatalf("non-aliases merged into Fable: %+v", groups)
+	if len(groups) != 6 || groups[aliasReviewFableKey].Requests != 2 {
+		t.Fatalf("only the two exact Fable spellings should merge: %+v", groups)
 	}
 	for _, r := range raws[:6] {
+		if r == "zenmux/claude-fable-5-2" {
+			continue
+		}
 		if k := modelid.Parse(r).IdentityKey(); k == aliasReviewFableKey || groups[k].Requests != 1 {
 			t.Errorf("%q separate group missing: %v", r, groups)
 		}

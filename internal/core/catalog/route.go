@@ -6,37 +6,64 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/modelid"
 )
 
-// QualifiedRoute accepts only a complete, embedded publisher/model ID behind
-// one or more channels. A bare name, a price, or a shared leaf cannot prove it.
-// The caller supplies a normalized statistics key after explicit mappings.
-func (c *NameCatalog) QualifiedRoute(key string) (string, bool) {
+// RedirectsOfficialID guards both a publisher ID and the inner ID projected
+// by the openrouter provider. A matching projection remains valid evidence.
+func RedirectsOfficialID(raw, target string) bool {
+	return sharedEmbedded().redirectsOfficialID(modelid.IdentityKey(raw), modelid.IdentityKey(target))
+}
+
+func (i *embeddedIndex) redirectsOfficialID(key, target string) bool {
+	if _, own := i.canonical[key]; own {
+		return target != key
+	}
+	if inner, ok := strings.CutPrefix(key, "openrouter/"); ok {
+		_, own := i.canonical[inner]
+		return own && inner != target
+	}
+	return false
+}
+
+// CanonicalModelKey takes a normalized ID. Prefer the full publisher/model
+// suffix, otherwise require exactly one official ID for the complete leaf.
+// Never infer a version from a display string or strip a variant.
+func (c *NameCatalog) CanonicalModelKey(key string) (string, bool) {
+	if !validRoute(key) || strings.Contains(key, ":") {
+		return "", false
+	}
 	last := strings.LastIndexByte(key, '/')
-	if last <= 0 {
-		return "", false
-	}
-	separator := strings.LastIndexByte(key[:last], '/')
-	if separator <= 0 || !validRoute(key) || strings.Contains(key, ":") {
-		return "", false
-	}
-	base := key[separator+1:]
+	leaf := key[last+1:]
 	index := c.canonicalIndex()
-	official, ok := index.canonical[base]
-	if !ok {
-		return "", false
+	if _, own := index.canonical[key]; own {
+		return key, true
 	}
-	for path := key; path != base; {
-		if target, exists := c.claims[path]; exists && target != base {
+	base := key
+	if last > 0 {
+		base = key[strings.LastIndexByte(key[:last], '/')+1:]
+	}
+	if _, ok := index.canonical[base]; !ok {
+		var ambiguous bool
+		base, ambiguous = uniqueKey(index.canonicalLeaf[leaf])
+		router := c.routerLeaves[leaf]
+		if ambiguous || base == "" || router.ambiguous || (router.explicit && router.target != base) {
 			return "", false
 		}
-		if target := index.aliases[path]; target != "" && target != base {
+	}
+	official := index.canonical[base]
+	for path := key; path != base && path != leaf; {
+		claim, exists := c.claims[path]
+		if exists && claim != base {
+			return "", false
+		}
+		alias := index.aliases[path]
+		if alias != "" && alias != base {
 			return "", false
 		}
 		// A channel may publish a distinct model at an otherwise identical
 		// route. Preserve its own name unless a relationship confirms it.
-		if c.claims[path] != base && index.aliases[path] != base {
+		if claim != base && alias != base {
 			for _, names := range [][]snapshotName{c.modelsDev.names[path], c.openRouter.names[path]} {
 				for _, name := range names {
-					if displayQuality(name) == formalQuality && name.name != official.name {
+					if displayQuality(name) == formalQuality && name.name != official.name && modelid.IdentityKey(name.name) != leaf {
 						return "", false
 					}
 				}

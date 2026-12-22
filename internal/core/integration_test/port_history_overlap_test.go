@@ -188,7 +188,7 @@ func TestPortHistoryOverlapUnknownRawAppsAndImportedOnlyFiltering(t *testing.T) 
 						t.Fatalf("other agent unexpectedly included similar imported facts: %+v; %+v", byProject, byModel)
 					}
 				} else if byProject.Totals.Requests != 1 || len(byProject.Groups) != 2 || byProject.Groups[0].Key != "(未知)" ||
-					byModel.Totals.Requests != 1 || len(byModel.Groups) != 2 || byModel.Groups[0].Key != "claudeopus55" {
+					byModel.Totals.Requests != 1 || len(byModel.Groups) != 2 || byModel.Groups[0].Key != "anthropic/claudeopus55" {
 					t.Fatalf("import-only facts need unknown project + canonical model with explicit agent: %+v; %+v", byProject, byModel)
 				}
 			}

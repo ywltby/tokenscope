@@ -53,7 +53,7 @@ func TestPortGoldenHandComputedReconciliation(t *testing.T) {
 	}
 	m := portPinnedGroupView(t, s, o, aggregate.ByModel)
 	keys, labels := portLabels(m.Groups)
-	if !slices.Equal(keys, []string{"claudesonnet45", "gpt56sol", "unknownmodelx", "合计"}) ||
+	if !slices.Equal(keys, []string{"anthropic/claudesonnet45", "openai/gpt56sol", "unknownmodelx", "合计"}) ||
 		!slices.Equal(labels, []string{"Claude Sonnet 4.5 (latest)", "GPT-5.6 Sol", "unknown-model-x", ""}) {
 		t.Fatalf("hand-computed model keys/labels %v %v", keys, labels)
 	}
