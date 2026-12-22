@@ -133,7 +133,8 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 		present(t, tt, "$1.01")
 		click(t, tt, "$1.01")
 		present(t, tt, tc.scope)
-		present(t, tt, "$1.005000001")
+		present(t, tt, "$1.0050")
+		absent(t, tt, "$1.005000001")
 		absent(t, tt, "†")
 	}
 }

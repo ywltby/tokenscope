@@ -346,7 +346,7 @@ func businessObserveCCSDaily(s *Session, day string) error {
 		return err
 	}
 	labels, err := businessWaitPopover(s, "Row cost", []string{
-		"Recorded daily cost", "$1.5", "All daily totals include a recorded cost.",
+		"Daily cost (fully recorded)", "$1.5000",
 		"Only daily totals are available for this history",
 	})
 	s.Case.Record("ccs_daily_cost", labels)
@@ -597,6 +597,6 @@ func businessCCSCoverage(c *Case) (err error) {
 	if err = businessCheck(c, "covered_fixture_unchanged", hash == fingerprint, hash); err != nil {
 		return err
 	}
-	c.Prove("rollup_drilldown_rows", "真实按日下钻有独立 Claude Code · CCS 应用列及日粒度汇总，浮层保留 $1.5 原始日成本。滚动进入混合明细第 2 页后，原生同模型请求仍在并有被覆盖标记")
+	c.Prove("rollup_drilldown_rows", "真实按日下钻有独立 Claude Code · CCS 应用列及日粒度汇总，浮层显示来源费用 $1.5000。滚动进入混合明细第 2 页后，原生同模型请求仍在并有被覆盖标记")
 	return uiClose(s)
 }

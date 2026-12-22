@@ -41,19 +41,23 @@ func groupCost(g aggregate.Group, m locales.Messages, lang string) components.Co
 		case "rollup_only":
 			label = m.RollupEstimate()
 		case "mixed":
-			label = m.MixedEstimate()
+			// Recorded daily costs never contribute to the estimate.
+			if g.SourceCostState != "full" {
+				label = m.MixedEstimate()
+			}
 		}
 		opts.Parts = append(opts.Parts, components.CostPart{Label: label, Amount: g.CostUSD.String()})
 	}
 	if g.SourceCostUSD != nil {
-		opts.Parts = append(opts.Parts, components.CostPart{Label: m.HistoricalCost(), Amount: g.SourceCostUSD.String()})
-	}
-	switch g.SourceCostState {
-	case "full":
-		opts.Details = append(opts.Details, m.DailyCostsFull())
-	case "partial":
-		opts.Details = append(opts.Details, m.DailyCostsPartial())
-	case "absent":
+		label := m.HistoricalCost()
+		switch g.SourceCostState {
+		case "full":
+			label = m.DailyCostsFull()
+		case "partial":
+			label = m.DailyCostsPartial()
+		}
+		opts.Parts = append(opts.Parts, components.CostPart{Label: label, Amount: g.SourceCostUSD.String()})
+	} else if g.SourceCostState == "absent" {
 		opts.Details = append(opts.Details, m.DailyCostsAbsent())
 	}
 	requests, rollups := g.UnpricedSources()
@@ -70,7 +74,7 @@ func groupCost(g aggregate.Group, m locales.Messages, lang string) components.Co
 
 func appendPriceAssumptions(o *components.CostPopoverOptions, m locales.Messages, split, assumedZero bool) {
 	if split {
-		o.Details = append(o.Details, m.CacheWriteTierUnknown(), m.CacheWriteTierEstimate())
+		o.Details = append(o.Details, m.CacheWriteTierEstimate())
 	}
 	if assumedZero {
 		o.Details = append(o.Details, m.CachePriceZeroEstimate())

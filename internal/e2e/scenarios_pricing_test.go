@@ -60,10 +60,10 @@ func TestRowCostFollowsTheChosenButtonAcrossListMotion(t *testing.T) {
 	for _, kind := range []string{"request", "daily"} {
 		t.Run(kind, func(t *testing.T) {
 			stamp, model, amount := "2026-10-06 01:00:00", "claude-opus-5-5", "$0.0241"
-			labels := []string{"Official channel reference price", "$0.024125"}
+			labels := []string{"Official channel reference price", "$0.0241"}
 			if kind == "daily" {
-				stamp, model, amount = "2026-10-06\nCCS daily total", "Claude Code · CCS", "$1.5"
-				labels = []string{"Recorded daily cost", "$1.5", "All daily totals include a recorded cost.", "Only daily totals are available for this history"}
+				stamp, model, amount = "2026-10-06\nCCS daily total", "Claude Code · CCS", "$1.50"
+				labels = []string{"Daily cost (fully recorded)", "$1.5000", "Only daily totals are available for this history"}
 			}
 			rect := Rect{X: 100, Y: 600, Width: 45, Height: 19}
 			other := rect
@@ -125,7 +125,7 @@ func TestRowCostFollowsTheChosenButtonAcrossListMotion(t *testing.T) {
 				err = businessObserveCCSDaily(s, "2026-10-06")
 				got, _ = s.Case.details["ccs_daily_cost"].([]string)
 			} else {
-				got, err = businessExactCost(s, businessPriceProbe{
+				got, err = businessCostBreakdown(s, businessPriceProbe{
 					Name: "official-first", Model: model, Stamp: "2026-10-06T01:00", Contains: labels,
 				})
 			}

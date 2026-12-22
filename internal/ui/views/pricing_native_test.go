@@ -69,7 +69,7 @@ func TestEventCostDisclosesEstimatedWriteAndSameAsInput(t *testing.T) {
 		},
 	}}
 	got := eventCost(row, m, "en")
-	for _, want := range []string{"Cache write tier unknown", "Estimated using the overall cache write rate.", "Cache hit · Same as input"} {
+	for _, want := range []string{m.CacheWriteTierEstimate(), "Cache hit · Same as input"} {
 		if !slices.Contains(got.Details, want) {
 			t.Errorf("missing %q from %v", want, got.Details)
 		}
@@ -79,7 +79,7 @@ func TestEventCostDisclosesEstimatedWriteAndSameAsInput(t *testing.T) {
 		t.Fatalf("estimated cache write lost exact calculation: %+v", got)
 	}
 	row.CostBreakdown.CacheWriteSplitEstimated = false
-	if slices.Contains(eventCost(row, m, "en").Details, "Cache write tier unknown") {
+	if slices.Contains(eventCost(row, m, "en").Details, m.CacheWriteTierEstimate()) {
 		t.Fatal("known cache tier was marked estimated")
 	}
 }

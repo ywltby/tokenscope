@@ -24,6 +24,7 @@ import (
 )
 
 const uiChartCostExact = "$0.0111789"
+const uiChartCostDetail = "$0.0112"
 
 func uiSeedCharts(c *Case) error {
 	models := []string{"claude-haiku-4-5-20251001", "claude-sonnet-4-5-20250929", "claude-opus-4-1-20250805"}
@@ -188,7 +189,7 @@ func uiUseCharts(s *Session, currentTheme string) error {
 		return err
 	}
 	c.Record("project_chart_accessibility_value", project.Value)
-	c.Prove("keyboard_triggers_expose_value_and_description", "用焦点打开费用按钮并验证 DescribedBy 同时指向完整十进制金额与范围说明，项目绘图区 Home 直接选中最大项目，方向键移至下一项目，提供完整路径及准确四桶数值。")
+	c.Prove("keyboard_triggers_expose_value_and_description", "用焦点打开费用按钮并验证 DescribedBy 同时指向四位小数金额与范围说明，项目绘图区 Home 直接选中最大项目，方向键移至下一项目，提供完整路径及准确四桶数值。")
 
 	plot, err := uiChartAnimation(s, currentTheme)
 	if err != nil {
@@ -283,8 +284,8 @@ func uiCostFocus(s *Session) error {
 	if err = s.Client.Act(c.Ctx, s.Window, before.ID, "focus", nil); err != nil {
 		return err
 	}
-	var exact string
-	err = uiEventually(c.Ctx, 6*time.Second, "cost accessibility descriptions point to exact amount and scope", func() (bool, error) {
+	var amount string
+	err = uiEventually(c.Ctx, 6*time.Second, "cost accessibility descriptions point to four-decimal amount and scope", func() (bool, error) {
 		nodes, err := s.Tree()
 		if err != nil {
 			return false, err
@@ -298,17 +299,17 @@ func uiCostFocus(s *Session) error {
 			if slices.Contains(n.DescribedBy, d.ID) {
 				scope = scope || d.Label == "Current scope"
 				if strings.HasPrefix(d.Label, "$") && strings.Contains(d.Label, ".") && len(d.Label) > 5 {
-					exact = d.Label
+					amount = d.Label
 				}
 			}
 		}
-		return scope && exact == uiChartCostExact, nil
+		return scope && amount == uiChartCostDetail, nil
 	})
 	if err != nil {
 		return err
 	}
-	c.Record("keyboard_hero_cost_short_and_exact", []string{before.Label, exact})
-	if err = s.Capture("keyboard-exact-cost.png"); err != nil {
+	c.Record("keyboard_hero_cost_and_detail", []string{before.Label, amount})
+	if err = s.Capture("keyboard-cost-detail.png"); err != nil {
 		return err
 	}
 	return s.Key("Escape")
