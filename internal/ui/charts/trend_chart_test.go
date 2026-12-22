@@ -191,6 +191,34 @@ func TestTrendChartZoomSurvivesRefreshThemeResizeAndHiddenRebuild(t *testing.T) 
 	}
 }
 
+func TestTrendChartDetailShowsSelectedTotalInEveryDimension(t *testing.T) {
+	for _, by := range []aggregate.GroupBy{aggregate.ByDay, aggregate.ByModel, aggregate.ByProject, aggregate.ByAgent} {
+		t.Run(string(by), func(t *testing.T) {
+			var state State
+			o := chartFixture(by, 2)
+			o.Locale, o.SeriesLabels = "zh-Hans", [4]string{}
+			o.Groups[0].Tokens = model.TokenCounts{Input: 301181762, Output: 28113982, CacheRead: 10493955552}.ToBig()
+			tt := ui.NewTester(func(c *ui.Context) { TrendChart(c, &state, o) }, 980, 620)
+			label := o.Label + "绘图区"
+			plot, ok := tt.AccessByRole(ui.RoleGroup, label)
+			if !ok {
+				t.Fatal("missing chart plot")
+			}
+			x, y := plot.Bounds.X, plot.Bounds.Y
+			if by == aggregate.ByDay {
+				tt.Move(x+plot.Bounds.W/4, y+plot.Bounds.H/2)
+			} else {
+				tt.Move(x+plot.Bounds.W/2, y+plot.Bounds.H/4)
+			}
+			plot, _ = tt.AccessByRole(ui.RoleGroup, label)
+			want := "model 00\n总 token: 10,823,251,296\n输入: 301,181,762\n输出: 28,113,982\n缓存写: 0\n缓存命中: 10,493,955,552"
+			if plot.Value != want || !tt.HasText("总 token") || !tt.HasText("10,823,251,296") {
+				t.Fatalf("wrong selected total or breakdown: %q, texts %v", plot.Value, tt.Texts())
+			}
+		})
+	}
+}
+
 func TestTrendChartHoverAndKeyboardUseTheFullProjectAndExactBuckets(t *testing.T) {
 	var state State
 	o := chartFixture(aggregate.ByProject, 2)
@@ -203,7 +231,7 @@ func TestTrendChartHoverAndKeyboardUseTheFullProjectAndExactBuckets(t *testing.T
 		t.Fatal("plot accessible focus target is missing")
 	}
 	tt.Move(plot.Bounds.X+plot.Bounds.W/2, plot.Bounds.Y+plot.Bounds.H/4)
-	if !tt.HasText(o.Groups[0].Key) || !tt.HasText("9007199254740993") {
+	if !tt.HasText(o.Groups[0].Key) || !tt.HasText("9,007,199,254,740,993") || !tt.HasText("9,007,199,254,741,002") {
 		t.Fatalf("hover detail must include full path and exact tokens, texts %v", tt.Texts())
 	}
 	tt.Move(975, 610)
@@ -214,7 +242,7 @@ func TestTrendChartHoverAndKeyboardUseTheFullProjectAndExactBuckets(t *testing.T
 		t.Fatal("Tab did not reach the plot")
 	}
 	tt.Key(0, ui.KeyHome)
-	if !tt.HasText(o.Groups[0].Key) || !tt.HasText("9007199254740993") {
+	if !tt.HasText(o.Groups[0].Key) || !tt.HasText("9,007,199,254,740,993") || !tt.HasText("9,007,199,254,741,002") {
 		t.Fatal("keyboard selection must open the same detail")
 	}
 	tt.Frame()
@@ -222,7 +250,8 @@ func TestTrendChartHoverAndKeyboardUseTheFullProjectAndExactBuckets(t *testing.T
 		t.Fatal("an unchanged frame must retain keyboard detail without an explicit revision")
 	}
 	tt.Key(0, ui.KeyDown)
-	if tt.HasText(o.Groups[0].Key) || state.keyboard != 1 {
+	plot, _ = tt.AccessByRole(ui.RoleGroup, o.Label+" plot")
+	if tt.HasText(o.Groups[0].Key) || state.keyboard != 1 || !strings.Contains(plot.Value, "Total tokens: 45\n") {
 		t.Fatal("Down must select the next project")
 	}
 	tt.Key(0, ui.KeyEscape)

@@ -168,6 +168,7 @@ func uiUseCharts(s *Session, currentTheme string) error {
 	// Home selects the largest specific project, never the report footer.
 	project, err := uiWaitNode(s, "keyboard-selected project value and exact real buckets", func(n Node) bool {
 		return n.Label == "Usage by project plot" && strings.Contains(n.Value, "C:/acceptance/ui-fixture/project-band-05") &&
+			strings.Contains(n.Value, "Total tokens: 769\n") &&
 			strings.Contains(n.Value, "Input: 710") && strings.Contains(n.Value, "Output: 17") &&
 			strings.Contains(n.Value, "Cache write: 19") && strings.Contains(n.Value, "Cache hit: 23")
 	})
@@ -181,7 +182,8 @@ func uiUseCharts(s *Session, currentTheme string) error {
 		return err
 	}
 	if _, err = uiWaitNode(s, "next specific project", func(n Node) bool {
-		return n.Label == "Usage by project plot" && strings.Contains(n.Value, "C:/acceptance/ui-fixture/project-band-04")
+		return n.Label == "Usage by project plot" && strings.Contains(n.Value, "C:/acceptance/ui-fixture/project-band-04") &&
+			strings.Contains(n.Value, "Total tokens: 689\n")
 	}); err != nil {
 		return err
 	}
@@ -189,7 +191,7 @@ func uiUseCharts(s *Session, currentTheme string) error {
 		return err
 	}
 	c.Record("project_chart_accessibility_value", project.Value)
-	c.Prove("keyboard_triggers_expose_value_and_description", "用焦点打开费用按钮并验证 DescribedBy 同时指向四位小数金额与范围说明，项目绘图区 Home 直接选中最大项目，方向键移至下一项目，提供完整路径及准确四桶数值。")
+	c.Prove("keyboard_triggers_expose_value_and_description", "费用按钮的 DescribedBy 指向四位小数金额与范围说明。项目绘图区按 Home 选中最大项目，显示完整路径、总 token 和四项用量。方向键切换项目时总量同步更新。")
 
 	plot, err := uiChartAnimation(s, currentTheme)
 	if err != nil {

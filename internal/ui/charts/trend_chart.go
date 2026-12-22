@@ -14,6 +14,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/bigint"
 	"github.com/ywltby/tokenscope/internal/ui/components"
 	"github.com/ywltby/tokenscope/internal/ui/theme"
+	"github.com/ywltby/tokenscope/locales"
 )
 
 // State owns the viewport and chart caches for one mounted or hidden chart.
@@ -592,10 +593,17 @@ func showChartDetail(c *ui.Context, area ui.Element, pos float32, item chartGrou
 		x, y = pos, .7
 	}
 	anchor := chart.Point(c, x, y, 1, 1).IgnoreInput(true)
-	values := make([]string, 0, len(item.buckets)+1)
-	values = append(values, item.detail)
+	type detailRow struct{ label, value string }
+	rows := [1 + len(item.buckets)]detailRow{
+		{locales.In(o.Locale).TotalTokens(), format.GroupDecimalInteger(item.total.String())},
+	}
 	for i, n := range item.buckets {
-		values = append(values, o.SeriesLabels[i]+": "+n.String())
+		rows[i+1] = detailRow{o.SeriesLabels[i], format.GroupDecimalInteger(n.String())}
+	}
+	values := make([]string, 1, len(rows)+1)
+	values[0] = item.detail
+	for _, row := range rows {
+		values = append(values, row.label+": "+row.value)
 	}
 	area.Value(strings.Join(values, "\n"))
 	ui.Overlay(c, func() {
@@ -606,10 +614,16 @@ func showChartDetail(c *ui.Context, area ui.Element, pos float32, item chartGrou
 			Material(theme.GlassSurface(p.SurfaceElevated, 16)).Border(1, p.PopoverStroke).TextColor(p.Text).
 			Children(func() {
 				ui.Text(c, item.detail).FontWeight(600)
-				for i, n := range item.buckets {
+				for i, row := range rows {
 					ui.Row(c).Gap(14).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-						ui.Text(c, o.SeriesLabels[i]).TextColor(p.TextSecondary)
-						ui.Text(c, n.String()).FontFeatures("tnum")
+						label := ui.Text(c, row.label)
+						value := ui.Text(c, row.value).FontFeatures("tnum")
+						if i == 0 {
+							label.FontWeight(600)
+							value.FontWeight(600)
+						} else {
+							label.TextColor(p.TextSecondary)
+						}
 					})
 				}
 			})
