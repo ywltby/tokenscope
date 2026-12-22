@@ -112,8 +112,18 @@ def build(models: dict, api: dict, captured_at: str, history: dict | None = None
                 history_model_keys.add(key)
             preserved_models += 1
 
-    # 分别判定「当前条目是否存在」与「当前映射是否可用」：
-    # 存在性按与 Rust 一致的完整 ID 等价键检查，防止仅大小写/分隔符变化被误判退休；
+        canonical_keys.update(history_model_keys)
+
+    def redirects_official(key: str | None, target: str) -> bool:
+        if key is None:
+            return False
+        if key in canonical_keys:
+            return True
+        inner = key.removeprefix("openrouter/")
+        return inner in canonical_keys and identity_key(target) != inner
+
+    # 正式 ID（含补回的历史型号）不能同时成为其他型号的别名。
+    # 存在性按与 Go 一致的完整 ID 等价键检查，防止仅大小写/分隔符变化被误判退休；
     # 现行条目存在但关系缺失、自指或指向未收录目标时，不回退历史映射。
     current_api_ids: set[str] = set()
     current_api_keys: set[str] = set()
@@ -131,7 +141,7 @@ def build(models: dict, api: dict, captured_at: str, history: dict | None = None
             if own_key is not None:
                 current_api_keys.add(own_key)
             target = body.get("canonical_model_id") if isinstance(body, dict) else None
-            if not isinstance(target, str) or target not in canonical:
+            if not isinstance(target, str) or target not in canonical or redirects_official(own_key, target):
                 continue
             target_key = identity_key(target)
             if target == own_id or (own_key is not None and target_key == own_key):
@@ -147,7 +157,7 @@ def build(models: dict, api: dict, captured_at: str, history: dict | None = None
             alias_id = entry["id"]
             target = entry["canonical_id"]
             alias_key = identity_key(alias_id)
-            if alias_id in current_api_ids or (
+            if redirects_official(alias_key, target) or alias_id in current_api_ids or (
                 alias_key is not None and alias_key in current_api_keys
             ):
                 continue
@@ -170,7 +180,7 @@ def build(models: dict, api: dict, captured_at: str, history: dict | None = None
             "models": MODELS_URL,
             "aliases": API_URL,
             "captured_at": captured_at,
-            "note": "规范名来自 models.json；别名只取 api.json 中显式 canonical_model_id、目标在规范清单且不等于自身的条目。",
+            "note": "规范名来自 models.json。仅对无自身规范身份的条目采用 api.json 中显式指向规范型号的 canonical_model_id。",
             "history": {
                 "fixture": "scripts/fixtures/model_display_catalog_history.json",
                 "models": preserved_models,

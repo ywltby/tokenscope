@@ -95,7 +95,7 @@ cache_read = 0.2
 		keys  []string
 		calls []uint64
 	}{
-		{aggregate.ByModel, []string{"claudesonnet45", "modela", "modelb", "unknownmodelx", "合计"}, []uint64{1, 2, 3, 1, 7}},
+		{aggregate.ByModel, []string{"anthropic/claudesonnet45", "modela", "modelb", "unknownmodelx", "合计"}, []uint64{1, 2, 3, 1, 7}},
 		{aggregate.ByAgent, []string{"claude-code", "codex", "合计"}, []uint64{2, 5, 7}},
 		{aggregate.ByProject, []string{"C:/work/beta", "alpha", "合计"}, []uint64{5, 2, 7}},
 	} {

@@ -56,7 +56,7 @@ func TestPortModelIdentityGroupsAcrossAppsAndDrill(t *testing.T) {
 		t.Fatalf("cross-app summary=%+v, %v", r.Groups, err)
 	}
 	g := r.Groups[0]
-	if g.Key != "claudeopus55" || g.Requests != 2 || g.Tokens.Input.String() != "30" || g.Tokens.Output.String() != "3" {
+	if g.Key != "anthropic/claudeopus55" || g.Requests != 2 || g.Tokens.Input.String() != "30" || g.Tokens.Output.String() != "3" {
 		t.Fatalf("equivalent spellings were not one exact usage group: %+v", g)
 	}
 	limit := 50
@@ -110,7 +110,7 @@ func TestPortModelIdentityDrillPagesKeepRawModelsAndCost(t *testing.T) {
 		t.Fatalf("summary=%+v, %v", r.Groups, err)
 	}
 	group := r.Groups[0]
-	if group.Key != "claudeopus55" || group.Label == nil || *group.Label != "Claude Opus 5.5" ||
+	if group.Key != "anthropic/claudeopus55" || group.Label == nil || *group.Label != "Claude Opus 5.5" ||
 		group.Requests != 210 || group.CostUSD.String() != "0.00945" {
 		t.Fatalf("trusted label and exact grouped cost: %+v", group)
 	}
@@ -179,7 +179,7 @@ func TestPortModelIdentityPerRequestPricingSumsBeforeGrouping(t *testing.T) {
 				t.Fatalf("usage groups %+v,%v", summary.Groups, err)
 			}
 			group := summary.Groups[0]
-			if group.Key != "claudeopus55" || group.Requests != 2 || group.CostUSD.String() != tc.cost ||
+			if group.Key != "anthropic/claudeopus55" || group.Requests != 2 || group.CostUSD.String() != tc.cost ||
 				summary.Totals.CostUSD.Cmp(group.CostUSD) != 0 {
 				t.Fatalf("per-request pricing was replaced by pricing merged usage: %+v", group)
 			}
@@ -214,11 +214,11 @@ func TestPortModelIdentityGroupUsageVersionsAndFallbackNames(t *testing.T) {
 		raw, keys                   []string
 		n                           uint64
 	}{
-		{"trusted_label_is_not_namespace_claim", `{"v":4,"synced_at":"t","entries":[{"id":"acme/claude-opus-5.5","name":"Claude Opus 5.5","input":3.0,"output":15.0}]}`, "Claude Opus 5.5", []string{"claude-opus-5-5", "claude-opus-5.5", "CLAUDE_OPUS_5_5"}, []string{"claudeopus55", "合计"}, 10},
+		{"trusted_label_is_not_namespace_claim", `{"v":4,"synced_at":"t","entries":[{"id":"acme/claude-opus-5.5","name":"Claude Opus 5.5","input":3.0,"output":15.0}]}`, "Claude Opus 5.5", []string{"claude-opus-5-5", "claude-opus-5.5", "CLAUDE_OPUS_5_5"}, []string{"anthropic/claudeopus55", "合计"}, 10},
 		{"missing_label_uses_original_representative", "", "unnamed-alpha-1", []string{"unnamed-alpha-1", "unnamed-alpha.1"}, []string{"unnamedalpha1", "合计"}, 10},
 		{"blank_label_uses_original_representative", `{"v":4,"synced_at":"t","entries":[{"id":"acme/opus-5.5","name":"   ","input":3.0,"output":15.0}]}`, "opus-5.5", []string{"opus-5.5"}, []string{"opus55", "合计"}, 10},
-		{"equivalent_spelling_conserves_usage", "", "Claude Opus 5.5", []string{"claude-opus-5-5", "claude-opus-5.5", "claude-opus-5-5"}, []string{"claudeopus55", "合计"}, 100},
-		{"distinct_date_version_variant_and_generation", "", "Claude Opus 5.5", []string{"claude-opus-5-5", "claude-opus-5-5-20260101", "claude-opus-5-5:free", "claude-opus-5-6"}, []string{"claudeopus55", "claudeopus5520260101", "claudeopus55:free", "claudeopus56", "合计"}, 10},
+		{"equivalent_spelling_conserves_usage", "", "Claude Opus 5.5", []string{"claude-opus-5-5", "claude-opus-5.5", "claude-opus-5-5"}, []string{"anthropic/claudeopus55", "合计"}, 100},
+		{"distinct_date_version_variant_and_generation", "", "Claude Opus 5.5", []string{"claude-opus-5-5", "claude-opus-5-5-20260101", "claude-opus-5-5:free", "claude-opus-5-6"}, []string{"anthropic/claudeopus55", "claudeopus5520260101", "claudeopus55:free", "claudeopus56", "合计"}, 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := testutil.RecycledTempDir(t)

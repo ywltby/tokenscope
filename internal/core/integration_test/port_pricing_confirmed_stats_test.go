@@ -215,7 +215,7 @@ func TestPortConfirmedStatsInvalidAliasesAndLegacyPricePaths(t *testing.T) {
 	}
 	for raw, key := range map[string]string{"tencent/hy3-preview": "tencent/hy3preview", "tencent/hy3-20260706": "tencent/hy320260706",
 		"tencent/hy3:thinking": "tencent/hy3:thinking", "tencent/hy3:": "tencent/hy3:", "mirror/hy3:free": "mirror/hy3:free",
-		"mirror/hy3": "mirror/hy3", "example": "example", "demo/ambiguous:free": "demo/ambiguous:free", "demo/chained:free": "demo/chained:free"} {
+		"mirror/hy3": "tencent/hy3", "example": "example", "demo/ambiguous:free": "demo/ambiguous:free", "demo/chained:free": "demo/chained:free"} {
 		if got := loaded.Pricing.StatsModelKey(raw); got != key {
 			t.Errorf("%s -> %q, want %q", raw, got, key)
 		}
@@ -338,7 +338,7 @@ func TestPortConfirmedStatsSnapshotAliasesSurviveRestart(t *testing.T) {
 func TestPortConfirmedStatsFormalLabelAndSameLeafCoverage(t *testing.T) {
 	for _, tc := range []struct{ raw, key, name, source string }{
 		{aliasReviewOpus, aliasDrillOpusKey, "Claude Opus 4.7", `[{"id":"302ai/claude-opus-4-7","name":"claude-opus-4-7","input":3.0,"output":15.0,"cache_read":1.0},{"id":"anthropic/claude-opus-4-7","name":"Claude Opus 4.7","input":3.0,"output":15.0,"cache_read":1.0}]`},
-		{"claude-opus-4-8", "claudeopus48", "Claude Opus 4.8", ""},
+		{"claude-opus-4-8", "anthropic/claudeopus48", "Claude Opus 4.8", ""},
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
 			root := testutil.RecycledTempDir(t)
@@ -368,7 +368,7 @@ func TestPortConfirmedStatsFormalLabelAndSameLeafCoverage(t *testing.T) {
 	}
 	const own = "deepseek/deepseek-v4-flash"
 	const relay = "sample-lab/deepseek-v4-flash"
-	const key = "samplelab/deepseekv4flash"
+	const key = "deepseek/deepseekv4flash"
 	const display = "DeepSeek V4 Flash"
 	const later = "2026-05-29"
 	for _, scenario := range []string{"single", "multiple", "alias-only"} {
@@ -391,7 +391,7 @@ func TestPortConfirmedStatsFormalLabelAndSameLeafCoverage(t *testing.T) {
 			}
 			confirmedStatsWriteClaude(t, dir, events...)
 			confirmedStatsSeed(t, dir, daily...)
-			aliasDrillRawMD(t, dir, `[{"id":"deepseek/deepseek-v4-flash","name":"Snapshot Channel Flash","canonical_model_id":"sample-lab/deepseek-v4-flash","input":1.0,"output":2.0},{"id":"sample-lab/deepseek-v4-flash","name":"Sample Lab Flash","input":3.0,"output":4.0}]`)
+			aliasDrillRawMD(t, dir, `[{"id":"deepseek/deepseek-v4-flash","name":"Snapshot Channel Flash","input":1.0,"output":2.0},{"id":"sample-lab/deepseek-v4-flash","name":"Sample Lab Flash","canonical_model_id":"deepseek/deepseek-v4-flash","input":3.0,"output":4.0}]`)
 			s := portModelService(t, opt)
 			view, groups := aliasReviewGroups(t, s, opt)
 			g := confirmedStatsGroup(t, groups, key, display)
@@ -666,9 +666,11 @@ func TestPortConfirmedStatsGemmaClaimsAreExplicitNotOrderOrCount(t *testing.T) {
 		portWrite(t, path, string(b))
 	}
 	p := pricing.Load(pricing.SourcePaths{ModelsDev: path}).Pricing
+	// The bare ID is unique. The other publisher supplies a distinct
+	// formal name ("Gemma 4 26B A4B" without "IT") and no alias.
 	if p.StatsModelKey(statsGemmaKey) != statsGemmaKey || p.StatsModelKey("other/gemma-4-26b-a4b-it") != "other/gemma426ba4bit" ||
-		p.StatsModelKey("gemma-4-26b-a4b-it") != "gemma426ba4bit" {
-		t.Fatal("channel count or leaf alone became a claim")
+		p.StatsModelKey("gemma-4-26b-a4b-it") != statsGemmaKey {
+		t.Fatal("exact unique catalog identity lost in a crowded snapshot")
 	}
 	offline := pricing.New()
 	if offline.StatsModelKey(statsGemma) == offline.StatsModelKey(statsGemmaFree) || offline.StatsModelKey("hy3") != offline.StatsModelKey(statsHy3Free) ||

@@ -25,6 +25,33 @@ def api(**providers):
 
 
 class BuildCatalogCase(unittest.TestCase):
+    def test_canonical_ids_cannot_be_aliases_even_after_normalization_or_history(self):
+        target = "publisher/demo-v4.1-1017"
+        catalog = build(
+            models({"id": "publisher/demo-v4", "name": "Demo V4"},
+                   {"id": target, "name": "Demo V4.1 1017"}),
+            api(publisher={key: {"canonical_model_id": target}
+                           for key in ("demo-v4", "Demo_V.4", "old")},
+                openrouter={"publisher/demo-v4": {"canonical_model_id": target},
+                            target: {"canonical_model_id": target}}),
+            "2026-12-22",
+            {"models": [{"id": "publisher/old", "name": "Old"},
+                        {"id": "publisher/legacy", "name": "Legacy"}],
+             "aliases": [{"id": "PUBLISHER/LEGACY", "canonical_id": target},
+                         {"id": "relay/demo", "canonical_id": target}]},
+        )
+        self.assertEqual(catalog["aliases"], [
+            {"id": "openrouter/" + target, "canonical_id": target},
+            {"id": "relay/demo", "canonical_id": target},
+        ])
+        self.assertEqual(catalog["source"]["history"]["aliases"], 1)
+
+    def test_shipped_catalog_has_disjoint_identities(self):
+        data = json.loads(generator.OUTPUT.read_text(encoding="utf-8"))
+        canonical = {identity_key(row["id"]) for row in data["models"]}
+        aliases = {identity_key(row["id"]) for row in data["aliases"]}
+        self.assertEqual(aliases & canonical, set())
+
     def test_default_target_is_the_go_embedded_catalog(self):
         relative = generator.OUTPUT.relative_to(generator.ROOT)
         self.assertEqual(relative.as_posix(), "internal/core/catalog/model_display_catalog.json")
@@ -347,7 +374,8 @@ class BuildCatalogCase(unittest.TestCase):
                     catalog,
                 )
 
-        # 大小写/分隔符不同的现行条目提供有效新目标时，只保留新目标，不残留旧别名。
+        # 以下测试普通渠道的重定向与退休规则，渠道自身不在规范表中。
+        base_models.pop("relay-one/model-v1")
         retargeted = build(
             base_models,
             api(

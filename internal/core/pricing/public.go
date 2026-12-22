@@ -14,7 +14,7 @@ func (p *Pricing) CanonicalModelIdentity(raw string) string {
 
 func (p *Pricing) StatsModelKey(raw string) string {
 	key := p.stats.KeyFor(raw)
-	if base, ok := p.nameCatalog().QualifiedRoute(key); ok && p.stats.KeyFor(base) == base {
+	if base, ok := p.nameCatalog().CanonicalModelKey(key); ok {
 		return base
 	}
 	return key

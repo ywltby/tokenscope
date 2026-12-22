@@ -44,7 +44,8 @@ func TestRoutedModelDrillAndPricing(t *testing.T) {
 	const route = "commandcode-plan/" + official
 	const bare = "deepseek-v4.1-flash"
 	const key = "deepseek/deepseekv41flash"
-	aliasDrillRawMD(t, root, `[{"id":"deepseek/deepseek-v4.1-flash","input":2,"output":5}]`)
+	aliasDrillRawMD(t, root, `[{"id":"deepseek/deepseek-v4.1-flash","input":2,"output":5},
+		{"id":"other/deepseek-v4.1-flash","name":"Private Flash","input":3,"output":6}]`)
 	var events []history.EventWrite
 	for i, raw := range []string{route, bare, official, "other/" + bare} {
 		events = append(events, aliasReviewWriteEvent(t, i, fmt.Sprintf("2026-05-28T0%d:00:00Z", i), raw, 1000, nil))
@@ -71,8 +72,54 @@ func TestRoutedModelDrillAndPricing(t *testing.T) {
 	}
 }
 
+func TestRoutedModelVersionsAndRestoredKeys(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	const v4 = "deepseek/deepseek-v4-flash"
+	const flash = "deepseek/deepseek-v4.1-flash"
+	sets := []struct {
+		id, label string
+		spellings []string
+	}{
+		{v4, "DeepSeek V4 Flash", []string{v4, "DeepSeek-V4-Flash", "deepseek-v4-flash"}},
+		{flash, "DeepSeek V4.1 Flash", []string{flash, "group/deepseek-v4-1-flash", "auto/deepseek-v4.1-flash", "cafecode/deepseek-v4.1-flash"}},
+		{flash + "-1017", "DeepSeek V4.1 Flash 1017", []string{"deepseek-v4.1-flash-1017", "remote-magpie/modelarts-maas/deepseek-v4.1-flash-1017", "clinepass/cline-pass/deepseek-v4.1-flash-1017"}},
+	}
+	aliasDrillRawMD(t, root, `[{"id":"deepseek/deepseek-v4-flash","canonical_model_id":"deepseek/deepseek-v4.1-flash-1017","input":1,"output":5}]`)
+	var events []history.EventWrite
+	for _, set := range sets {
+		for _, raw := range set.spellings {
+			i := len(events)
+			events = append(events, aliasReviewWriteEvent(t, i, fmt.Sprintf("2026-05-28T01:%02d:00Z", i), raw, 1000, nil))
+		}
+	}
+	aliasReviewWrite(t, root, events)
+	opts := aliasReviewOptions(root, aggregate.ByModel)
+	s := portModelService(t, opts)
+	view, groups := aliasReviewGroups(t, s, opts)
+	if len(groups) != len(sets) || view.Totals.Requests != uint64(len(events)) {
+		t.Fatalf("unexpected totals: %d groups, %d requests", len(groups), view.Totals.Requests)
+	}
+	for _, set := range sets {
+		key := modelid.IdentityKey(set.id)
+		group := groups[key]
+		n := uint64(len(set.spellings))
+		if group.Label == nil || *group.Label != set.label || group.Requests != n || group.Tokens.Input.String() != fmt.Sprint(n*1000) {
+			t.Fatalf("group %s: %+v", key, group)
+		}
+		for _, raw := range set.spellings {
+			old := modelid.IdentityKey(raw)
+			rows := aliasReviewDrill(t, s, view, query.EventFilter{Model: &old}, n)
+			for i, row := range rows {
+				if row.Model != set.spellings[len(rows)-1-i] {
+					t.Fatalf("filter %s returned %q at %d", old, row.Model, i)
+				}
+			}
+		}
+	}
+}
+
 // model_alias_rollup_drilldown.rs:252/368/430. Distinct versions, empty
-// variants, unexplained channels and ambiguous bare IDs all keep their rows.
+// variants, independent models and ambiguous bare IDs all keep their rows.
 func TestPortAliasDrillNamedVersusConfirmedIdentity(t *testing.T) {
 	t.Run("single_official_fable_snapshot", func(t *testing.T) {
 		dir := testutil.RecycledTempDir(t)
@@ -102,7 +149,9 @@ func TestPortAliasDrillNamedVersusConfirmedIdentity(t *testing.T) {
 		name, md string
 		models   []string
 	}{
-		{"variants_and_same_name", `[{"id":"anthropic/claude-fable-5.2","name":"Claude Fable 5.2","input":3.0,"output":15.0,"cache_write":3.75,"cache_read":0.3},{"id":"vendor/fable-five-two","name":"Claude Fable 5.2","input":1.0,"output":5.0,"cache_write":1.25,"cache_read":0.1}]`,
+		{"variants_and_same_name", `[{"id":"anthropic/claude-fable-5.2","name":"Claude Fable 5.2","input":3.0,"output":15.0,"cache_write":3.75,"cache_read":0.3},
+			{"id":"zenmux/claude-fable-5-2","name":"Independent Demo","input":2.0,"output":4.0},
+			{"id":"vendor/fable-five-two","name":"Claude Fable 5.2","input":1.0,"output":5.0,"cache_write":1.25,"cache_read":0.1}]`,
 			[]string{aliasReviewOfficial, "claude-fable-5-2-20261101", "claude-fable-5-2:free", "claude-fable-5-2:", "zenmux/claude-fable-5-2", "vendor/fable-five-two"}},
 		{"ambiguous_bare", `[{"id":"lab/demo-4-7","name":"Demo 4.7","input":3.0,"output":15.0},{"id":"mirror/demo-4-7","name":"Demo 4.7","input":1.0,"output":5.0}]`, []string{"demo-4-7", "lab/demo-4-7", "mirror/demo-4-7"}},
 	} {

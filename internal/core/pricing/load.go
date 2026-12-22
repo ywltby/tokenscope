@@ -205,7 +205,7 @@ func readSnapshotMetadata(reads sourceReads, o *LoadOutcome, admit bool) {
 			stats := make([]modelid.StatsRelation, 0, len(snap.Entries))
 			for _, e := range snap.Entries {
 				var canonical string
-				if e.CanonicalModelID != nil {
+				if e.CanonicalModelID != nil && !catalog.RedirectsOfficialID(e.ID, *e.CanonicalModelID) {
 					canonical = *e.CanonicalModelID
 				}
 				stats = append(stats, modelid.StatsRelation{ID: e.ID, CanonicalModelID: canonical})

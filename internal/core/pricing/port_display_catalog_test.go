@@ -300,8 +300,9 @@ func TestPortDisplayCatalogOwnIdentityAndDualSourceMatrix(t *testing.T) {
 	displayReverse(t, or, orRev)
 	for _, paths := range []SourcePaths{{ModelsDev: md, OpenRouter: or}, {ModelsDev: mdRev, OpenRouter: orRev}} {
 		p := Load(paths).Pricing
-		if got := p.StatsModelKey("deepseek/deepseek-v4-flash"); got != "samplelab/deepseekv4flash" {
-			t.Errorf("verified stats alias=%q", got)
+		if got := p.StatsModelKey("deepseek/deepseek-v4-flash"); got != "deepseek/deepseekv4flash" ||
+			p.StatsModelKey("sample-lab/deepseek-v4-flash") != "samplelab/deepseekv4flash" {
+			t.Errorf("snapshot redirected a publisher or merged an independent model: %q", got)
 		}
 		for _, tc := range []struct{ raw, name string }{{"deepseek/deepseek-v4-flash", "DeepSeek V4 Flash"}, {"zhipuai/glm-5.2", "GLM-5.2"}} {
 			if got := displayResolution(t, p, tc.raw, tc.name, catalog.ResolvedCatalog, "", ""); got.CanonicalID != tc.raw {

@@ -206,7 +206,7 @@ func TestPrivacyRevisionFourFixturePreservesFiveFacts(t *testing.T) {
 	}
 	if slices.ContainsFunc(view.Groups, func(g aggregate.Group) bool { return g.Key == "unknown" }) ||
 		!slices.ContainsFunc(view.Groups, func(g aggregate.Group) bool {
-			return g.Key == "claudesonnet45" && g.Label != nil && *g.Label == "Claude Sonnet 4.5 (latest)" &&
+			return g.Key == "anthropic/claudesonnet45" && g.Label != nil && *g.Label == "Claude Sonnet 4.5 (latest)" &&
 				g.Requests == 1 && !g.UnknownPricing && g.Tokens.Total().String() == "31"
 		}) {
 		t.Fatalf("projected priced model group not found: %+v", view.Groups)

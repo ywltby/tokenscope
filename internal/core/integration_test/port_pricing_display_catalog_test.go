@@ -105,7 +105,7 @@ func TestPortDisplayCatalogAggregateOfficialAndWeakEvidence(t *testing.T) {
 			t.Errorf("implicit relay took over %s: %+v", raw, got)
 		}
 	}
-	modelCatalogLabel(t, modelCatalogGroups(t, p, "claude-opus-5-5"), "claudeopus55", "Claude Opus 5.5")
+	modelCatalogLabel(t, modelCatalogGroups(t, p, "claude-opus-5-5"), "anthropic/claudeopus55", "Claude Opus 5.5")
 }
 
 // model_display_name_catalog.rs:951/1162. A name cannot substitute for a
