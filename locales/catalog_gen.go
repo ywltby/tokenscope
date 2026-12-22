@@ -1322,16 +1322,6 @@ func (msgs Messages) UnknownModel() string {
 	return Catalog.Format(msgs.locale, "unknownModel", nil)
 }
 
-// MimoCoverage says "Xiaomi MiMo 只统计本地已保存的请求。Max Mode 的其他候选和评判调用可能未记录。"
-// in the language the app shows.
-func MimoCoverage() string { return In(i18n.Locale()).MimoCoverage() }
-
-// MimoCoverage says "Xiaomi MiMo 只统计本地已保存的请求。Max Mode 的其他候选和评判调用可能未记录。"
-// in the language of msgs.
-func (msgs Messages) MimoCoverage() string {
-	return Catalog.Format(msgs.locale, "mimoCoverage", nil)
-}
-
 // MimoInitial says "初始目录 · {path}"
 // in the language the app shows.
 func MimoInitial(path string) string { return In(i18n.Locale()).MimoInitial(path) }
@@ -1838,16 +1828,6 @@ func DshSqliteUnsupported(path string) string { return In(i18n.Locale()).DshSqli
 // in the language of msgs.
 func (msgs Messages) DshSqliteUnsupported(path string) string {
 	return Catalog.Format(msgs.locale, "dshSqliteUnsupported", map[string]any{"path": path})
-}
-
-// ZcodeCoverage says "ZCode 仅统计请求账本，早期会话可能缺少记录。"
-// in the language the app shows.
-func ZcodeCoverage() string { return In(i18n.Locale()).ZcodeCoverage() }
-
-// ZcodeCoverage says "ZCode 仅统计请求账本，早期会话可能缺少记录。"
-// in the language of msgs.
-func (msgs Messages) ZcodeCoverage() string {
-	return Catalog.Format(msgs.locale, "zcodeCoverage", nil)
 }
 
 // CodebuddyEnvIgnored says "{path} 指定的是相对路径，已忽略。请改为 CodeBuddy 配置目录的绝对路径并重启 TokenScope。"
