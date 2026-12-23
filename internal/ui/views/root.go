@@ -11,6 +11,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/app/privacy"
 	"github.com/ywltby/tokenscope/internal/core/collectionstatus"
 	"github.com/ywltby/tokenscope/internal/core/report"
+	"github.com/ywltby/tokenscope/internal/core/settings"
 	"github.com/ywltby/tokenscope/internal/ui/components"
 	"github.com/ywltby/tokenscope/internal/ui/dialogs"
 	"github.com/ywltby/tokenscope/internal/ui/theme"
@@ -164,10 +165,14 @@ func (v *RootView) renderBoot(c *ui.Context, p theme.Tokens, m locales.Messages,
 			ui.Text(c, s.Err.Error()).MaxWidth(620).FontSize(12)
 			v.bootRetryButton(c, p, m)
 		}
-		if s.Phase == privacy.Starting || s.Phase == privacy.SavingConsent {
+		if s.Phase == privacy.Starting || s.Phase == privacy.SavingConsent || s.Phase == privacy.Ready {
 			ui.Text(c, m.BootStarting()).Role(ui.RoleStatus)
 		}
-		dialogs.PrivacyConsent(c.Key("consent"), p, m, lang, &v.legalTab, s.Phase == privacy.Starting || s.Phase == privacy.SavingConsent || s.Phase == privacy.Ready,
+		// Initialization can still be pending or fail after consent was verified.
+		if s.Consent == settings.ConsentGranted {
+			return
+		}
+		dialogs.PrivacyConsent(c.Key("consent"), p, m, lang, &v.legalTab, s.Phase == privacy.SavingConsent,
 			func() { go v.opt.Gate.Accept(v.opt.Context) }, func() { v.privacyExitOpen = true })
 	})
 	dialogs.PrivacyExit(c.Key("privacy-exit"), p, m, &v.privacyExitOpen, func() {
