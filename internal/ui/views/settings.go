@@ -277,12 +277,6 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 						}
 					})
 				})
-				if id == model.MiMo {
-					ui.Text(ctx, m.MimoCoverage()).FillWidth().TextColor(p.TextSecondary).FontSize(12)
-				}
-				if id == model.ZCode {
-					ui.Text(ctx, m.ZcodeCoverage()).FillWidth().TextColor(p.TextSecondary).FontSize(12)
-				}
 				writeFeedback(ctx.Key(key+"write"), p, m, item.Enabled.Saving || item.Resetting, item.Enabled.Err)
 				inlineError(ctx.Key(key+"reset-error"), p, m, item.ResetError, nil)
 				if item.HasLegacyCustom {

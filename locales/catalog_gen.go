@@ -1322,16 +1322,6 @@ func (msgs Messages) UnknownModel() string {
 	return Catalog.Format(msgs.locale, "unknownModel", nil)
 }
 
-// MimoCoverage says "Xiaomi MiMo 只统计本地已保存的请求。Max Mode 的其他候选和评判调用可能未记录。"
-// in the language the app shows.
-func MimoCoverage() string { return In(i18n.Locale()).MimoCoverage() }
-
-// MimoCoverage says "Xiaomi MiMo 只统计本地已保存的请求。Max Mode 的其他候选和评判调用可能未记录。"
-// in the language of msgs.
-func (msgs Messages) MimoCoverage() string {
-	return Catalog.Format(msgs.locale, "mimoCoverage", nil)
-}
-
 // MimoInitial says "初始目录 · {path}"
 // in the language the app shows.
 func MimoInitial(path string) string { return In(i18n.Locale()).MimoInitial(path) }
@@ -1840,16 +1830,6 @@ func (msgs Messages) DshSqliteUnsupported(path string) string {
 	return Catalog.Format(msgs.locale, "dshSqliteUnsupported", map[string]any{"path": path})
 }
 
-// ZcodeCoverage says "ZCode 仅统计请求账本，早期会话可能缺少记录。"
-// in the language the app shows.
-func ZcodeCoverage() string { return In(i18n.Locale()).ZcodeCoverage() }
-
-// ZcodeCoverage says "ZCode 仅统计请求账本，早期会话可能缺少记录。"
-// in the language of msgs.
-func (msgs Messages) ZcodeCoverage() string {
-	return Catalog.Format(msgs.locale, "zcodeCoverage", nil)
-}
-
 // CodebuddyEnvIgnored says "{path} 指定的是相对路径，已忽略。请改为 CodeBuddy 配置目录的绝对路径并重启 TokenScope。"
 // in the language the app shows.
 func CodebuddyEnvIgnored(path string) string { return In(i18n.Locale()).CodebuddyEnvIgnored(path) }
@@ -2234,21 +2214,21 @@ func (msgs Messages) UnpricedTokens() string {
 	return Catalog.Format(msgs.locale, "unpricedTokens", nil)
 }
 
-// DailyCostsFull says "所有日汇总均有来源费用。"
+// DailyCostsFull says "日汇总费用（全部已记录）"
 // in the language the app shows.
 func DailyCostsFull() string { return In(i18n.Locale()).DailyCostsFull() }
 
-// DailyCostsFull says "所有日汇总均有来源费用。"
+// DailyCostsFull says "日汇总费用（全部已记录）"
 // in the language of msgs.
 func (msgs Messages) DailyCostsFull() string {
 	return Catalog.Format(msgs.locale, "dailyCostsFull", nil)
 }
 
-// DailyCostsPartial says "只有部分日汇总有来源费用。"
+// DailyCostsPartial says "日汇总费用（部分已记录）"
 // in the language the app shows.
 func DailyCostsPartial() string { return In(i18n.Locale()).DailyCostsPartial() }
 
-// DailyCostsPartial says "只有部分日汇总有来源费用。"
+// DailyCostsPartial says "日汇总费用（部分已记录）"
 // in the language of msgs.
 func (msgs Messages) DailyCostsPartial() string {
 	return Catalog.Format(msgs.locale, "dailyCostsPartial", nil)
@@ -2374,26 +2354,6 @@ func AppChart() string { return In(i18n.Locale()).AppChart() }
 // in the language of msgs.
 func (msgs Messages) AppChart() string {
 	return Catalog.Format(msgs.locale, "appChart", nil)
-}
-
-// ChartZoom says "图表范围"
-// in the language the app shows.
-func ChartZoom() string { return In(i18n.Locale()).ChartZoom() }
-
-// ChartZoom says "图表范围"
-// in the language of msgs.
-func (msgs Messages) ChartZoom() string {
-	return Catalog.Format(msgs.locale, "chartZoom", nil)
-}
-
-// ShowAll says "显示全部"
-// in the language the app shows.
-func ShowAll() string { return In(i18n.Locale()).ShowAll() }
-
-// ShowAll says "显示全部"
-// in the language of msgs.
-func (msgs Messages) ShowAll() string {
-	return Catalog.Format(msgs.locale, "showAll", nil)
 }
 
 // Detail says "请求明细"
@@ -2636,21 +2596,11 @@ func (msgs Messages) MixedEstimate() string {
 	return Catalog.Format(msgs.locale, "mixedEstimate", nil)
 }
 
-// CacheWriteTierUnknown says "写入分档未知"
-// in the language the app shows.
-func CacheWriteTierUnknown() string { return In(i18n.Locale()).CacheWriteTierUnknown() }
-
-// CacheWriteTierUnknown says "写入分档未知"
-// in the language of msgs.
-func (msgs Messages) CacheWriteTierUnknown() string {
-	return Catalog.Format(msgs.locale, "cacheWriteTierUnknown", nil)
-}
-
-// CacheWriteTierEstimate says "按写入总量单价估算。"
+// CacheWriteTierEstimate says "缓存写入缺少分档数据，按总写入量估算。"
 // in the language the app shows.
 func CacheWriteTierEstimate() string { return In(i18n.Locale()).CacheWriteTierEstimate() }
 
-// CacheWriteTierEstimate says "按写入总量单价估算。"
+// CacheWriteTierEstimate says "缓存写入缺少分档数据，按总写入量估算。"
 // in the language of msgs.
 func (msgs Messages) CacheWriteTierEstimate() string {
 	return Catalog.Format(msgs.locale, "cacheWriteTierEstimate", nil)

@@ -68,10 +68,6 @@ type Node struct {
 	Key         json.RawMessage `json:"key"`
 	DescribedBy []string        `json:"describedBy"`
 	WebView     bool            `json:"webView"`
-	Now         *float64        `json:"now"`
-	Min         *float64        `json:"min"`
-	Max         *float64        `json:"max"`
-	Step        *float64        `json:"step"`
 }
 
 func (n Node) Supports(action string) bool { return slices.Contains(n.Actions, action) }
@@ -84,16 +80,15 @@ type Tree struct {
 }
 
 type InputEvent struct {
-	Type       string   `json:"type"`
-	X          float64  `json:"x,omitempty"`
-	Y          float64  `json:"y,omitempty"`
-	DX         float64  `json:"dx,omitempty"`
-	DY         float64  `json:"dy,omitempty"`
-	Precise    bool     `json:"precise,omitempty"`
-	ClickCount int      `json:"clicks,omitempty"`
-	Key        string   `json:"key,omitempty"`
-	Text       string   `json:"text,omitempty"`
-	Mods       []string `json:"mods,omitempty"`
+	Type       string  `json:"type"`
+	X          float64 `json:"x,omitempty"`
+	Y          float64 `json:"y,omitempty"`
+	DX         float64 `json:"dx,omitempty"`
+	DY         float64 `json:"dy,omitempty"`
+	Precise    bool    `json:"precise,omitempty"`
+	ClickCount int     `json:"clicks,omitempty"`
+	Key        string  `json:"key,omitempty"`
+	Text       string  `json:"text,omitempty"`
 }
 
 type Capture struct {

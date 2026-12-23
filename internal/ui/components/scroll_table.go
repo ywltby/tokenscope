@@ -54,6 +54,10 @@ type ScrollTableOptions struct {
 	// RowKey names a stable row across refreshes and reordering.
 	RowKey, RowLabel func(int) string
 	OnSelect         func(int)
+	// OnSort enables sortable headers. The caller supplies the ordered rows.
+	OnSort         func(column int)
+	SortColumn     int
+	SortDescending bool
 	// CellText supplies the visible text for automatic column sizing and
 	// the default rendering. Cell can draw richer content using that space.
 	CellText func(row, column int) string
@@ -87,9 +91,8 @@ func ScrollTable(c *ui.Context, state *ScrollTableState, o ScrollTableOptions) u
 	table.Children(func() {
 		header := ui.Row(c).Role(ui.RoleRow).RowIndex(1).MinHeight(32).AlignItems(ui.Center).PaddingRight(12)
 		chevron := o.ShowChevron && o.OnSelect != nil
-		scrollTableCells(c, header, weights, ui.RoleColumnHeader, chevron, false, func(col int) {
-			ui.Text(c, o.Columns[col]).FontSize(12).FontWeight(500).
-				FontFeatures("tnum").TextAlign(ui.Center).TextColor(p.TextSecondary).Selectable()
+		scrollTableCells(c, header, weights, ui.RoleColumnHeader, chevron, false, func(col int, box ui.Element) {
+			scrollTableHeader(c, box, p, o, col)
 		})
 
 		height := o.MaxHeight
@@ -136,7 +139,7 @@ func ScrollTable(c *ui.Context, state *ScrollTableState, o ScrollTableOptions) u
 				}
 			}
 			scrollTableSeparator(row, p.Separator)
-			scrollTableCells(r.Context, row, weights, ui.RoleCell, chevron, true, func(col int) {
+			scrollTableCells(r.Context, row, weights, ui.RoleCell, chevron, true, func(col int, _ ui.Element) {
 				switch {
 				case o.Cell != nil:
 					o.Cell(i, col)
@@ -154,7 +157,7 @@ func ScrollTable(c *ui.Context, state *ScrollTableState, o ScrollTableOptions) u
 			total := ui.Row(c).Role(ui.RoleRow).RowIndex(rowCount).MinHeight(40).
 				AlignItems(ui.Center).FontWeight(600).PaddingRight(12)
 			scrollTableSeparator(total, p.SeparatorStrong)
-			scrollTableCells(c, total, weights, ui.RoleCell, chevron, false, o.Total)
+			scrollTableCells(c, total, weights, ui.RoleCell, chevron, false, func(col int, _ ui.Element) { o.Total(col) })
 		}
 		if o.Status != "" {
 			ui.Text(c, o.Status).Role(ui.RoleStatus).FontSize(12).
@@ -162,6 +165,52 @@ func ScrollTable(c *ui.Context, state *ScrollTableState, o ScrollTableOptions) u
 		}
 	})
 	return table
+}
+
+func scrollTableHeader(c *ui.Context, box ui.Element, p theme.Tokens, o ScrollTableOptions, col int) {
+	title := o.Columns[col]
+	if o.OnSort == nil {
+		ui.Text(c, title).FontSize(12).FontWeight(500).
+			FontFeatures("tnum").TextAlign(ui.Center).TextColor(p.TextSecondary).Selectable()
+		return
+	}
+	box.Label(title).MinHeight(32).Focusable().FocusRing(true).FocusRingColor(p.Accent).
+		FocusRingOffset(-2).Cursor(ui.CursorPointer).Radius(4)
+	if box.Hovered() {
+		box.Background(p.RowHover)
+	}
+	ink := p.TextSecondary
+	arrow := ""
+	if col == o.SortColumn {
+		ink = p.Accent
+		if o.SortDescending {
+			box.Sort(ui.SortDescending)
+			arrow = "↓"
+		} else {
+			box.Sort(ui.SortAscending)
+			arrow = "↑"
+		}
+	}
+	clicked := box.Clicked()
+	ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+		label := ui.Text(c, title).FontSize(12).FontWeight(500).TextColor(ink).Selectable()
+		// A rapid second click selects a word automatically. Only an actual
+		// drag should copy text instead of toggling the sort direction.
+		_, _, dragged := label.DragEnded()
+		if label.Clicked() {
+			start, end := label.TextSelection()
+			if !dragged || start == end {
+				label.SetTextSelection(0, 0)
+				clicked = true
+			}
+		}
+		if arrow != "" {
+			ui.Text(c, arrow).FontSize(13).TextColor(ink).Shrink(0).AccessHidden(true).IgnoreInput(true)
+		}
+	})
+	if clicked {
+		o.OnSort(col)
+	}
 }
 
 func (s *ScrollTableState) update(c *ui.Context, o ScrollTableOptions) {
@@ -263,6 +312,9 @@ func (s *ScrollTableState) columnWeights(c *ui.Context, o ScrollTableOptions) []
 	var summed float32
 	for col, title := range o.Columns {
 		headWidth, _ := c.MeasureText(0, ui.Span{Text: title, Size: 12, Weight: 500})
+		if o.OnSort != nil {
+			headWidth += 16
+		}
 		width := max(24, headWidth)
 		// A single long name may make the column roomier and still wraps
 		// within it. Every other column retains room at narrow widths.
@@ -288,13 +340,13 @@ func (s *ScrollTableState) columnWeights(c *ui.Context, o ScrollTableOptions) []
 	return widths
 }
 
-func scrollTableCells(c *ui.Context, row ui.Element, weights []float32, role ui.Role, arrowSpace, arrow bool, cell func(int)) {
+func scrollTableCells(c *ui.Context, row ui.Element, weights []float32, role ui.Role, arrowSpace, arrow bool, cell func(int, ui.Element)) {
 	row.Children(func() {
 		for col, weight := range weights {
-			ui.Column(c).Width(0).MinWidth(0).Grow(weight).Padding(0, 4).
+			box := ui.Column(c).Width(0).MinWidth(0).Grow(weight).Padding(0, 4).
 				Justify(ui.Center).AlignItems(ui.Center).FontSize(tableCellSize).LineHeight(1.45).TextAlign(ui.Center).
-				FontFeatures("tnum").Role(role).ColumnIndex(col + 1).
-				Children(func() { cell(col) })
+				FontFeatures("tnum").Role(role).ColumnIndex(col + 1)
+			box.Children(func() { cell(col, box) })
 		}
 		if arrowSpace {
 			ui.Column(c).Width(14).AlignItems(ui.Center).Children(func() {

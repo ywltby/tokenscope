@@ -53,8 +53,8 @@ func (s *costPopoverState) dismiss(hovered, focused bool) {
 	s.lastScroll = time.Time{}
 }
 
-// CostPopover renders the amount as one native button and reveals the exact
-// backend amounts in a single panel. Use c.Key with the row's identity when
+// CostPopover renders the amount as one native button and shows the cost
+// breakdown in a single panel. Use c.Key with the row's identity when
 // rows can reorder.
 func CostPopover(c *ui.Context, p theme.Tokens, o CostPopoverOptions) ui.Element {
 	amount := format.Money(o.Amount, format.Summary, o.Locale)
@@ -109,7 +109,7 @@ func CostPopover(c *ui.Context, p theme.Tokens, o CostPopoverOptions) ui.Element
 	title, unit := costPopoverLabels(o.Scope, o.Locale)
 	width, height := c.Size()
 	width = min(480, max(0, width-16))
-	var exact ui.Element
+	var total ui.Element
 	panel := ui.PopoverBase(c, anchor, &open, func(panel ui.Element) {
 		panel.Label(title).Width(width).Radius(12).Border(1, p.PopoverStroke).
 			Shadow(0, 12, 48, 0, p.CardShadow).Material(theme.GlassSurface(p.SurfaceElevated, 16)).
@@ -122,7 +122,7 @@ func CostPopover(c *ui.Context, p theme.Tokens, o CostPopoverOptions) ui.Element
 		scroll.Children(func() {
 			ui.Column(c).Gap(8).Children(func() {
 				contentWidth := width - 26
-				exact = costAmountRow(c, p, title, o.Amount, o.Locale, 600, contentWidth)
+				total = costAmountRow(c, p, title, o.Amount, o.Locale, 600, contentWidth)
 				for _, part := range o.Parts {
 					costAmountRow(c, p, part.Label, part.Amount, o.Locale, 400, contentWidth)
 				}
@@ -131,8 +131,8 @@ func CostPopover(c *ui.Context, p theme.Tokens, o CostPopoverOptions) ui.Element
 						ui.Text(c, unit).FontSize(12).TextColor(p.TextSecondary)
 						for _, formula := range o.Formulas {
 							text := formula.Label + " · " + formula.Tokens + " × " +
-								format.Money(formula.UnitPrice, format.Unit, o.Locale) + " / M = " +
-								format.Money(formula.Subtotal, format.Exact, o.Locale)
+								format.Money(formula.UnitPrice, format.Unit, o.Locale) + " / M " +
+								format.Money(formula.Subtotal, format.FormulaResult, o.Locale)
 							ui.Text(c, text).FontSize(12).TextColor(p.Text).FontFeatures("tnum")
 						}
 					})
@@ -153,11 +153,11 @@ func CostPopover(c *ui.Context, p theme.Tokens, o CostPopoverOptions) ui.Element
 		return anchor
 	}
 	s.open = true
-	return anchor.Expanded(true).DescribedBy(panel).DescribedBy(exact)
+	return anchor.Expanded(true).DescribedBy(panel).DescribedBy(total)
 }
 
 func costAmountRow(c *ui.Context, p theme.Tokens, label, amount, locale string, weight int, width float32) ui.Element {
-	formatted := format.Money(amount, format.Exact, locale)
+	formatted := format.Money(amount, format.Popover, locale)
 	labelWidth, _ := c.MeasureText(0, ui.Span{Text: label, Size: 13, Weight: weight})
 	amountWidth, _ := c.MeasureText(0, ui.Span{Text: formatted, Size: 13, Weight: weight, Features: "tnum"})
 	inline := labelWidth+amountWidth+12 <= width
@@ -167,18 +167,18 @@ func costAmountRow(c *ui.Context, p theme.Tokens, label, amount, locale string, 
 	} else {
 		row = ui.Column(c).Gap(4)
 	}
-	var exact ui.Element
+	var value ui.Element
 	row.FillWidth().Children(func() {
 		heading := ui.Text(c, label).FontSize(13).FontWeight(weight).TextColor(p.Text)
-		exact = ui.Text(c, formatted).
+		value = ui.Text(c, formatted).
 			FontSize(13).FontWeight(weight).TextColor(p.Text).FontFeatures("tnum").TextAlign(ui.End)
 		if inline {
 			heading.Grow(1)
 		} else {
-			exact.FillWidth()
+			value.FillWidth()
 		}
 	})
-	return exact
+	return value
 }
 
 func costPopoverLabels(scope CostScope, locale string) (title, unit string) {

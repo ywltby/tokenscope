@@ -30,30 +30,38 @@ func decimalText(v *decimal.Decimal) string {
 	return v.String()
 }
 
-func groupCost(g aggregate.Group, m locales.Messages, lang string) components.CostPopoverOptions {
-	opts := components.CostPopoverOptions{Amount: decimalText(g.TotalCostUSD), Partial: g.CostPartiallyUnknown, Locale: displayLocale(lang)}
+func groupAmount(g *aggregate.Group) *decimal.Decimal {
 	if g.TotalCostUSD == nil && g.HasEstimatedCost {
-		opts.Amount = g.CostUSD.String()
+		return &g.CostUSD
 	}
+	return g.TotalCostUSD
+}
+
+func groupCost(g aggregate.Group, m locales.Messages, lang string) components.CostPopoverOptions {
+	opts := components.CostPopoverOptions{Amount: decimalText(groupAmount(&g)), Partial: g.CostPartiallyUnknown, Locale: displayLocale(lang)}
 	if g.HasEstimatedCost {
 		label := m.RequestEstimate()
 		switch g.CostDetail {
 		case "rollup_only":
 			label = m.RollupEstimate()
 		case "mixed":
-			label = m.MixedEstimate()
+			// Recorded daily costs never contribute to the estimate.
+			if g.SourceCostState != "full" {
+				label = m.MixedEstimate()
+			}
 		}
 		opts.Parts = append(opts.Parts, components.CostPart{Label: label, Amount: g.CostUSD.String()})
 	}
 	if g.SourceCostUSD != nil {
-		opts.Parts = append(opts.Parts, components.CostPart{Label: m.HistoricalCost(), Amount: g.SourceCostUSD.String()})
-	}
-	switch g.SourceCostState {
-	case "full":
-		opts.Details = append(opts.Details, m.DailyCostsFull())
-	case "partial":
-		opts.Details = append(opts.Details, m.DailyCostsPartial())
-	case "absent":
+		label := m.HistoricalCost()
+		switch g.SourceCostState {
+		case "full":
+			label = m.DailyCostsFull()
+		case "partial":
+			label = m.DailyCostsPartial()
+		}
+		opts.Parts = append(opts.Parts, components.CostPart{Label: label, Amount: g.SourceCostUSD.String()})
+	} else if g.SourceCostState == "absent" {
 		opts.Details = append(opts.Details, m.DailyCostsAbsent())
 	}
 	requests, rollups := g.UnpricedSources()
@@ -70,7 +78,7 @@ func groupCost(g aggregate.Group, m locales.Messages, lang string) components.Co
 
 func appendPriceAssumptions(o *components.CostPopoverOptions, m locales.Messages, split, assumedZero bool) {
 	if split {
-		o.Details = append(o.Details, m.CacheWriteTierUnknown(), m.CacheWriteTierEstimate())
+		o.Details = append(o.Details, m.CacheWriteTierEstimate())
 	}
 	if assumedZero {
 		o.Details = append(o.Details, m.CachePriceZeroEstimate())
@@ -96,8 +104,10 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 		title = m.App()
 	}
 	groups := d.Summary.DataGroups()
+	order := v.groupSort.rows(groups, by, d.Query.QueryID, lang, m)
+	groupAt := func(i int) aggregate.Group { return groups[order[i]] }
 	selectGroup := func(i int) {
-		g := groups[i]
+		g := groupAt(i)
 		v.clearDrill()
 		key := g.Key
 		switch by {
@@ -122,26 +132,26 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 	columns := []string{title, m.Input(), m.Output(), m.CacheWrite(), m.CacheRead(), m.Requests(), m.Cost()}
 	cell := func(g aggregate.Group, col int) string {
 		switch col {
-		case 0:
+		case groupNameColumn:
 			return displayGroupLabel(g, by, m)
-		case 1:
+		case groupInputColumn:
 			return totalInput(g.Tokens.Input, g.Tokens.CacheWrite, g.Tokens.CacheRead).String()
-		case 2:
+		case groupOutputColumn:
 			return g.Tokens.Output.String()
-		case 3:
+		case groupWriteColumn:
 			return g.Tokens.CacheWrite.String()
-		case 4:
+		case groupReadColumn:
 			return g.Tokens.CacheRead.String()
-		case 5:
+		case groupRequestsColumn:
 			return count(g.Requests)
 		default:
-			return format.Money(groupCost(g, m, lang).Amount, format.Summary, displayLocale(lang))
+			return format.Money(decimalText(groupAmount(&g)), format.Summary, displayLocale(lang))
 		}
 	}
 	// Only a click on a data label should activate the row. The row itself
 	// still handles the space between cells and keyboard navigation.
 	draw := func(g aggregate.Group, col int, footer bool) bool {
-		if col == 6 {
+		if col == groupCostColumn {
 			costKey := "footer-cost"
 			cost := groupCost(g, m, lang)
 			if footer {
@@ -172,15 +182,21 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 		components.ScrollTable(c.Key("groups"), &v.groupTable, components.ScrollTableOptions{
 			Key: fmt.Sprintf("groups/%d", v.groupSelection), Label: m.Aggregation(), Revision: d.Query.QueryID, Columns: columns, Rows: len(groups),
 			Dark: dark, MaxHeight: min(420, height*.58), ShowChevron: by != aggregate.ByModel, OnSelect: selectGroup,
-			RowKey: func(i int) string { return "data/" + groups[i].Key }, RowLabel: func(i int) string { return cell(groups[i], 0) },
-			CellText: func(row, col int) string { return cell(groups[row], col) },
+			SortColumn: v.groupSort.column, SortDescending: v.groupSort.descending,
+			OnSort: func(col int) {
+				v.groupSort.toggle(col)
+				v.groupSelection++
+				c.Invalidate()
+			},
+			RowKey: func(i int) string { return "data/" + groupAt(i).Key }, RowLabel: func(i int) string { return cell(groupAt(i), groupNameColumn) },
+			CellText: func(row, col int) string { return cell(groupAt(row), col) },
 			Cell: func(row, col int) {
-				if draw(groups[row], col, false) {
+				if draw(groupAt(row), col, false) {
 					selectGroup(row)
 				}
 			},
 			Total: func(col int) {
-				if col == 0 {
+				if col == groupNameColumn {
 					ui.Text(c, m.AggregateTotal()).TextAlign(ui.Center).Selectable()
 					return
 				}

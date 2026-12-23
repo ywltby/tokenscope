@@ -14,10 +14,10 @@ import (
 
 func TestCostPopoverUsesOneAnchoredPanelForHoverFocusAndClick(t *testing.T) {
 	par := CostPopoverOptions{
-		Scope: CostRange, Amount: "45232.998",
+		Scope: CostRange, Amount: "36904.05543584144",
 		Parts: []CostPart{
-			{Label: "请求明细估算", Amount: "33088.994"},
-			{Label: "日汇总来源记录费用", Amount: "12144.004"},
+			{Label: "请求明细估算", Amount: "24760.05182734384"},
+			{Label: "日汇总费用（全部已记录）", Amount: "12144.0036084976"},
 		},
 		Formulas: []CostFormula{
 			{Label: "输入（扣除缓存）", Tokens: "12000", UnitPrice: "0.150000001", Subtotal: "0.001800000012"},
@@ -34,19 +34,22 @@ func TestCostPopoverUsesOneAnchoredPanelForHoverFocusAndClick(t *testing.T) {
 		ui.Box(c).Absolute().Left(700).Top(450).Children(func() { ui.Button(c, "外部") })
 	}, 980, 620)
 
-	const trigger = "$45233.00"
+	const trigger = "$36904.06"
 	const title = "当前范围费用"
 	expectCostPopover(t, tt, trigger, title, false)
 
 	moveCostPointer(t, tt, trigger)
 	expectCostPopover(t, tt, trigger, title, true)
-	for _, value := range []string{"$45232.998", "$33088.994", "$12144.004", "$0.150000001", "$0.001800000012", "USD / 1M token"} {
-		if !tt.HasText(value) {
+	for _, value := range []string{"$36904.0554", "$24760.0518", "$12144.0036", "输入（扣除缓存） · 12000 × $0.150000001 / M ≈ $0.0018"} {
+		if !slices.Contains(tt.Texts(), value) {
 			t.Errorf("费用浮层缺少 %q，当前文本 %q", value, tt.Texts())
 		}
 	}
-	if got, _ := tt.AccessByRole(ui.RoleButton, trigger); !strings.Contains(got.Description, "$45232.998") {
-		t.Errorf("费用按钮没有披露精确金额，实际描述 %q", got.Description)
+	if !tt.HasText("USD / 1M token") {
+		t.Error("费用浮层未标明单价量纲")
+	}
+	if got, _ := tt.AccessByRole(ui.RoleButton, trigger); !strings.Contains(got.Description, "$36904.0554") || strings.Contains(got.Description, par.Amount) {
+		t.Errorf("费用按钮描述应与浮层显示一致，实际描述 %q", got.Description)
 	}
 	moveCostPointer(t, tt, title)
 	expectCostPopover(t, tt, trigger, title, true)
@@ -128,7 +131,7 @@ func TestCostPopoverKeepsEveryEdgeVisible(t *testing.T) {
 			if r.X < 0 || r.Y < 0 || r.W <= 0 || r.H <= 0 || r.X+r.W > width || r.Y+r.H > height {
 				t.Fatalf("窗口 %d×%d 内浮层越界，实际 %+v", width, height, r)
 			}
-			if r.W != 480 || !tt.HasText("$1.005") {
+			if r.W != 480 || !tt.HasText("$1.0050") {
 				t.Fatalf("费用浮层宽度或精度不符，实际 %+v，文本 %q", r, tt.Texts())
 			}
 			if corner.down && r.Y+r.H > anchor.Bounds.Y || !corner.down && r.Y < anchor.Bounds.Y+anchor.Bounds.H {
@@ -151,14 +154,16 @@ func TestCostPopoverKeepsEveryEdgeVisible(t *testing.T) {
 	}
 }
 
-func TestCostPopoverWrapsLongExactAmountsAndFormulas(t *testing.T) {
+func TestCostPopoverWrapsLongAmountsAndFormulas(t *testing.T) {
 	digits := strings.Repeat("1234567890", 24) + "1"
 	amount := "1." + digits
 	unitPrice := "0." + digits
-	formula := "Input · 12000 × $" + unitPrice + " / M = $" + amount
+	longPart := strings.Repeat("1234567890", 10)
+	formula := "Input · 12000 × $" + unitPrice + " / M ≈ $1.1235"
 	tt := ui.NewTester(func(c *ui.Context) {
 		CostPopover(c, theme.Palette(false), CostPopoverOptions{
 			Scope: CostRange, Locale: "en", Amount: amount,
+			Parts: []CostPart{{Label: "Recorded daily cost", Amount: longPart + ".12345"}},
 			Formulas: []CostFormula{
 				{Label: "Input", Tokens: "12000", UnitPrice: unitPrice, Subtotal: amount},
 			},
@@ -168,7 +173,7 @@ func TestCostPopoverWrapsLongExactAmountsAndFormulas(t *testing.T) {
 	moveCostPointer(t, tt, trigger)
 	expectCostPopover(t, tt, trigger, title, true)
 	panel, _ := tt.AccessByRole(ui.RolePopup, title)
-	for _, text := range []string{"$" + amount, formula} {
+	for _, text := range []string{"$" + longPart + ".1235", formula} {
 		r, ok := tt.Find(text)
 		if !ok || r.H <= 20 || r.X < panel.Bounds.X || r.X+r.W > panel.Bounds.X+panel.Bounds.W {
 			access, _ := tt.AccessByRole(ui.RoleText, text)

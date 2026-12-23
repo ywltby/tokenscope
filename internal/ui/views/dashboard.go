@@ -59,6 +59,7 @@ type DashboardView struct {
 	scroll                    pageScroll
 	trend                     charts.State
 	groupTable, eventTable    components.ScrollTableState
+	groupSort                 aggregationSort
 	date                      components.DatePickerState
 	spec                      controller.QuerySpec
 	drillLabel                string
@@ -134,14 +135,11 @@ func (v *DashboardView) render(c *ui.Context, p theme.Tokens, m locales.Messages
 			}
 			trend := charts.PrepareTrend(c, &v.trend, charts.Options{
 				By: by, Groups: dash.Summary.DataGroups(), Revision: dash.Query.QueryID, Label: title,
-				Locale: displayLocale(lang), ZoomLabel: m.ChartZoom(), ResetLabel: m.ShowAll(),
-				SeriesLabels: bucketLabels(m), Colors: colors, Dark: dark,
+				Locale: displayLocale(lang), SeriesLabels: bucketLabels(m), Colors: colors, Dark: dark,
 				GroupLabel: func(g aggregate.Group) string { return displayGroupLabel(g, by, m) },
 			})
 			if !trend.Empty() {
-				components.Card(c.Key("chart"), p, components.CardOptions{
-					Title: title, Actions: func() { trend.Controls(c.Key("chart-controls")) },
-				}, func() {
+				components.Card(c.Key("chart"), p, components.CardOptions{Title: title}, func() {
 					ui.Column(c).FillWidth().Background(p.SurfaceSolid).Radius(10).Border(1, p.Separator).
 						Padding(8, 10).Children(func() { trend.Plot(c.Key("chart-plot")) })
 				})

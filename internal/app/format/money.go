@@ -13,10 +13,12 @@ import (
 type MoneyScenario string
 
 const (
-	Request MoneyScenario = "request"
-	Summary MoneyScenario = "summary"
-	Unit    MoneyScenario = "unit"
-	Exact   MoneyScenario = "exact"
+	Request       MoneyScenario = "request"
+	Summary       MoneyScenario = "summary"
+	Unit          MoneyScenario = "unit"
+	Exact         MoneyScenario = "exact"
+	Popover       MoneyScenario = "popover"
+	FormulaResult MoneyScenario = "formula-result"
 )
 
 type decimalView struct {
@@ -159,9 +161,31 @@ func compactMoney(d decimalView) string {
 	return fixedDecimal(rounded, places)
 }
 
-// Money formats a decimal USD string. Summary and Request use display
-// rounding. Exact and Unit preserve all significant digits. Empty or invalid
-// text is unknown, not zero. Locale defaults to Simplified Chinese when unset.
+// popoverMoney rounds the backend amount once. Formula results include
+// the comparison sign so a rounded subtotal is never an exact equality.
+func popoverMoney(d decimalView, formula bool) string {
+	const places = 4
+	keep := d.order + places + 1
+	digits := roundDigits(d.digits, keep)
+	if digits == "0" && d.digits != "0" {
+		if d.sign == "-" {
+			return ">-$0.0001"
+		}
+		return "<$0.0001"
+	}
+	amount := d.sign + "$" + fixedDecimal(digits, places)
+	if !formula {
+		return amount
+	}
+	if keep < len(d.digits) {
+		return "≈ " + amount
+	}
+	return "= " + amount
+}
+
+// Money formats a decimal USD string. Summary and Request use compact
+// rounding, Popover and FormulaResult use four places, and Exact and Unit
+// preserve all significant digits. Empty or invalid text is unknown.
 func Money(raw string, scenario MoneyScenario, locale ...string) string {
 	v, ok := parseMoney(raw)
 	if !ok {
@@ -169,6 +193,9 @@ func Money(raw string, scenario MoneyScenario, locale ...string) string {
 			return "Unknown"
 		}
 		return "未知"
+	}
+	if scenario == Popover || scenario == FormulaResult {
+		return popoverMoney(v, scenario == FormulaResult)
 	}
 	if v.digits == "0" {
 		return "$0.00"

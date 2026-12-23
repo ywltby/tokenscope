@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
 	"github.com/ywltby/tokenscope/internal/app/privacy"
 	"github.com/ywltby/tokenscope/internal/core/settings"
 	"github.com/ywltby/tokenscope/internal/ui/components"
@@ -20,9 +22,40 @@ const (
 	Terms
 )
 
-var legalParagraphs = [2][]string{
-	strings.Split(strings.TrimSpace(privacy.PolicyMarkdown()), "\n\n"),
-	strings.Split(strings.TrimSpace(privacy.TermsMarkdown()), "\n\n"),
+var legalDocuments = [...]string{
+	Policy: offlineLegalMarkdown(privacy.PolicyMarkdown()),
+	Terms:  offlineLegalMarkdown(privacy.TermsMarkdown()),
+}
+
+var legalOptions = markdown.Options{
+	Extensions: parser.GFM &^ parser.ExtAutolinks,
+	// Never delegate to the system URL handler, even for new link syntax.
+	OnLink: func(string) {},
+}
+
+// Links must not create actionable controls before consent. Keep the label
+// and any public address as selectable text in the display copy only.
+func offlineLegalMarkdown(src string) string {
+	d := parser.New(legalOptions.Extensions)
+	d.Set(src)
+	var out strings.Builder
+	start := 0
+	for i := range d.Len() {
+		in := d.Inlines(i)
+		for k, n := range in {
+			if n.Kind != parser.Link {
+				continue
+			}
+			out.WriteString(src[start:n.Start])
+			out.WriteString(parser.PlainText(in[k+1 : n.Next]))
+			if !n.Auto && (strings.HasPrefix(n.Dest, "https://") || strings.HasPrefix(n.Dest, "http://")) {
+				out.WriteString("（" + n.Dest + "）")
+			}
+			start = n.End
+		}
+	}
+	out.WriteString(src[start:])
+	return out.String()
 }
 
 // LegalBody renders the embedded authoritative text with no URL handler or
@@ -34,15 +67,7 @@ func LegalBody(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, d
 	_, height := c.Size()
 	ui.Scroll(c.Key(doc)).Height(min(365, height*.49)).FillWidth().Clip().Focusable().
 		Label(legalLabel(m, doc)).Children(func() {
-		ui.Column(c).FillWidth().Gap(10).Padding(4, 12, 4, 4).Selectable().Children(func() {
-			for _, block := range legalParagraphs[doc] {
-				line := strings.TrimLeft(block, "# ")
-				e := ui.Text(c, line).FillWidth()
-				if strings.HasPrefix(block, "#") {
-					e.FontWeight(600).Role(ui.RoleHeading).Level(3)
-				}
-			}
-		})
+		markdown.View(c.Key(doc), legalDocuments[doc], &legalOptions).FillWidth().Padding(4, 12, 4, 4)
 	})
 }
 

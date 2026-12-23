@@ -67,6 +67,31 @@ func TestMoneySummaryAndRequestRoundHalfUp(t *testing.T) {
 	}
 }
 
+func TestMoneyPopoverRoundsCostsOnly(t *testing.T) {
+	for _, tc := range []struct{ raw, amount, result string }{
+		{"36904.05543584144", "$36904.0554", "≈ $36904.0554"},
+		{"24760.05182734384", "$24760.0518", "≈ $24760.0518"},
+		{"12144.0036084976", "$12144.0036", "≈ $12144.0036"},
+		{"1.00500000", "$1.0050", "= $1.0050"},
+		{"1.0000499999999999999", "$1.0000", "≈ $1.0000"},
+		{"1.00005", "$1.0001", "≈ $1.0001"},
+		{"999999999999999999.99995", "$1000000000000000000.0000", "≈ $1000000000000000000.0000"},
+		{"-0.99995", "-$1.0000", "≈ -$1.0000"},
+		{"5e-5", "$0.0001", "≈ $0.0001"},
+		{"0.00004999999", "<$0.0001", "<$0.0001"},
+		{"-7e-9", ">-$0.0001", ">-$0.0001"},
+		{"-0", "$0.0000", "= $0.0000"},
+		{"", "未知", "未知"},
+	} {
+		if got := format.Money(tc.raw, format.Popover); got != tc.amount {
+			t.Errorf("popover %q = %q, want %q", tc.raw, got, tc.amount)
+		}
+		if got := format.Money(tc.raw, format.FormulaResult); got != tc.result {
+			t.Errorf("formula %q = %q, want %q", tc.raw, got, tc.result)
+		}
+	}
+}
+
 func TestMoneyInvalidIsLocalizedUnknown(t *testing.T) {
 	for _, raw := range []string{"", " ", "0x10", "NaN", "1e", "+Infinity", "2 USD", "١٢", "9e1001", "1e-1001", "1e9999999999999999999", strings.Repeat("0", 4097)} {
 		if got := format.Money(raw, format.Exact); got != "未知" {

@@ -17,6 +17,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
 	"github.com/ywltby/tokenscope/internal/testutil"
+	"github.com/ywltby/tokenscope/internal/ui/components"
 	"github.com/ywltby/tokenscope/internal/ui/theme"
 	"github.com/ywltby/tokenscope/locales"
 )
@@ -118,10 +119,27 @@ func TestDashboardCostCoverage(t *testing.T) {
 			if tc.unpriced {
 				present(t, tt, "Unpriced tokens: 7")
 			}
-			if tc.amount == "0" && !strings.Contains(strings.Join(tt.Texts(), " "), "7 × $0.00 / M = $0.00") {
+			if tc.amount == "0" && !strings.Contains(strings.Join(tt.Texts(), " "), "7 × $0.00 / M = $0.0000") {
 				t.Errorf("explicit zero basis missing: %v", tt.Texts())
 			}
 		})
+	}
+}
+
+func TestMixedCostExplainsCacheWriteInOneLine(t *testing.T) {
+	recorded, estimated, total := decimal.FromUint64(1), decimal.FromUint64(2), decimal.FromUint64(3)
+	g := aggregate.Group{CostDetail: "mixed", HasEstimatedCost: true, SourceCostUSD: &recorded, CostUSD: estimated, TotalCostUSD: &total,
+		SourceCostState: "full", CacheWriteSplitEstimated: true}
+	for _, tc := range []struct{ lang, recorded, note string }{
+		{"zh-Hans", "日汇总费用（全部已记录）", "缓存写入缺少分档数据，按总写入量估算。"},
+		{"en", "Daily cost (fully recorded)", "Cache write tiers unavailable. Estimated from total writes."},
+	} {
+		m := locales.In(tc.lang)
+		got := groupCost(g, m, tc.lang)
+		if len(got.Parts) != 2 || got.Parts[0].Label != m.RequestEstimate() || got.Parts[1].Label != tc.recorded ||
+			!slices.Equal(got.Details, []string{tc.note}) {
+			t.Errorf("%s: unexpected cost breakdown %+v", tc.lang, got)
+		}
 	}
 }
 
@@ -146,8 +164,8 @@ func TestDashboardDailyCostExplanations(t *testing.T) {
 	r := aggregate.RollupContribution{Day: "2026-07-17", SourceTZ: "UTC", Model: "daily", App: model.ClaudeCode, Source: "ccs", Requests: 1, Tokens: model.TokenCounts{Input: 19}, SourceCostUSD: &usd}
 	e := model.UsageEvent{Agent: model.ClaudeCode, Model: "detail", InputTokens: 7, TS: time.Date(2026, 7, 17, 10, 0, 0, 0, time.UTC)}
 	for _, tc := range []struct{ lang, full, partial, absent, daily, request string }{
-		{"zh-Hans", "所有日汇总均有来源费用。", "只有部分日汇总有来源费用。", "日汇总未提供来源费用。", "部分日汇总用量没有来源费用，也无法按费率估算。", "部分请求用量无法按单价估算费用。"},
-		{"en", "All daily totals include a recorded cost.", "Only some daily totals include a recorded cost.", "The daily totals have no recorded cost.", "Some daily usage has no recorded cost and could not be priced.", "Some request usage could not be priced."},
+		{"zh-Hans", "日汇总费用（全部已记录）", "日汇总费用（部分已记录）", "日汇总未提供来源费用。", "部分日汇总用量没有来源费用，也无法按费率估算。", "部分请求用量无法按单价估算费用。"},
+		{"en", "Daily cost (fully recorded)", "Daily cost (partially recorded)", "The daily totals have no recorded cost.", "Some daily usage has no recorded cost and could not be priced.", "Some request usage could not be priced."},
 	} {
 		t.Run(tc.lang, func(t *testing.T) {
 			m := locales.In(tc.lang)
@@ -167,14 +185,20 @@ func TestDashboardDailyCostExplanations(t *testing.T) {
 				estimated := state != "full" && !coverage.unpriced
 				g := aggregate.Group{SourceCostState: state, CostDetail: "rollup_only", HasEstimatedCost: estimated}
 				day := &query.RollupRowMeta{Day: r.Day, SourceCostState: &state, CostDetail: "rollup_only", HasEstimatedCost: estimated}
+				if state != "absent" {
+					g.SourceCostUSD, day.SourceCostUSD = &usd, &usd
+				}
 				if coverage.unpriced {
 					g.UnknownReason = reason
 					day.UnknownReason = &reason
 					g.UnknownTokens = g.UnknownTokens.AddCounts(r.Tokens)
 					day.UnknownTokens = g.UnknownTokens
 				}
-				for _, details := range [][]string{groupCost(g, m, tc.lang).Details, eventCost(query.EventRow{Rollup: day}, m, tc.lang).Details} {
-					if !slices.Contains(details, coverage.explanation) || slices.Contains(details, tc.daily) != coverage.unpriced ||
+				for _, pop := range []components.CostPopoverOptions{groupCost(g, m, tc.lang), eventCost(query.EventRow{Rollup: day}, m, tc.lang)} {
+					details := pop.Details
+					recorded := slices.Contains(pop.Parts, components.CostPart{Label: coverage.explanation, Amount: "3"})
+					if recorded != (state != "absent") || slices.Contains(details, coverage.explanation) != (state == "absent") ||
+						slices.Contains(details, tc.daily) != coverage.unpriced ||
 						slices.Contains(details, state) || slices.Contains(details, reason) || slices.Contains(details, tc.request) {
 						t.Errorf("%s details: %v", state, details)
 					}
@@ -218,7 +242,7 @@ func TestDashboardDailyCostExplanations(t *testing.T) {
 				tt.ClickAt(scope.X+scope.W/2, scope.Y+scope.H/2)
 				tt.Frame()
 				if !tt.HasText(tc.full) || !tt.HasText(tc.request) || !tt.HasText(m.UnpricedTokens()+": 7") ||
-					tt.HasText(tc.daily) || tt.HasText("full") || tt.HasText(reason) {
+					tt.HasText(tc.daily) || slices.Contains(tt.Texts(), "full") || tt.HasText(reason) {
 					t.Errorf("%s scope cost incorrectly explained: %v", by, tt.Texts())
 				}
 			}
@@ -242,7 +266,7 @@ func TestDashboardZeroRequestDailyContribution(t *testing.T) {
 	btn, _, _, _ := dashboardCostButtons(t, tt, "$0.00")
 	tt.ClickAt(btn.X+btn.W/2, btn.Y+btn.H/2)
 	present(t, tt, "Current scope")
-	present(t, tt, locales.In("en").HistoricalCost())
+	present(t, tt, locales.In("en").DailyCostsFull())
 }
 
 // Costs are buttons. Check the range, data row, footer and request row
