@@ -3,7 +3,13 @@
 > **用户明确要求 > 较新计划 > 较旧计划 > 未确认的设计建议。**
 > 常设待办见[剩余任务整合与验收计划](active/2026-10-11-consolidated-remaining-work.md)。其中旧栈命令和路径只代表原计划执行环境；当前开发和验收用 [CLAUDE.md](../../CLAUDE.md) 的纯 Go 入口。真实跨午夜、长时间休眠、跨显示器仍在[独立系统验收待办](system-acceptance-todo.md)跟踪，未排期或未测不写为通过。[审计索引](audits/README.md)保留历史时点结论。
 
+## 待确认
+
+- **2026-12-23 旧版 Antigravity IDE 用量。** 在启动和数字显示修复的基础上修订[实施计划](active/2026-12-20-antigravity-ide-usage.md)。优先验证直接读取会话文件，保留[同版本本机服务取证](../research/2026-12-20-antigravity-ide-usage.md)作为对照。尚未启用该来源，计划合并到一次发布。
+
 ## 已修复 · 待发布
+
+- **2026-12-23 数字分组。** 汇总、明细、图表、费用和设置统一显示千位分隔符，双击数字选中完整数值。见[数字显示规则](../../DESIGN.md)。
 
 - **2026-12-23 启动时不再闪现已同意的协议。** 当前修订已获同意时只显示启动状态，初始化失败可直接重试。见[启动界面与回归验证](archive/implemented/2026-12-23-consent-startup.md)。
 
@@ -34,7 +40,6 @@
 - **2026-12-21 退出后重启的汇总首屏。** 统一有效时区，先展示匹配的上次合计和已有历史，后台核对新增用量。见[启动修复与实窗计时](archive/implemented/2026-12-21-dashboard-startup.md)。
 
 - **2026-12-20 Windows 安装时退出。** 安装确认后等待目标进程正常退出，保留日常关窗偏好。运行中升级的真实安装待托管验收。见[安装退出与升级起点评审](archive/implemented/2026-12-20-installer-exit.md)。
-- **2026-12-20 旧版 Antigravity IDE 接入准备。** 已合入[格式研究](../research/2026-12-20-antigravity-ide-usage.md)，[实施计划](active/2026-12-20-antigravity-ide-usage.md)待确认，当前采集范围不变。
 
 - **2026-12-20 Windows 代理与安装诊断。** 修复显式 PAC 指定 SOCKS5 时误选直连的问题，细分安装器失败阶段。0.4.0 升级失败的具体原因仍待托管验收核实。见[失败证据与本地验证](archive/implemented/2026-12-20-pr96-windows-ci.md)。
 
