@@ -1,9 +1,8 @@
 package dialogs
 
 import (
-	"strconv"
-
 	"github.com/egoist/mygo/ui"
+	"github.com/ywltby/tokenscope/internal/app/format"
 	"github.com/ywltby/tokenscope/internal/core/bigint"
 	"github.com/ywltby/tokenscope/internal/core/ccsimport"
 	"github.com/ywltby/tokenscope/internal/core/model"
@@ -16,13 +15,13 @@ import (
 // the staged preview and may discard it without touching the history DB.
 func CCSImport(c *ui.Context, p theme.Tokens, m locales.Messages, preview ccsimport.ImportPreview, busy bool,
 	useSource, allowOverlap *bool, confirm, cancel func()) {
-	n := func(v uint64) string { return strconv.FormatUint(v, 10) }
+	n := format.Count
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
 		ui.Text(c, m.CcsPreview()).Role(ui.RoleHeading).Level(3).FontWeight(600)
 		ui.Text(c, m.CcsPreviewCounts(n(preview.RequestsImportable), n(preview.RequestsSkippedOtherApp), n(preview.RequestsSkippedDuplicateOfProxy), n(preview.RequestsRejected)))
 		ui.Text(c, m.CcsChanges(n(preview.WouldInsert), n(preview.WouldUpdate), n(preview.WouldUnchanged), n(preview.WouldConflict)))
-		ui.Text(c, m.CcsNewTokens()+": "+preview.NetNewTokens.Total().String())
-		ui.Text(c, m.CcsMergePreview(n(preview.WouldMerge), preview.WouldRemoveTokens.Total().String())).FillWidth()
+		ui.Text(c, m.CcsNewTokens()+": "+format.TokenCount(preview.NetNewTokens.Total()))
+		ui.Text(c, m.CcsMergePreview(n(preview.WouldMerge), format.TokenCount(preview.WouldRemoveTokens.Total()))).FillWidth()
 		CCSCorrections(c, m, m.CcsCorrectionPreview, preview.WouldCorrect, preview.WouldIncreaseTokens, preview.WouldDecreaseTokens)
 		ui.Text(c, m.CcsRollups(n(preview.RollupsNew), n(preview.RollupsUnchanged), n(preview.RollupsConflicting), n(preview.RollupsRejected)))
 		if preview.WouldConflict > 0 || preview.RollupsConflicting > 0 {
@@ -50,12 +49,12 @@ func CCSCorrections(c *ui.Context, m locales.Messages, heading func(string, stri
 			if n.IsZero() {
 				return "0"
 			}
-			return "+" + n.String()
+			return "+" + format.TokenCount(n)
 		}
 		n, _ := minus.Sub(plus)
-		return "−" + n.String()
+		return "−" + format.TokenCount(n)
 	}
-	ui.Text(c, heading(strconv.FormatUint(count, 10), delta(inc.Total(), dec.Total()))).FillWidth().Role(ui.RoleStatus)
+	ui.Text(c, heading(format.Count(count), delta(inc.Total(), dec.Total()))).FillWidth().Role(ui.RoleStatus)
 	ui.Text(c, m.CcsCorrectionBuckets(delta(inc.Input, dec.Input), delta(inc.Output, dec.Output),
 		delta(inc.CacheWrite, dec.CacheWrite), delta(inc.CacheRead, dec.CacheRead))).FillWidth()
 }

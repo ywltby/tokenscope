@@ -3,7 +3,6 @@ package views
 import (
 	"fmt"
 	"math/big"
-	"strconv"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -223,7 +222,7 @@ func (v *DashboardView) capsule(c *ui.Context, p theme.Tokens, m locales.Message
 	if interval == 0 {
 		interval = settings.DefaultCollectIntervalSecs
 	}
-	hint := m.AutoReadHint(count(uint64(interval)))
+	hint := m.AutoReadHint(format.Count(uint64(interval)))
 	ui.Row(c).Role(ui.RoleStatus).Label(label).Description(hint).Tooltip(hint).Radius(999).Background(p.Fill).Height(28).
 		Padding(0, 8).AlignItems(ui.Center).Gap(6).Children(func() {
 		if spinner && !c.Preferences().ReduceMotion {
@@ -386,7 +385,6 @@ func displayGroupLabel(g aggregate.Group, by aggregate.GroupBy, m locales.Messag
 	return label
 }
 
-func count(v uint64) string { return strconv.FormatUint(v, 10) }
 func bucketLabels(m locales.Messages) [4]string {
 	return [4]string{m.Input(), m.Output(), m.CacheWrite(), m.CacheRead()}
 }
@@ -439,7 +437,7 @@ func (v *DashboardView) hero(c *ui.Context, p theme.Tokens, m locales.Messages, 
 		if tokenUnit == "tokens" {
 			tokenUnit = ""
 		}
-		requestText = format.GroupDecimalInteger(count(g.Requests))
+		requestText = format.Count(g.Requests)
 		if !prompt.IsZero() {
 			rate = fmt.Sprintf("%.1f%%", 100*percentage(g.Tokens.CacheRead, prompt))
 		}

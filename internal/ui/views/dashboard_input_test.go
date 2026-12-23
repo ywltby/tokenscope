@@ -59,8 +59,8 @@ func TestDashboardInputColumnMatchesRequestsAndDailyRollups(t *testing.T) {
 		write, read        uint64
 		prompt, total, hit string
 	}{
-		{"cached", 0, 1000, "1200", "1240", "83.3%"},
-		{"split-write", 60, 1000, "1260", "1300", "79.4%"},
+		{"cached", 0, 1000, "1,200", "1240", "83.3%"},
+		{"split-write", 60, 1000, "1,260", "1300", "79.4%"},
 		{"uncached", 0, 0, "200", "240", "0.0%"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,7 +99,7 @@ func TestDashboardInputColumnCopiesItsAccessibleValue(t *testing.T) {
 	b := e.TokenCounts().ToBig()
 	request := query.EventRow{Agent: e.Agent, Model: e.Model, RowID: "request", Input: b.Input, Output: b.Output, CacheRead: b.CacheRead}
 	tt, _ := renderDashboardReport(t, a, []query.EventRow{request})
-	const want = "1200"
+	const want = "1,200"
 	for _, table := range []string{"Aggregation", "Request details"} {
 		grid, ok := tt.AccessByRole(ui.RoleTable, table)
 		if !ok {
@@ -135,7 +135,7 @@ func TestDashboardInputColumnKeepsWideCounts(t *testing.T) {
 	b := a.Totals.Tokens
 	day := query.EventRow{RowID: "rollup", Agent: first.Agent, Model: first.Model, Input: b.Input, CacheRead: b.CacheRead, CacheWrite: b.CacheWrite, Rollup: &query.RollupRowMeta{Day: "2026-10-13", Source: "ccs"}}
 	tt, _ := renderDashboardReport(t, a, []query.EventRow{day})
-	const expected = "18446744073709551618"
+	const expected = "18,446,744,073,709,551,618"
 	if got := dashboardColumn(t, tt, "Request details", 5); !slices.Equal(got, []string{expected}) {
 		t.Errorf("wide rollup input=%v, want %s", got, expected)
 	}

@@ -87,8 +87,8 @@ func appendPriceAssumptions(o *components.CostPopoverOptions, m locales.Messages
 
 func appendUnpricedBuckets(o *components.CostPopoverOptions, m locales.Messages, b model.BigTokenCounts) {
 	if n := b.Total(); !n.IsZero() {
-		o.Details = append(o.Details, m.UnpricedTokens()+": "+n.String(),
-			m.UncachedInput()+" "+b.Input.String()+" · "+m.Output()+" "+b.Output.String()+" · "+m.CacheWrite()+" "+b.CacheWrite.String()+" · "+m.CacheRead()+" "+b.CacheRead.String())
+		o.Details = append(o.Details, m.UnpricedTokens()+": "+format.TokenCount(n),
+			m.UncachedInput()+" "+format.TokenCount(b.Input)+" · "+m.Output()+" "+format.TokenCount(b.Output)+" · "+m.CacheWrite()+" "+format.TokenCount(b.CacheWrite)+" · "+m.CacheRead()+" "+format.TokenCount(b.CacheRead))
 	}
 }
 
@@ -135,15 +135,15 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 		case groupNameColumn:
 			return displayGroupLabel(g, by, m)
 		case groupInputColumn:
-			return totalInput(g.Tokens.Input, g.Tokens.CacheWrite, g.Tokens.CacheRead).String()
+			return format.TokenCount(totalInput(g.Tokens.Input, g.Tokens.CacheWrite, g.Tokens.CacheRead))
 		case groupOutputColumn:
-			return g.Tokens.Output.String()
+			return format.TokenCount(g.Tokens.Output)
 		case groupWriteColumn:
-			return g.Tokens.CacheWrite.String()
+			return format.TokenCount(g.Tokens.CacheWrite)
 		case groupReadColumn:
-			return g.Tokens.CacheRead.String()
+			return format.TokenCount(g.Tokens.CacheRead)
 		case groupRequestsColumn:
-			return count(g.Requests)
+			return format.Count(g.Requests)
 		default:
 			return format.Money(decimalText(groupAmount(&g)), format.Summary, displayLocale(lang))
 		}
@@ -163,17 +163,16 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			return false
 		}
 		text := ui.Text(c, cell(g, col)).FillWidth().FontFeatures("tnum").TextAlign(ui.Center)
-		if footer {
-			text.Selectable()
-			return false
+		if col == groupNameColumn {
+			return components.SelectableLabelClicked(text)
 		}
-		return components.SelectableLabelClicked(text)
+		return components.SelectableNumberClicked(text) && !footer
 	}
 	components.Card(c, p, components.CardOptions{Heading: func() {
 		helpPopover(c.Key("heading"), p, m.Aggregation(), m.AggregationHelp(), 17, false, func() {
 			ui.Text(c, m.CollectionStats()).FontWeight(600)
 			for _, s := range d.Summary.Sources {
-				ui.Text(c, m.CollectionCount(appName(s.Agent), count(s.Stats.FilesScanned), count(s.Stats.Events)))
+				ui.Text(c, m.CollectionCount(appName(s.Agent), format.Count(s.Stats.FilesScanned), format.Count(s.Stats.Events)))
 			}
 			ui.Text(c, m.AggregationHelp()).FontWeight(600)
 			ui.Text(c, m.AggregateSemantics())
@@ -257,13 +256,13 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			}
 			return row.Project
 		case 4:
-			return totalInput(row.Input, row.CacheWrite, row.CacheRead).String()
+			return format.TokenCount(totalInput(row.Input, row.CacheWrite, row.CacheRead))
 		case 5:
-			return row.Output.String()
+			return format.TokenCount(row.Output)
 		case 6:
-			return row.CacheWrite.String()
+			return format.TokenCount(row.CacheWrite)
 		case 7:
-			return row.CacheRead.String()
+			return format.TokenCount(row.CacheRead)
 		default:
 			return format.Money(eventCost(row, m, lang).Amount, format.Request, displayLocale(lang))
 		}
@@ -319,7 +318,12 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 					components.CostPopover(c.Key(row.RowID), p, eventCost(row, m, lang))
 					return
 				}
-				ui.Text(c, cell(row, col)).FillWidth().FontFeatures("tnum").TextAlign(ui.Center).Selectable()
+				text := ui.Text(c, cell(row, col)).FillWidth().FontFeatures("tnum").TextAlign(ui.Center)
+				if col >= 4 {
+					components.SelectableNumberClicked(text)
+				} else {
+					text.Selectable()
+				}
 			},
 		})
 	})
@@ -367,7 +371,7 @@ func eventCost(row query.EventRow, m locales.Messages, lang string) components.C
 		o.Partial = !d.Complete && row.CostUSD != nil
 		appendPriceAssumptions(&o, m, d.CacheWriteSplitEstimated, d.CachePriceZeroEstimated)
 		if n := d.Unknown.Total(); !n.IsZero() {
-			o.Details = append(o.Details, m.UnpricedTokens()+": "+n.String())
+			o.Details = append(o.Details, m.UnpricedTokens()+": "+format.TokenCount(n))
 		}
 		if x := d.Matched; x != nil {
 			selection := m.PricingHighestFallback()
@@ -399,7 +403,7 @@ func eventCost(row query.EventRow, m locales.Messages, lang string) components.C
 				label = m.CacheRead()
 			}
 			if !line.Priced {
-				o.Details = append(o.Details, label+" "+line.Tokens.String()+" · "+m.Unknown())
+				o.Details = append(o.Details, label+" "+format.TokenCount(line.Tokens)+" · "+m.Unknown())
 				continue
 			}
 			if line.RateKind == pricing.RateSameAsInput {

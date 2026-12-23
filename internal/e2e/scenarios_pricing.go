@@ -437,12 +437,12 @@ func businessPricingRulesCase(c *Case) (err error) {
 		return err
 	}
 	probes := []businessPriceProbe{
-		{"segment-272000", "gpt-5.6", "2026-10-08T01:00", []string{"Through 272K", "Input (excluding cache) · 272000 × $4 / M = $1.0880", "Output · 20 × $20 / M = $0.0004", "$1.0884"}, []string{"Over 272K"}},
-		{"segment-272001", "gpt-5.6", "2026-10-08T01:01", []string{"Over 272K", "Input (excluding cache) · 272001 × $8 / M ≈ $2.1760", "Output · 20 × $30 / M = $0.0006", "$2.1766"}, []string{"Through 272K"}},
-		{"official-first", "claude-opus-5-5", "2026-10-06T01:00", []string{"anthropic/claude-opus-5.5 · models.dev", "Official channel reference price", "Input (excluding cache) · 1200 × $5 / M = $0.0060", "Output · 640 × $25 / M = $0.0160", "Cache write · 100 × $6.25 / M ≈ $0.0006", "Cache hit · 3000 × $0.5 / M = $0.0015", "$0.0241"}, []string{"external/claude-opus-5-5 · external", "incomplete/claude-opus-5-5", "No confirmed official channel", "highest_partial_cost", " × $999"}},
-		{"highest-complete", "highest-fallback-probe", "2026-10-06T01:00", []string{"external/highest-fallback-probe · external", "No confirmed official channel; estimated using the highest cost.", "Cache hit · Same as input", "Cache hit · 3000 × $12 / M = $0.0360", "$0.0738"}, []string{"Official channel reference price", "highest_complete_cost", " × $999"}},
-		{"schedule-peak", "schedule-only-probe", "2026-10-08T01:00", []string{"B2 peak", "Asia/Shanghai", "Input (excluding cache) · 1000 × $12 / M = $0.0120", "Output · 100 × $35 / M = $0.0035", "$0.0155"}, []string{"B2 off-peak"}},
-		{"schedule-off-peak", "schedule-only-probe", "2026-10-08T17:00", []string{"B2 off-peak", "Asia/Shanghai", "Input (excluding cache) · 1000 × $2 / M = $0.0020", "Output · 100 × $10 / M = $0.0010", "$0.0030"}, []string{"B2 peak"}},
+		{"segment-272000", "gpt-5.6", "2026-10-08T01:00", []string{"Through 272K", "Input (excluding cache) · 272,000 × $4 / M = $1.0880", "Output · 20 × $20 / M = $0.0004", "$1.0884"}, []string{"Over 272K"}},
+		{"segment-272001", "gpt-5.6", "2026-10-08T01:01", []string{"Over 272K", "Input (excluding cache) · 272,001 × $8 / M ≈ $2.1760", "Output · 20 × $30 / M = $0.0006", "$2.1766"}, []string{"Through 272K"}},
+		{"official-first", "claude-opus-5-5", "2026-10-06T01:00", []string{"anthropic/claude-opus-5.5 · models.dev", "Official channel reference price", "Input (excluding cache) · 1,200 × $5 / M = $0.0060", "Output · 640 × $25 / M = $0.0160", "Cache write · 100 × $6.25 / M ≈ $0.0006", "Cache hit · 3,000 × $0.5 / M = $0.0015", "$0.0241"}, []string{"external/claude-opus-5-5 · external", "incomplete/claude-opus-5-5", "No confirmed official channel", "highest_partial_cost", " × $999"}},
+		{"highest-complete", "highest-fallback-probe", "2026-10-06T01:00", []string{"external/highest-fallback-probe · external", "No confirmed official channel; estimated using the highest cost.", "Cache hit · Same as input", "Cache hit · 3,000 × $12 / M = $0.0360", "$0.0738"}, []string{"Official channel reference price", "highest_complete_cost", " × $999"}},
+		{"schedule-peak", "schedule-only-probe", "2026-10-08T01:00", []string{"B2 peak", "Asia/Shanghai", "Input (excluding cache) · 1,000 × $12 / M = $0.0120", "Output · 100 × $35 / M = $0.0035", "$0.0155"}, []string{"B2 off-peak"}},
+		{"schedule-off-peak", "schedule-only-probe", "2026-10-08T17:00", []string{"B2 off-peak", "Asia/Shanghai", "Input (excluding cache) · 1,000 × $2 / M = $0.0020", "Output · 100 × $10 / M = $0.0010", "$0.0030"}, []string{"B2 peak"}},
 	}
 	formulas := make(map[string][]string)
 	for _, probe := range probes {
@@ -554,7 +554,7 @@ func businessInspectPricingRules(s *Session) error {
 		need   []string
 	}{
 		{"external/claude-opus-5-5", []string{"Synthetic peak/off-peak", "Asia/Shanghai", "09:00–18:00", "00:00–09:00", "Input · $12", "Output · $35", "Input · $2", "Output · $10"}},
-		{"external/gpt-5.6", []string{"Through 272K", "Over 272K", "0 to below 272001 tokens", "272001 tokens and above", "Input · $4", "Input · $8", "Cache hit · $0.4", "Cache hit · $0.8"}},
+		{"external/gpt-5.6", []string{"Through 272K", "Over 272K", "0 to below 272,001 tokens", "272,001 tokens and above", "Input · $4", "Input · $8", "Cache hit · $0.4", "Cache hit · $0.8"}},
 		{"external/schedule-only-probe", []string{"B2 peak", "B2 off-peak", "Asia/Shanghai", "09:00–18:00", "00:00–09:00"}},
 	} {
 		description := "Pricing rules for " + probe.prefix
@@ -604,11 +604,11 @@ func businessCacheTiers(c *Case) (err error) {
 		return err
 	}
 	for _, probe := range []businessPriceProbe{
-		{"known-tiers", "external/tiers-probe", "2026-10-06T01:00", []string{"Cache write (5m) · 1000000 × $3.75 / M = $3.7500",
-			"Cache write (1h) · 1000000 × $6 / M = $6.0000", "$9.7695"},
+		{"known-tiers", "external/tiers-probe", "2026-10-06T01:00", []string{"Cache write (5m) · 1,000,000 × $3.75 / M = $3.7500",
+			"Cache write (1h) · 1,000,000 × $6 / M = $6.0000", "$9.7695"},
 			[]string{"Cache write ·", "Cache write tiers unavailable"}},
 		{"unknown-tiers", "external/tiers-probe", "2026-10-06T01:01", []string{
-			"Cache write tiers unavailable. Estimated from total writes.", "Cache write · 2000000 × $3.75 / M = $7.5000", "$7.5195"},
+			"Cache write tiers unavailable. Estimated from total writes.", "Cache write · 2,000,000 × $3.75 / M = $7.5000", "$7.5195"},
 			[]string{"Cache write (5m)", "Cache write (1h)"}},
 	} {
 		labels, err := businessCostBreakdown(s, probe)

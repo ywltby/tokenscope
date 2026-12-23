@@ -1,6 +1,7 @@
 package components
 
 import (
+	"math"
 	"slices"
 	"time"
 
@@ -68,10 +69,26 @@ type ScrollTableOptions struct {
 // SelectableLabelClicked lets text inside an action handle its own selection.
 // MyGo also reports a click when a drag ends inside the same paragraph.
 func SelectableLabelClicked(text ui.Element) bool {
+	return selectableClicked(text, false)
+}
+
+// SelectableNumberClicked keeps a double-click selection across thousands
+// separators and decimal points. A drag still selects just the dragged text.
+func SelectableNumberClicked(text ui.Element) bool {
+	return selectableClicked(text, true)
+}
+
+func selectableClicked(text ui.Element, number bool) bool {
 	if !text.Selectable().Clicked() {
 		return false
 	}
 	start, end := text.TextSelection()
+	// MyGo finalizes its word selection on release, after DoubleClicked.
+	if number && start != end && text.ClickModifiers() == 0 {
+		if _, _, dragged := text.DragEnded(); !dragged {
+			text.SetTextSelection(0, math.MaxInt)
+		}
+	}
 	return start == end
 }
 

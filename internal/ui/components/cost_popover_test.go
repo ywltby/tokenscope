@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/ywltby/tokenscope/internal/app/format"
 	"github.com/ywltby/tokenscope/internal/ui/theme"
 )
 
@@ -34,13 +35,13 @@ func TestCostPopoverUsesOneAnchoredPanelForHoverFocusAndClick(t *testing.T) {
 		ui.Box(c).Absolute().Left(700).Top(450).Children(func() { ui.Button(c, "外部") })
 	}, 980, 620)
 
-	const trigger = "$36904.06"
+	const trigger = "$36,904.06"
 	const title = "当前范围费用"
 	expectCostPopover(t, tt, trigger, title, false)
 
 	moveCostPointer(t, tt, trigger)
 	expectCostPopover(t, tt, trigger, title, true)
-	for _, value := range []string{"$36904.0554", "$24760.0518", "$12144.0036", "输入（扣除缓存） · 12000 × $0.150000001 / M ≈ $0.0018"} {
+	for _, value := range []string{"$36,904.0554", "$24,760.0518", "$12,144.0036", "输入（扣除缓存） · 12,000 × $0.150000001 / M ≈ $0.0018"} {
 		if !slices.Contains(tt.Texts(), value) {
 			t.Errorf("费用浮层缺少 %q，当前文本 %q", value, tt.Texts())
 		}
@@ -48,7 +49,7 @@ func TestCostPopoverUsesOneAnchoredPanelForHoverFocusAndClick(t *testing.T) {
 	if !tt.HasText("USD / 1M token") {
 		t.Error("费用浮层未标明单价量纲")
 	}
-	if got, _ := tt.AccessByRole(ui.RoleButton, trigger); !strings.Contains(got.Description, "$36904.0554") || strings.Contains(got.Description, par.Amount) {
+	if got, _ := tt.AccessByRole(ui.RoleButton, trigger); !strings.Contains(got.Description, "$36,904.0554") || strings.Contains(got.Description, par.Amount) {
 		t.Errorf("费用按钮描述应与浮层显示一致，实际描述 %q", got.Description)
 	}
 	moveCostPointer(t, tt, title)
@@ -159,7 +160,7 @@ func TestCostPopoverWrapsLongAmountsAndFormulas(t *testing.T) {
 	amount := "1." + digits
 	unitPrice := "0." + digits
 	longPart := strings.Repeat("1234567890", 10)
-	formula := "Input · 12000 × $" + unitPrice + " / M ≈ $1.1235"
+	formula := "Input · 12,000 × $" + unitPrice + " / M ≈ $1.1235"
 	tt := ui.NewTester(func(c *ui.Context) {
 		CostPopover(c, theme.Palette(false), CostPopoverOptions{
 			Scope: CostRange, Locale: "en", Amount: amount,
@@ -173,7 +174,7 @@ func TestCostPopoverWrapsLongAmountsAndFormulas(t *testing.T) {
 	moveCostPointer(t, tt, trigger)
 	expectCostPopover(t, tt, trigger, title, true)
 	panel, _ := tt.AccessByRole(ui.RolePopup, title)
-	for _, text := range []string{"$" + longPart + ".1235", formula} {
+	for _, text := range []string{"$" + format.GroupDecimalInteger(longPart) + ".1235", formula} {
 		r, ok := tt.Find(text)
 		if !ok || r.H <= 20 || r.X < panel.Bounds.X || r.X+r.W > panel.Bounds.X+panel.Bounds.W {
 			access, _ := tt.AccessByRole(ui.RoleText, text)

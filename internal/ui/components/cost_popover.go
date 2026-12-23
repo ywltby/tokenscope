@@ -78,7 +78,7 @@ func CostPopover(c *ui.Context, p theme.Tokens, o CostPopoverOptions) ui.Element
 	anchor.Children(func() {
 		label := ui.Text(c, amount).FontSize(size).TextColor(ink).FontFeatures("tnum")
 		if o.Scope != CostRange {
-			labelClick = SelectableLabelClicked(label)
+			labelClick = SelectableNumberClicked(label)
 		}
 	})
 
@@ -130,7 +130,7 @@ func CostPopover(c *ui.Context, p theme.Tokens, o CostPopoverOptions) ui.Element
 					ui.Column(c).Background(p.SurfaceSolid).Radius(8).Padding(8).Gap(4).Children(func() {
 						ui.Text(c, unit).FontSize(12).TextColor(p.TextSecondary)
 						for _, formula := range o.Formulas {
-							text := formula.Label + " · " + formula.Tokens + " × " +
+							text := formula.Label + " · " + format.GroupDecimalInteger(formula.Tokens) + " × " +
 								format.Money(formula.UnitPrice, format.Unit, o.Locale) + " / M " +
 								format.Money(formula.Subtotal, format.FormulaResult, o.Locale)
 							ui.Text(c, text).FontSize(12).TextColor(p.Text).FontFeatures("tnum")

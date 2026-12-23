@@ -2,6 +2,7 @@ package views
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -255,7 +256,7 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 		ui.Column(c).Gap(2).FillWidth().Children(func() {
 			settingRow(c.Key("interval"), p, m.AutoInterval(), true, func() {
 				choices := []choice{{"5", "5s"}, {"10", "10s"}, {"30", "30s"}, {"60", "1m"}, {"300", "5m"}, {"600", "10m"}}
-				selectChoice(c, m.AutoInterval(), count(uint64(s.CollectInterval.Value)), choices, b.Settings == nil, func(k string) {
+				selectChoice(c, m.AutoInterval(), strconv.FormatUint(uint64(s.CollectInterval.Value), 10), choices, b.Settings == nil, func(k string) {
 					for i, o := range choices {
 						if o.key == k {
 							b.Settings.SetCollectInterval([6]uint32{5, 10, 30, 60, 300, 600}[i])

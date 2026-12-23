@@ -50,6 +50,16 @@ func TestAggregatedCostPopoversDoNotDrillOnClick(t *testing.T) {
 	}
 }
 
+func TestUnpricedTokenCountsAreGrouped(t *testing.T) {
+	m := locales.In("en")
+	row := query.EventRow{Input: bigint.FromUint64(12345), CacheRead: bigint.FromUint64(2000000)}
+	details := eventCost(row, m, "en").Details
+	if !slices.Contains(details, "Unpriced tokens: 2,012,345") ||
+		!slices.Contains(details, "Input (excluding cache) 12,345 · Output 0 · Cache write 0 · Cache hit 2,000,000") {
+		t.Fatalf("unpriced breakdown = %v", details)
+	}
+}
+
 func TestEventCostDisclosesEstimatedWriteAndSameAsInput(t *testing.T) {
 	m := locales.In("en")
 	tokens := bigint.FromUint64(2000000)
@@ -182,7 +192,7 @@ func TestPricesExposeExactSegmentAndScheduleRuleDetails(t *testing.T) {
 	}, 980, 620)
 	tt.SetLocale("en")
 	click(t, tt, "Segment · Schedule")
-	for _, label := range []string{"Long context", "0 to below 272001 tokens", "Asia/Shanghai", "09:00–18:00 · mon",
+	for _, label := range []string{"Long context", "0 to below 272,001 tokens", "Asia/Shanghai", "09:00–18:00 · mon",
 		"Input · $0.1234567890123456789"} {
 		present(t, tt, label)
 	}

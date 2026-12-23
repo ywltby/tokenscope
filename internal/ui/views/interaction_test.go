@@ -170,13 +170,13 @@ func TestPriceSectionRetainsScrollAnchorAcrossRefreshAndNavigation(t *testing.T)
 
 func TestCCSExplicitPreviewCancelAndCommit(t *testing.T) {
 	started, discarded, committed := make(chan string, 2), make(chan string, 2), make(chan string, 2)
-	removed := model.BigTokenCounts{}.AddCounts(model.TokenCounts{Input: 100, Output: 30})
-	delta := model.TokenCounts{CacheWrite: 50}.ToBig()
+	removed := model.BigTokenCounts{}.AddCounts(model.TokenCounts{Input: 12300, Output: 30})
+	delta := model.TokenCounts{CacheWrite: 5050}.ToBig()
 	var previews atomic.Int32
 	aux := NewAuxiliary(AuxiliaryOptions{Context: t.Context(), CCSPath: "fixture/cc-switch.db",
 		PreviewCCS: func(_ context.Context, tz string) (ccsimport.ImportPreview, error) {
 			started <- tz
-			p := ccsimport.ImportPreview{PlanID: "fixture-plan", WouldInsert: 3, RequestsImportable: 6,
+			p := ccsimport.ImportPreview{PlanID: "fixture-plan", WouldInsert: 3, RequestsImportable: 6006,
 				WouldUpdate: 2, WouldCorrect: 2, WouldUnchanged: 1, WouldMerge: 1, WouldRemoveTokens: removed}
 			if previews.Add(1) == 1 {
 				p.WouldDecreaseTokens = delta
@@ -200,16 +200,16 @@ func TestCCSExplicitPreviewCancelAndCommit(t *testing.T) {
 		t.Fatal("merely displaying CCS path imported anything")
 	}
 	click(t, tt, "Import usage from CCS")
-	eventuallyFrame(t, tt, func() bool { return tt.HasText("Importable 6") })
-	present(t, tt, "Proxy corrections planned 2 · Token change −50")
-	present(t, tt, "Non-cached input 0 · Output 0 · Cache write −50 · Cache read 0")
-	if !tt.HasText("Duplicate records to merge 1 · Tokens to remove 130") {
+	eventuallyFrame(t, tt, func() bool { return tt.HasText("Importable 6,006") })
+	present(t, tt, "Proxy corrections planned 2 · Token change −5,050")
+	present(t, tt, "Non-cached input 0 · Output 0 · Cache write −5,050 · Cache read 0")
+	if !tt.HasText("Duplicate records to merge 1 · Tokens to remove 12,330") {
 		t.Error("preview omitted the history reduction")
 	}
 	tt.SetLocale("zh-Hans")
-	present(t, tt, "预计合并 1 条重复历史记录，减少 130 token")
-	present(t, tt, "预计更正 2 条代理请求，用量变化 −50 token")
-	present(t, tt, "非缓存输入 0 · 输出 0 · 缓存写 −50 · 缓存命中 0")
+	present(t, tt, "预计合并 1 条重复历史记录，减少 12,330 token")
+	present(t, tt, "预计更正 2 条代理请求，用量变化 −5,050 token")
+	present(t, tt, "非缓存输入 0 · 输出 0 · 缓存写 −5,050 · 缓存命中 0")
 	tt.SetLocale("en")
 	if got := <-started; got != "local" {
 		t.Fatalf("default zone %s", got)
@@ -219,20 +219,20 @@ func TestCCSExplicitPreviewCancelAndCommit(t *testing.T) {
 		t.Fatalf("cancel committed or discarded wrong plan: %s", got)
 	}
 	click(t, tt, "Import usage from CCS")
-	eventuallyFrame(t, tt, func() bool { return tt.HasText("Importable 6") })
-	present(t, tt, "Proxy corrections planned 2 · Token change +50")
-	present(t, tt, "Non-cached input 0 · Output 0 · Cache write +50 · Cache read 0")
+	eventuallyFrame(t, tt, func() bool { return tt.HasText("Importable 6,006") })
+	present(t, tt, "Proxy corrections planned 2 · Token change +5,050")
+	present(t, tt, "Non-cached input 0 · Output 0 · Cache write +5,050 · Cache read 0")
 	click(t, tt, "Confirm import")
 	eventuallyFrame(t, tt, func() bool { return tt.HasText("Import complete: 3 new") })
-	present(t, tt, "Proxy corrections applied 2 · Token change +50")
-	present(t, tt, "Non-cached input 0 · Output 0 · Cache write +50 · Cache read 0")
-	if !tt.HasText("Duplicate records merged 1 · Tokens removed 130") {
+	present(t, tt, "Proxy corrections applied 2 · Token change +5,050")
+	present(t, tt, "Non-cached input 0 · Output 0 · Cache write +5,050 · Cache read 0")
+	if !tt.HasText("Duplicate records merged 1 · Tokens removed 12,330") {
 		t.Error("receipt omitted the history reduction")
 	}
 	tt.SetLocale("zh-Hans")
-	present(t, tt, "已合并 1 条重复历史记录，减少 130 token")
-	present(t, tt, "已更正 2 条代理请求，用量变化 +50 token")
-	present(t, tt, "非缓存输入 0 · 输出 0 · 缓存写 +50 · 缓存命中 0")
+	present(t, tt, "已合并 1 条重复历史记录，减少 12,330 token")
+	present(t, tt, "已更正 2 条代理请求，用量变化 +5,050 token")
+	present(t, tt, "非缓存输入 0 · 输出 0 · 缓存写 +5,050 · 缓存命中 0")
 	select {
 	case got := <-committed:
 		if got != "fixture-plan" {

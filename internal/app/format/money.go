@@ -173,7 +173,7 @@ func popoverMoney(d decimalView, formula bool) string {
 		}
 		return "<$0.0001"
 	}
-	amount := d.sign + "$" + fixedDecimal(digits, places)
+	amount := d.sign + "$" + groupDecimal(fixedDecimal(digits, places))
 	if !formula {
 		return amount
 	}
@@ -201,7 +201,7 @@ func Money(raw string, scenario MoneyScenario, locale ...string) string {
 		return "$0.00"
 	}
 	if scenario == Exact || scenario == Unit {
-		return v.sign + "$" + exactMoney(v)
+		return v.sign + "$" + groupDecimal(exactMoney(v))
 	}
-	return v.sign + "$" + compactMoney(v)
+	return v.sign + "$" + groupDecimal(compactMoney(v))
 }

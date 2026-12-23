@@ -49,6 +49,9 @@ func dragCopyTableText(t *testing.T, tt *ui.Tester, table, value string) {
 
 func TestDashboardTableCopy(t *testing.T) {
 	b, f := testUsage(t)
+	f.r.Groups[0].Requests = 194071
+	f.r.Groups[0].Tokens.Output = bigint.FromUint64(138303333)
+	f.r.Totals = f.r.Groups[0]
 	f.events = []query.EventRow{{
 		RowID: "sample", TS: "2026-12-20", Agent: model.Codex, Model: "raw/model", Project: "示例项目",
 		Input: bigint.FromUint64(200), Output: bigint.FromUint64(4567),
@@ -60,13 +63,13 @@ func TestDashboardTableCopy(t *testing.T) {
 	tt := newViewTester(readyRoot(t, b).Render, 1280, 1460)
 	tt.SetLocale("en")
 	tt.Frame()
-	for _, text := range []string{"Model", "Confirmed model", "126", "42", "3", "Total", "$1.01"} {
+	for _, text := range []string{"Model", "Confirmed model", "126", "42", "138,303,333", "194,071", "Total", "$1.01"} {
 		dragCopyTableText(t, tt, "Aggregation", text)
 		if drills != 0 || tt.HasText("Clear drilldown") || tt.HasText("Row cost") {
 			t.Fatalf("dragging %q activated a row or pinned a popover", text)
 		}
 	}
-	for _, text := range []string{"2026-12-20", "Codex", "raw/model", "示例项目", "1223", "4567", "23", "1000", "Unknown", "MiMo-root"} {
+	for _, text := range []string{"2026-12-20", "Codex", "raw/model", "示例项目", "1,223", "4,567", "23", "1,000", "Unknown", "MiMo-root"} {
 		dragCopyTableText(t, tt, "Request details", text)
 	}
 	if header, ok := tt.AccessByRole(ui.RoleColumnHeader, locales.In("en").Time()); !ok || header.Focusable || header.Sort != ui.SortNone {
@@ -118,7 +121,7 @@ func TestDashboardTableCopy(t *testing.T) {
 func TestPriceTableCopy(t *testing.T) {
 	var v SettingsView
 	state := Result[report.PricingView]{Known: true}
-	rate, err := decimal.ParseInput("0.1234")
+	rate, err := decimal.ParseInput("1234.1234")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +130,7 @@ func TestPriceTableCopy(t *testing.T) {
 		v.priceRows(c, locales.In("en"), "en", false, state, 300)
 	}, 980, 620)
 	tt.Frame()
-	for _, text := range []string{"sample/model", "models.dev", "$0.1234"} {
+	for _, text := range []string{"sample/model", "models.dev", "$1,234.1234"} {
 		dragCopyTableText(t, tt, "Model pricing", text)
 	}
 }

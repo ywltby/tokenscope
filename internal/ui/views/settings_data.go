@@ -1,7 +1,6 @@
 package views
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -27,7 +26,7 @@ func (v *SettingsView) usage(c *ui.Context, p theme.Tokens, m locales.Messages, 
 	components.Card(c.Key("history"), p, components.CardOptions{Title: m.UsageData(), Subtitle: m.HistoryNote()}, func() {
 		f, e := "—", "—"
 		if cache.Known {
-			f, e = count(cache.Value.Files), count(cache.Value.Events)
+			f, e = format.Count(cache.Value.Files), format.Count(cache.Value.Events)
 		}
 		settingRow(c.Key("files"), p, m.CacheFiles(), true, func() { ui.Text(c, f).FontFeatures("tnum") })
 		settingRow(c.Key("requests"), p, m.CacheEvents(), true, func() { ui.Text(c, e).FontFeatures("tnum") })
@@ -84,8 +83,8 @@ func (v *SettingsView) ccs(c *ui.Context, p theme.Tokens, m locales.Messages, a 
 		}
 		if done.Known && done.Err == nil {
 			out := done.Value
-			ui.Text(c, m.CcsDone(count(out.RequestsInserted), count(out.RequestsUpdated), count(out.RollupsSnapshotted))).Role(ui.RoleStatus)
-			ui.Text(c, m.CcsMergeDone(count(out.RequestsMerged), out.RemovedTokens.Total().String())).FillWidth().Role(ui.RoleStatus)
+			ui.Text(c, m.CcsDone(format.Count(out.RequestsInserted), format.Count(out.RequestsUpdated), format.Count(out.RollupsSnapshotted))).Role(ui.RoleStatus)
+			ui.Text(c, m.CcsMergeDone(format.Count(out.RequestsMerged), format.TokenCount(out.RemovedTokens.Total()))).FillWidth().Role(ui.RoleStatus)
 			dialogs.CCSCorrections(c, m, m.CcsCorrectionDone, out.RequestsCorrected, out.IncreasedTokens, out.DecreasedTokens)
 		}
 		inlineError(c.Key("preview-error"), p, m, pre.Err, nil)
@@ -143,7 +142,7 @@ func (v *SettingsView) prices(c *ui.Context, p theme.Tokens, m locales.Messages,
 					if availability[i] {
 						state, col = m.Available(), p.Success
 					}
-					state = fmt.Sprintf("%s · %d", state, counts[i])
+					state += " · " + format.GroupDecimalInteger(strconv.Itoa(counts[i]))
 				}
 				ui.Column(c).Grow(1).Gap(4).Children(func() {
 					ui.Text(c, label).FontWeight(600)
@@ -201,14 +200,19 @@ func (v *SettingsView) priceRows(c *ui.Context, m locales.Messages, lang string,
 	}
 	p := theme.Palette(dark)
 	components.ScrollTable(c, &v.priceTable, components.ScrollTableOptions{
-		Key: "prices", Revision: count(result.Revision), Label: m.PriceTable(), Columns: columns, Rows: len(entries), Dark: dark, MaxHeight: height,
+		Key: "prices", Revision: strconv.FormatUint(result.Revision, 10), Label: m.PriceTable(), Columns: columns, Rows: len(entries), Dark: dark, MaxHeight: height,
 		RowKey: func(i int) string {
 			e := entries[i]
 			return strings.Join([]string{e.Source, e.Prefix, valueOrEmpty(e.Channel)}, "\x1f")
 		},
 		CellText: cell,
 		Cell: func(r, col int) {
-			ui.Text(c, cell(r, col)).Selectable()
+			text := ui.Text(c, cell(r, col))
+			if col >= 2 {
+				components.SelectableNumberClicked(text)
+			} else {
+				text.Selectable()
+			}
 			if col == 0 && entries[r].HasTieredPricing {
 				priceRuleDetails(c.Key("rules"), p, m, lang, entries[r])
 			}
@@ -258,10 +262,10 @@ func priceRuleDetails(c *ui.Context, p theme.Tokens, m locales.Messages, lang st
 			if tier.Label != nil {
 				ui.Text(c, *tier.Label).FontWeight(600)
 			}
-			minimum := strconv.FormatUint(tier.MinTokens, 10)
+			minimum := format.Count(tier.MinTokens)
 			rng := m.PriceTokenMin(minimum)
 			if tier.MaxTokens != nil {
-				rng = m.PriceTokenRange(minimum, strconv.FormatUint(*tier.MaxTokens, 10))
+				rng = m.PriceTokenRange(minimum, format.Count(*tier.MaxTokens))
 			}
 			ui.Text(c, rng)
 			rates(tier.Prices)

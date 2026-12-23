@@ -102,7 +102,15 @@ func testUsage(t *testing.T) (*Business, *usageFixture) {
 }
 
 func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
-	b, _ := testUsage(t)
+	b, f := testUsage(t)
+	cost, err := decimal.ParseInput("36904.05543584144")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.r.Totals.CostUSD, f.r.Totals.TotalCostUSD = cost, &cost
+	f.r.Totals.Requests = 289332
+	f.r.Totals.Tokens.CacheRead = bigint.FromUint64(62365205816)
+	<-b.Dashboard.Refresh(controller.RefreshManual)
 	for _, tc := range []struct {
 		w, h                          int
 		dark                          bool
@@ -130,11 +138,16 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 				t.Fatalf("app name %s is visibly rendered", app)
 			}
 		}
-		present(t, tt, "$1.01")
-		click(t, tt, "$1.01")
+		amount := present(t, tt, "$36,904.06")
+		tokens := present(t, tt, "62,365,205,942")
+		requests := present(t, tt, "289,332")
+		if amount.H > 65 || tokens.H > 42 || amount.X+amount.W > tokens.X || tokens.X+tokens.W > requests.X {
+			t.Errorf("grouped metrics wrap or overlap at width %d: %+v %+v %+v", tc.w, amount, tokens, requests)
+		}
+		click(t, tt, "$36,904.06")
 		present(t, tt, tc.scope)
-		present(t, tt, "$1.0050")
-		absent(t, tt, "$1.005000001")
+		present(t, tt, "$36,904.0554")
+		absent(t, tt, "$36,904.05543584144")
 		absent(t, tt, "†")
 	}
 }

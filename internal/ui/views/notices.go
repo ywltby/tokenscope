@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/ywltby/tokenscope/internal/app/controller"
+	"github.com/ywltby/tokenscope/internal/app/format"
 	"github.com/ywltby/tokenscope/internal/core/collectionstatus"
 	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/netproxy"
@@ -18,7 +19,7 @@ import (
 
 func noticeOpts(m locales.Messages, items []components.Notice, inline bool) components.NoticeOptions {
 	return components.NoticeOptions{Inline: inline, Items: items, Labels: components.NoticeLabels{
-		Expand: m.NoticeExpand(), Collapse: m.NoticeCollapse(), Count: func(n int) string { return " · " + m.NoticeMore(strconv.Itoa(n)) },
+		Expand: m.NoticeExpand(), Collapse: m.NoticeCollapse(), Count: func(n int) string { return " · " + m.NoticeMore(format.GroupDecimalInteger(strconv.Itoa(n))) },
 	}}
 }
 func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.Notice {
@@ -47,39 +48,39 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 			case report.FaultDeepSeekHarnessSQLiteUnsupported:
 				msg = m.DshSqliteUnsupported(f.Path)
 			case report.FaultMiMoPending:
-				msg = m.MimoPending(strconv.FormatUint(f.Actual, 10))
+				msg = m.MimoPending(format.Count(f.Actual))
 			case report.FaultMiMoMalformed:
-				msg = m.MimoMalformed(strconv.FormatUint(f.Actual, 10))
+				msg = m.MimoMalformed(format.Count(f.Actual))
 			case report.FaultMiMoUsageMissing:
-				msg = m.MimoUsageMissing(strconv.FormatUint(f.Actual, 10))
+				msg = m.MimoUsageMissing(format.Count(f.Actual))
 			case report.FaultMiMoUsageNegative:
-				msg = m.MimoUsageNegative(strconv.FormatUint(f.Actual, 10))
+				msg = m.MimoUsageNegative(format.Count(f.Actual))
 			case report.FaultMiMoUsageInvalid:
-				msg = m.MimoUsageInvalid(strconv.FormatUint(f.Actual, 10))
+				msg = m.MimoUsageInvalid(format.Count(f.Actual))
 			case report.FaultMiMoUsageOverflow:
-				msg = m.MimoUsageOverflow(strconv.FormatUint(f.Actual, 10))
+				msg = m.MimoUsageOverflow(format.Count(f.Actual))
 			case report.FaultMiMoUsageTotal:
-				msg = m.MimoUsageTotal(strconv.FormatUint(f.Actual, 10))
+				msg = m.MimoUsageTotal(format.Count(f.Actual))
 			case report.FaultMiMoForks:
-				msg = m.MimoForks(strconv.FormatUint(f.Actual, 10))
+				msg = m.MimoForks(format.Count(f.Actual))
 			case report.FaultMiMoUnverified:
-				msg = m.MimoUnverified(strconv.FormatUint(f.Actual, 10))
+				msg = m.MimoUnverified(format.Count(f.Actual))
 			case report.FaultMiMoMax:
-				msg = m.MimoMax(strconv.FormatUint(f.Actual, 10))
+				msg = m.MimoMax(format.Count(f.Actual))
 			case report.FaultMiMoDirs:
-				msg = m.MimoDirs(strconv.FormatUint(f.Actual, 10))
+				msg = m.MimoDirs(format.Count(f.Actual))
 			case report.FaultMiMoModels:
-				msg = m.MimoModels(strconv.FormatUint(f.Actual, 10))
+				msg = m.MimoModels(format.Count(f.Actual))
 			case report.FaultMiMoRetained:
-				msg = m.MimoRetained(strconv.FormatUint(f.Actual, 10))
+				msg = m.MimoRetained(format.Count(f.Actual))
 			case report.FaultMiMoRepeated:
-				msg = m.MimoRepeated(strconv.FormatUint(f.Actual, 10))
+				msg = m.MimoRepeated(format.Count(f.Actual))
 			case report.FaultMiMoConflicts:
-				msg = m.MimoConflicts(strconv.FormatUint(f.Actual, 10))
+				msg = m.MimoConflicts(format.Count(f.Actual))
 			case report.FaultMiMoInvalid:
 				msg = m.MimoInvalid(f.Path)
 			case report.FaultMiMoLimit:
-				actual, limit := strconv.FormatUint(f.Actual, 10), strconv.FormatUint(f.Limit, 10)
+				actual, limit := format.Count(f.Actual), format.Count(f.Limit)
 				switch f.Unit {
 				case "bytes":
 					msg = m.MimoLimitBytes(actual, limit, f.Path)
@@ -103,7 +104,7 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 			case report.FaultZCodeLimit:
 				msg = m.ZcodeLimit(f.Path)
 				if f.Actual > 0 && f.Limit > 0 {
-					actual, limit := strconv.FormatUint(f.Actual, 10), strconv.FormatUint(f.Limit, 10)
+					actual, limit := format.Count(f.Actual), format.Count(f.Limit)
 					switch f.Unit {
 					case "bytes":
 						msg = m.ZcodeLimitBytes(actual, limit, f.Path)
@@ -116,7 +117,7 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 			case report.FaultZCodeConflict:
 				msg = m.ZcodeConflict(f.Path)
 			case report.FaultZCodeLegacySession:
-				msg = m.ZcodeLegacySession(strconv.FormatUint(f.Actual, 10), f.Path)
+				msg = m.ZcodeLegacySession(format.Count(f.Actual), f.Path)
 			case report.FaultZCodePartial:
 				msg = m.ZcodePartial(f.Path)
 			case report.FaultNotDirectory:

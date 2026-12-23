@@ -322,16 +322,16 @@ func TestZCodeSourceNoticesRenderInBothLocales(t *testing.T) {
 		{report.FaultZCodeBusy, "", "database is busy", "正在占用"},
 		{report.FaultZCodeNoLedger, "", "no request ledger", "缺少请求账本"},
 		{report.FaultZCodeLimit, "", "collection limit", "超出采集上限"},
-		{report.FaultZCodeLimit, "bytes", "123 bytes. The limit is 100 bytes", "123 字节，上限为 100 字节"},
-		{report.FaultZCodeLimit, "events", "123 requests. The limit is 100 requests", "123 条请求，上限为 100 条"},
+		{report.FaultZCodeLimit, "bytes", "12,345 bytes. The limit is 10,000 bytes", "12,345 字节，上限为 10,000 字节"},
+		{report.FaultZCodeLimit, "events", "12,345 requests. The limit is 10,000 requests", "12,345 条请求，上限为 10,000 条"},
 		{report.FaultZCodeInvalid, "", "Unable to read", "无法读取"},
 		{report.FaultZCodeConflict, "", "copies disagree", "存在冲突"},
-		{report.FaultZCodeLegacySession, "", "123 older ZCode requests", "123 条 ZCode 旧请求"},
+		{report.FaultZCodeLegacySession, "", "12,345 older ZCode requests", "12,345 条 ZCode 旧请求"},
 		{report.FaultZCodePartial, "", "invalid fields", "字段无效"},
 	} {
 		fault := report.SourceFault{Kind: tc.kind, Path: path, Unit: tc.unit}
 		if tc.unit != "" || tc.kind == report.FaultZCodeLegacySession {
-			fault.Actual, fault.Limit = 123, 100
+			fault.Actual, fault.Limit = 12345, 10000
 		}
 		rows := []report.SourceStatus{{Agent: model.ZCode, Diagnostics: []report.SourceFault{fault}}}
 		for locale, want := range map[string]string{"en": tc.en, "zh-Hans": tc.zh} {

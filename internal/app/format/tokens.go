@@ -5,6 +5,8 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+
+	"github.com/ywltby/tokenscope/internal/core/bigint"
 )
 
 type tokenStep struct {
@@ -83,6 +85,25 @@ func GroupDecimalInteger(raw string) string {
 	return out.String()
 }
 
+// Count formats a displayed count, keeping machine-readable keys separate.
+func Count(n uint64) string {
+	return GroupDecimalInteger(strconv.FormatUint(n, 10))
+}
+
+// TokenCount preserves exact totals even beyond the uint64 range.
+func TokenCount(n bigint.BigUint) string {
+	return GroupDecimalInteger(n.String())
+}
+
+// groupDecimal runs after rounding and leaves the fractional digits intact.
+func groupDecimal(text string) string {
+	whole, _, _ := strings.Cut(text, ".")
+	if len(whole) <= 3 {
+		return text
+	}
+	return GroupDecimalInteger(whole) + text[len(whole):]
+}
+
 // LegendTokens keeps the exact count when a compact unit is not applicable.
 func LegendTokens(raw, locale string) string {
 	if value := SummaryTokenUnit(raw, locale); value != "tokens" {
@@ -126,7 +147,7 @@ func SummaryTokenUnit(raw, locale string) string {
 		if isEnglish(locale) {
 			unitSpace = ""
 		}
-		return "≈ " + sign + fixedDecimal(rounded, places) + unitSpace + step.unit + " tokens"
+		return "≈ " + sign + groupDecimal(fixedDecimal(rounded, places)) + unitSpace + step.unit + " tokens"
 	}
 	return "≈ " + sign + tokensScientific(digits) + " tokens"
 }
@@ -201,7 +222,7 @@ func CompactTokenAxis(value float64, scalePow10 int, locale string) string {
 			power, _ := strconv.Atoi(exp)
 			return sign + decimalScientific(strings.ReplaceAll(mantissa, ".", ""), power)
 		}
-		return sign + strconv.FormatFloat(value, 'f', -1, 64)
+		return sign + groupDecimal(strconv.FormatFloat(value, 'f', -1, 64))
 	}
 	for i, step := range scale.steps {
 		next := scale.nextExp(i)
@@ -212,7 +233,7 @@ func CompactTokenAxis(value float64, scalePow10 int, locale string) string {
 		if len(rounded) > next-step.exp+step.axisPlaces {
 			continue // Rounding crossed into the next unit.
 		}
-		return sign + trimFraction(fixedDecimal(rounded, step.axisPlaces)) + step.unit
+		return sign + groupDecimal(trimFraction(fixedDecimal(rounded, step.axisPlaces))) + step.unit
 	}
 	return sign + chartScientific(value, 0)
 }
