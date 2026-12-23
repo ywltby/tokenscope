@@ -193,8 +193,17 @@ func scrollTableHeader(c *ui.Context, box ui.Element, p theme.Tokens, o ScrollTa
 	}
 	clicked := box.Clicked()
 	ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-		label := ui.Text(c, title).FontSize(12).FontWeight(500).TextColor(ink)
-		clicked = SelectableLabelClicked(label) || clicked
+		label := ui.Text(c, title).FontSize(12).FontWeight(500).TextColor(ink).Selectable()
+		// A rapid second click selects a word automatically. Only an actual
+		// drag should copy text instead of toggling the sort direction.
+		_, _, dragged := label.DragEnded()
+		if label.Clicked() {
+			start, end := label.TextSelection()
+			if !dragged || start == end {
+				label.SetTextSelection(0, 0)
+				clicked = true
+			}
+		}
 		if arrow != "" {
 			ui.Text(c, arrow).FontSize(13).TextColor(ink).Shrink(0).AccessHidden(true).IgnoreInput(true)
 		}

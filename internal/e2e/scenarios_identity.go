@@ -534,7 +534,10 @@ func businessGroup(s *Session, label string, requests int) (businessTableRow, er
 // The two projects share a display name but have different request counts.
 // Exercise both directions before drilling into the reordered table.
 func businessSortProjects(s *Session) error {
-	for _, descending := range []bool{true, false} {
+	if err := uiVisualScroll(s, "Aggregation", "table", 120, 215); err != nil {
+		return err
+	}
+	for _, direction := range []string{"sortDescending", "sortAscending"} {
 		header, err := businessReveal(s, "Requests", func(n Node) bool { return n.Role == "columnHeader" })
 		if err != nil {
 			return err
@@ -542,21 +545,31 @@ func businessSortProjects(s *Session) error {
 		if err = businessClick(s, header); err != nil {
 			return err
 		}
-		if err = uiEventually(s.Case.Ctx, 5*time.Second, fmt.Sprintf("project requests descending=%t", descending), func() (bool, error) {
+		if err = uiEventually(s.Case.Ctx, 5*time.Second, "project requests "+direction, func() (bool, error) {
 			nodes, err := s.Tree()
 			if err != nil {
 				return false, err
 			}
+			// The initial name order also places the 16-request project first.
+			// Require the new header state and both rows in the same frame.
+			current, ok := uiNamedRole(nodes, "Requests", "columnHeader")
+			if !ok || !slices.Contains(current.States, direction) {
+				return false, nil
+			}
 			_, rows := businessTable(nodes, "Aggregation")
 			positions := make(map[string]float64)
 			for _, r := range rows {
-				if r.Node.Label == "tokenscope" && len(r.Text) >= 7 {
+				if r.Node.Label == "tokenscope" && uiVisible(r.Node) && len(r.Text) >= 7 {
 					positions[r.Text[5]] = r.Node.Bounds.Y
 				}
 			}
 			a, hasA := positions["16"]
 			b, hasB := positions["2"]
-			return hasA && hasB && a != b && (a < b) == descending, nil
+			if !hasA || !hasB || a == b || (a < b) != (direction == "sortDescending") {
+				return false, nil
+			}
+			s.Case.Record("project_requests_"+direction, positions)
+			return true, nil
 		}); err != nil {
 			return err
 		}

@@ -194,7 +194,18 @@ func TestAggregationSortHeaders(t *testing.T) {
 				press(col)
 				check(col, ui.SortDescending, gpt, "Beta", "Zeta", glm)
 			}
-			press(m.Requests())
+			// Keep the pointer in place as the direction arrow appears.
+			requests, _ := tt.AccessByRole(ui.RoleColumnHeader, m.Requests())
+			r := requests.Bounds
+			clickRequests := func() {
+				tt.ClickAt(r.X+r.W/2, r.Y+r.H/2)
+				tt.Frame()
+			}
+			clickRequests()
+			check(m.Requests(), ui.SortDescending, gpt, glm, "Zeta", "Beta")
+			clickRequests()
+			check(m.Requests(), ui.SortAscending, "Beta", "Zeta", glm, gpt)
+			clickRequests()
 			check(m.Requests(), ui.SortDescending, gpt, glm, "Zeta", "Beta")
 			tt.Key(0, ui.KeyEnter)
 			tt.Frame()
