@@ -106,11 +106,6 @@ func uiVisualSize(s *Session, mode string, size [2]int) error {
 			tag, brand.Bounds, nav.Bounds, appearance.Bounds)
 	}
 	c.Record("top_bar_layout_"+tag, map[string]Rect{"brand": brand.Bounds, "pages": nav.Bounds, "theme": appearance.Bounds})
-	title, titleOK := uiNamedRole(nodes, "Usage by model", "heading")
-	knob, knobOK := uiNamedRole(nodes, "Chart range minimum", "slider")
-	if !titleOK || !knobOK || math.Abs(title.Bounds.Y+title.Bounds.Height/2-knob.Bounds.Y-knob.Bounds.Height/2) > 1 {
-		return fmt.Errorf("%s range controls not centered in chart header: %+v / %+v", tag, title.Bounds, knob.Bounds)
-	}
 	for _, name := range []string{"Estimated cost", "Total tokens", "Requests", "Cache hit rate"} {
 		if _, ok := uiMetric(nodes, name); !ok {
 			return fmt.Errorf("%s KPI %q has no left-aligned value", tag, name)
@@ -146,6 +141,15 @@ func uiVisualSize(s *Session, mode string, size [2]int) error {
 	}
 	if err = uiVisualScroll(s, "Usage by model", "heading", 120, 135); err != nil {
 		return err
+	}
+	nodes, err = s.Tree()
+	if err != nil {
+		return err
+	}
+	title, titleOK := uiNamedRole(nodes, "Usage by model", "heading")
+	plot, plotOK := uiNamedRole(nodes, "Usage by model plot", "group")
+	if !titleOK || !plotOK || plot.Bounds.Y < title.Bounds.Y+title.Bounds.Height {
+		return fmt.Errorf("%s chart title and plot should not overlap: %+v / %+v", tag, title.Bounds, plot.Bounds)
 	}
 	if err = s.Capture("chart-" + tag); err != nil {
 		return err

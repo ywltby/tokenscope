@@ -185,7 +185,7 @@ func TestUIControlContrastSamplesTheStrokeAndGlyphSeparately(t *testing.T) {
 	}
 }
 
-func TestUIChartRowsRequireSeparateCompleteLabelsAndSliderRange(t *testing.T) {
+func TestUIChartRowsRequireSeparateCompleteLabels(t *testing.T) {
 	rows := []Node{
 		{Role: "text", Label: "Claude Haiku", Bounds: Rect{X: 20, Y: 150, Width: 98, Height: 14}},
 		{Role: "text", Label: "Claude Sonnet", Bounds: Rect{X: 20, Y: 180, Width: 108, Height: 14}},
@@ -199,12 +199,8 @@ func TestUIChartRowsRequireSeparateCompleteLabelsAndSliderRange(t *testing.T) {
 	if _, err := uiModelBands(rows, plot); err == nil {
 		t.Fatal("overlapping model rows were accepted")
 	}
-	nodes := []Node{
-		{Role: "slider", Label: "Chart range minimum", Now: uiPtr(15.25), Min: uiPtr(0.0), Max: uiPtr(100.0)},
-		{Role: "slider", Label: "Chart range maximum", Now: uiPtr(71.75), Min: uiPtr(0.0), Max: uiPtr(100.0)},
-	}
-	if r, ok := uiChartRange(nodes); !ok || r != [2]float64{15.25, 71.75} {
-		t.Fatalf("chart slider range %v (%t)", r, ok)
+	if _, err := uiModelBands(rows[:1], plot); err == nil {
+		t.Fatal("incomplete model rows were accepted")
 	}
 }
 

@@ -1,7 +1,6 @@
 package charts
 
 import (
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,14 +11,12 @@ import (
 	"github.com/ywltby/tokenscope/internal/app/format"
 	"github.com/ywltby/tokenscope/internal/core/aggregate"
 	"github.com/ywltby/tokenscope/internal/core/bigint"
-	"github.com/ywltby/tokenscope/internal/ui/components"
 	"github.com/ywltby/tokenscope/internal/ui/theme"
 	"github.com/ywltby/tokenscope/locales"
 )
 
-// State owns the viewport and chart caches for one mounted or hidden chart.
+// State keeps chart data, layout and interaction state across renders.
 type State struct {
-	start, end           float64
 	by                   aggregate.GroupBy
 	revision, language   string
 	groupCount           int
@@ -35,22 +32,16 @@ type State struct {
 	pointerOver, focused bool
 }
 
-// Zoom returns the current percentages of the full category range.
-func (s *State) Zoom() (start, end float64) {
-	return s.start, s.end
-}
-
-// Options describes a frozen summary page and localized control labels.
+// Options describes a frozen summary page and localized chart labels.
 type Options struct {
 	By     aggregate.GroupBy
 	Groups []aggregate.Group
-	// Revision identifies a frozen result. A new revision refreshes the
-	// chart while retaining zoom if By did not change.
-	Revision, Label, Locale, ZoomLabel, ResetLabel string
-	SeriesLabels                                   [4]string
-	Colors                                         [4]ui.Color
-	Dark                                           bool
-	GroupLabel                                     func(aggregate.Group) string
+	// Revision identifies a frozen result.
+	Revision, Label, Locale string
+	SeriesLabels            [4]string
+	Colors                  [4]ui.Color
+	Dark                    bool
+	GroupLabel              func(aggregate.Group) string
 }
 
 type chartGroup struct {
@@ -60,7 +51,6 @@ type chartGroup struct {
 }
 
 type chartLayout struct {
-	first, end    int
 	width, height float32
 	left          float32
 	categories    []string
@@ -74,8 +64,7 @@ var chartAnimation = ui.Animation{
 	Ease:     ui.CubicBezier(.25, .1, .25, 1),
 }
 
-// Trend is a chart prepared for one render pass. Its controls and plot can
-// live in separate layout slots while sharing the same viewport.
+// Trend holds the data and styling for one render pass.
 type Trend struct {
 	state *State
 	opt   Options
@@ -101,38 +90,6 @@ func PrepareTrend(c *ui.Context, state *State, o Options) Trend {
 }
 
 func (t Trend) Empty() bool { return len(t.state.data) == 0 }
-
-func (t Trend) Controls(c *ui.Context) {
-	state, o, p := t.state, t.opt, t.p
-	ui.Row(c).AlignItems(ui.Center).Gap(8).Shrink(0).Children(func() {
-		// The native slider derives both track and handle sizes from Spacing.
-		// Scope the compact neutral treatment to this control only.
-		compact := *c.Theme()
-		compact.Spacing = 3
-		compact.Accent, compact.InactiveAccent = p.TextMuted, p.TextMuted
-		compact.Border, compact.Focus = p.ControlStroke, p.Accent
-		ui.Themed(c, &compact).Background(ui.Transparent).AlignSelf(ui.Center).Children(func() {
-			if ui.RangeSlider(c, &state.start, &state.end, 0, 100, 0).
-				Label(o.ZoomLabel).Width(150).Disabled(len(state.data) < 2).Changed() {
-				state.clearSelection()
-			}
-		})
-		zoomed := state.start != 0 || state.end != 100
-		components.Button(c, p, components.ButtonOptions{
-			Label: o.ResetLabel, Kind: components.Text, Selected: zoomed, OnClick: func() {
-				state.start, state.end = 0, 100
-				state.clearSelection()
-			},
-			Content: func() {
-				ink, weight := p.TextSecondary, 400
-				if zoomed {
-					ink, weight = p.Accent, 600
-				}
-				ui.Text(c, o.ResetLabel).FontSize(13).FontWeight(weight).TextColor(ink).SingleLine()
-			},
-		})
-	})
-}
 
 // Plot draws the four-bucket stacks. Only drawing coordinates, never
 // the displayed exact counts, are converted to floating point.
@@ -173,10 +130,7 @@ func TrendChart(c *ui.Context, state *State, o Options) ui.Element {
 	if t.Empty() {
 		return ui.Box(c)
 	}
-	return ui.Column(c).FillWidth().Shrink(0).Children(func() {
-		t.Controls(c)
-		t.Plot(c)
-	})
+	return t.Plot(c)
 }
 
 func chartText(o *Options) {
@@ -186,18 +140,6 @@ func chartText(o *Options) {
 		o.Label = "Usage chart"
 	case o.Label == "":
 		o.Label = "用量图表"
-	}
-	if o.ZoomLabel == "" {
-		o.ZoomLabel = "图表范围"
-		if en {
-			o.ZoomLabel = "Chart range"
-		}
-	}
-	if o.ResetLabel == "" {
-		o.ResetLabel = "显示全部"
-		if en {
-			o.ResetLabel = "Show all"
-		}
 	}
 	defaults := [4]string{"输入", "输出", "缓存写", "缓存命中"}
 	if en {
@@ -243,15 +185,12 @@ func (s *State) read(o Options, now time.Time) {
 	if !newDimension && s.revision == o.Revision && s.language == o.Locale && !dataChanged {
 		return
 	}
-	if newDimension {
-		s.start, s.end = 0, 100
-	}
 	if s.by != "" && (dataChanged || newDimension) && len(data) != 0 {
 		progress := s.progress(now)
 		snapshot := make(map[string][4]chart.Span, len(s.layout.marks))
 		if !newDimension {
 			for i, mark := range s.layout.marks {
-				key := s.data[s.layout.first+i].key
+				key := s.data[i].key
 				for j, span := range mark {
 					mark[j] = interpolateSpan(s.previous[key][j], span, progress)
 				}
@@ -303,13 +242,12 @@ func (s *State) clearSelection() {
 
 func (s *State) reflow(c *ui.Context, width float32, o Options) chartLayout {
 	measureChanged := s.measure.use(c)
-	first, end := categoryRange(len(s.data), s.start, s.end)
 	current := s.layout
-	if !measureChanged && current.first == first && current.end == end && current.width == width && current.height != 0 {
+	if !measureChanged && current.width == width && current.height != 0 {
 		return current
 	}
-	l := chartLayout{first: first, end: end, width: width}
-	groups := s.data[first:end]
+	l := chartLayout{width: width}
+	groups := s.data
 	l.categories = make([]string, len(groups))
 	if o.By == aggregate.ByDay {
 		l.height = 360
@@ -338,15 +276,6 @@ func (s *State) reflow(c *ui.Context, width float32, o Options) chartLayout {
 	}
 	s.layout = l
 	return l
-}
-
-// categoryRange returns a half-open range of actual, discrete categories.
-func categoryRange(n int, start, end float64) (int, int) {
-	if n == 0 {
-		return 0, 0
-	}
-	last := float64(n - 1)
-	return int(math.Round(last * start / 100)), int(math.Round(last*end/100)) + 1
 }
 
 func stackGroups(groups []chartGroup, locale string) ([]chart.Tick, [][4]chart.Span) {
@@ -431,23 +360,6 @@ func (s *State) plot(c *ui.Context, area ui.Element, l chartLayout, o Options, p
 		plotLabel = o.Label + " plot"
 	}
 	area.Role(ui.RoleGroup).Label(plotLabel).Focusable().FocusRingColor(p.Accent)
-	n := len(l.marks)
-	r := area.Bounds()
-	extent := r.H
-	if day {
-		extent = r.W
-	}
-	area.HandleInput(func(ev ui.InputEvent) bool {
-		if ev.Kind != ui.InputScroll || ev.Mods&ui.Ctrl == 0 || ev.DY == 0 || n == 0 {
-			return false
-		}
-		out := ev.Y
-		if day {
-			out = ev.X
-		}
-		s.wheelZoom(ev.DY, out/max(1, extent))
-		return true
-	})
 	selected := s.selectGroup(area, l, day)
 	progress := s.progress(c.Now())
 	if c.Preferences().ReduceMotion {
@@ -470,29 +382,15 @@ func (s *State) plot(c *ui.Context, area ui.Element, l chartLayout, o Options, p
 		}
 		observe := observeChartPaint(o.By, o.Revision, progress)
 		for i, mark := range l.marks {
-			from := s.previous[s.data[l.first+i].key]
+			from := s.previous[s.data[i].key]
 			band := l.bands.Band(i)
 			drawStack(painter, box, day, band, mark, from, progress, o.Colors, observe)
 		}
 	})
 	if selected >= 0 {
-		item := s.data[l.first+selected]
+		item := s.data[selected]
 		showChartDetail(c, area, l.bands.At(selected), item, o, p)
 	}
-}
-
-func (s *State) wheelZoom(delta, anchorFraction float32) {
-	if len(s.data) < 2 {
-		return
-	}
-	fraction := float64(max(0, min(1, anchorFraction)))
-	span := s.end - s.start
-	minSpan := 100 / float64(len(s.data)-1)
-	target := max(minSpan, min(100, span*math.Exp(float64(delta)/360)))
-	start := s.start - fraction*(target-span)
-	s.start = max(0, min(100-target, start))
-	s.end = s.start + target
-	s.clearSelection()
 }
 
 func (s *State) selectGroup(area ui.Element, l chartLayout, day bool) int {

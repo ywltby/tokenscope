@@ -227,8 +227,6 @@
   "modelChart": "模型用量",
   "projectChart": "项目用量",
   "appChart": "应用用量",
-  "chartZoom": "图表范围",
-  "showAll": "显示全部",
   "detail": "请求明细",
   "clearFilter": "清除下钻",
   "time": "时间",

@@ -2356,26 +2356,6 @@ func (msgs Messages) AppChart() string {
 	return Catalog.Format(msgs.locale, "appChart", nil)
 }
 
-// ChartZoom says "图表范围"
-// in the language the app shows.
-func ChartZoom() string { return In(i18n.Locale()).ChartZoom() }
-
-// ChartZoom says "图表范围"
-// in the language of msgs.
-func (msgs Messages) ChartZoom() string {
-	return Catalog.Format(msgs.locale, "chartZoom", nil)
-}
-
-// ShowAll says "显示全部"
-// in the language the app shows.
-func ShowAll() string { return In(i18n.Locale()).ShowAll() }
-
-// ShowAll says "显示全部"
-// in the language of msgs.
-func (msgs Messages) ShowAll() string {
-	return Catalog.Format(msgs.locale, "showAll", nil)
-}
-
 // Detail says "请求明细"
 // in the language the app shows.
 func Detail() string { return In(i18n.Locale()).Detail() }

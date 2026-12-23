@@ -101,7 +101,7 @@ func TestTrendChartDayHasFixedHeightAndFourStackedBuckets(t *testing.T) {
 	t.Fatal("none of the vertical columns contains all four colors")
 }
 
-func TestTrendChartZoomUsesSliderAndLeavesOrdinaryWheelToThePage(t *testing.T) {
+func TestTrendChartShowsAllGroupsAndLetsThePageScroll(t *testing.T) {
 	var state State
 	var page ui.ScrollState
 	o := chartFixture(aggregate.ByModel, 40)
@@ -112,45 +112,29 @@ func TestTrendChartZoomUsesSliderAndLeavesOrdinaryWheelToThePage(t *testing.T) {
 		})
 	}, 980, 620)
 
-	if start, end := state.Zoom(); start != 0 || end != 100 {
-		t.Fatalf("initial zoom: %v–%v", start, end)
-	}
 	tt.Scroll(500, 200, 0, 150)
 	if page.Y <= 0 {
 		t.Fatal("ordinary wheel was consumed by the chart")
 	}
-	pageY := page.Y
 	tt.HoldModifiers(ui.Ctrl)
-	tt.Scroll(500, 200, 0, -180)
+	tt.Scroll(500, 200, 0, -120)
 	tt.HoldModifiers(0)
-	start, end := state.Zoom()
-	if end-start >= 100 || page.Y != pageY {
-		t.Fatalf("Ctrl+wheel: zoom %v–%v and page position %v, want zoom and offset %v", start, end, page.Y, pageY)
+	if len(state.layout.marks) != 40 || state.layout.height != categoryHeight(40) {
+		t.Fatalf("wheel changed the chart: %d rows, height %v", len(state.layout.marks), state.layout.height)
 	}
-	count := int(39*end/100+.5) - int(39*start/100+.5) + 1
-	if want := float32(max(320, count*24+80)); state.layout.height != want {
-		t.Fatalf("zoomed visible category height %v, want %v", state.layout.height, want)
+	tt.Move(1, 1)
+	tt.Key(0, ui.KeyTab)
+	if !tt.Focused(o.Label + " plot") {
+		t.Fatal("the first chart tab stop must be the plot")
 	}
-	page.Y = 0
-	tt.Frame()
-	if err := tt.Click(o.ResetLabel); err != nil {
-		t.Fatal(err)
-	}
-	if start, end := state.Zoom(); start != 0 || end != 100 {
-		t.Fatalf("reset zoom: %v–%v", start, end)
-	}
-	lower, ok := tt.AccessByRole(ui.RoleSlider, o.ZoomLabel+" minimum")
-	if !ok {
-		t.Fatal("native lower range knob is missing")
-	}
-	tt.ClickAt(lower.Bounds.X+lower.Bounds.W/2, lower.Bounds.Y+lower.Bounds.H/2)
-	tt.Key(0, ui.KeyRight)
-	if start, _ := state.Zoom(); start <= 0 {
-		t.Fatal("range slider did not update the same zoom state")
+	tt.Key(0, ui.KeyEnd)
+	plot, ok := tt.AccessByRole(ui.RoleGroup, o.Label+" plot")
+	if !ok || !strings.Contains(plot.Value, "model 39") || !strings.Contains(plot.Value, "Total tokens: 45\n") {
+		t.Fatalf("last group unavailable: %q", plot.Value)
 	}
 }
 
-func TestTrendChartZoomSurvivesRefreshThemeResizeAndHiddenRebuild(t *testing.T) {
+func TestTrendChartKeepsAllGroupsAfterHiddenRebuild(t *testing.T) {
 	var state State
 	show := true
 	o := chartFixture(aggregate.ByModel, 40)
@@ -159,13 +143,14 @@ func TestTrendChartZoomSurvivesRefreshThemeResizeAndHiddenRebuild(t *testing.T) 
 			TrendChart(c, &state, o)
 		}
 	}, 1280, 820)
-	tt.HoldModifiers(ui.Ctrl)
-	tt.Scroll(510, 250, 0, -240)
-	tt.HoldModifiers(0)
-	start, end := state.Zoom()
-	if end-start <= 0 || end-start >= 100 {
-		t.Fatal("test requires a zoom selection")
+	check := func(count int) {
+		t.Helper()
+		if len(state.layout.categories) != count || len(state.layout.marks) != count || state.layout.height != categoryHeight(count) {
+			t.Fatalf("want %d groups, got %d labels, %d stacks and height %v", count, len(state.layout.categories), len(state.layout.marks), state.layout.height)
+		}
 	}
+	check(40)
+	width := state.layout.width
 	show = false
 	tt.Frame()
 	o.Revision, o.Dark = "refresh", true
@@ -173,22 +158,19 @@ func TestTrendChartZoomSurvivesRefreshThemeResizeAndHiddenRebuild(t *testing.T) 
 	tt.SetSize(980, 620)
 	show = true
 	tt.Frame()
-	if low, high := state.Zoom(); low != start || high != end {
-		t.Fatalf("refreshed chart zoom %v–%v, want %v–%v", low, high, start, end)
+	check(48)
+	if state.layout.width >= width {
+		t.Fatal("plot did not reflow after hidden resize")
 	}
 	for _, locale := range []string{"zh-Hans", "en"} {
 		o.Locale = locale
 		tt.SetLocale(locale)
 		tt.Frame()
-		if low, high := state.Zoom(); low != start || high != end {
-			t.Fatalf("localized chart %s zoom %v–%v, want %v–%v", locale, low, high, start, end)
-		}
+		check(48)
 	}
 	o.By = aggregate.ByProject
 	tt.Frame()
-	if start, end := state.Zoom(); start != 0 || end != 100 {
-		t.Fatalf("dimension change must reset zoom, got %v–%v", start, end)
-	}
+	check(48)
 }
 
 func TestTrendChartDetailShowsSelectedTotalInEveryDimension(t *testing.T) {
@@ -235,9 +217,7 @@ func TestTrendChartHoverAndKeyboardUseTheFullProjectAndExactBuckets(t *testing.T
 		t.Fatalf("hover detail must include full path and exact tokens, texts %v", tt.Texts())
 	}
 	tt.Move(975, 610)
-	for i := 0; i < 5 && !tt.Focused(o.Label+" plot"); i++ {
-		tt.Key(0, ui.KeyTab)
-	}
+	tt.Key(0, ui.KeyTab)
 	if !tt.Focused(o.Label + " plot") {
 		t.Fatal("Tab did not reach the plot")
 	}
@@ -329,7 +309,6 @@ func TestTrendChartShowsIntermediateBarsOnDimensionChangeAndAfterEmpty(t *testin
 func chartFixture(by aggregate.GroupBy, count int) Options {
 	o := Options{
 		By: by, Revision: "initial", Label: "Usage chart", Locale: "en",
-		ZoomLabel: "Chart range", ResetLabel: "Show all",
 		SeriesLabels: [4]string{"Input", "Output", "Cache write", "Cache hit"},
 	}
 	for i := range count {

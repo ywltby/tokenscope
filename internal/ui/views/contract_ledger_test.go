@@ -14,9 +14,9 @@ import (
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
-// Frozen from REQUIRED_CONTRACTS in v0.11.0, in its original order.
-// Each ID still requires both a native test witness and a real-window observation.
-var frozenLegacyContractIDs = [...]string{
+// Keep the original ledger order. Each current contract requires both a
+// native test witness and a real-window observation.
+var requiredContractIDs = [...]string{
 	"ui_refresh_lifecycle",
 	"ui_refresh_clock",
 	"large_pricing_does_not_block_settings_navigation",
@@ -31,7 +31,7 @@ var frozenLegacyContractIDs = [...]string{
 	"popover_stays_visible_at_four_viewport_edges",
 	"date_outer_surface_matches_contract",
 	"reduced_motion_preserves_controls_and_layout",
-	"chart_scroll_and_zoom_survive_supported_updates",
+	"chart_all_groups_and_page_scroll",
 	"ui_chart_transition_preserves_animation",
 	"model_chart_readable_rows",
 	"segmented_cold_start_highlight",
@@ -58,10 +58,10 @@ var frozenLegacyContractIDs = [...]string{
 	"boot_stall_recovery",
 }
 
-func TestNativeContractLedgerMatchesFrozenLegacyIDs(t *testing.T) {
+func TestNativeContractLedgerMatchesRequiredIDs(t *testing.T) {
 	root := testutil.CheckoutRoot(t)
-	if len(frozenLegacyContractIDs) != 39 {
-		t.Fatal("want 39 frozen legacy contracts")
+	if len(requiredContractIDs) != 39 {
+		t.Fatal("want 39 required interaction contracts")
 	}
 	var got []string
 	manifest, err := os.Open("interaction-contracts.tsv")
@@ -86,8 +86,8 @@ func TestNativeContractLedgerMatchesFrozenLegacyIDs(t *testing.T) {
 	if err := scan.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(frozenLegacyContractIDs[:], got) {
-		t.Fatalf("ledger entries differ from frozen IDs: %v", got)
+	if !slices.Equal(requiredContractIDs[:], got) {
+		t.Fatalf("ledger entries differ from required IDs: %v", got)
 	}
 }
 

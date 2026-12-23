@@ -227,8 +227,6 @@
   "modelChart": "Usage by model",
   "projectChart": "Usage by project",
   "appChart": "Usage by app",
-  "chartZoom": "Chart range",
-  "showAll": "Show all",
   "detail": "Request details",
   "clearFilter": "Clear drilldown",
   "time": "Time",

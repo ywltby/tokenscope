@@ -8,7 +8,6 @@ import (
 	"image"
 	"image/color"
 	"image/png"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,27 +42,6 @@ func uiSeedCharts(c *Case) error {
 		}
 	}
 	return nil
-}
-
-func uiChartRange(nodes []Node) ([2]float64, bool) {
-	var values [2]float64
-	found := 0
-	for _, n := range nodes {
-		if n.Role != "slider" {
-			continue
-		}
-		field := slices.Index([]string{"Chart range minimum", "Chart range maximum"}, n.Label)
-		if field < 0 {
-			continue
-		}
-		if n.Now == nil || n.Min == nil || n.Max == nil || *n.Min != 0 || *n.Max != 100 ||
-			math.IsNaN(*n.Now) || *n.Now < 0 || *n.Now > 100 {
-			return values, false
-		}
-		values[field] = *n.Now
-		found |= 1 << field
-	}
-	return values, found == 3 && values[0] < values[1]
 }
 
 func uiModelBands(nodes []Node, plot Rect) ([]Node, error) {
@@ -211,27 +189,19 @@ func uiUseCharts(s *Session, currentTheme string) error {
 	c.Record("model_axis_bands", bands)
 	c.Prove("model_chart_readable_rows", "模型柱状图三条完整短标签各有独立行，坐标覆盖真实绘图区，行中心间距不重叠并与 PNG 取证对应。")
 
-	before, err := uiWaitChartRange(s, nil)
-	if err != nil {
-		return err
-	}
 	w, err := uiWindow(s)
 	if err != nil {
 		return err
 	}
 	x, y := plot.Bounds.Center()
 	y = min(y, w.ContentBounds.Height-35)
-	if err = s.Client.Input(c.Ctx, s.Window, InputEvent{Type: "wheel", X: x, Y: y, DY: -130, Mods: []string{"ctrl"}}); err != nil {
+	if err = s.scrollPrecise(x, y, 0, 130); err != nil {
 		return err
 	}
-	zoom, err := uiWaitChartRange(s, func(v [2]float64) bool { return v[1]-v[0] < before[1]-before[0] })
+	scrolled, err := uiWaitNode(s, "wheel over chart scrolls the page", func(n Node) bool {
+		return n.Label == plot.Label && n.Bounds.Y < plot.Bounds.Y-20 && n.Bounds.Height == plot.Bounds.Height
+	})
 	if err != nil {
-		return err
-	}
-	if err = s.Scroll(x, y, 0, 130); err != nil {
-		return err
-	}
-	if _, err = uiWaitChartRange(s, func(v [2]float64) bool { return v == zoom }); err != nil {
 		return err
 	}
 	if err = uiSettingsSection(s, "General"); err != nil {
@@ -250,28 +220,33 @@ func uiUseCharts(s *Session, currentTheme string) error {
 	if err = s.Press("Summary"); err != nil {
 		return err
 	}
+	if err = uiVisualScroll(s, "Usage by model", "heading", 120, 135); err != nil {
+		return err
+	}
 	retained, err := uiWaitNode(s, "model plot reflow after hidden resize", func(n Node) bool {
 		return n.Label == "Usage by model plot" && n.Bounds.Width < plot.Bounds.Width-120 && n.Bounds.Width > 100
 	})
 	if err != nil {
 		return err
 	}
-	if _, err = uiWaitChartRange(s, func(v [2]float64) bool { return v == zoom }); err != nil {
+	nodes, err = s.Tree()
+	if err != nil {
 		return err
+	}
+	restored, err := uiModelBands(nodes, retained.Bounds)
+	if err != nil {
+		return err
+	}
+	if !slices.EqualFunc(bands, restored, func(a, b Node) bool { return a.Label == b.Label }) {
+		return fmt.Errorf("model labels changed after hidden resize: %v vs %v", bands, restored)
 	}
 	if err = s.Capture("native-chart-after-hidden-resize.png"); err != nil {
 		return err
 	}
-	if err = s.Press("Show all"); err != nil {
-		return err
-	}
-	if _, err = uiWaitChartRange(s, func(v [2]float64) bool { return v == [2]float64{0, 100} }); err != nil {
-		return err
-	}
-	c.Record("chart_slider_before_and_after_zoom", [][2]float64{before, zoom})
+	c.Record("chart_plot_before_and_after_scroll", []Rect{plot.Bounds, scrolled.Bounds})
 	c.Record("chart_plot_before_and_after_hidden_resize", []Rect{plot.Bounds, retained.Bounds})
-	c.Prove("chart_scroll_and_zoom_survive_supported_updates", "Ctrl+轮实际收窄图表双滑块，普通滚轮不改双滑块值；切页期间改变尺寸和原生主题后缩放保持，标题行的显示全部复位至 0–100。")
-	c.Prove("summary_chart_survives_hidden_rebuild", "设置页停留时把原生窗口从宽改窄并切换主题，返回汇总后模型绘图区按新宽度重排，仍保留缩放值。")
+	c.Prove("chart_all_groups_and_page_scroll", "在模型绘图区滚动，页面位置变化，绘图区高度保持不变。切页后仍按原顺序展示全部模型。")
+	c.Prove("summary_chart_survives_hidden_rebuild", "设置页停留时把原生窗口从宽改窄并切换主题，返回汇总后模型绘图区按新宽度重排，三个模型的标签仍然完整。")
 	return nil
 }
 
@@ -315,23 +290,6 @@ func uiCostFocus(s *Session) error {
 		return err
 	}
 	return s.Key("Escape")
-}
-
-func uiWaitChartRange(s *Session, filter func([2]float64) bool) ([2]float64, error) {
-	var result [2]float64
-	err := uiEventually(s.Case.Ctx, 6*time.Second, "read chart's two native slider values", func() (bool, error) {
-		nodes, err := s.Tree()
-		if err != nil {
-			return false, err
-		}
-		var ok bool
-		result, ok = uiChartRange(nodes)
-		return ok && (filter == nil || filter(result)), nil
-	})
-	if err != nil {
-		err = fmt.Errorf("%w (observed %v)", err, result)
-	}
-	return result, err
 }
 
 func uiCountInk(img image.Image, r image.Rectangle, colors []color.NRGBA) int {

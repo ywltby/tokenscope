@@ -374,9 +374,9 @@ func TestDashboardVisualAlignmentAndExactCounts(t *testing.T) {
 		present(t, tt, "Cache write 0 tokens")
 		present(t, tt, "Output 42 tokens")
 		heading, headingOK := tt.AccessByRole(ui.RoleHeading, "Usage by model")
-		knob, ok := tt.AccessByRole(ui.RoleSlider, "Chart range minimum")
-		if !headingOK || !ok || math.Abs(float64(heading.Bounds.Y+heading.Bounds.H/2-knob.Bounds.Y-knob.Bounds.H/2)) > 1 {
-			t.Errorf("range control is not in the chart heading: %v / %v", heading.Bounds, knob.Bounds)
+		plot, ok := tt.AccessByRole(ui.RoleGroup, "Usage by model plot")
+		if !headingOK || !ok || plot.Bounds.Y < heading.Bounds.Y+heading.Bounds.H {
+			t.Errorf("plot should follow the chart title: %v / %v", heading.Bounds, plot.Bounds)
 		}
 	}
 }
