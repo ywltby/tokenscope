@@ -59,6 +59,7 @@ type DashboardView struct {
 	scroll                    pageScroll
 	trend                     charts.State
 	groupTable, eventTable    components.ScrollTableState
+	groupSort                 aggregationSort
 	date                      components.DatePickerState
 	spec                      controller.QuerySpec
 	drillLabel                string

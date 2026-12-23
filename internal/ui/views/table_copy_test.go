@@ -69,6 +69,9 @@ func TestDashboardTableCopy(t *testing.T) {
 	for _, text := range []string{"2026-12-20", "Codex", "raw/model", "示例项目", "1223", "4567", "23", "1000", "Unknown", "MiMo-root"} {
 		dragCopyTableText(t, tt, "Request details", text)
 	}
+	if header, ok := tt.AccessByRole(ui.RoleColumnHeader, locales.In("en").Time()); !ok || header.Focusable || header.Sort != ui.SortNone {
+		t.Fatal("request details should keep plain column headers")
+	}
 	for _, tc := range []struct{ table, label, panel string }{
 		{"Request details", "MiMo-root", "No working directory recorded"},
 		{"Aggregation", "$1.01", "Row cost"},

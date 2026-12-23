@@ -531,6 +531,39 @@ func businessGroup(s *Session, label string, requests int) (businessTableRow, er
 	})
 }
 
+// The two projects share a display name but have different request counts.
+// Exercise both directions before drilling into the reordered table.
+func businessSortProjects(s *Session) error {
+	for _, descending := range []bool{true, false} {
+		header, err := businessReveal(s, "Requests", func(n Node) bool { return n.Role == "columnHeader" })
+		if err != nil {
+			return err
+		}
+		if err = businessClick(s, header); err != nil {
+			return err
+		}
+		if err = uiEventually(s.Case.Ctx, 5*time.Second, fmt.Sprintf("project requests descending=%t", descending), func() (bool, error) {
+			nodes, err := s.Tree()
+			if err != nil {
+				return false, err
+			}
+			_, rows := businessTable(nodes, "Aggregation")
+			positions := make(map[string]float64)
+			for _, r := range rows {
+				if r.Node.Label == "tokenscope" && len(r.Text) >= 7 {
+					positions[r.Text[5]] = r.Node.Bounds.Y
+				}
+			}
+			a, hasA := positions["16"]
+			b, hasB := positions["2"]
+			return hasA && hasB && a != b && (a < b) == descending, nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func businessGroupBy(s *Session, dimension, heading string) error {
 	if err := businessPress(s, dimension); err != nil {
 		return err
@@ -659,6 +692,9 @@ func businessIdentityHistory(c *Case) (err error) {
 		return err
 	}
 	if err = businessGroupBy(s, "By project", "Usage by project"); err != nil {
+		return err
+	}
+	if err = businessSortProjects(s); err != nil {
 		return err
 	}
 	var projects = make(map[string][]identityFact)
