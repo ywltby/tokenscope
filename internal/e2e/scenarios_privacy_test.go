@@ -31,7 +31,7 @@ import (
 func TestPrivacyScenariosRegisterUpgradePaths(t *testing.T) {
 	want := []string{
 		"privacy-accept-order", "privacy-denied-business", "privacy-preseeded",
-		"privacy-revision2-consent", "privacy-revision3-consent", "privacy-revision4-consent",
+		"privacy-revision10-consent", "privacy-revision2-consent", "privacy-revision3-consent", "privacy-revision4-consent",
 		"privacy-revision5-consent", "privacy-revision6-consent", "privacy-revision7-consent", "privacy-revision8-consent", "privacy-revision9-consent", "privacy-variants-close",
 		"privacy-variants-corrupt",
 	}
@@ -48,29 +48,29 @@ func TestPrivacyScenariosRegisterUpgradePaths(t *testing.T) {
 }
 
 func TestPrivacyConsentFixtureShapes(t *testing.T) {
-	for revision := 2; revision <= 10; revision++ {
+	for revision := 2; revision <= 11; revision++ {
 		raw := privacyConsentFixture(revision, "")
 		if err := verifyPrivacyConsentBytes(raw, revision); err != nil {
 			t.Fatalf("revision %d: %v", revision, err)
 		}
-		if revision < 10 && verifyPrivacyConsentBytes(raw, 10) == nil {
+		if revision < 11 && verifyPrivacyConsentBytes(raw, 11) == nil {
 			t.Fatalf("revision %d was accepted as current", revision)
 		}
 	}
 	for _, invalid := range [][]byte{
-		[]byte("privacy_policy_accepted = \"true\"\nprivacy_policy_revision = 10\n"),
-		bytes.Replace(privacyConsentFixture(10, ""), []byte("user_agreement_revision = 10"), []byte("user_agreement_revision = 6"), 1),
-		append(privacyConsentFixture(10, ""), 0xff),
-		append(privacyConsentFixture(10, ""), []byte("[broken]\nx =\n")...),
+		[]byte("privacy_policy_accepted = \"true\"\nprivacy_policy_revision = 11\n"),
+		bytes.Replace(privacyConsentFixture(11, ""), []byte("user_agreement_revision = 11"), []byte("user_agreement_revision = 6"), 1),
+		append(privacyConsentFixture(11, ""), 0xff),
+		append(privacyConsentFixture(11, ""), []byte("[broken]\nx =\n")...),
 	} {
-		if verifyPrivacyConsentBytes(invalid, 10) == nil {
+		if verifyPrivacyConsentBytes(invalid, 11) == nil {
 			t.Errorf("invalid paired consent accepted: %q", invalid)
 		}
 	}
 }
 
 func TestPrivacyTraceRequiresSingleOrderedVerifiedConsentWrite(t *testing.T) {
-	raw := privacyConsentFixture(10, "")
+	raw := privacyConsentFixture(11, "")
 	h := fnv.New64a()
 	_, _ = h.Write(raw)
 	path := filepath.Join(testutil.RecycledTempDir(t), "settings.toml")
@@ -150,7 +150,7 @@ func TestPrivacyLegacyFixtureIsReadableByProduct(t *testing.T) {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(isolated, "settings.toml")
-	if err := os.WriteFile(dest, privacyConsentFixture(10, ""), 0600); err != nil {
+	if err := os.WriteFile(dest, privacyConsentFixture(11, ""), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ok, err := settings.MigrateLegacyWebViewPrefs(dest, &cfg)

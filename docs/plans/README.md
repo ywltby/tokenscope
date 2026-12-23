@@ -3,9 +3,9 @@
 > **用户明确要求 > 较新计划 > 较旧计划 > 未确认的设计建议。**
 > 常设待办见[剩余任务整合与验收计划](active/2026-10-11-consolidated-remaining-work.md)。其中旧栈命令和路径只代表原计划执行环境；当前开发和验收用 [CLAUDE.md](../../CLAUDE.md) 的纯 Go 入口。真实跨午夜、长时间休眠、跨显示器仍在[独立系统验收待办](system-acceptance-todo.md)跟踪，未排期或未测不写为通过。[审计索引](audits/README.md)保留历史时点结论。
 
-## 待确认
+## 执行中
 
-- **2026-12-23 旧版 Antigravity IDE 用量。** 在启动和数字显示修复的基础上修订[实施计划](active/2026-12-20-antigravity-ide-usage.md)。优先验证直接读取会话文件，保留[同版本本机服务取证](../research/2026-12-20-antigravity-ide-usage.md)作为对照。尚未启用该来源，计划合并到一次发布。
+- **2026-12-23 旧版 Antigravity IDE 用量。** 已确认[实施计划](active/2026-12-20-antigravity-ide-usage.md)。开发分支已准备共同同意修订 11、只读检查工具和分页、重试与去重校验。下一步在安装 1.16.5 的电脑上[核对真实格式](../research/2026-12-23-antigravity-ide-validation.md)。尚未接入桌面采集，计划与启动和数字显示修复一起发布。
 
 ## 已修复 · 待发布
 

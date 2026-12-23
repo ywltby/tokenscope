@@ -1,0 +1,16 @@
+{
+  "Header": {"Version":"1.16.5","CascadeID":"fixture","TrajectoryID":"synthetic","Steps":3,"Generators":1},
+  "Steps": [
+    {"Index":0,"Kind":"PLANNER_RESPONSE","Source":{"CascadeID":"fixture","TrajectoryID":"synthetic"}},
+    {"Index":1,"Kind":"CHECKPOINT","CreatedAt":"2026-11-13T10:00:02+08:00","Usage":{"ResponseID":"C","Model":"MODEL_PLACEHOLDER_1","InputTokens":"2","OutputTokens":"1","CacheReadTokens":"5"}},
+    {"Index":2,"Kind":"BROWSER_SUBAGENT","CreatedAt":"2026-11-13T02:00:03Z","Usage":{"ResponseID":"D","InputTokens":"1","OutputTokens":"1"}}
+  ],
+  "Generators":[
+    {"Index":0,"StepIndices":[0],"CreatedAt":"2026-11-13T02:00:01Z",
+     "Usage":{"ResponseID":"A","InputTokens":"10","OutputTokens":"3","CacheReadTokens":"100","CacheWriteTokens":"2"},
+     "RetryInfos":[
+       {"Failed":true,"Usage":{"ResponseID":"A","InputTokens":"4","OutputTokens":"1","CacheReadTokens":"60"}},
+       {"Usage":{"ResponseID":"B","InputTokens":"6","OutputTokens":"2","CacheReadTokens":"40","CacheWriteTokens":"2"}}
+     ]}
+  ]
+}

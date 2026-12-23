@@ -326,7 +326,7 @@ func denied(root string, locations protectedLocations) bool {
 		}
 		for _, relative := range []string{
 			".tokenscope", ".claude", ".codex", ".cc-switch", ".workbuddy",
-			".workbuddy-ai", ".codebuddy", ".zcode", ".dsh", filepath.Join(".local", "share", "mimocode"), filepath.Join(".gemini", "antigravity-cli"),
+			".workbuddy-ai", ".codebuddy", ".zcode", ".dsh", filepath.Join(".local", "share", "mimocode"), filepath.Join(".gemini", "antigravity-cli"), filepath.Join(".gemini", "antigravity"),
 		} {
 			protected := home + string(filepath.Separator) + relative
 			if contains(root, protected, fold) || contains(protected, root, fold) {

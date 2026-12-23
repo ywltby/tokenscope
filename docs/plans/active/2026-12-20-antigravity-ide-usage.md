@@ -1,6 +1,6 @@
 # 旧版 Antigravity IDE 的 token 读取实施计划
 
-**2026-12-23 修订，待确认。** 基于 `feat/antigravity-ide-usage`，起点 `62ad0ab` 已含启动时隐藏已同意协议和界面数字分组。本轮只更新设计，未启用读取。保留 [2026-12-20 格式研究](../../research/2026-12-20-antigravity-ide-usage.md) 作为证据。
+**2026-12-23 修订，已确认，执行中。** 基于 `feat/antigravity-ide-usage`，起点 `62ad0ab` 已含启动时隐藏已同意协议和界面数字分组。用户确认升级共同同意修订至 11。开发分支先完成合成验收，真实会话在另一台电脑上验证。读取器验证前不注册产品来源、不发布。保留 [2026-12-20 格式研究](../../research/2026-12-20-antigravity-ide-usage.md) 作为证据。
 
 **目标**　在 Windows 上读取旧版 Google Antigravity IDE 1.16.5 的历史请求，按应用、模型、项目、日期汇总，能下钻到响应。与上述两项修复一起准备下一个小版本，用户确认发布前不合并、不打标签。
 
@@ -8,7 +8,9 @@
 
 **技术栈**　Go、MyGo Native UI、SQLite / sqlc。只在隔离试验通过且用户同意后考虑使用指定版本的本机语言服务。没有通过验证的读取器就不开放此入口。
 
-## 需要确认的产品选择
+## 已确认的产品选择
+
+**当前进度。** 已完成最小用量结构、分页完整性检查、组内重试核对、跨会话去重和开发验证命令。合成样例的 3 个组得到 4 个响应、125 token。已把共同同意修订更新为 11，真窗口验证了从修订 10 重新授权及授权后重启。验收根保护已覆盖旧版目录。开发机没有旧版样本，待按[另一台电脑上的核对步骤](../../research/2026-12-23-antigravity-ide-validation.md)验证 A 或 B。尚未完成真实文件解码、服务隔离、来源开关、写库和查询联调。下方验收清单只在对应场景的所有条件通过后勾选。
 
 | 项目 | 建议 |
 | --- | --- |
@@ -86,7 +88,7 @@ require 再次读取的身份、总数和文件摘要不变
 
 | 步骤 | 实现与回归 |
 | --- | --- |
-| 1　读取契约 | 新增 `internal/core/source/antigravityide/{reader,usage,adapter}.go` 及同名测试，合成夹具放 `testdata/fixtures/antigravity-ide/`。先验证纯函数和假分页，再完成前述 A/B 试验。通过前不接注册表、不改协议修订、不访问用户目录。 |
+| 1　读取契约 | 新增 `internal/core/source/antigravityide/{reader,usage,adapter}.go` 及同名测试，合成夹具放 `testdata/fixtures/antigravity-ide/`。先验证纯函数和假分页，再完成前述 A/B 试验。通过前不接来源注册表。按用户确认在开发分支准备修订 11，未收到真实验证结果前不发布。专项验证必须显式授权，普通测试和桌面应用不能借此读取旧版会话。 |
 | 2　来源与授权 | 在 `internal/core/model/model.go` 加 `AntigravityIDE`。更新 `internal/core/settings/{settings,settings_template}.go`、`internal/app/controller/settings.go` 及两份法律正文。当前 `DefaultSourceConfig()` 默认启用，IDE 缺项、重置、旧设置迁移和手工改配置都要测试，不能借 CLI 的开关授权。共同同意前零业务访问；IDE 关闭时不探测实际根、安装和服务。 |
 | 3　发现与采集 | 更新 `internal/core/source/discovery/discovery.go` 的正式与验收根、`internal/core/report/{collect,source_status,report}.go`、新增 `antigravity_ide_collection.go`。复用路径归属、串行队列和缓存失效。B 的一次性请求从 `cmd/tokenscope/runtime.go` 显式传到独立一轮，不能仅以通用 `Manual` 判断，不能被已有刷新吞掉；退出和撤销授权时取消。 |
 | 4　写入与查询 | 核对 `internal/core/model/fingerprint.go`、`dedupe/dedupe.go`、`report/native.go` 和 `history/{event,event_correction,query_read}.go`（均在 `internal/core/`）。接入 `WriteCollectedWithRegistrations`，在通用去重丢弃冲突前先核对 IDE 组与响应。不要复用 CLI 零值退选。现有 `usage_events` 复用四桶和缺型号位；建议新增 IDE 专属组与响应关联证据，按需更新 `history/sql/{schema,queries}.sql` 与 `history/migrate.go`，先备份再迁移，使用 `go tool sqlc generate`。验证原有九个来源历史、价格和分页不变。 |
