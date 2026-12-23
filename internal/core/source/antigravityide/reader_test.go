@@ -118,6 +118,24 @@ func TestEmptyConversation(t *testing.T) {
 	}
 }
 
+func TestContextStepIsNotNecessarilyInStepIndices(t *testing.T) {
+	f := sample(t)
+	src := &Source{CascadeID: "fixture", TrajectoryID: "synthetic", Step: 1}
+	f.Steps[1].Source = src
+	if rows, err := Read(t.Context(), "fixture", f); err != nil || len(rows) != 4 {
+		t.Fatal("a checkpoint can carry context without being a generated step", err)
+	}
+	src.Generator = 1
+	if rows, err := Read(t.Context(), "fixture", f); err == nil || rows != nil {
+		t.Fatal("out of range context accepted")
+	}
+	src.Generator = 0
+	f.Steps[1].Kind = "UNKNOWN"
+	if rows, err := Read(t.Context(), "fixture", f); err == nil || rows != nil {
+		t.Fatal("unknown orphan reference accepted")
+	}
+}
+
 func TestRejectPartial(t *testing.T) {
 	for name, modify := range map[string]func(*fixture){
 		"unknown version":  func(f *fixture) { f.Header.Version = "2.23.0" },

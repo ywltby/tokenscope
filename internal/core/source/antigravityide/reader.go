@@ -35,6 +35,7 @@ type Pages interface {
 type Header struct {
 	Version, CascadeID, TrajectoryID string
 	Steps, Generators                int
+	Project                          string
 }
 type Source struct {
 	CascadeID, TrajectoryID string
@@ -84,7 +85,11 @@ func Read(ctx context.Context, cascade string, p Pages) ([]Response, error) {
 	if h.Steps > maxRows || h.Generators > maxRows {
 		return nil, errLimit
 	}
-	refs := make(map[int]int)
+	type reference struct {
+		generator int
+		kind      string
+	}
+	refs := make(map[int]reference)
 	var steps, main []Response
 	budget := maxAttempts
 	group := func(kind string, i int) GroupKey { return GroupKey{h.CascadeID, h.TrajectoryID, kind, i} }
@@ -96,7 +101,9 @@ func Read(ctx context.Context, cascade string, p Pages) ([]Response, error) {
 			if r.Step != i || r.CascadeID != cascade || r.TrajectoryID != h.TrajectoryID || r.Generator < 0 || r.Generator >= h.Generators {
 				return errIncomplete
 			}
-			refs[i] = r.Generator
+			refs[i] = reference{r.Generator, s.Kind}
+		} else if s.Kind == "PLANNER_RESPONSE" {
+			return errIncomplete
 		}
 		if s.Kind == "CHECKPOINT" || s.Kind == "BROWSER_SUBAGENT" {
 			rows, err := expand(group(s.Kind, i), s.GroupUsage, &budget)
@@ -115,7 +122,7 @@ func Read(ctx context.Context, cascade string, p Pages) ([]Response, error) {
 			return errIncomplete
 		}
 		for _, index := range g.StepIndices {
-			if owner, ok := refs[index]; !ok || owner != i {
+			if owner, ok := refs[index]; !ok || owner.generator != i {
 				return errIncomplete
 			}
 			delete(refs, index)
@@ -130,8 +137,15 @@ func Read(ctx context.Context, cascade string, p Pages) ([]Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(refs) != 0 {
-		return nil, errIncomplete
+	// In 1.16.5 these steps can carry generation context without being
+	// generated outputs. Every listed step still needs an exact backlink.
+	for _, r := range refs {
+		switch r.kind {
+		case "EPHEMERAL_MESSAGE", "USER_INPUT", "CHECKPOINT", "ERROR_MESSAGE",
+			"CODE_ACTION", "CODE_ACKNOWLEDGEMENT", "CONVERSATION_HISTORY", "KNOWLEDGE_ARTIFACTS":
+		default:
+			return nil, errIncomplete
+		}
 	}
 	end, err := p.Head(ctx)
 	if err != nil {
