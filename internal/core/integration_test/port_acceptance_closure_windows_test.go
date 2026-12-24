@@ -291,6 +291,7 @@ func portNativeAcceptanceDefaultsChild(t *testing.T, cfg acceptance.Config) {
 	expected := map[model.AgentKind][]string{
 		model.ClaudeCode: {"claude/projects"}, model.Codex: {"codex/sessions", "codex/archived_sessions"},
 		model.WorkBuddy: {"workbuddy/projects"}, model.WorkBuddyAI: {"workbuddy-ai/projects"}, model.AntigravityCLI: {"antigravity-cli"},
+		model.AntigravityIDE:  {"antigravity-ide"},
 		model.CodeBuddyCLI:    {"codebuddy-cli/projects"},
 		model.ZCode:           {"zcode/cli/db/db.sqlite"},
 		model.DeepSeekHarness: {"deepseek-harness/sessions"},
@@ -319,6 +320,13 @@ func portNativeAcceptanceDefaultsChild(t *testing.T, cfg acceptance.Config) {
 		t.Fatalf("cannot resolve every supported source %+v %v", statuses, err)
 	}
 	for _, status := range statuses {
+		if status.Agent == model.AntigravityIDE {
+			// Disabled by default: no root is probed or published.
+			if status.Enabled || status.Exists || status.Files != 0 || status.Dir != "" || status.State != "disabled" {
+				t.Fatalf("legacy IDE default status %+v", status)
+			}
+			continue
+		}
 		leaf, err := filepath.Rel(filepath.Join(root, "sources"), status.Dir)
 		if err != nil || !slices.Contains(expected[status.Agent], filepath.ToSlash(leaf)) || status.Files != 0 || status.Exists {
 			t.Fatalf("wrong empty status %+v: rel %s %v", status, leaf, err)

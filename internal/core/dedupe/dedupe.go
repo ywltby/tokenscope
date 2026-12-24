@@ -128,6 +128,10 @@ func Events(input []model.UsageEvent) Result {
 			// The history transaction compares every physical ledger against
 			// the accepted owner, including mirrors seen together this round.
 			continue
+		case model.AntigravityIDE:
+			// Response ID alone is the strong identity. History compares full
+			// facts before merging copies from multiple files.
+			continue
 		case model.DeepSeekHarness:
 			wins = func(a, b model.UsageEvent) bool { return a.DSHOrder().Compare(b.DSHOrder()) > 0 }
 		case model.ClaudeCode:

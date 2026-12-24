@@ -114,7 +114,7 @@ type SourceRootObservation struct {
 }
 
 var statusAgentOrder = [...]model.AgentKind{
-	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo,
+	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo,
 }
 
 // BuildSourceStatuses combines resolved metadata and the already arbitrated

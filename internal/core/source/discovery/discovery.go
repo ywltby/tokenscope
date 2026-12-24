@@ -18,7 +18,7 @@ import (
 )
 
 var orderedApps = [...]model.AgentKind{
-	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo,
+	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo,
 }
 
 type ProbeState uint8
@@ -82,6 +82,7 @@ func ContextForHome(home string, env StartupEnv) Context {
 			model.WorkBuddy:       {filepath.Join(home, ".workbuddy", "projects")},
 			model.WorkBuddyAI:     {filepath.Join(home, ".workbuddy-ai", "projects")},
 			model.AntigravityCLI:  {filepath.Join(home, ".gemini", "antigravity-cli")},
+			model.AntigravityIDE:  {filepath.Join(home, ".gemini", "antigravity")},
 			model.CodeBuddyCLI:    {filepath.Join(home, ".codebuddy", "projects")},
 			model.DeepSeekHarness: {filepath.Join(home, ".dsh", "sessions")},
 			model.ZCode:           {zcodeDB(filepath.Join(home, ".zcode"))},
@@ -105,6 +106,7 @@ func ContextForAcceptance(root string, env StartupEnv) Context {
 			model.WorkBuddy:       {source("workbuddy", "projects")},
 			model.WorkBuddyAI:     {source("workbuddy-ai", "projects")},
 			model.AntigravityCLI:  {source("antigravity-cli")},
+			model.AntigravityIDE:  {source("antigravity-ide")},
 			model.CodeBuddyCLI:    {source("codebuddy-cli", "projects")},
 			model.DeepSeekHarness: {source("deepseek-harness", "sessions")},
 			model.ZCode:           {zcodeDB(source("zcode"))},
@@ -270,6 +272,11 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 	for _, app := range orderedApps {
 		cfg := configured.SourceConfig(app)
 		defaults := r.ctx.DefaultRoots[app]
+		if app == model.AntigravityIDE && !cfg.Enabled {
+			// The legacy IDE source is explicitly authorized: a disabled
+			// source must not probe its directory, even to report status.
+			continue
+		}
 		if cfg.LegacyFormat && (app == model.ClaudeCode || app == model.Codex) {
 			r.addLegacy(app, cfg, defaults)
 			continue

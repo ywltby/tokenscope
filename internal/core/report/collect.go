@@ -23,6 +23,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/pricing"
 	"github.com/ywltby/tokenscope/internal/core/source"
 	"github.com/ywltby/tokenscope/internal/core/source/antigravity"
+	"github.com/ywltby/tokenscope/internal/core/source/antigravityide"
 	"github.com/ywltby/tokenscope/internal/core/source/claude"
 	"github.com/ywltby/tokenscope/internal/core/source/codebuddy"
 	"github.com/ywltby/tokenscope/internal/core/source/codex"
@@ -194,6 +195,8 @@ func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, a
 			walk = workbuddy.Discover(workbuddy.Options{App: r.App, ProjectsRoot: root}, ledger, acceptanceRoot)
 		case model.AntigravityCLI:
 			walk = antigravity.NewAdapter(root, acceptanceRoot, nil).Discover(ledger)
+		case model.AntigravityIDE:
+			walk.Files, walk.Diagnostics = antigravityide.Discover(root)
 		case model.CodeBuddyCLI:
 			walk = codebuddy.Discover(root, ledger, acceptanceRoot)
 		}
@@ -294,12 +297,20 @@ type frozenAGFile struct {
 	project    antigravity.NativeProjection
 }
 
-func parseFile(path string, row discovery.ResolvedRoot, root string, mapping *claude.ProjectMapping, ag *antigravity.Adapter) (source.FileParse, error) {
+func parseFile(ctx context.Context, path string, row discovery.ResolvedRoot, root string, mapping *claude.ProjectMapping, ag *antigravity.Adapter) (source.FileParse, error) {
 	if ag != nil {
 		return ag.ParseFile(path)
 	}
 	if err := acceptance.RecordPath("source_file_read", path, map[string]any{"agent": row.App.String()}); err != nil {
 		return source.FileParse{Stats: source.CollectStats{IOErrors: 1}}, err
+	}
+	if row.App == model.AntigravityIDE {
+		if root != "" {
+			if _, err := discovery.ScopedPath(path, root); err != nil {
+				return source.FileParse{Stats: source.CollectStats{IOErrors: 1}}, err
+			}
+		}
+		return parseAntigravityIDEFile(ctx, path)
 	}
 	if row.App == model.DeepSeekHarness {
 		f, err := deepseekharness.OpenInput(path, row.DiscoveryPath(), root)
@@ -364,6 +375,8 @@ func sourceDisplayName(a model.AgentKind) string {
 		return "WorkBuddy AI"
 	case model.AntigravityCLI:
 		return "Antigravity CLI"
+	case model.AntigravityIDE:
+		return "Antigravity IDE (旧版)"
 	case model.CodeBuddyCLI:
 		return "CodeBuddy CLI"
 	default:
@@ -484,6 +497,8 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			if diagnostic := ag.WorkspaceDiagnostic(); diagnostic != "" {
 				warn(row.App, diagnostic)
 			}
+		} else if row.App == model.AntigravityIDE {
+			contextRev += antigravityide.ParseRevision
 		} else if row.App == model.CodeBuddyCLI {
 			contextRev += codebuddy.ParseRevision
 		} else if row.App == model.DeepSeekHarness {
@@ -501,7 +516,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		for _, w := range stage.Diagnostics[i] {
 			out.Warnings = append(out.Warnings, CollectionWarning{Agent: row.App, Message: w, discovery: covered})
 		}
-		if (row.App == model.CodeBuddyCLI || row.App == model.DeepSeekHarness) && len(stage.Diagnostics[i]) != 0 {
+		if (row.App == model.AntigravityIDE || row.App == model.CodeBuddyCLI || row.App == model.DeepSeekHarness) && len(stage.Diagnostics[i]) != 0 {
 			out.RetryRequired = true
 		}
 		if len(files) == 0 && row.State != discovery.Ready && !sourceIsDir(root, opts.AcceptanceRoot) {
@@ -565,6 +580,11 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 			before := stampFile(path, row, opts.AcceptanceRoot)
 			rev, textHash := contextRev, ""
+			if row.App == model.AntigravityIDE {
+				if digest, digestErr := antigravityIDEHash(ctx, path); digestErr == nil {
+					textHash = digest
+				}
+			}
 			var frozen frozenAGFile
 			if ag != nil {
 				frozen.candidates, _ = ag.ScanNativeCandidates(path)
@@ -597,12 +617,23 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				stats.AddFile(source.FileParse{Stats: cachedSourceStats(old.Stats)})
 				continue
 			}
-			parsed, parseErr := parseFile(path, row, opts.AcceptanceRoot, mapping, ag)
+			parsed, parseErr := parseFile(ctx, path, row, opts.AcceptanceRoot, mapping, ag)
 			if parseErr != nil && parsed.Stats.IOErrors == 0 {
 				parsed.Stats.IOErrors = 1
 			}
 			after := stampFile(path, row, opts.AcceptanceRoot)
 			stable := before.valid && after == before
+			if row.App == model.AntigravityIDE && parsed.ContentSHA256 != nil {
+				if textHash != "" && *parsed.ContentSHA256 != textHash {
+					parsed.Stats.IOErrors = 1
+				} else {
+					textHash = *parsed.ContentSHA256
+					fp = before.fingerprint(textHash)
+				}
+				for j := range parsed.Events {
+					parsed.Events[j].SourcePath = keyPath
+				}
+			}
 			if isWorkBuddy && len(parsed.Events) > 0 {
 				recheckWorkBuddy[row.App] = true
 				for _, event := range parsed.Events {
@@ -628,6 +659,8 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 			stats.AddFile(parsed)
 			switch {
+			case row.App == model.AntigravityIDE && parsed.Stats.IOErrors > 0:
+				warn(row.App, sourceDisplayName(row.App)+" 会话读取失败，本轮不采入该文件")
 			case (ag != nil || row.App == model.CodeBuddyCLI || row.App == model.DeepSeekHarness) && parsed.Stats.IOErrors > 0:
 				warn(row.App, sourceDisplayName(row.App)+" 转写读取失败，本轮不采入该文件")
 			case !stable:
@@ -648,9 +681,10 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 					})
 				}
 				registrations = append(registrations, history.SourceFileRecord{Key: key, Fingerprint: after.fingerprint(textHash), SizeBytes: after.size,
-					MTimeMS: after.mtime, ContextRevision: rev, LastSuccessUTC: &success, Stats: calcSourceStats(parsed.Stats)})
+					MTimeMS: after.mtime, ContextRevision: rev, LastSuccessUTC: &success, Stats: calcSourceStats(parsed.Stats),
+					AntigravityIDEGroups: parsed.AntigravityIDEGroups})
 			}
-			requiresStable := row.App == model.DeepSeekHarness || ag != nil || row.App == model.CodeBuddyCLI || row.App == model.ClaudeCode
+			requiresStable := row.App == model.DeepSeekHarness || ag != nil || row.App == model.CodeBuddyCLI || row.App == model.ClaudeCode || row.App == model.AntigravityIDE
 			if requiresStable && (!stable || parsed.Stats.IOErrors != 0) {
 				out.RetryRequired = true
 			} else {
@@ -691,7 +725,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			if len(ids) == 0 {
 				continue
 			}
-			parsed, err := parseFile(f.path, f.row, opts.AcceptanceRoot, f.mapping, nil)
+			parsed, err := parseFile(ctx, f.path, f.row, opts.AcceptanceRoot, f.mapping, nil)
 			if err != nil || parsed.Stats.IOErrors != 0 || stampFile(f.path, f.row, opts.AcceptanceRoot) != f.stamp {
 				warn(model.ClaudeCode, "Claude Code 的相关来源无法稳定复核："+f.path)
 				out.RetryRequired = true
@@ -711,7 +745,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		parsed, err := parseFile(file.path, file.row, opts.AcceptanceRoot, nil, nil)
+		parsed, err := parseFile(ctx, file.path, file.row, opts.AcceptanceRoot, nil, nil)
 		if err != nil || parsed.Stats.IOErrors != 0 || parsed.PendingTail || stampFile(file.path, file.row, opts.AcceptanceRoot) != file.stamp {
 			warn(file.row.App, sourceDisplayName(file.row.App)+" 的相关来源无法稳定复核："+file.path)
 			out.RetryRequired = true
@@ -731,6 +765,14 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		}
 		statsByAgent[model.MiMo] = stats
 		events, registrations = mround.finish(known, opts.Refresh, events, registrations)
+	}
+	var ideConflict bool
+	events, registrations, ideConflict, err = preflightAntigravityIDESessions(ctx, db, events, registrations, warn)
+	if err != nil {
+		return nil, err
+	}
+	if ideConflict {
+		out.RetryRequired = true
 	}
 	batch := buildNativeBatchWithModels(events, func(e model.UsageEvent) (string, bool) {
 		row, ok := agModels[e.SourcePath]

@@ -336,9 +336,11 @@ func ExportWorkspace(ctx context.Context, root string, at time.Time, tz string) 
 		return Evidence{}, err
 	}
 	// Keep the v0.11 differential contract scoped to the five agents that
-	// produced the archived Rust evidence.
+	// produced the archived Rust evidence. Database-backed later sources and
+	// the separately authorized legacy IDE source are outside that contract.
 	out.SourceStatus = slices.DeleteFunc(out.SourceStatus, func(row report.SourceStatus) bool {
-		return row.Agent == model.MiMo || row.Agent == model.ZCode || row.Agent == model.DeepSeekHarness && !slices.ContainsFunc(plans, func(p report.SourcePlan) bool { return p.Agent == row.Agent })
+		return row.Agent == model.MiMo || row.Agent == model.ZCode || row.Agent == model.AntigravityIDE ||
+			row.Agent == model.DeepSeekHarness && !slices.ContainsFunc(plans, func(p report.SourcePlan) bool { return p.Agent == row.Agent })
 	})
 	out.Pricing, err = report.PricingViewFor(ctx, statement)
 	if err != nil {

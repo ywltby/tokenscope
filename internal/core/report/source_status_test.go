@@ -347,7 +347,7 @@ func TestSourceStatusDefaultMissingVsLegacyExplicitAndManual(t *testing.T) {
 	cfg := settings.Default()
 	ctx := statusContext(t, discovery.StartupEnv{}, nil)
 	result := BuildSourceStatuses(cfg, discovery.Resolve(ctx, cfg), nil)
-	want := []model.AgentKind{model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo}
+	want := []model.AgentKind{model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo}
 	if len(result) != len(want) {
 		t.Fatal(result)
 	}
@@ -356,7 +356,16 @@ func TestSourceStatusDefaultMissingVsLegacyExplicitAndManual(t *testing.T) {
 			t.Fatalf("source %d = %s, want %s", i, s.Agent, want[i])
 		}
 		raw, err := json.Marshal(s)
-		if err != nil || s.State != "not_installed" || s.Exists || !s.Enabled || s.Files != 0 ||
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Agent == model.AntigravityIDE {
+			if s.State != "disabled" || s.Enabled || s.Exists || s.Files != 0 || s.Dir != "" || strings.Contains(string(raw), "diagnostics") {
+				t.Fatalf("legacy IDE default = %+v, %s", s, raw)
+			}
+			continue
+		}
+		if s.State != "not_installed" || s.Exists || !s.Enabled || s.Files != 0 ||
 			!strings.HasPrefix(s.Dir, ctx.Home) || strings.Contains(string(raw), "diagnostics") {
 			t.Fatalf("default not installed = %+v, %s (%v)", s, raw, err)
 		}

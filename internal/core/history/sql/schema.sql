@@ -2,6 +2,22 @@ CREATE TABLE IF NOT EXISTS history_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS antigravity_ide_groups (
+    cascade_id TEXT NOT NULL,
+    trajectory_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    group_index INTEGER NOT NULL,
+    level TEXT NOT NULL,
+    PRIMARY KEY(cascade_id, trajectory_id, kind, group_index)
+);
+CREATE TABLE IF NOT EXISTS antigravity_ide_group_responses (
+    cascade_id TEXT NOT NULL,
+    trajectory_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    group_index INTEGER NOT NULL,
+    response_id TEXT NOT NULL,
+    PRIMARY KEY(cascade_id, trajectory_id, kind, group_index, response_id)
+);
 CREATE TABLE IF NOT EXISTS source_files (
     id INTEGER PRIMARY KEY,
     app TEXT NOT NULL,

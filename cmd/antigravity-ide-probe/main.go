@@ -39,14 +39,29 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) int {
 	flags := flag.NewFlagSet("probe", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	inspect := flags.Bool("inspect", false, "")
+	direct := flags.Bool("direct", false, "")
 	verify := flags.Bool("verify", false, "")
 	compare := flags.Bool("compare", false, "")
 	dir := flags.String("conversations", "", "")
 	app := flags.String("app", "", "")
 	fail := func(msg string) int { _ = json.NewEncoder(out).Encode(map[string]string{"error": msg}); return 1 }
-	if flags.Parse(args) != nil || flags.NArg() != 0 || *verify && *compare ||
-		*inspect == (*verify || *compare) || *inspect && *dir == "" || !*inspect && (*dir != "" || *app != "") {
-		return fail("use -inspect -conversations ABSOLUTE_PATH [-app RESOURCES_APP] or -verify / -compare with projected JSON lines on stdin")
+	if flags.Parse(args) != nil || flags.NArg() != 0 {
+		return fail("use one of -inspect -conversations ABSOLUTE_PATH [-app RESOURCES_APP], -direct -conversations ABSOLUTE_PATH [-app RESOURCES_APP], or -verify / -compare with projected JSON lines on stdin")
+	}
+	modes := 0
+	for _, enabled := range []bool{*inspect, *direct, *verify, *compare} {
+		if enabled {
+			modes++
+		}
+	}
+	if modes != 1 {
+		return fail("use one of -inspect -conversations ABSOLUTE_PATH [-app RESOURCES_APP], -direct -conversations ABSOLUTE_PATH [-app RESOURCES_APP], or -verify / -compare with projected JSON lines on stdin")
+	}
+	if !*inspect && !*direct && (*dir != "" || *app != "") {
+		return fail("use -verify / -compare with projected JSON lines on stdin")
+	}
+	if (*inspect || *direct) && *dir == "" {
+		return fail("use -inspect or -direct with -conversations ABSOLUTE_PATH")
 	}
 	if *verify || *compare {
 		summary, ok := verifyInput(ctx, in, *compare)
@@ -54,6 +69,27 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) int {
 			return fail("invalid or conflicting projection")
 		}
 		if json.NewEncoder(out).Encode(summary) != nil {
+			return 1
+		}
+		return 0
+	}
+	if *direct {
+		var r struct {
+			Direct       ide.DirectInventory
+			Installation *installation `json:",omitempty"`
+		}
+		if *app != "" {
+			r.Installation = checkInstall(ctx, *app)
+			if r.Installation == nil {
+				return fail("unavailable or unsupported IDE installation")
+			}
+		}
+		var err error
+		r.Direct, err = ide.InspectDirect(ctx, *dir)
+		if err != nil {
+			return fail("unavailable, unsafe, changed or unsupported input")
+		}
+		if json.NewEncoder(out).Encode(r) != nil {
 			return 1
 		}
 		return 0

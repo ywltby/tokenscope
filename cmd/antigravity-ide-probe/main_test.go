@@ -73,6 +73,33 @@ func TestVerifyProjection(t *testing.T) {
 	}
 }
 
+func TestDirectRead(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(testutil.CheckoutRoot(t), "testdata/fixtures/antigravity-ide/direct.pb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := testutil.RecycledTempDir(t)
+	dir := filepath.Join(root, "conversations")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fixture-direct.pb"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if run(t.Context(), []string{"-direct", "-conversations", dir}, nil, &buf) != 0 {
+		t.Fatal(buf.String())
+	}
+	if !strings.Contains(buf.String(), `"Responses":1`) || !strings.Contains(buf.String(), `"Tokens":"117"`) ||
+		strings.Contains(buf.String(), "fixture-direct") || strings.Contains(buf.String(), root) {
+		t.Fatal("bad direct report")
+	}
+	buf.Reset()
+	if run(t.Context(), []string{"-direct", "-conversations", dir, "-inspect"}, nil, &buf) == 0 || strings.Contains(buf.String(), "Responses") {
+		t.Fatal("ambiguous mode accepted")
+	}
+}
+
 func TestReportsOnlyInstallationDigests(t *testing.T) {
 	app := testutil.RecycledTempDir(t)
 	for name, contents := range map[string]string{"product.json": `{"ideVersion":"1.16.5"}`, "extensions/antigravity/dist/extension.js": "dummy", "extensions/antigravity/bin/language_server_windows_x64.exe": "dummy"} {

@@ -38,6 +38,62 @@ func (q *Queries) AddAlias(ctx context.Context, arg AddAliasParams) (int64, erro
 	return result.RowsAffected()
 }
 
+const addAntigravityIDEGroup = `-- name: AddAntigravityIDEGroup :execrows
+INSERT INTO antigravity_ide_groups(cascade_id, trajectory_id, kind, group_index, level)
+VALUES (?1, ?2, ?3, ?4, ?5)
+ON CONFLICT(cascade_id, trajectory_id, kind, group_index) DO NOTHING
+`
+
+type AddAntigravityIDEGroupParams struct {
+	CascadeID    string
+	TrajectoryID string
+	Kind         string
+	GroupIndex   int64
+	Level        string
+}
+
+func (q *Queries) AddAntigravityIDEGroup(ctx context.Context, arg AddAntigravityIDEGroupParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, addAntigravityIDEGroup,
+		arg.CascadeID,
+		arg.TrajectoryID,
+		arg.Kind,
+		arg.GroupIndex,
+		arg.Level,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const addAntigravityIDEGroupResponse = `-- name: AddAntigravityIDEGroupResponse :execrows
+INSERT INTO antigravity_ide_group_responses(cascade_id, trajectory_id, kind, group_index, response_id)
+VALUES (?1, ?2, ?3, ?4, ?5)
+ON CONFLICT(cascade_id, trajectory_id, kind, group_index, response_id) DO NOTHING
+`
+
+type AddAntigravityIDEGroupResponseParams struct {
+	CascadeID    string
+	TrajectoryID string
+	Kind         string
+	GroupIndex   int64
+	ResponseID   string
+}
+
+func (q *Queries) AddAntigravityIDEGroupResponse(ctx context.Context, arg AddAntigravityIDEGroupResponseParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, addAntigravityIDEGroupResponse,
+		arg.CascadeID,
+		arg.TrajectoryID,
+		arg.Kind,
+		arg.GroupIndex,
+		arg.ResponseID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const addEvent = `-- name: AddEvent :exec
 INSERT INTO usage_events (id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision,
   session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens,
@@ -1185,6 +1241,78 @@ func (q *Queries) InvalidateSourceContext(ctx context.Context, arg InvalidateSou
 		arg.ContextRevision,
 	)
 	return err
+}
+
+const listAntigravityIDEGroupResponsesByCascade = `-- name: ListAntigravityIDEGroupResponsesByCascade :many
+SELECT cascade_id, trajectory_id, kind, group_index, response_id
+FROM antigravity_ide_group_responses
+WHERE cascade_id = ?1
+ORDER BY trajectory_id, kind, group_index, response_id
+`
+
+func (q *Queries) ListAntigravityIDEGroupResponsesByCascade(ctx context.Context, cascadeID string) ([]AntigravityIdeGroupResponse, error) {
+	rows, err := q.db.QueryContext(ctx, listAntigravityIDEGroupResponsesByCascade, cascadeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AntigravityIdeGroupResponse{}
+	for rows.Next() {
+		var i AntigravityIdeGroupResponse
+		if err := rows.Scan(
+			&i.CascadeID,
+			&i.TrajectoryID,
+			&i.Kind,
+			&i.GroupIndex,
+			&i.ResponseID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAntigravityIDEGroupsByCascade = `-- name: ListAntigravityIDEGroupsByCascade :many
+SELECT cascade_id, trajectory_id, kind, group_index, level
+FROM antigravity_ide_groups
+WHERE cascade_id = ?1
+ORDER BY trajectory_id, kind, group_index
+`
+
+func (q *Queries) ListAntigravityIDEGroupsByCascade(ctx context.Context, cascadeID string) ([]AntigravityIdeGroup, error) {
+	rows, err := q.db.QueryContext(ctx, listAntigravityIDEGroupsByCascade, cascadeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AntigravityIdeGroup{}
+	for rows.Next() {
+		var i AntigravityIdeGroup
+		if err := rows.Scan(
+			&i.CascadeID,
+			&i.TrajectoryID,
+			&i.Kind,
+			&i.GroupIndex,
+			&i.Level,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listClaudeCopyAliases = `-- name: ListClaudeCopyAliases :many

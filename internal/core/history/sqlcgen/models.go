@@ -4,6 +4,22 @@
 
 package sqlcgen
 
+type AntigravityIdeGroup struct {
+	CascadeID    string
+	TrajectoryID string
+	Kind         string
+	GroupIndex   int64
+	Level        string
+}
+
+type AntigravityIdeGroupResponse struct {
+	CascadeID    string
+	TrajectoryID string
+	Kind         string
+	GroupIndex   int64
+	ResponseID   string
+}
+
 type CcsDailyUsage struct {
 	ID               int64
 	LogicalSource    string

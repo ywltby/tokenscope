@@ -39,12 +39,21 @@ func DefaultSourceConfig() SourceConfig {
 	return SourceConfig{Enabled: true, AutoDiscover: true}
 }
 
+func DefaultSourceConfigFor(agent model.AgentKind) SourceConfig {
+	config := DefaultSourceConfig()
+	if agent == model.AntigravityIDE {
+		config.Enabled = false
+	}
+	return config
+}
+
 type AgentSources struct {
 	Claude          *SourceConfig
 	Codex           *SourceConfig
 	WorkBuddy       *SourceConfig
 	WorkBuddyAI     *SourceConfig
 	AntigravityCLI  *SourceConfig
+	AntigravityIDE  *SourceConfig
 	CodeBuddyCLI    *SourceConfig
 	ZCode           *SourceConfig
 	DeepSeekHarness *SourceConfig
@@ -60,6 +69,7 @@ var sources = []struct {
 	{"workbuddy", model.WorkBuddy},
 	{"workbuddy_ai", model.WorkBuddyAI},
 	{"antigravity_cli", model.AntigravityCLI},
+	{"antigravity_ide", model.AntigravityIDE},
 	{"codebuddy_cli", model.CodeBuddyCLI},
 	{"zcode", model.ZCode},
 	{"deepseek_harness", model.DeepSeekHarness},
@@ -78,6 +88,8 @@ func (s *AgentSources) slot(agent model.AgentKind) **SourceConfig {
 		return &s.WorkBuddyAI
 	case model.AntigravityCLI:
 		return &s.AntigravityCLI
+	case model.AntigravityIDE:
+		return &s.AntigravityIDE
 	case model.CodeBuddyCLI:
 		return &s.CodeBuddyCLI
 	case model.ZCode:
@@ -143,7 +155,7 @@ func (s Settings) SourceConfig(agent model.AgentKind) SourceConfig {
 	if p := s.Sources.slot(agent); p != nil && *p != nil {
 		return **p
 	}
-	return DefaultSourceConfig()
+	return DefaultSourceConfigFor(agent)
 }
 
 type ConsentState string
@@ -283,7 +295,7 @@ func ResetSourceToDefault(path string, agent model.AgentKind) error {
 		if slot == nil {
 			return fmt.Errorf("未知应用标识: %q", agent)
 		}
-		config := DefaultSourceConfig()
+		config := DefaultSourceConfigFor(agent)
 		if *slot != nil {
 			config.Enabled = (*slot).Enabled
 		}

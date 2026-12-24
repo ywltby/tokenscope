@@ -23,6 +23,10 @@ type Inventory struct {
 
 var errUnsafe = errors.New("IDE input unavailable or unstable")
 
+// SessionName validates the conversation file name shared by discovery and
+// collection. It returns the cascade identifier, or "" for an out-of-scope name.
+func SessionName(name string) string { return sessionName(name) }
+
 func sessionName(name string) string {
 	id, ok := strings.CutSuffix(name, ".pb")
 	if !ok || !validID(id) || !filepath.IsLocal(name) {

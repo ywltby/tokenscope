@@ -558,6 +558,28 @@ WHERE app=sqlc.arg(app) AND root=sqlc.arg(root) AND path=sqlc.arg(path);
 UPDATE source_files SET fingerprint=''
 WHERE app=sqlc.arg(app) AND path=sqlc.arg(path) AND fingerprint<>'';
 
+-- name: ListAntigravityIDEGroupsByCascade :many
+SELECT cascade_id, trajectory_id, kind, group_index, level
+FROM antigravity_ide_groups
+WHERE cascade_id = sqlc.arg(cascade_id)
+ORDER BY trajectory_id, kind, group_index;
+
+-- name: ListAntigravityIDEGroupResponsesByCascade :many
+SELECT cascade_id, trajectory_id, kind, group_index, response_id
+FROM antigravity_ide_group_responses
+WHERE cascade_id = sqlc.arg(cascade_id)
+ORDER BY trajectory_id, kind, group_index, response_id;
+
+-- name: AddAntigravityIDEGroup :execrows
+INSERT INTO antigravity_ide_groups(cascade_id, trajectory_id, kind, group_index, level)
+VALUES (sqlc.arg(cascade_id), sqlc.arg(trajectory_id), sqlc.arg(kind), sqlc.arg(group_index), sqlc.arg(level))
+ON CONFLICT(cascade_id, trajectory_id, kind, group_index) DO NOTHING;
+
+-- name: AddAntigravityIDEGroupResponse :execrows
+INSERT INTO antigravity_ide_group_responses(cascade_id, trajectory_id, kind, group_index, response_id)
+VALUES (sqlc.arg(cascade_id), sqlc.arg(trajectory_id), sqlc.arg(kind), sqlc.arg(group_index), sqlc.arg(response_id))
+ON CONFLICT(cascade_id, trajectory_id, kind, group_index, response_id) DO NOTHING;
+
 -- name: InvalidateSourceContext :exec
 UPDATE source_files SET fingerprint=''
 WHERE app=sqlc.arg(app) AND root=sqlc.arg(root) AND path=sqlc.arg(path)

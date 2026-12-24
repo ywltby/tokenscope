@@ -26,7 +26,7 @@ type rejectedFile struct {
 
 func validateBeforeDedupe(app model.AgentKind) bool {
 	switch app {
-	case model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.CodeBuddyCLI, model.DeepSeekHarness, model.MiMo:
+	case model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.DeepSeekHarness, model.MiMo:
 		return true
 	}
 	return false
@@ -52,6 +52,7 @@ func (b nativeBatch) retryRejected(files []history.SourceFileRecord) bool {
 	for i, rec := range files {
 		if b.rejectedFiles[rejectedFile{rec.Key.App, rec.Key.Path}] {
 			files[i].Fingerprint = ""
+			files[i].AntigravityIDEGroups = nil
 		}
 	}
 	return true
@@ -249,6 +250,9 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 		w.DSHAddOnly = e.DSHAddOnly
 	} else if e.Agent == model.AntigravityCLI {
 		w.SourceFile = normalizePathKey(e.SourcePath)
+	} else if e.Agent == model.AntigravityIDE {
+		w.SourceFile = e.SourcePath
+		w.ModelMissing = e.ModelMissing
 	} else if e.Agent == model.ZCode {
 		w.SourceFile = e.SourcePath
 		if e.ZCodeSessionPresent && e.SessionID == "" {
@@ -256,7 +260,7 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 			w.SessionID = &empty
 		}
 	}
-	if (e.Agent == model.MiMo || e.Agent == model.AntigravityCLI || e.Agent == model.ZCode || e.Agent == model.DeepSeekHarness) && e.Project == model.UnknownProject {
+	if (e.Agent == model.MiMo || e.Agent == model.AntigravityCLI || e.Agent == model.AntigravityIDE || e.Agent == model.ZCode || e.Agent == model.DeepSeekHarness) && e.Project == model.UnknownProject {
 		w.ProjectKey = nil
 	}
 	strong := addNativeIdentity(&w, e)

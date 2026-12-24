@@ -30,7 +30,7 @@ func TestFreshMigrationMatchesSQLcV9AndReopenDoesNotBackup(t *testing.T) {
 	if err := migrate(ctx, db, path); err != nil {
 		t.Fatal(err)
 	}
-	assertFixtureVersion(t, db, 9)
+	assertFixtureVersion(t, db, SchemaVersion)
 	assertMeta(t, db, "generation", "0")
 	assertMeta(t, db, "parser_revision", "3")
 	assertMeta(t, db, "identity_revision", "1")
@@ -44,15 +44,16 @@ func TestFreshMigrationMatchesSQLcV9AndReopenDoesNotBackup(t *testing.T) {
 	}
 
 	tables := []string{"ccs_daily_usage", "event_aliases", "event_file_observations", "event_origins",
-		"history_meta", "import_runs", "source_files", "usage_events", "mimo_observations", "mimo_session_directories", "mimo_import_signatures", "mimo_workspaces", "mimo_source_signatures"}
+		"history_meta", "import_runs", "source_files", "usage_events", "mimo_observations", "mimo_session_directories", "mimo_import_signatures", "mimo_workspaces", "mimo_source_signatures",
+		"antigravity_ide_groups", "antigravity_ide_group_responses"}
 	ddl := schemaObjects(t, db)
 	for _, table := range tables {
 		if _, ok := ddl[table]; !ok {
 			t.Errorf("missing v9 table %s", table)
 		}
 	}
-	if len(ddl) != 22 {
-		t.Errorf("expected 13 tables and 9 explicit indexes, got %v", ddl)
+	if len(ddl) != 24 {
+		t.Errorf("expected 15 tables and 9 explicit indexes, got %v", ddl)
 	}
 	schemaFixture := openMigrationFixture(t, filepath.Join(root, "sqlc.db"))
 	execFixture(t, schemaFixture, sqlcSchema)
@@ -110,7 +111,7 @@ func TestMigrateV1V2V5V6V7V8PreservingFactsAndRecoverableBackup(t *testing.T) {
 			if err := migrate(context.Background(), db, path); err != nil {
 				t.Fatal(err)
 			}
-			assertFixtureVersion(t, db, 9)
+			assertFixtureVersion(t, db, SchemaVersion)
 			assertMeta(t, db, "generation", "41")
 			assertMeta(t, db, "parser_revision", "2")
 			assertMeta(t, db, "max_event_id", tc.high)
@@ -244,7 +245,7 @@ func TestMigrationReusesGoodBackupAndRefusesCorruptOne(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				assertFixtureVersion(t, db, 9)
+				assertFixtureVersion(t, db, SchemaVersion)
 			} else {
 				if err == nil {
 					t.Fatal("migration proceeded with corrupt recovery file")
@@ -288,7 +289,7 @@ func TestV9MetaRepairOnlyFillsMissingMetadata(t *testing.T) {
 	if err := migrate(ctx, db, path); err != nil {
 		t.Fatal(err)
 	}
-	assertFixtureVersion(t, db, 9)
+	assertFixtureVersion(t, db, SchemaVersion)
 	assertMeta(t, db, "generation", "27")
 	assertMeta(t, db, "max_event_id", "0")
 	var count int

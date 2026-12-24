@@ -414,6 +414,9 @@ func classifyRow(row Row, w EventWrite, byCopy bool) (WriteClass, error) {
 	if w.App == model.ZCode {
 		return classifyZCodeRow(row, w, old), nil
 	}
+	if w.App == model.AntigravityIDE {
+		return classifyAntigravityIDERow(row, w), nil
+	}
 	rowTime := time.Unix(row.TsSeconds, row.TsNanos)
 	if byCopy && rowTime.Equal(w.TS) && row.ModelRaw == w.ModelRaw && old == w.Tokens {
 		return Unchanged, nil
