@@ -18,12 +18,11 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-// 1.16.5's language server constructs the trajectory saver with this fixed
-// 32-byte key. The saved file is a 12-byte AES-GCM nonce followed by the
+// 1.16.5 stores each conversation as a 12-byte AES-GCM nonce followed by the
 // ciphertext and tag of the serialized gemini_coder.Trajectory. Only the
 // projection needed by Read is decoded; message text, prompts, media and
-// unknown fields are skipped without being retained. Reverse-engineering
-// evidence: docs/research/2026-12-24-antigravity-ide-direct-read.md.
+// unknown fields are skipped without being retained. Format details:
+// docs/research/2026-12-24-antigravity-ide-direct-read.md.
 const conversationKey = "safeCodeiumworldKeYsecretBalloon"
 
 const (
@@ -38,7 +37,7 @@ const (
 const ParseRevision = "ide-pb-v1"
 
 // DirectPages decrypts one 1.16.5 conversational .pb in memory and returns
-// the same bounded projection as a verified language-server page reader.
+// the bounded projection consumed by Read.
 func DirectPages(ctx context.Context, cascade string, raw []byte) (Pages, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -712,7 +711,7 @@ type DirectInventory struct {
 
 // InspectDirect is the opt-in research check for the pure-file reader. It
 // decrypts and projects compatible files below one explicit conversations
-// directory and never starts or connects to an IDE or language server.
+// directory and never starts or connects to an IDE or other application.
 func InspectDirect(ctx context.Context, dir string) (DirectInventory, error) {
 	var inv DirectInventory
 	if filepath.Base(dir) != "conversations" || ordinaryDir(dir) != nil {
