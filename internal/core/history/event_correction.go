@@ -571,7 +571,15 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				if !(w.App == model.Codex && old.RecordID == nil && w.RecordID != nil) {
 					payload.EventKey = old.EventKey
 				}
-				if err := updateEvent(ctx, q, id, payload, ParserRevision); err != nil {
+				if w.App == model.AntigravityIDE {
+					// A copy can identify the model without owning the original session or project.
+					old.ModelRaw, old.ModelIdentity, old.ModelMissing = payload.ModelRaw, payload.ModelIdentity, 0
+					old.IdentityRevision = IdentityRevision
+					err = updateEventRow(ctx, q, old)
+				} else {
+					err = updateEvent(ctx, q, id, payload, ParserRevision)
+				}
+				if err != nil {
 					return false, err
 				}
 				if nativeCodeBuddy(w) && decision.meta == nil {

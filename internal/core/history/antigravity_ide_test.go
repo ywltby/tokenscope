@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ywltby/tokenscope/internal/core/history/sqlcgen"
 	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/modelid"
 )
@@ -104,6 +105,63 @@ func TestAntigravityIDEGroupEvidenceRequiresProvableGrowth(t *testing.T) {
 	}
 	if stored, err := db.SourceFile(ctx, file.Key); err != nil || stored.Fingerprint != "fp2" {
 		t.Fatalf("rejected layer switch advanced fingerprint=%+v err=%v", stored, err)
+	}
+}
+
+func TestAntigravityIDEBackfillsOnlyMissingModel(t *testing.T) {
+	db, ctx := openFixtureHistory(t)
+	at := time.Date(2026, 1, 18, 1, 2, 3, 4, time.UTC)
+	old := ideTestWrite("a.pb", "original", "response", at, 10)
+	project := "D:/original"
+	old.ProjectKey = &project
+	if _, err := db.WriteCollected(ctx, []EventWrite{old}, nil); err != nil {
+		t.Fatal(err)
+	}
+	q := sqlcgen.New(db.reader)
+	id, err := q.FindEventByKey(ctx, old.EventKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := model.UsageEvent{Agent: model.AntigravityIDE, RecordID: "response", SessionID: "copy",
+		TS: at, InputTokens: 10, Model: "gemini-3-pro-high", SourcePath: "b.pb"}
+	key := SourceFileKey{App: e.Agent, Path: e.SourcePath}
+	check := func(event model.UsageEvent, conflict bool) {
+		t.Helper()
+		got, err := db.CheckAntigravityIDECandidates(ctx, []AntigravityIDECandidate{{File: key, Events: []model.UsageEvent{event}}})
+		if err != nil || got[key] != conflict {
+			t.Fatalf("preflight conflict=%v want=%v err=%v", got[key], conflict, err)
+		}
+	}
+	changed := e
+	changed.InputTokens++
+	check(changed, true)
+	changed = e
+	changed.TS = at.Add(time.Nanosecond)
+	check(changed, true)
+	check(e, false)
+	w := ideTestWrite(e.SourcePath, e.SessionID, e.RecordID, at, e.InputTokens)
+	w.ModelRaw, w.ModelIdentity, w.ModelMissing = e.Model, modelid.IdentityKey(e.Model), false
+	out, err := db.WriteCollected(ctx, []EventWrite{w}, nil)
+	if err != nil || out.Updated != 1 || out.Inserted != 0 {
+		t.Fatalf("backfill %+v err=%v", out, err)
+	}
+	if out, err := db.WriteCollected(ctx, []EventWrite{w}, nil); err != nil || out.Unchanged != 1 {
+		t.Fatalf("replay %+v err=%v", out, err)
+	}
+	e.Model = "claude-opus-4-5-thinking"
+	check(e, true)
+	w.ModelRaw, w.ModelIdentity = e.Model, modelid.IdentityKey(e.Model)
+	if _, err := db.WriteCollected(ctx, []EventWrite{w}, nil); err == nil {
+		t.Fatal("replaced a known model")
+	}
+	row, err := q.GetEvent(ctx, id)
+	if err != nil || row.ModelRaw != "gemini-3-pro-high" || row.ModelIdentity != modelid.IdentityKey(row.ModelRaw) ||
+		row.ModelMissing != 0 || row.InputTokens != "10" || row.EventKey != old.EventKey ||
+		!sameText(row.SessionID, old.SessionID) || !sameText(row.ProjectKey, old.ProjectKey) {
+		t.Fatalf("stored row=%+v err=%v", row, err)
+	}
+	if gen, err := db.Generation(ctx); err != nil || gen != 2 {
+		t.Fatalf("generation=%d err=%v", gen, err)
 	}
 }
 

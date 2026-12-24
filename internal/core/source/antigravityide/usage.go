@@ -28,6 +28,7 @@ func (c *Counter) UnmarshalJSON(b []byte) error {
 
 type Usage struct {
 	ResponseID, Model                                            string
+	modelID, apiProvider                                         uint64
 	InputTokens, OutputTokens, CacheReadTokens, CacheWriteTokens Counter
 	ThinkingOutputTokens, ResponseOutputTokens                   Counter
 	thinking, response                                           bool

@@ -19,11 +19,24 @@
 | `exa.cortex_pb.ChatModelMetadata` | 4 `usage`；9 `chat_start_metadata`；17 重复 `retry_infos` |
 | `exa.cortex_pb.ChatStartMetadata` | 4 `created_at` |
 | `exa.cortex_pb.SourceTrajectoryStepInfo` | 1 `trajectory_id`；2 `step_index`；3 `metadata_index`；4 `cascade_id` |
-| `exa.codeium_common_pb.ModelUsageStats` | 1 `model` 枚举；2 `input_tokens`；3 `output_tokens`；4 `cache_write_tokens`；5 `cache_read_tokens`；9 `thinking_output_tokens`；10 `response_output_tokens`；11 `response_id` |
+| `exa.codeium_common_pb.ModelUsageStats` | 1 `model` 枚举；2 `input_tokens`；3 `output_tokens`；4 `cache_write_tokens`；5 `cache_read_tokens`；6 `api_provider`；9 `thinking_output_tokens`；10 `response_output_tokens`；11 `response_id` |
 | `exa.cortex_pb.RetryInfo` | 2 `usage`；3 `error` |
 | `exa.cortex_pb.CortexTrajectoryMetadata` | 1 重复 `workspaces`，每个 workspace 的字段 1 是 `workspace_folder_absolute_uri` |
 
-`CortexStepType` 中用到的是 `USER_INPUT=14`、`PLANNER_RESPONSE=15`、`ERROR_MESSAGE=17`、`CHECKPOINT=23`、`CODE_ACKNOWLEDGEMENT=83`、`BROWSER_SUBAGENT=85`、`EPHEMERAL_MESSAGE=90`、`CONVERSATION_HISTORY=98`、`KNOWLEDGE_ARTIFACTS=99`、`CODE_ACTION=5`；`CortexStepStatus` 的 `DONE=3`。模型枚举只映射到有证据的 `312 → gemini-2.5-flash`、`330 → gemini-2.5-flash-lite`，其他枚举保持未知。`ModelUsageStats` 之外的内容（提示词、工具定义、消息正文、媒体）不投影，也不写入历史库或输出。
+`CortexStepType` 中用到的是 `USER_INPUT=14`、`PLANNER_RESPONSE=15`、`ERROR_MESSAGE=17`、`CHECKPOINT=23`、`CODE_ACKNOWLEDGEMENT=83`、`BROWSER_SUBAGENT=85`、`EPHEMERAL_MESSAGE=90`、`CONVERSATION_HISTORY=98`、`KNOWLEDGE_ARTIFACTS=99`、`CODE_ACTION=5`；`CortexStepStatus` 的 `DONE=3`。提示词、工具定义、消息正文和媒体不投影，也不写入历史库或输出。
+
+## 1.16.5 模型识别
+
+保留明确枚举 `312 → gemini-2.5-flash`、`330 → gemini-2.5-flash-lite`。`ide-pb-v2` 增加下列四组映射，要求同一条用量同时提供模型和供应商。安装包枚举中 24 表示 Google Gemini，26 表示 Anthropic Vertex。
+
+| 模型枚举 | 供应商 | 模型 ID | 本机核实依据 |
+| --- | --- | --- | --- |
+| 1008（M8） | 24 | `gemini-3-pro-high` | 3 份生成配置与 4 个生成组的重试错误均给出此名 |
+| 1012（M12） | 26 | `claude-opus-4-5-thinking` | 39 个生成组的 57 条重试错误给出此名，同组有用量的响应均为 M12 |
+| 1018（M18） | 24 | `gemini-3-flash` | IDE 本地模型目录将 1018 标为 Gemini 3 Flash，浏览器子代理用量也记录 1018 |
+| 1026（M26） | 26 | `claude-opus-4-6-thinking` | 2 份生成配置与 1 条重试错误给出此名 |
+
+以上证据只用于核实映射。产品不从配置、错误文字或外部目录补名。浏览器子代理的父生成模型为 M8，自身用量为 M18，须按自身用量判断。候选响应没有匹配的枚举与供应商时保留未知，其他版本需另行核实。
 
 ## 纯 Go 读取器
 
@@ -51,6 +64,8 @@ go run ./cmd/antigravity-ide-probe -direct `
 ```
 
 输入 29,737,388、输出 1,301,061、缓存读 165,560,351、缓存写 0。以上数字属于一次经授权的 1.16.5 样本，不是解析常量，也不要求变化后的本机数据相等。
+
+2026-12-24 16:34（UTC+8）对同一批输入（清单摘要 `0d0a44113637`）独立解析并用隔离库核对。首次采集与 v1 重扫升级均得到 1,789 条有型号的响应，其中 M8、M12、M18、M26 分别为 644、707、1、298 条。原有 1,650 条未知记录补齐后，事件 ID、来源键、会话和项目归属保持不变。再次采集与强制刷新后，响应、分组关联、四桶及 10 天的逐日统计均一致。
 
 ## 产品接入与限制
 

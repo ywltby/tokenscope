@@ -281,6 +281,43 @@ func TestDirectPages(t *testing.T) {
 	}
 }
 
+func TestDirectPlaceholderModelsRequireResponseProvider(t *testing.T) {
+	stamp := synthTimestamp(synthBase, 0)
+	usage := func(id string, m, provider uint64) []byte {
+		return synthVarint(synthUsage(m, 1, 0, 0, 0, 0, 0, id), 6, provider)
+	}
+	main := func(u []byte, attempts ...[]byte) []byte {
+		return synthGenerator(synthChat(1008, u, stamp, attempts...), nil, false, "")
+	}
+	generators := [][]byte{
+		main(usage("pro", 1008, 24)),
+		main(synthUsage(0, 2, 0, 0, 0, 0, 0, ""),
+			synthRetry(usage("opus45", 1012, 26), "failed"),
+			synthRetry(usage("opus46", 1026, 26), "")),
+		main(usage("wrong", 1008, 26)),
+		main(usage("summary", 1026, 26), synthRetry(usage("wrong-retry", 1026, 24), "")),
+		main(synthUsage(1012, 1, 0, 0, 0, 0, 0, "missing")),
+		main(usage("unverified", 1019, 24)),
+	}
+	browser := append(synthVarint(nil, 6, 24), synthUsage(1018, 1, 0, 0, 0, 0, 0, "flash")...)
+	steps := [][]byte{synthStep(85, 3, synthStepMeta(stamp, browser, nil))}
+	raw := synthEncrypt(t, synthTrajectoryMessage(synthCascade, synthTrajectory, steps, generators))
+	_, rows, _, err := ParseConversation(directContext(t.Context()), synthCascade, raw)
+	want := map[string]string{
+		"pro": "gemini-3-pro-high", "flash": "gemini-3-flash",
+		"opus45": "claude-opus-4-5-thinking", "opus46": "claude-opus-4-6-thinking",
+		"wrong": "", "wrong-retry": "", "missing": "", "unverified": "",
+	}
+	if err != nil || len(rows) != len(want) {
+		t.Fatalf("responses=%d err=%v", len(rows), err)
+	}
+	for _, row := range rows {
+		if name, ok := want[row.ID]; !ok || row.Model != name || row.Counts.Input != 1 {
+			t.Errorf("response %s: model=%q want=%q counts=%+v", row.ID, row.Model, name, row.Counts)
+		}
+	}
+}
+
 func TestDirectPagesRejectsUnverifiedInput(t *testing.T) {
 	raw := synthConversation(t, synthCascade, "")
 	plain := synthTrajectoryMessage(synthCascade, synthTrajectory, nil, nil, synthWorkspace)

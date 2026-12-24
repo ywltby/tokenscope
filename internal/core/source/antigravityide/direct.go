@@ -33,7 +33,7 @@ const (
 
 // ParseRevision participates in the source-file cache context. Change it only
 // when a projection or validation rule changes the set of emitted usage facts.
-const ParseRevision = "ide-pb-v1"
+const ParseRevision = "ide-pb-v2"
 
 // DirectPages decrypts one 1.16.5 conversational .pb in memory and returns
 // the bounded projection consumed by Read.
@@ -238,25 +238,42 @@ func timestampText(ts directTimestamp) (string, error) {
 	return time.Unix(ts.seconds, ts.nanos).UTC().Format(time.RFC3339Nano), nil
 }
 
-func directModel(v uint64) string {
-	switch v {
-	case 312:
+func directModel(id, provider uint64) string {
+	// The 1.16.5 placeholder IDs are only verified with these API providers.
+	const googleGemini, anthropicVertex = 24, 26
+	switch {
+	case id == 312:
 		return "gemini-2.5-flash"
-	case 330:
+	case id == 330:
 		return "gemini-2.5-flash-lite"
+	case id == 1008 && provider == googleGemini:
+		return "gemini-3-pro-high"
+	case id == 1012 && provider == anthropicVertex:
+		return "claude-opus-4-5-thinking"
+	case id == 1018 && provider == googleGemini:
+		return "gemini-3-flash"
+	case id == 1026 && provider == anthropicVertex:
+		return "claude-opus-4-6-thinking"
 	default:
 		return ""
 	}
 }
 
 func (d *directDecoder) usage(u *Usage, b []byte) error {
-	return d.walk(b, func(f directField) error {
+	err := d.walk(b, func(f directField) error {
 		switch f.num {
-		case 1:
+		case 1, 6:
 			if f.typ != protowire.VarintType {
 				return errIncomplete
 			}
-			u.Model = directModel(f.v)
+			field := &u.modelID
+			if f.num == 6 {
+				field = &u.apiProvider
+			}
+			if *field != 0 && *field != f.v {
+				return errConflict
+			}
+			*field = f.v
 		case 2:
 			if f.typ != protowire.VarintType {
 				return errIncomplete
@@ -298,6 +315,8 @@ func (d *directDecoder) usage(u *Usage, b []byte) error {
 		}
 		return nil
 	})
+	u.Model = directModel(u.modelID, u.apiProvider)
+	return err
 }
 
 func (d *directDecoder) retry(b []byte) (Attempt, error) {

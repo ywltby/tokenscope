@@ -323,16 +323,29 @@ func ideFactFromWrite(w EventWrite) ideFact {
 }
 
 func classifyAntigravityIDERow(row Row, w EventWrite) WriteClass {
-	oldFact, ok := ideFactFromRow(row)
-	if ok && ideFactsEqual(oldFact, ideFactFromWrite(w)) {
-		return Unchanged
+	if !nonempty(w.RecordID) || !sameText(row.RecordID, w.RecordID) {
+		return Conflict
 	}
-	return Conflict
+	return classifyIDEFact(row, ideFactFromWrite(w))
 }
 
-func ideFactsEqual(a, b ideFact) bool {
-	return a.tsSeconds == b.tsSeconds && a.tsNanos == b.tsNanos && a.modelRaw == b.modelRaw && a.modelIdentity == b.modelIdentity &&
-		a.modelMissing == b.modelMissing && a.input == b.input && a.output == b.output && a.cacheWrite == b.cacheWrite && a.cacheRead == b.cacheRead
+func classifyIDEFact(row Row, current ideFact) WriteClass {
+	old, ok := ideFactFromRow(row)
+	if !ok {
+		return Conflict
+	}
+	if old == current {
+		return Unchanged
+	}
+	if old.modelMissing && old.modelRaw == model.UnknownModel && !current.modelMissing &&
+		current.modelRaw != "" && !model.AntigravityIDE.IsUnknownModel(current.modelRaw) &&
+		current.modelIdentity == modelid.IdentityKey(current.modelRaw) {
+		old.modelRaw, old.modelIdentity, old.modelMissing = current.modelRaw, current.modelIdentity, false
+		if old == current {
+			return Update
+		}
+	}
+	return Conflict
 }
 
 // CheckAntigravityIDECandidates is the read-only preflight used before the
@@ -412,8 +425,7 @@ func checkAntigravityIDECandidates(ctx context.Context, q *sqlcgen.Queries, cand
 		if err != nil {
 			return nil, err
 		}
-		oldFact, ok := ideFactFromRow(Row(row))
-		if !ok || !ideFactsEqual(oldFact, fact) {
+		if !nonempty(row.RecordID) || *row.RecordID != value || classifyIDEFact(Row(row), fact) == Conflict {
 			for index := range entry.ids {
 				conflicts[candidates[index].File] = true
 			}
