@@ -34,6 +34,7 @@ const (
 	FaultMiMoEnvIgnored                   SourceFaultKind = "mimo_envignored"
 	FaultDeepSeekHarnessSQLiteUnsupported SourceFaultKind = "deepseek_harness_sqlite_unsupported"
 	FaultDeepSeekHarnessEnvIgnored        SourceFaultKind = "deepseek_harness_env_ignored"
+	FaultLegacyIDEUnavailable             SourceFaultKind = "legacy_ide_unavailable"
 	FaultMissing                          SourceFaultKind = "missing"
 	FaultUnreadable                       SourceFaultKind = "unreadable"
 	FaultNotDirectory                     SourceFaultKind = "not_directory"
@@ -114,7 +115,7 @@ type SourceRootObservation struct {
 }
 
 var statusAgentOrder = [...]model.AgentKind{
-	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo,
+	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo,
 }
 
 // BuildSourceStatuses combines resolved metadata and the already arbitrated

@@ -9,6 +9,35 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestSelectableNumberPreservesPartialDragAndWholeDoubleClick(t *testing.T) {
+	const value = "$12,345.6700"
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).AlignItems(ui.Start).Children(func() {
+			SelectableNumberClicked(ui.Text(c, value).FontSize(18).FontFeatures("tnum"))
+		})
+	}, 320, 100)
+	r, ok := tt.Find(value)
+	if !ok {
+		t.Fatal("missing price")
+	}
+	y := r.Y + r.H/2
+	tt.Press(r.X+1, y)
+	tt.Move(r.X+r.W/2, y)
+	tt.Release(r.X+r.W/2, y)
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got := tt.Clipboard(); !strings.HasPrefix(value, got) || !strings.Contains(got, ",") || got == value {
+		t.Fatalf("partial drag in %+v copied %q", r, got)
+	}
+	tt.Advance(time.Second)
+	for range 2 {
+		tt.ClickAt(r.X+r.W*.8, y)
+	}
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got := tt.Clipboard(); got != value {
+		t.Fatalf("double-click copied %q, want %q", got, value)
+	}
+}
+
 func TestScrollTableFitsSharedColumnsToContent(t *testing.T) {
 	long := strings.Repeat("channel-with-a-long-name / ", 12)
 	for _, width := range []int{980, 1280} {

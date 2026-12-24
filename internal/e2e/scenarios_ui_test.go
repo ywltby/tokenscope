@@ -90,10 +90,11 @@ func TestUISourceLayoutRejectsOldControlsAndWrongOrder(t *testing.T) {
 		{Label: "WorkBuddy", Role: "switch", Bounds: Rect{Y: 155, Width: 36, Height: 22}},
 		{Label: "WorkBuddy AI", Role: "switch", Bounds: Rect{Y: 190, Width: 36, Height: 22}},
 		{Label: "Antigravity CLI", Role: "switch", Bounds: Rect{Y: 225, Width: 36, Height: 22}},
-		{Label: "CodeBuddy CLI", Role: "switch", Bounds: Rect{Y: 260, Width: 36, Height: 22}},
-		{Label: "ZCode", Role: "switch", Bounds: Rect{Y: 295, Width: 36, Height: 22}},
-		{Label: "DeepSeek Harness", Role: "switch", Bounds: Rect{Y: 330, Width: 36, Height: 22}},
-		{Label: "Xiaomi MiMo", Role: "switch", Bounds: Rect{Y: 365, Width: 36, Height: 22}},
+		{Label: "Antigravity IDE (Legacy)", Role: "switch", Bounds: Rect{Y: 260, Width: 36, Height: 22}},
+		{Label: "CodeBuddy CLI", Role: "switch", Bounds: Rect{Y: 295, Width: 36, Height: 22}},
+		{Label: "ZCode", Role: "switch", Bounds: Rect{Y: 330, Width: 36, Height: 22}},
+		{Label: "DeepSeek Harness", Role: "switch", Bounds: Rect{Y: 365, Width: 36, Height: 22}},
+		{Label: "Xiaomi MiMo", Role: "switch", Bounds: Rect{Y: 400, Width: 36, Height: 22}},
 	}
 	if err := uiValidateSources(nodes, false); err != nil {
 		t.Fatalf("valid compact source rows: %v", err)
@@ -149,12 +150,12 @@ func TestUIReadDurationRequiresMeaningfulVisibleInterval(t *testing.T) {
 
 func TestUIRegistryAndMetricUseActualSummaryValue(t *testing.T) {
 	scenarios := uiScenarios()
-	for _, name := range []string{"ui-refresh", "ui-system", "ui-collection-status", "ui-source-paths"} {
+	for _, name := range []string{"ui-refresh", "ui-system", "ui-collection-status", "ui-source-paths", "ui-antigravity-ide"} {
 		if scenarios[name] == nil {
 			t.Fatalf("scenario %s not registered", name)
 		}
 	}
-	if len(scenarios) != 4 {
+	if len(scenarios) != 5 {
 		t.Fatalf("registry = %v", scenarios)
 	}
 	nodes := []Node{

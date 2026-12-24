@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"log/slog"
@@ -23,6 +24,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/pricing"
 	"github.com/ywltby/tokenscope/internal/core/source"
 	"github.com/ywltby/tokenscope/internal/core/source/antigravity"
+	"github.com/ywltby/tokenscope/internal/core/source/antigravityide"
 	"github.com/ywltby/tokenscope/internal/core/source/claude"
 	"github.com/ywltby/tokenscope/internal/core/source/codebuddy"
 	"github.com/ywltby/tokenscope/internal/core/source/codex"
@@ -110,6 +112,9 @@ func resolvedSources(opts SummaryOptions) discovery.ResolvedSources {
 	}
 	var result discovery.ResolvedSources
 	for _, p := range opts.SourcePlans {
+		if p.Agent == model.AntigravityIDE && !opts.Settings.SourceConfig(p.Agent).Enabled {
+			continue
+		}
 		state, display := discovery.Missing, p.Root
 		key := p.Root
 		enabled := true
@@ -194,6 +199,8 @@ func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, a
 			walk = workbuddy.Discover(workbuddy.Options{App: r.App, ProjectsRoot: root}, ledger, acceptanceRoot)
 		case model.AntigravityCLI:
 			walk = antigravity.NewAdapter(root, acceptanceRoot, nil).Discover(ledger)
+		case model.AntigravityIDE:
+			walk.Files, walk.Diagnostics = antigravityide.Discover(root)
 		case model.CodeBuddyCLI:
 			walk = codebuddy.Discover(root, ledger, acceptanceRoot)
 		}
@@ -364,6 +371,8 @@ func sourceDisplayName(a model.AgentKind) string {
 		return "WorkBuddy AI"
 	case model.AntigravityCLI:
 		return "Antigravity CLI"
+	case model.AntigravityIDE:
+		return "Antigravity IDE (旧版)"
 	case model.CodeBuddyCLI:
 		return "CodeBuddy CLI"
 	default:
@@ -458,6 +467,8 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			return nil, err
 		}
 	}
+	var ideCtx context.Context
+	var ideUnavailable bool
 	// Process replicas in a stable authority order before history adjudication.
 	for _, i := range zround.order {
 		row := stage.Resolved.Roots[i]
@@ -484,6 +495,8 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			if diagnostic := ag.WorkspaceDiagnostic(); diagnostic != "" {
 				warn(row.App, diagnostic)
 			}
+		} else if row.App == model.AntigravityIDE {
+			contextRev += antigravityide.ParseRevision
 		} else if row.App == model.CodeBuddyCLI {
 			contextRev += codebuddy.ParseRevision
 		} else if row.App == model.DeepSeekHarness {
@@ -501,7 +514,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		for _, w := range stage.Diagnostics[i] {
 			out.Warnings = append(out.Warnings, CollectionWarning{Agent: row.App, Message: w, discovery: covered})
 		}
-		if (row.App == model.CodeBuddyCLI || row.App == model.DeepSeekHarness) && len(stage.Diagnostics[i]) != 0 {
+		if (row.App == model.AntigravityIDE || row.App == model.CodeBuddyCLI || row.App == model.DeepSeekHarness) && len(stage.Diagnostics[i]) != 0 {
 			out.RetryRequired = true
 		}
 		if len(files) == 0 && row.State != discovery.Ready && !sourceIsDir(root, opts.AcceptanceRoot) {
@@ -513,6 +526,24 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			sourceOrder = append(sourceOrder, row.App)
 		}
 		stats.FilesScanned += uint64(len(files))
+		if row.App == model.AntigravityIDE && len(files) > 0 && ideCtx == nil {
+			if !ideUnavailable {
+				ideCtx, err = prepareIDEReader(ctx, opts)
+				if err != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					out.Warnings = append(out.Warnings, CollectionWarning{Agent: row.App, Message: LegacyIDEUnavailable, discovery: true})
+					ideUnavailable = true
+				}
+			}
+			if ideUnavailable {
+				out.RetryRequired = true
+				stats.IOErrors += uint64(len(files))
+				statsByAgent[row.App] = stats
+				continue
+			}
+		}
 		seen := make(map[string]bool, len(files))
 		for _, path := range files {
 			if err := ctx.Err(); err != nil {
@@ -584,7 +615,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 			isWorkBuddy := row.App == model.WorkBuddy || row.App == model.WorkBuddyAI
 			ambiguous := isWorkBuddy && old.ContextRevision == rev+ambiguousWorkBuddy
-			if !opts.Refresh && fp != "" && (ag == nil || textHash != "") && old.State == "present" && cached == fp && (old.ContextRevision == rev || ambiguous) {
+			if row.App != model.AntigravityIDE && !opts.Refresh && fp != "" && (ag == nil || textHash != "") && old.State == "present" && cached == fp && (old.ContextRevision == rev || ambiguous) {
 				hashCollectionFile(digest, keyPath, old.Fingerprint, old.ContextRevision)
 				if row.App == model.Codex && old.Diagnostic != nil && *old.Diagnostic == history.CodexQuotaDiagnostic {
 					unresolvedQuota = true
@@ -597,12 +628,43 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				stats.AddFile(source.FileParse{Stats: cachedSourceStats(old.Stats)})
 				continue
 			}
-			parsed, parseErr := parseFile(path, row, opts.AcceptanceRoot, mapping, ag)
+			var parsed source.FileParse
+			var parseErr error
+			if row.App == model.AntigravityIDE {
+				if err := acceptance.RecordPath("source_file_read", path, map[string]any{"agent": row.App.String()}); err != nil {
+					return nil, err
+				}
+				var saved string
+				if !opts.Refresh && before.valid && old.State == "present" && old.ContextRevision == rev {
+					if d, ok := strings.CutPrefix(cached, fp+":"); ok && len(d) == sha256.Size*2 {
+						saved = d
+					}
+				}
+				var hit bool
+				parsed, hit, parseErr = readAntigravityIDEFile(ideCtx, path, saved)
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				if hit {
+					hashCollectionFile(digest, keyPath, old.Fingerprint, old.ContextRevision)
+					stats.AddFile(source.FileParse{Stats: cachedSourceStats(old.Stats)})
+					continue
+				}
+			} else {
+				parsed, parseErr = parseFile(path, row, opts.AcceptanceRoot, mapping, ag)
+			}
 			if parseErr != nil && parsed.Stats.IOErrors == 0 {
 				parsed.Stats.IOErrors = 1
 			}
 			after := stampFile(path, row, opts.AcceptanceRoot)
 			stable := before.valid && after == before
+			if row.App == model.AntigravityIDE && parsed.ContentSHA256 != nil {
+				textHash = *parsed.ContentSHA256
+				fp = before.fingerprint(textHash)
+				for j := range parsed.Events {
+					parsed.Events[j].SourcePath = keyPath
+				}
+			}
 			if isWorkBuddy && len(parsed.Events) > 0 {
 				recheckWorkBuddy[row.App] = true
 				for _, event := range parsed.Events {
@@ -628,6 +690,13 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			}
 			stats.AddFile(parsed)
 			switch {
+			case errors.Is(parseErr, antigravityide.ErrUnsupportedInstallation):
+				if !ideUnavailable {
+					warn(row.App, LegacyIDEUnavailable)
+					ideUnavailable = true
+				}
+			case row.App == model.AntigravityIDE && parsed.Stats.IOErrors > 0:
+				warn(row.App, sourceDisplayName(row.App)+" 会话读取失败，本轮不采入该文件")
 			case (ag != nil || row.App == model.CodeBuddyCLI || row.App == model.DeepSeekHarness) && parsed.Stats.IOErrors > 0:
 				warn(row.App, sourceDisplayName(row.App)+" 转写读取失败，本轮不采入该文件")
 			case !stable:
@@ -648,9 +717,10 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 					})
 				}
 				registrations = append(registrations, history.SourceFileRecord{Key: key, Fingerprint: after.fingerprint(textHash), SizeBytes: after.size,
-					MTimeMS: after.mtime, ContextRevision: rev, LastSuccessUTC: &success, Stats: calcSourceStats(parsed.Stats)})
+					MTimeMS: after.mtime, ContextRevision: rev, LastSuccessUTC: &success, Stats: calcSourceStats(parsed.Stats),
+					AntigravityIDEGroups: parsed.AntigravityIDEGroups})
 			}
-			requiresStable := row.App == model.DeepSeekHarness || ag != nil || row.App == model.CodeBuddyCLI || row.App == model.ClaudeCode
+			requiresStable := row.App == model.DeepSeekHarness || ag != nil || row.App == model.CodeBuddyCLI || row.App == model.ClaudeCode || row.App == model.AntigravityIDE
 			if requiresStable && (!stable || parsed.Stats.IOErrors != 0) {
 				out.RetryRequired = true
 			} else {
@@ -731,6 +801,14 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		}
 		statsByAgent[model.MiMo] = stats
 		events, registrations = mround.finish(known, opts.Refresh, events, registrations)
+	}
+	var ideConflict bool
+	events, registrations, ideConflict, err = preflightAntigravityIDESessions(ctx, db, events, registrations, warn)
+	if err != nil {
+		return nil, err
+	}
+	if ideConflict {
+		out.RetryRequired = true
 	}
 	batch := buildNativeBatchWithModels(events, func(e model.UsageEvent) (string, bool) {
 		row, ok := agModels[e.SourcePath]

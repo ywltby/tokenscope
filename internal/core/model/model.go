@@ -31,6 +31,7 @@ const (
 	WorkBuddy       AgentKind = "workbuddy"
 	WorkBuddyAI     AgentKind = "workbuddy-ai"
 	AntigravityCLI  AgentKind = "antigravity-cli"
+	AntigravityIDE  AgentKind = "antigravity-ide"
 	CodeBuddyCLI    AgentKind = "codebuddy-cli"
 	ZCode           AgentKind = "zcode"
 	DeepSeekHarness AgentKind = "deepseek-harness"
@@ -48,7 +49,7 @@ func (a AgentKind) IsUnknownModel(raw string) bool {
 	if a == Codex {
 		return raw == CodexUnknownModel
 	}
-	if a != AntigravityCLI && a != CodeBuddyCLI && a != ZCode && a != DeepSeekHarness {
+	if a != AntigravityCLI && a != AntigravityIDE && a != CodeBuddyCLI && a != ZCode && a != DeepSeekHarness {
 		return false
 	}
 	raw = strings.TrimSpace(raw)
@@ -66,7 +67,7 @@ func (a AgentKind) IsUnknownModel(raw string) bool {
 func ParseAgentKind(text string) (AgentKind, error) {
 	a := AgentKind(text)
 	switch a {
-	case ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, CodeBuddyCLI, ZCode, DeepSeekHarness, MiMo:
+	case ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, AntigravityIDE, CodeBuddyCLI, ZCode, DeepSeekHarness, MiMo:
 		return a, nil
 	default:
 		return "", fmt.Errorf("未知应用标识: %q", text)
@@ -83,6 +84,16 @@ type ClaudeCopyEvidence struct {
 type CodexResponseIdentity struct {
 	ThreadID   string
 	ResponseID string
+}
+
+// AntigravityIDEGroup is the durable evidence for one response group from a
+// legacy Antigravity IDE conversation. Detailed means the group was expanded
+// from response attempts; otherwise ResponseIDs holds the chosen summary ID.
+type AntigravityIDEGroup struct {
+	CascadeID, TrajectoryID, Kind string
+	Index                         int
+	Detailed                      bool
+	ResponseIDs                   []string
 }
 
 // UsageEvent is one observation before global deduplication. Cache-write
@@ -254,6 +265,12 @@ func (e UsageEvent) NativeIdentity() (scheme, value string, ok bool) {
 			return "", "", false
 		}
 		return "zcode-usage", e.RecordID, true
+	}
+	if e.Agent == AntigravityIDE {
+		if strings.TrimSpace(e.RecordID) == "" || strings.IndexByte(e.RecordID, 0) >= 0 || !utf8.ValidString(e.RecordID) {
+			return "", "", false
+		}
+		return "antigravity-ide-response", e.RecordID, true
 	}
 	if e.SessionID == "" || e.RecordID == "" {
 		return "", "", false

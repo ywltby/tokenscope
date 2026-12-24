@@ -85,6 +85,13 @@ const settingsTemplate = `# TokenScope 设置文件（~/.tokenscope/settings.tom
 #         自动候选只有 ~/.gemini/antigravity-cli，不读取桌面版、IDE 或 ACP。
 #         旧配置或手工配置仍可指定 CLI 根或其 brain 目录。
 #
+# [sources.antigravity_ide]
+#     enabled = true | false    旧版 Antigravity IDE 的总开关（缺项 = 关闭）。
+#        关闭时不探测目录或安装。请在设置中单独授权，仅支持 Windows 版 1.16.5。
+#     auto_discover = true | false
+#         自动候选根为 ~/.gemini/antigravity，只读取其 conversations 下
+#         兼容的旧版 .pb 会话；不读取 brain、录制或账号等其它文件。
+#
 # [sources.codebuddy_cli]
 #     enabled = true | false    CodeBuddy CLI 的总开关（缺失 = 启用）。
 #     auto_discover = true | false

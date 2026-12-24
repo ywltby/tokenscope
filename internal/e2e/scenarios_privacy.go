@@ -25,15 +25,16 @@ const (
 
 func privacyScenarios() map[string]scenarioFunc {
 	registered := map[string]scenarioFunc{
-		"privacy-preseeded":         privacyPreseeded,
-		"privacy-denied-business":   privacyDeniedBusiness,
-		"privacy-accept-order":      privacyAcceptOrder,
-		"privacy-variants-corrupt":  privacyCorrupt,
-		"privacy-variants-close":    privacyClose,
-		"privacy-revision6-consent": privacyRevisionSix,
-		"privacy-revision9-consent": func(c *Case) error { return privacyReconsent(c, 9, "") },
-		"privacy-revision8-consent": func(c *Case) error { return privacyReconsent(c, 8, "") },
-		"privacy-revision7-consent": func(c *Case) error { return privacyReconsent(c, 7, "") },
+		"privacy-preseeded":          privacyPreseeded,
+		"privacy-denied-business":    privacyDeniedBusiness,
+		"privacy-accept-order":       privacyAcceptOrder,
+		"privacy-variants-corrupt":   privacyCorrupt,
+		"privacy-variants-close":     privacyClose,
+		"privacy-revision6-consent":  privacyRevisionSix,
+		"privacy-revision10-consent": func(c *Case) error { return privacyReconsent(c, 10, "") },
+		"privacy-revision9-consent":  func(c *Case) error { return privacyReconsent(c, 9, "") },
+		"privacy-revision8-consent":  func(c *Case) error { return privacyReconsent(c, 8, "") },
+		"privacy-revision7-consent":  func(c *Case) error { return privacyReconsent(c, 7, "") },
 	}
 	for revision := 2; revision <= 5; revision++ {
 		rev := revision

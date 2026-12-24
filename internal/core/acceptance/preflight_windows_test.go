@@ -46,6 +46,8 @@ func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
 		customDB + "-journal",
 		filepath.Dir(customDB),
 		filepath.Join(profile, ".gemini"),
+		filepath.Join(profile, ".gemini", "antigravity", "conversations"),
+		filepath.Join(synthetic, ".gemini", "antigravity", "conversations"),
 		profile,
 		filepath.Join(synthetic, ".tokenscope"),
 	} {

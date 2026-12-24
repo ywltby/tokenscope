@@ -238,7 +238,7 @@ function New-AcceptanceDirectory([string]$Path) {
 
 $homeDir = [TokenScopeAcceptancePath]::Resolve($env:USERPROFILE)
 $protected = @('.tokenscope', '.claude', '.codex', '.cc-switch', '.workbuddy',
-    '.workbuddy-ai', '.codebuddy', '.zcode', '.dsh', '.local\share\mimocode', '.gemini\antigravity-cli') | ForEach-Object {
+    '.workbuddy-ai', '.codebuddy', '.zcode', '.dsh', '.local\share\mimocode', '.gemini\antigravity-cli', '.gemini\antigravity') | ForEach-Object {
     [TokenScopeAcceptancePath]::Resolve((Join-Path $homeDir $_))
 }
 $dshHome = ([string]$env:DSH_HOME).Trim()

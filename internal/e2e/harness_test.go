@@ -16,6 +16,56 @@ import (
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
+func TestAllScenariosReachBuildPreflight(t *testing.T) {
+	// Stop at the build check, before accessing any user directories.
+	root := testutil.RecycledTempDir(t)
+	_, err := Run(t.Context(), Options{
+		Name: "all", Repo: root, Out: filepath.Join(root, "out"),
+		BuildRecord: filepath.Join(root, "missing.json"), Exe: filepath.Join(root, "missing.exe"),
+	})
+	if !errors.Is(err, ErrPreflight) {
+		t.Fatalf("registered scenarios must reach build preflight: %v", err)
+	}
+}
+
+func TestSelectScenarios(t *testing.T) {
+	registered := Scenarios()
+	got, err := selectScenarios("all", registered)
+	if err != nil || !slices.Contains(registered, desktopVisualScenario) || slices.Contains(got, desktopVisualScenario) || len(got) != len(registered)-1 {
+		t.Fatalf("all must run every non-desktop scenario: %v, %v", got, err)
+	}
+	for _, name := range registered {
+		single, err := selectScenarios(name, registered)
+		if err != nil || !slices.Equal(single, []string{name}) {
+			t.Fatalf("single %s: %v, %v", name, single, err)
+		}
+		if name == desktopVisualScenario {
+			continue
+		}
+		if !slices.Contains(got, name) {
+			t.Errorf("missing registered scenario %q", name)
+		}
+	}
+	if _, err := selectScenarios("unknown", registered); err == nil {
+		t.Fatal("accepted an unknown scenario")
+	}
+	extended := append(slices.Clone(registered), "ui-future")
+	if all, err := selectScenarios("all", extended); err != nil || !slices.Contains(all, "ui-future") {
+		t.Fatalf("new scenario excluded: %v, %v", all, err)
+	}
+	for _, name := range []string{"privacy-revision10-consent", "ui-antigravity-ide", "ui-single-instance"} {
+		changed := slices.Clone(registered)
+		i := slices.Index(changed, name)
+		if i < 0 {
+			t.Fatalf("expected %q in registry", name)
+		}
+		changed[i] = "ui-replacement"
+		if _, err := selectScenarios("all", changed); err == nil {
+			t.Fatalf("same-size registry silently dropped %q", name)
+		}
+	}
+}
+
 func TestCaseActiveBudgetExcludesSubcaseAndFingerprintTime(t *testing.T) {
 	for _, expire := range []bool{false, true} {
 		t.Run(fmt.Sprintf("expire=%t", expire), func(t *testing.T) {

@@ -35,6 +35,9 @@ type SourceFileRecord struct {
 	LastSuccessUTC  *string
 	Stats           SourceCollectStats
 	Diagnostic      *string
+	// AntigravityIDEGroups is transient registration evidence. It is written
+	// to dedicated history tables in the same transaction as the file record.
+	AntigravityIDEGroups []model.AntigravityIDEGroup
 }
 
 // StoredSourceFile is a source registration. Its state never deletes events.

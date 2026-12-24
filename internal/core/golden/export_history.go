@@ -91,13 +91,13 @@ func exportHistory(ctx context.Context, path, seed string, w nativeWitnesses) (o
 	if err != nil {
 		return nil, err
 	}
-	// The frozen v0.11 oracle exports schema 6. Prove the schema 7–9
+	// The frozen v0.11 oracle exports schema 6. Prove the schema 7–10
 	// extension is empty for those sources before projecting that shape.
-	if out["user_version"] != int64(9) {
+	if out["user_version"] != int64(history.SchemaVersion) {
 		return nil, fmt.Errorf("unexpected replay schema %v", out["user_version"])
 	}
-	if err = f.ForEachRow("SELECT 1 FROM mimo_observations UNION ALL SELECT 1 FROM mimo_session_directories UNION ALL SELECT 1 FROM mimo_import_signatures UNION ALL SELECT 1 FROM mimo_workspaces UNION ALL SELECT 1 FROM mimo_source_signatures LIMIT 1", nil, func(*sqlite3.Stmt) error {
-		return errors.New("unexpected MiMo evidence in legacy replay")
+	if err = f.ForEachRow("SELECT 1 FROM mimo_observations UNION ALL SELECT 1 FROM mimo_session_directories UNION ALL SELECT 1 FROM mimo_import_signatures UNION ALL SELECT 1 FROM mimo_workspaces UNION ALL SELECT 1 FROM mimo_source_signatures UNION ALL SELECT 1 FROM antigravity_ide_groups UNION ALL SELECT 1 FROM antigravity_ide_group_responses LIMIT 1", nil, func(*sqlite3.Stmt) error {
+		return errors.New("unexpected optional evidence in legacy replay")
 	}); err != nil {
 		return nil, err
 	}

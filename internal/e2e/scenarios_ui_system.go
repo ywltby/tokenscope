@@ -547,7 +547,7 @@ func uiDashboardResizing(s *Session) error {
 			n, ok := uiNamedRole(nodes, label, "radio")
 			if !ok || n.Bounds.X <= prevX || (appY >= 0 && math.Abs(n.Bounds.Y-appY) > 1) ||
 				n.Bounds.X+n.Bounds.Width > win.ContentBounds.Width {
-				return fmt.Errorf("%d×%d nine-icon strip wraps or clips at %s: %+v", size[0], size[1], label, n.Bounds)
+				return fmt.Errorf("%d×%d icon strip wraps or clips at %s: %+v", size[0], size[1], label, n.Bounds)
 			}
 			appY, prevX = n.Bounds.Y, n.Bounds.X
 		}

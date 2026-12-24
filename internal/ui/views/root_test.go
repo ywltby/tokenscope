@@ -2,6 +2,7 @@ package views
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -122,6 +123,67 @@ func TestRootPrivacyRequiresCurrentConsentBeforeBusiness(t *testing.T) {
 
 func oldConsent(revision int) string {
 	return fmt.Sprintf("privacy_policy_accepted = true\nprivacy_policy_revision = %d\nuser_agreement_accepted = true\nuser_agreement_revision = %d\n", revision, revision)
+}
+
+func TestRootCurrentConsentSkipsPromptWhileStarting(t *testing.T) {
+	path := filepath.Join(testutil.RecycledTempDir(t), "settings.toml")
+	if err := settings.AcceptPrivacyPolicy(path); err != nil {
+		t.Fatal(err)
+	}
+	paused, resume := context.WithCancel(t.Context())
+	defer resume()
+	g := privacy.NewGate(privacy.Options[Business]{SettingsPath: path, Initialize: func(context.Context) (*Business, error) {
+		<-paused.Done()
+		return &Business{}, nil
+	}})
+	v := NewRoot(RootOptions{Gate: g, Context: t.Context()})
+	tt := newViewTester(v.Render, 1280, 820)
+	tt.SetLocale("en")
+	v.StartBootstrap()
+	eventuallyFrame(t, tt, func() bool { _, ok := tt.Find("Starting the main view…"); return ok })
+	absent(t, tt, "Privacy Policy")
+	absent(t, tt, "Accept and continue")
+	absent(t, tt, "Decline and exit")
+	absent(t, tt, "Usage summary")
+
+	// The runtime may become ready while the pre-start exit dialog is open.
+	v.ShowClosePrompt()
+	tt.Frame()
+	present(t, tt, "Exit TokenScope?")
+	resume()
+	eventuallyFrame(t, tt, func() bool { return g.Snapshot().Phase == privacy.Ready })
+	tt.Frame()
+	present(t, tt, "Exit TokenScope?")
+	absent(t, tt, "Privacy Policy")
+	absent(t, tt, "Usage summary")
+	click(t, tt, "Cancel")
+	eventuallyFrame(t, tt, func() bool { _, ok := tt.Find("Usage summary"); return ok })
+	absent(t, tt, "Accept and continue")
+}
+
+func TestRootStartupFailureRetriesWithoutRepeatingConsent(t *testing.T) {
+	path := filepath.Join(testutil.RecycledTempDir(t), "settings.toml")
+	if err := settings.AcceptPrivacyPolicy(path); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	g := privacy.NewGate(privacy.Options[Business]{SettingsPath: path, Initialize: func(context.Context) (*Business, error) {
+		if calls.Add(1) == 1 {
+			return nil, errors.New("startup failed")
+		}
+		return &Business{}, nil
+	}})
+	if s, err := g.Bootstrap(t.Context()); err == nil || s.Phase != privacy.BlockedError {
+		t.Fatalf("expected startup failure, got %+v %v", s, err)
+	}
+	v := NewRoot(RootOptions{Gate: g, Context: t.Context()})
+	tt := newViewTester(v.Render, 980, 620)
+	tt.SetLocale("en")
+	present(t, tt, "Could not check privacy settings or start the main view.")
+	absent(t, tt, "Accept and continue")
+	absent(t, tt, "Usage summary")
+	click(t, tt, "Check again")
+	eventuallyFrame(t, tt, func() bool { _, ok := tt.Find("Usage summary"); return ok })
 }
 
 func TestRootAcceptanceAndCanvasFollowAppearance(t *testing.T) {

@@ -102,7 +102,15 @@ func testUsage(t *testing.T) (*Business, *usageFixture) {
 }
 
 func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
-	b, _ := testUsage(t)
+	b, f := testUsage(t)
+	cost, err := decimal.ParseInput("36904.05543584144")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.r.Totals.CostUSD, f.r.Totals.TotalCostUSD = cost, &cost
+	f.r.Totals.Requests = 289332
+	f.r.Totals.Tokens.CacheRead = bigint.FromUint64(62365205816)
+	<-b.Dashboard.Refresh(controller.RefreshManual)
 	for _, tc := range []struct {
 		w, h                          int
 		dark                          bool
@@ -121,7 +129,10 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 		if !ok {
 			t.Fatalf("no all-app icon: %v", tt.Texts())
 		}
-		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo"} {
+		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "Antigravity IDE (Legacy)", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo"} {
+			if tc.locale == "zh-Hans" && app == "Antigravity IDE (Legacy)" {
+				app = "Antigravity IDE（旧版）"
+			}
 			n, ok := tt.AccessByRole(ui.RoleRadio, app)
 			if !ok || n.Description != app || n.Bounds.Y != first.Bounds.Y || n.Bounds.H != 32 || n.Bounds.W < 32 || n.Bounds.X+n.Bounds.W > float32(tc.w) {
 				t.Fatalf("icon %q outside row: %+v", app, n)
@@ -130,11 +141,16 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 				t.Fatalf("app name %s is visibly rendered", app)
 			}
 		}
-		present(t, tt, "$1.01")
-		click(t, tt, "$1.01")
+		amount := present(t, tt, "$36,904.06")
+		tokens := present(t, tt, "62,365,205,942")
+		requests := present(t, tt, "289,332")
+		if amount.H > 65 || tokens.H > 42 || amount.X+amount.W > tokens.X || tokens.X+tokens.W > requests.X {
+			t.Errorf("grouped metrics wrap or overlap at width %d: %+v %+v %+v", tc.w, amount, tokens, requests)
+		}
+		click(t, tt, "$36,904.06")
 		present(t, tt, tc.scope)
-		present(t, tt, "$1.0050")
-		absent(t, tt, "$1.005000001")
+		present(t, tt, "$36,904.0554")
+		absent(t, tt, "$36,904.05543584144")
 		absent(t, tt, "†")
 	}
 }
@@ -296,7 +312,7 @@ func TestDashboardCollectionClockAndStickyNavigation(t *testing.T) {
 	}
 }
 
-func TestDashboardCyclesAllNineAppFilters(t *testing.T) {
+func TestDashboardCyclesAllAppFilters(t *testing.T) {
 	b, _ := testUsage(t)
 	var options report.SummaryOptions
 	b.OnQueryChange = func(current report.SummaryOptions) { options = current }
@@ -311,6 +327,7 @@ func TestDashboardCyclesAllNineAppFilters(t *testing.T) {
 		{"WorkBuddy", model.WorkBuddy},
 		{"WorkBuddy AI", model.WorkBuddyAI},
 		{"Antigravity CLI", model.AntigravityCLI},
+		{"Antigravity IDE (Legacy)", model.AntigravityIDE},
 		{"CodeBuddy CLI", model.CodeBuddyCLI},
 		{"ZCode", model.ZCode},
 		{"DeepSeek Harness", model.DeepSeekHarness},
@@ -338,7 +355,7 @@ func TestCodeBuddyFilterWithKeyboard(t *testing.T) {
 	b.OnQueryChange = func(current report.SummaryOptions) { options = current }
 	tt := newViewTester(readyRoot(t, b).Render, 980, 620)
 	tt.SetLocale("en")
-	click(t, tt, "Antigravity CLI")
+	click(t, tt, "Antigravity IDE (Legacy)")
 	tt.Key(0, ui.KeyRight)
 	last, ok := tt.AccessByRole(ui.RoleRadio, "CodeBuddy CLI")
 	if !ok || !last.Focused || !last.Checked || options.Agent == nil || *options.Agent != model.CodeBuddyCLI {

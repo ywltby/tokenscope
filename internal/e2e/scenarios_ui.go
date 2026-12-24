@@ -23,6 +23,7 @@ func uiScenarios() map[string]scenarioFunc {
 		"ui-system":            uiSystem,
 		"ui-collection-status": uiCollectionStatus,
 		"ui-source-paths":      uiSourcePaths,
+		"ui-antigravity-ide":   uiAntigravityIDE,
 	}
 }
 

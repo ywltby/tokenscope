@@ -493,10 +493,10 @@ func showChartDetail(c *ui.Context, area ui.Element, pos float32, item chartGrou
 	anchor := chart.Point(c, x, y, 1, 1).IgnoreInput(true)
 	type detailRow struct{ label, value string }
 	rows := [1 + len(item.buckets)]detailRow{
-		{locales.In(o.Locale).TotalTokens(), format.GroupDecimalInteger(item.total.String())},
+		{locales.In(o.Locale).TotalTokens(), format.TokenCount(item.total)},
 	}
 	for i, n := range item.buckets {
-		rows[i+1] = detailRow{o.SeriesLabels[i], format.GroupDecimalInteger(n.String())}
+		rows[i+1] = detailRow{o.SeriesLabels[i], format.TokenCount(n)}
 	}
 	values := make([]string, 1, len(rows)+1)
 	values[0] = item.detail

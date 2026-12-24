@@ -60,13 +60,14 @@ type CodexQuotaPair struct {
 type FileParse struct {
 	// DSHZeros carries the same identity, event time and rank as a positive
 	// observation. A damaged terminal sample prevents caching this file.
-	DSHZeros        []model.UsageEvent
-	DSHDamaged      bool
-	CodexQuotaPairs []CodexQuotaPair
-	Stats           CollectStats
-	Events          []model.UsageEvent
-	ContentSHA256   *string
-	Retractions     []string
+	DSHZeros             []model.UsageEvent
+	DSHDamaged           bool
+	CodexQuotaPairs      []CodexQuotaPair
+	AntigravityIDEGroups []model.AntigravityIDEGroup
+	Stats                CollectStats
+	Events               []model.UsageEvent
+	ContentSHA256        *string
+	Retractions          []string
 	// PendingTail permits committing complete events but not caching this parse.
 	PendingTail bool
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ywltby/tokenscope/internal/core/acceptance"
+	"github.com/ywltby/tokenscope/internal/core/settings"
 )
 
 var ErrPreflight = errors.New("acceptance preflight")
@@ -264,6 +265,33 @@ func Scenarios() []string {
 	return names
 }
 
+func selectScenarios(name string, registered []string) ([]string, error) {
+	if name != "all" {
+		if !slices.Contains(registered, name) {
+			return nil, fmt.Errorf("unknown scenario %q", name)
+		}
+		return []string{name}, nil
+	}
+
+	// Check for omissions by name. New scenarios join the suite automatically.
+	required := []string{
+		"privacy-accept-order", "privacy-denied-business", "privacy-preseeded",
+		"privacy-variants-close", "privacy-variants-corrupt",
+		"ui-antigravity-ide", "ui-cache-tiers", "ui-ccs-import", "ui-collection-status",
+		"ui-identity", "ui-pricing", "ui-refresh", "ui-single-instance", "ui-source-paths", "ui-system",
+	}
+	for revision := 2; revision < int(settings.PrivacyPolicyRevision); revision++ {
+		required = append(required, fmt.Sprintf("privacy-revision%d-consent", revision))
+	}
+	for _, scene := range required {
+		if !slices.Contains(registered, scene) {
+			return nil, fmt.Errorf("missing required native scenario %q", scene)
+		}
+	}
+	// The desktop pixel matrix needs a separate interactive session.
+	return slices.DeleteFunc(slices.Clone(registered), func(scene string) bool { return scene == desktopVisualScenario }), nil
+}
+
 func scenarios() map[string]scenarioFunc {
 	all := map[string]scenarioFunc{"ui-single-instance": singleInstance, desktopVisualScenario: uiVisual}
 	for _, group := range []map[string]scenarioFunc{privacyScenarios(), uiScenarios(), businessScenarios()} {
@@ -312,19 +340,9 @@ func Run(ctx context.Context, opt Options) (result Result, err error) {
 	if opt.Timeout <= 0 {
 		opt.Timeout = 3 * time.Minute
 	}
-	selection := Scenarios()
-	if opt.Name == "all" {
-		// Desktop capture needs an interactive Windows session. Keep the
-		// independent pixel matrix out of the ordinary scenarios.
-		selection = slices.DeleteFunc(selection, func(scene string) bool { return scene == desktopVisualScenario })
-		if len(selection) != 22 {
-			return result, fmt.Errorf("expected 22 native scenarios, got %d", len(selection))
-		}
-	} else {
-		if !slices.Contains(selection, opt.Name) {
-			return result, fmt.Errorf("unknown scenario %q", opt.Name)
-		}
-		selection = []string{opt.Name}
+	selection, err := selectScenarios(opt.Name, Scenarios())
+	if err != nil {
+		return result, err
 	}
 	if opt.Probe != "" {
 		if opt.Name == "all" || !slices.ContainsFunc(contractCases(opt.Name), func(v contractCase) bool { return v.name == opt.Probe }) {

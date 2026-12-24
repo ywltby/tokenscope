@@ -118,6 +118,10 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err != nil {
 		return WriteSummary{}, err
 	}
+	ideGroupsChanged, err := writeAntigravityIDEGroups(ctx, q, files)
+	if err != nil {
+		return WriteSummary{}, err
+	}
 	var persistedMax *int64
 	for _, w := range regular {
 		if w.App == model.Codex && w.RecordID != nil {
@@ -205,7 +209,7 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err := touchCollectedFilesInTx(ctx, q, files, summary.ZCodeConflicts, d.utcNow); err != nil {
 		return WriteSummary{}, err
 	}
-	if mimoChanged || wrote || observed || dshChanged || zcodeChanged || summary.Deleted != 0 || upgradeMessages || len(claude.members) != 0 {
+	if mimoChanged || wrote || observed || dshChanged || zcodeChanged || ideGroupsChanged || summary.Deleted != 0 || upgradeMessages || len(claude.members) != 0 {
 		if err := bumpGeneration(ctx, q); err != nil {
 			return WriteSummary{}, err
 		}
@@ -523,6 +527,9 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				summary.rejectClaude(w)
 				continue
 			}
+			if w.App == model.AntigravityIDE && decision.class == Conflict {
+				return false, errors.New("旧版 Antigravity IDE 响应身份冲突")
+			}
 			if err := rememberIncomingProxy(ctx, q, old, w); err != nil {
 				return false, err
 			}
@@ -564,7 +571,15 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				if !(w.App == model.Codex && old.RecordID == nil && w.RecordID != nil) {
 					payload.EventKey = old.EventKey
 				}
-				if err := updateEvent(ctx, q, id, payload, ParserRevision); err != nil {
+				if w.App == model.AntigravityIDE {
+					// A copy can identify the model without owning the original session or project.
+					old.ModelRaw, old.ModelIdentity, old.ModelMissing = payload.ModelRaw, payload.ModelIdentity, 0
+					old.IdentityRevision = IdentityRevision
+					err = updateEventRow(ctx, q, old)
+				} else {
+					err = updateEvent(ctx, q, id, payload, ParserRevision)
+				}
+				if err != nil {
 					return false, err
 				}
 				if nativeCodeBuddy(w) && decision.meta == nil {

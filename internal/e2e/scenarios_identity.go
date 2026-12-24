@@ -969,7 +969,7 @@ func businessIdentityLegacy(c *Case) (err error) {
 	}
 	row, err := businessFindRow(s, "Request details", "migrated Opus request past row 200", func(r businessTableRow) bool {
 		return slices.Contains(r.Text, "Claude_Opus_5.5") && slices.Contains(r.Text, "2026-10-01 00:00:00") &&
-			slices.Contains(r.Text, "1300")
+			slices.Contains(r.Text, "1,300")
 	})
 	if err != nil {
 		return err

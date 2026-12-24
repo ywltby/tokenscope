@@ -1,3 +1,6 @@
 # 全仓文本检出钉 LF，保证 gofmt、嵌入正文与字节敏感的夹具不受
 # Windows core.autocrlf 影响。二进制文件由 text=auto 跳过。
 * text=auto eol=lf
+
+# 旧版 IDE 合成会话可能不含 NUL 字节，须按二进制原样检出。
+testdata/fixtures/antigravity-ide/*.pb binary

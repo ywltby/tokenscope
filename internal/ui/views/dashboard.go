@@ -3,7 +3,6 @@ package views
 import (
 	"fmt"
 	"math/big"
-	"strconv"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -23,14 +22,14 @@ import (
 	"github.com/ywltby/tokenscope/resources/icons"
 )
 
-var agentIDs = [...]model.AgentKind{"", model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo}
+var agentIDs = [...]model.AgentKind{"", model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo}
 var agentIcons = [len(agentIDs)]ui.ImageSource{
 	lineIcon(`<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>`),
-	icons.Claude, icons.OpenAI, icons.WorkBuddy, icons.WorkBuddy, icons.Antigravity, icons.CodeBuddy, icons.ZCode, icons.DeepSeekHarness, icons.MiMo,
+	icons.Claude, icons.OpenAI, icons.WorkBuddy, icons.WorkBuddy, icons.Antigravity, icons.AntigravityIDE, icons.CodeBuddy, icons.ZCode, icons.DeepSeekHarness, icons.MiMo,
 }
 var dimensions = [4]aggregate.GroupBy{aggregate.ByDay, aggregate.ByModel, aggregate.ByProject, aggregate.ByAgent}
 
-func appName(id model.AgentKind) string {
+func appName(m locales.Messages, id model.AgentKind) string {
 	switch id {
 	case model.ClaudeCode:
 		return "Claude Code"
@@ -42,6 +41,8 @@ func appName(id model.AgentKind) string {
 		return "WorkBuddy AI"
 	case model.AntigravityCLI:
 		return "Antigravity CLI"
+	case model.AntigravityIDE:
+		return m.LegacyIDEName()
 	case model.CodeBuddyCLI:
 		return "CodeBuddy CLI"
 	case model.DeepSeekHarness:
@@ -100,7 +101,7 @@ func (v *DashboardView) render(c *ui.Context, p theme.Tokens, m locales.Messages
 			if dash.Summary.By == aggregate.ByModel {
 				for _, g := range dash.Summary.DataGroups() {
 					if g.Key == *migration.To {
-						v.drillLabel = groupLabel(g, aggregate.ByModel)
+						v.drillLabel = groupLabel(g, aggregate.ByModel, m)
 						break
 					}
 				}
@@ -223,7 +224,7 @@ func (v *DashboardView) capsule(c *ui.Context, p theme.Tokens, m locales.Message
 	if interval == 0 {
 		interval = settings.DefaultCollectIntervalSecs
 	}
-	hint := m.AutoReadHint(count(uint64(interval)))
+	hint := m.AutoReadHint(format.Count(uint64(interval)))
 	ui.Row(c).Role(ui.RoleStatus).Label(label).Description(hint).Tooltip(hint).Radius(999).Background(p.Fill).Height(28).
 		Padding(0, 8).AlignItems(ui.Center).Gap(6).Children(func() {
 		if spinner && !c.Preferences().ReduceMotion {
@@ -239,7 +240,7 @@ func (v *DashboardView) filters(c *ui.Context, p theme.Tokens, m locales.Message
 	selectedApp, selectedDim := 0, 0
 	appItems := make([]components.Segment, len(agentIDs))
 	for i, id := range agentIDs {
-		label := appName(id)
+		label := appName(m, id)
 		if i == 0 {
 			label = m.AllApps()
 		}
@@ -359,12 +360,15 @@ func (v *DashboardView) storeFilters(b *Business) {
 	b.Settings.SetViewFilters(saved)
 }
 
-func groupLabel(g aggregate.Group, by aggregate.GroupBy) string {
+func groupLabel(g aggregate.Group, by aggregate.GroupBy, m locales.Messages) string {
+	if by == aggregate.ByAgent && g.Key == string(model.AntigravityIDE) {
+		return m.LegacyIDEName()
+	}
 	if g.Label != nil && *g.Label != "" {
 		return *g.Label
 	}
 	if by == aggregate.ByAgent {
-		return appName(model.AgentKind(g.Key))
+		return appName(m, model.AgentKind(g.Key))
 	}
 	return g.Key
 }
@@ -379,14 +383,13 @@ func displayModelLabel(key, label string, m locales.Messages) string {
 }
 
 func displayGroupLabel(g aggregate.Group, by aggregate.GroupBy, m locales.Messages) string {
-	label := groupLabel(g, by)
+	label := groupLabel(g, by, m)
 	if by == aggregate.ByModel {
 		return displayModelLabel(g.Key, label, m)
 	}
 	return label
 }
 
-func count(v uint64) string { return strconv.FormatUint(v, 10) }
 func bucketLabels(m locales.Messages) [4]string {
 	return [4]string{m.Input(), m.Output(), m.CacheWrite(), m.CacheRead()}
 }
@@ -439,7 +442,7 @@ func (v *DashboardView) hero(c *ui.Context, p theme.Tokens, m locales.Messages, 
 		if tokenUnit == "tokens" {
 			tokenUnit = ""
 		}
-		requestText = format.GroupDecimalInteger(count(g.Requests))
+		requestText = format.Count(g.Requests)
 		if !prompt.IsZero() {
 			rate = fmt.Sprintf("%.1f%%", 100*percentage(g.Tokens.CacheRead, prompt))
 		}

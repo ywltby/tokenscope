@@ -170,6 +170,20 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 	r.clockOpts.Store(&spec.Options)
 	r.business.Initial, r.business.DrillLabel = spec, label
 	r.business.Collection = tracker.Snapshot
+	r.business.CollectLegacyIDE = func() {
+		// The current dashboard filter only controls display. Saving the IDE
+		// switch requests a separate collection, serialized by the report service.
+		o, err := r.options(r.base)
+		if err == nil && o.Settings.SourceConfig(model.AntigravityIDE).Enabled {
+			agent := model.AntigravityIDE
+			o.Agent = &agent
+			o.Trigger, o.RequireNewRound = report.Manual, true
+			_, _, err = r.service.CollectOnly(work, o)
+		}
+		if err != nil && work.Err() == nil {
+			r.diagnose("legacy IDE collection", err.Error())
+		}
+	}
 	r.business.StartupDiagnostics = r.diagnosticSnapshot
 	r.business.OnQueryChange = func(o report.SummaryOptions) { r.clockOpts.Store(&o) }
 	r.business.Dashboard = controller.New(controller.Deps{Context: work, Query: r, Initial: spec, Invalidate: invalidate, Published: r.dashboardPublished})

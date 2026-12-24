@@ -2,6 +2,7 @@ package views
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -29,6 +30,7 @@ type SettingsView struct {
 	section                  int
 	scroll                   [sectionCount]pageScroll
 	resetOpen                bool
+	legacyIDEOpen            bool
 	resetApp                 model.AgentKind
 	legalOpen                bool
 	legal                    dialogs.LegalDocument
@@ -114,12 +116,18 @@ func (v *SettingsView) render(c *ui.Context, p theme.Tokens, m locales.Messages,
 			})
 		}
 	})
-	dialogs.SourceResetConfirm(c.Key("source-reset"), p, m, appName(v.resetApp), &v.resetOpen, func() {
+	dialogs.SourceResetConfirm(c.Key("source-reset"), p, m, appName(m, v.resetApp), &v.resetOpen, func() {
 		if b.Settings == nil {
 			return
 		}
 		if done := b.Settings.ResetSourceToDefault(v.resetApp); done != nil {
-			afterSourceChange(b, done)
+			afterSourceChange(b, done, v.resetApp, false)
+		}
+	})
+	dialogs.LegacyIDEConfirm(c.Key("enable-legacy-ide"), p, m, &v.legacyIDEOpen, func() {
+		source := s.Sources[model.AntigravityIDE]
+		if b.Settings != nil && source.Enabled.Known && !source.Enabled.Value && !source.Enabled.Saving && !source.Resetting {
+			setSourceSwitch(b, model.AntigravityIDE, true)
 		}
 	})
 	dialogs.ShowLegal(c.Key("legal"), p, m, lang, v.legal, &v.legalOpen)
@@ -255,7 +263,7 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 		ui.Column(c).Gap(2).FillWidth().Children(func() {
 			settingRow(c.Key("interval"), p, m.AutoInterval(), true, func() {
 				choices := []choice{{"5", "5s"}, {"10", "10s"}, {"30", "30s"}, {"60", "1m"}, {"300", "5m"}, {"600", "10m"}}
-				selectChoice(c, m.AutoInterval(), count(uint64(s.CollectInterval.Value)), choices, b.Settings == nil, func(k string) {
+				selectChoice(c, m.AutoInterval(), strconv.FormatUint(uint64(s.CollectInterval.Value), 10), choices, b.Settings == nil, func(k string) {
 					for i, o := range choices {
 						if o.key == k {
 							b.Settings.SetCollectInterval([6]uint32{5, 10, 30, 60, 300, 600}[i])
@@ -269,12 +277,14 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 				ctx := c.Key(id)
 				key := string(id) + "-"
 				item := s.Sources[id]
-				name := appName(id)
+				name := appName(m, id)
 				settingRow(ctx, p, name, i < len(agentIDs)-2, func() {
 					switchControl(ctx, p, name, item.Enabled.Value, !item.Enabled.Known || item.Enabled.Saving || item.Resetting, func(on bool) {
-						if done := b.Settings.SetSourceEnabled(id, on); done != nil {
-							afterSourceChange(b, done)
+						if id == model.AntigravityIDE && on {
+							v.legacyIDEOpen = true
+							return
 						}
+						setSourceSwitch(b, id, on)
 					})
 				})
 				writeFeedback(ctx.Key(key+"write"), p, m, item.Enabled.Saving || item.Resetting, item.Enabled.Err)
@@ -298,9 +308,24 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 	})
 }
 
-func afterSourceChange(b *Business, done <-chan struct{}) {
+func setSourceSwitch(b *Business, id model.AgentKind, on bool) {
+	if done := b.Settings.SetSourceEnabled(id, on); done != nil {
+		afterSourceChange(b, done, id, on)
+	}
+}
+
+func afterSourceChange(b *Business, done <-chan struct{}, agent model.AgentKind, enabled bool) {
 	go func() {
 		<-done
+		if agent == model.AntigravityIDE && enabled {
+			state := b.Settings.Snapshot().Sources[agent].Enabled
+			if state.Err != nil || !state.Known || !state.Value || state.Saving {
+				return
+			}
+			if b.CollectLegacyIDE != nil {
+				b.CollectLegacyIDE()
+			}
+		}
 		if b.Resources != nil {
 			b.Resources.ReadSourceStatus()
 		}

@@ -233,7 +233,7 @@ func TestSettingsSourceResetCancellationAndPersistence(t *testing.T) {
 	click(t, tt, "Settings")
 	click(t, tt, "Data sources")
 	name := present(t, tt, "Automatic read interval")
-	for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo"} {
+	for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "Antigravity IDE (Legacy)", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo"} {
 		n, ok := tt.AccessByRole(ui.RoleSwitch, app)
 		if !ok || n.Bounds.Y <= name.Y {
 			t.Fatalf("source switch %q: %+v", app, n)
@@ -322,16 +322,16 @@ func TestZCodeSourceNoticesRenderInBothLocales(t *testing.T) {
 		{report.FaultZCodeBusy, "", "database is busy", "正在占用"},
 		{report.FaultZCodeNoLedger, "", "no request ledger", "缺少请求账本"},
 		{report.FaultZCodeLimit, "", "collection limit", "超出采集上限"},
-		{report.FaultZCodeLimit, "bytes", "123 bytes. The limit is 100 bytes", "123 字节，上限为 100 字节"},
-		{report.FaultZCodeLimit, "events", "123 requests. The limit is 100 requests", "123 条请求，上限为 100 条"},
+		{report.FaultZCodeLimit, "bytes", "12,345 bytes. The limit is 10,000 bytes", "12,345 字节，上限为 10,000 字节"},
+		{report.FaultZCodeLimit, "events", "12,345 requests. The limit is 10,000 requests", "12,345 条请求，上限为 10,000 条"},
 		{report.FaultZCodeInvalid, "", "Unable to read", "无法读取"},
 		{report.FaultZCodeConflict, "", "copies disagree", "存在冲突"},
-		{report.FaultZCodeLegacySession, "", "123 older ZCode requests", "123 条 ZCode 旧请求"},
+		{report.FaultZCodeLegacySession, "", "12,345 older ZCode requests", "12,345 条 ZCode 旧请求"},
 		{report.FaultZCodePartial, "", "invalid fields", "字段无效"},
 	} {
 		fault := report.SourceFault{Kind: tc.kind, Path: path, Unit: tc.unit}
 		if tc.unit != "" || tc.kind == report.FaultZCodeLegacySession {
-			fault.Actual, fault.Limit = 123, 100
+			fault.Actual, fault.Limit = 12345, 10000
 		}
 		rows := []report.SourceStatus{{Agent: model.ZCode, Diagnostics: []report.SourceFault{fault}}}
 		for locale, want := range map[string]string{"en": tc.en, "zh-Hans": tc.zh} {
@@ -400,4 +400,71 @@ func TestSettingsPriceReadsOnEntryAndDoesNotBlockNavigation(t *testing.T) {
 	<-called
 	click(t, tt, "About")
 	present(t, tt, "v-fixture.7")
+}
+
+func TestLegacyIDEStatusLocalized(t *testing.T) {
+	rows := []report.SourceStatus{{Agent: model.AntigravityIDE, Diagnostics: []report.SourceFault{{Kind: report.FaultLegacyIDEUnavailable}}}}
+	for _, locale := range []string{"en", "zh-Hans"} {
+		m := locales.In(locale)
+		items := sourceNotices(m, rows)
+		if len(items) != 1 || items[0].Text != m.LegacyIDEUnavailable() || !strings.Contains(items[0].Text, "1.16.5") {
+			t.Fatalf("unexpected %s installation notice: %+v", locale, items)
+		}
+	}
+}
+
+func TestLegacyIDEConfirmBeforeSave(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		var saved, scans atomic.Int32
+		c := controller.NewSettingsController(controller.SettingsDeps{
+			Load: func() (settings.Settings, error) { return settings.Default(), nil },
+			Save: func(apply func(*settings.Settings) error) error {
+				saved.Add(1)
+				if fail {
+					return errors.New("IDE save failed")
+				}
+				s := settings.Default()
+				return apply(&s)
+			},
+		})
+		<-c.Refresh()
+		tt := newViewTester(readyRoot(t, &Business{Settings: c, CollectLegacyIDE: func() { scans.Add(1) }}).Render, 980, 620)
+		tt.SetLocale("en")
+		click(t, tt, "Settings")
+		click(t, tt, "Data sources")
+		toggle := func() {
+			n, ok := tt.AccessByRole(ui.RoleSwitch, "Antigravity IDE (Legacy)")
+			if !ok {
+				t.Fatal("missing legacy IDE switch")
+			}
+			tt.ClickAt(n.Bounds.X+n.Bounds.W/2, n.Bounds.Y+n.Bounds.H/2)
+		}
+		toggle()
+		present(t, tt, "Enable legacy IDE usage?")
+		click(t, tt, "Cancel")
+		if saved.Load() != 0 || scans.Load() != 0 || c.Snapshot().Sources[model.AntigravityIDE].Enabled.Value {
+			t.Fatal("cancel wrote settings or started collection")
+		}
+		toggle()
+		click(t, tt, "Enable and read")
+		eventuallyFrame(t, tt, func() bool {
+			s := c.Snapshot().Sources[model.AntigravityIDE].Enabled
+			if fail {
+				return s.Err != nil && !s.Saving && !s.Value
+			}
+			return s.Value && !s.Saving && scans.Load() == 1
+		})
+		if saved.Load() != 1 || fail && scans.Load() != 0 {
+			t.Fatalf("save=%d, scans=%d", saved.Load(), scans.Load())
+		}
+		if !fail {
+			toggle()
+			eventuallyFrame(t, tt, func() bool { return saved.Load() == 2 && !c.Snapshot().Sources[model.AntigravityIDE].Enabled.Saving })
+			if scans.Load() != 1 {
+				t.Fatal("disable scanned again")
+			}
+			toggle()
+			present(t, tt, "Enable legacy IDE usage?")
+		}
+	}
 }

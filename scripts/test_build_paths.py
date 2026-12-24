@@ -177,6 +177,12 @@ class AcceptancePathCase(unittest.TestCase):
 
 
 class CiLayoutCase(unittest.TestCase):
+    def test_race_budget_covers_both_serial_rounds(self):
+        race = job_block(read(".github/workflows/ci.yml"), "race")
+        budget = re.search(r"^ +timeout-minutes: *(\d+) *$", race, re.M)
+        self.assertIsNotNone(budget)
+        self.assertGreaterEqual(int(budget[1]), 75)
+
     def test_go_cache_uses_the_module_lock_and_race_has_a_separate_compiler(self):
         setup = read(".github/actions/setup/action.yml")
         self.assertIn("cache-dependency-path: go.sum", setup)

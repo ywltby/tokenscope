@@ -19,6 +19,9 @@ var workbuddy []byte
 //go:embed antigravity.svg
 var antigravity []byte
 
+//go:embed antigravity-ide.svg
+var antigravityIDE []byte
+
 //go:embed codebuddy.svg
 var codebuddy []byte
 
@@ -36,6 +39,7 @@ var (
 	OpenAI          = ui.MustParseSVG(openai)
 	WorkBuddy       = ui.MustParseSVG(workbuddy)
 	Antigravity     = ui.MustParseSVG(antigravity)
+	AntigravityIDE  = ui.MustParseSVG(antigravityIDE)
 	CodeBuddy       = ui.MustParseSVG(codebuddy)
 	ZCode           = ui.MustParseSVG(zcode)
 	DeepSeekHarness = mustBitmap(deepSeekHarness)

@@ -10,7 +10,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
-func TestEmbeddedRevisionTenDocuments(t *testing.T) {
+func TestEmbeddedRevisionElevenDocuments(t *testing.T) {
 	for _, doc := range []struct {
 		name  string
 		title string
@@ -32,17 +32,18 @@ func TestEmbeddedRevisionTenDocuments(t *testing.T) {
 				!strings.HasPrefix(lines[2], "更新日期：") ||
 				!strings.HasPrefix(lines[3], "生效日期：") ||
 				!strings.HasPrefix(lines[4], "适用范围：") ||
-				!strings.Contains(lines[4], "共同同意修订号：10") {
-				t.Fatalf("共同同意修订 10 文档标题或头信息不完整")
+				!strings.Contains(lines[4], "共同同意修订号：11") {
+				t.Fatalf("共同同意修订 11 文档标题或头信息不完整")
 			}
 			for _, requirement := range []string{
-				"原生 GPU", "不依赖 WebView2 运行时", "同意修订 10 后",
+				"原生 GPU", "不依赖 WebView2 运行时", "同意修订 11 后",
 				"一次性只读迁移", "主题", "四桶配色", "筛选偏好", "tokenscope-tz",
 				"~/.tokenscope/settings.toml", "不修改或删除旧目录", "不读取其他应用",
-				"价格同步代理", "修订 1–9", "Xiaomi MiMo", "mimocode.db", "MIMOCODE_DB", "工作目录", "Max Mode", "DeepSeek Harness", "DSH_HOME", "CodeBuddy CLI", "主会话", "子代理", "明确同意", "ZCode", "model_usage", "WAL",
+				"价格同步代理", "修订 1–10", "旧版 Antigravity IDE", "1.16.5", "安装", "conversations", "默认关闭", "单独授权",
+				"Xiaomi MiMo", "mimocode.db", "MIMOCODE_DB", "工作目录", "Max Mode", "DeepSeek Harness", "DSH_HOME", "CodeBuddy CLI", "主会话", "子代理", "明确同意", "ZCode", "model_usage", "WAL",
 			} {
 				if !strings.Contains(doc.text, requirement) {
-					t.Errorf("缺少修订 10 披露 %q", requirement)
+					t.Errorf("缺少修订 11 披露 %q", requirement)
 				}
 			}
 			for _, obsolete := range []string{

@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
+	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/netproxy"
 )
 
@@ -155,7 +156,7 @@ func decodeSettings(doc fieldTable) (Settings, error) {
 		if !exists {
 			continue
 		}
-		src, err := decodeSource(raw)
+		src, err := decodeSource(raw, entry.agent)
 		if err != nil {
 			return Settings{}, fmt.Errorf("sources.%s: %w", entry.key, err)
 		}
@@ -164,8 +165,8 @@ func decodeSettings(doc fieldTable) (Settings, error) {
 	return s, nil
 }
 
-func decodeSource(raw fieldTable) (SourceConfig, error) {
-	c := DefaultSourceConfig()
+func decodeSource(raw fieldTable, agent model.AgentKind) (SourceConfig, error) {
+	c := DefaultSourceConfigFor(agent)
 	if err := raw.readAll(field{"enabled", &c.Enabled}, field{"dir", &c.Dir}); err != nil {
 		return SourceConfig{}, err
 	}

@@ -627,7 +627,7 @@ func privacyCheckZCode(s *Session) error {
 	_, err := businessFindRow(s, "Request details", "ZCode request with total input and separate cache subsets", func(r businessTableRow) bool {
 		// The persisted ordinary input is checked separately in privacyZCodeFacts.
 		return slices.Contains(r.Text, "zcode-fixture-model") && len(r.Text) >= 8 &&
-			slices.Equal(r.Text[4:8], []string{"1000", "100", "200", "300"})
+			slices.Equal(r.Text[4:8], []string{"1,000", "100", "200", "300"})
 	})
 	return err
 }
