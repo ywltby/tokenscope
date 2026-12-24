@@ -48,7 +48,7 @@ func TestDiscoverLegacyIDEConversations(t *testing.T) {
 
 func TestParseConversationReturnsGroupEvidence(t *testing.T) {
 	raw := synthConversation(t, synthCascade, "")
-	_, rows, groups, err := ParseConversation(t.Context(), synthCascade, raw)
+	_, rows, groups, err := ParseConversation(directContext(t.Context()), synthCascade, raw)
 	if err != nil {
 		t.Fatal(err)
 	}

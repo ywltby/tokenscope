@@ -23,7 +23,6 @@ import (
 // projection needed by Read is decoded; message text, prompts, media and
 // unknown fields are skipped without being retained. Format details:
 // docs/research/2026-12-24-antigravity-ide-direct-read.md.
-const conversationKey = "safeCodeiumworldKeYsecretBalloon"
 
 const (
 	// MaxFileBytes bounds one conversation before and after decryption.
@@ -48,7 +47,11 @@ func DirectPages(ctx context.Context, cascade string, raw []byte) (Pages, error)
 	if len(raw) > MaxFileBytes {
 		return nil, errLimit
 	}
-	plain, err := decryptConversation(raw)
+	key, err := conversationKeyFor(ctx)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := decryptConversation(raw, key)
 	if err != nil {
 		return nil, err
 	}
@@ -67,8 +70,8 @@ func DirectPages(ctx context.Context, cascade string, raw []byte) (Pages, error)
 	return p, nil
 }
 
-func decryptConversation(raw []byte) ([]byte, error) {
-	block, err := aes.NewCipher([]byte(conversationKey))
+func decryptConversation(raw, key []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, errIncomplete
 	}

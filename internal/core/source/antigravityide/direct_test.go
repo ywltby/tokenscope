@@ -16,11 +16,16 @@ import (
 )
 
 const (
-	synthCascade    = "fixture-session"
-	synthTrajectory = "fixture-trajectory"
-	synthWorkspace  = "file:///D:/One"
-	synthBase       = int64(1767225600)
+	synthCascade        = "fixture-session"
+	synthTrajectory     = "fixture-trajectory"
+	synthWorkspace      = "file:///D:/One"
+	synthBase           = int64(1767225600)
+	testConversationKey = "safeCodeiumworldKeYsecretBalloon"
 )
+
+func directContext(ctx context.Context) context.Context {
+	return WithConversationKey(ctx, []byte(testConversationKey))
+}
 
 func synthVarint(b []byte, num protowire.Number, v uint64) []byte {
 	b = protowire.AppendTag(b, num, protowire.VarintType)
@@ -153,7 +158,12 @@ func synthTrajectoryMessage(cascade, trajectory string, steps, generators [][]by
 }
 func synthEncrypt(t *testing.T, plain []byte) []byte {
 	t.Helper()
-	block, err := aes.NewCipher([]byte(conversationKey))
+	return synthEncryptWithKey(t, []byte(testConversationKey), plain)
+}
+
+func synthEncryptWithKey(t *testing.T, key, plain []byte) []byte {
+	t.Helper()
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +210,7 @@ func synthConversation(t *testing.T, cascade, prefix string) []byte {
 
 func TestDirectPages(t *testing.T) {
 	raw := synthConversation(t, synthCascade, "")
-	p, err := DirectPages(t.Context(), synthCascade, raw)
+	p, err := DirectPages(directContext(t.Context()), synthCascade, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +302,7 @@ func TestDirectPagesRejectsUnverifiedInput(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			p, err := DirectPages(tc.ctx, tc.cascade, tc.raw)
+			p, err := DirectPages(directContext(tc.ctx), tc.cascade, tc.raw)
 			if err == nil || p != nil {
 				t.Fatalf("accepted %v", p)
 			}
@@ -309,7 +319,7 @@ func TestDirectPagesLimits(t *testing.T) {
 		steps = append(steps, synthStep(0, 0, nil))
 	}
 	raw := synthEncrypt(t, synthTrajectoryMessage(synthCascade, synthTrajectory, steps, nil, synthWorkspace))
-	p, err := DirectPages(t.Context(), synthCascade, raw)
+	p, err := DirectPages(directContext(t.Context()), synthCascade, raw)
 	if !errors.Is(err, errLimit) || p != nil {
 		t.Fatalf("row limit: %v", err)
 	}
@@ -327,7 +337,7 @@ func TestDirectPagesWorkspace(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := synthEncrypt(t, synthTrajectoryMessage(synthCascade, synthTrajectory, nil, nil, tc.workspaces...))
-			p, err := DirectPages(t.Context(), synthCascade, raw)
+			p, err := DirectPages(directContext(t.Context()), synthCascade, raw)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -346,7 +356,7 @@ func TestDirectPagesUnknownReference(t *testing.T) {
 	steps := [][]byte{synthStep(91, 3, synthStepMeta(synthTimestamp(synthBase, 0), nil, source))}
 	generator := synthGenerator(synthChat(0, nil, synthTimestamp(synthBase, 0)), nil, true, "")
 	raw := synthEncrypt(t, synthTrajectoryMessage(synthCascade, synthTrajectory, steps, [][]byte{generator}, synthWorkspace))
-	p, err := DirectPages(t.Context(), synthCascade, raw)
+	p, err := DirectPages(directContext(t.Context()), synthCascade, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +381,7 @@ func TestInspectDirect(t *testing.T) {
 	write("second-session.pb", synthConversation(t, "second-session", "second-"))
 	write("empty-session.pb", nil)
 	write("bad name.pb", []byte("not a session"))
-	inv, err := InspectDirect(t.Context(), dir)
+	inv, err := InspectDirect(directContext(t.Context()), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -391,14 +401,14 @@ func TestInspectDirect(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bad, "broken-session.pb"), []byte("not encrypted"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := InspectDirect(t.Context(), bad); err == nil || got != (DirectInventory{}) {
+	if got, err := InspectDirect(directContext(t.Context()), bad); err == nil || got != (DirectInventory{}) {
 		t.Fatalf("bad input: %+v %v", got, err)
 	}
 	unsafe := filepath.Join(root, "elsewhere")
 	if err := os.Mkdir(unsafe, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := InspectDirect(t.Context(), unsafe); err == nil || got != (DirectInventory{}) {
+	if got, err := InspectDirect(directContext(t.Context()), unsafe); err == nil || got != (DirectInventory{}) {
 		t.Fatalf("unsafe dir: %+v %v", got, err)
 	}
 }

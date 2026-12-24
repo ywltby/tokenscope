@@ -2,13 +2,22 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	ide "github.com/ywltby/tokenscope/internal/core/source/antigravityide"
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
+
+const testConversationKey = "safeCodeiumworldKeYsecretBalloon"
+
+func probeContext(t *testing.T) context.Context {
+	t.Helper()
+	return ide.WithConversationKey(t.Context(), []byte(testConversationKey))
+}
 
 func TestOptInAndBoundaries(t *testing.T) {
 	var buf bytes.Buffer
@@ -20,11 +29,11 @@ func TestOptInAndBoundaries(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "secret.pb"), []byte{0x0a, 0x06, 's', 'e', 'c', 'r', 'e', 't'}, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if run(t.Context(), []string{"-conversations", dir}, &buf) == 0 {
+	if run(probeContext(t), []string{"-conversations", dir}, &buf) == 0 {
 		t.Fatal("implicit access")
 	}
 	buf.Reset()
-	if run(t.Context(), []string{"-inspect", "-conversations", dir}, &buf) != 0 {
+	if run(probeContext(t), []string{"-inspect", "-conversations", dir}, &buf) != 0 {
 		t.Fatal(buf.String())
 	}
 	if !strings.Contains(buf.String(), `"IDMatches":1`) || strings.Contains(buf.String(), "secret") || strings.Contains(buf.String(), root) {
@@ -46,7 +55,7 @@ func TestDirectRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	if run(t.Context(), []string{"-direct", "-conversations", dir}, &buf) != 0 {
+	if run(probeContext(t), []string{"-direct", "-conversations", dir}, &buf) != 0 {
 		t.Fatal(buf.String())
 	}
 	if !strings.Contains(buf.String(), `"Responses":1`) || !strings.Contains(buf.String(), `"Tokens":"117"`) ||
@@ -54,7 +63,7 @@ func TestDirectRead(t *testing.T) {
 		t.Fatal("bad direct report")
 	}
 	buf.Reset()
-	if run(t.Context(), []string{"-direct", "-conversations", dir, "-inspect"}, &buf) == 0 || strings.Contains(buf.String(), "Responses") {
+	if run(probeContext(t), []string{"-direct", "-conversations", dir, "-inspect"}, &buf) == 0 || strings.Contains(buf.String(), "Responses") {
 		t.Fatal("ambiguous mode accepted")
 	}
 }

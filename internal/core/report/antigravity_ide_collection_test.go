@@ -8,12 +8,13 @@ import (
 
 	"github.com/ywltby/tokenscope/internal/core/aggregate"
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/source/antigravityide"
 	"github.com/ywltby/tokenscope/internal/core/sqliteengine"
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
 func TestAntigravityIDECollectsFixtureAndKeepsHistoryOnEvidenceConflict(t *testing.T) {
-	ctx := t.Context()
+	ctx := antigravityide.WithConversationKey(t.Context(), []byte("safeCodeiumworldKeYsecretBalloon"))
 	raw, err := os.ReadFile(filepath.Join(testutil.CheckoutRoot(t), "testdata/fixtures/antigravity-ide/direct.pb"))
 	if err != nil {
 		t.Fatal(err)
