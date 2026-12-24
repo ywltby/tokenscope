@@ -120,7 +120,7 @@ func (v *SettingsView) render(c *ui.Context, p theme.Tokens, m locales.Messages,
 			return
 		}
 		if done := b.Settings.ResetSourceToDefault(v.resetApp); done != nil {
-			afterSourceChange(b, done)
+			afterSourceChange(b, done, v.resetApp, false)
 		}
 	})
 	dialogs.ShowLegal(c.Key("legal"), p, m, lang, v.legal, &v.legalOpen)
@@ -274,7 +274,7 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 				settingRow(ctx, p, name, i < len(agentIDs)-2, func() {
 					switchControl(ctx, p, name, item.Enabled.Value, !item.Enabled.Known || item.Enabled.Saving || item.Resetting, func(on bool) {
 						if done := b.Settings.SetSourceEnabled(id, on); done != nil {
-							afterSourceChange(b, done)
+							afterSourceChange(b, done, id, on)
 						}
 					})
 				})
@@ -299,7 +299,7 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 	})
 }
 
-func afterSourceChange(b *Business, done <-chan struct{}) {
+func afterSourceChange(b *Business, done <-chan struct{}, agent model.AgentKind, enabled bool) {
 	go func() {
 		<-done
 		if b.Resources != nil {
@@ -309,7 +309,14 @@ func afterSourceChange(b *Business, done <-chan struct{}) {
 			b.Auxiliary.LoadPaths()
 		}
 		if b.Dashboard != nil {
-			b.Dashboard.Refresh(controller.RefreshAuto)
+			// The legacy IDE source collects once when its separate
+			// authorization is switched on; other source changes only need a
+			// refresh of already saved history.
+			if agent == model.AntigravityIDE && enabled {
+				b.Dashboard.Refresh(controller.RefreshManual)
+			} else {
+				b.Dashboard.Refresh(controller.RefreshAuto)
+			}
 		}
 	}()
 }

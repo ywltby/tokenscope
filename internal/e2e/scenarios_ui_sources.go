@@ -248,7 +248,7 @@ func uiSourcePaths(c *Case) error {
 	c.Record("source_cancel_settings_byte_count", len(canceled))
 	c.Record("source_cancel_file_identity_before_and_after", []uint64{originalFile.FileIndex, canceledFile.FileIndex})
 	c.Record("restored_effective_projects_path", expected)
-	c.Prove("source_paths_management_contract", "原生读取间隔置顶，九个应用各一个总开关。取消不写入设置，确认只恢复 Claude 发现规则。重启后保留旧请求和开关状态，重新启用 CodeBuddy CLI 后采集新增步骤。技术详情显示 MiMo 等来源的生效路径。")
+	c.Prove("source_paths_management_contract", "原生读取间隔置顶，十个应用各一个总开关。取消不写入设置，确认只恢复 Claude 发现规则。重启后保留旧请求和开关状态，重新启用 CodeBuddy CLI 后采集新增步骤。技术详情显示 MiMo 等来源的生效路径。")
 	if err := uiClose(s); err != nil {
 		return err
 	}
@@ -820,7 +820,7 @@ func uiValidateAntigravityDefault(toggle Node, details []Node, expected string) 
 
 func uiSourcesLayoutOnScreen(s *Session, custom bool) error {
 	var assertion error
-	err := uiEventually(s.Case.Ctx, 8*time.Second, "nine compact data source controls", func() (bool, error) {
+	err := uiEventually(s.Case.Ctx, 8*time.Second, "ten compact data source controls", func() (bool, error) {
 		nodes, err := s.Tree()
 		if err != nil {
 			return false, err

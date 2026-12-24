@@ -158,6 +158,20 @@
       ]
     },
     {
+      "path": "resources/icons/antigravity-ide.svg",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
       "path": "resources/icons/antigravity.svg",
       "kind": "file",
       "consumers": [
