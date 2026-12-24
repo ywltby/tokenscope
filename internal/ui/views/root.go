@@ -30,6 +30,7 @@ type Business struct {
 	Collection         func() collectionstatus.Status
 	OnQueryChange      func(report.SummaryOptions)
 	OnManualRefresh    func()
+	CollectLegacyIDE   func()
 	StartupDiagnostics func() []string
 }
 

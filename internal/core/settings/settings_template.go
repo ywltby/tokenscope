@@ -87,7 +87,7 @@ const settingsTemplate = `# TokenScope 设置文件（~/.tokenscope/settings.tom
 #
 # [sources.antigravity_ide]
 #     enabled = true | false    旧版 Antigravity IDE 的总开关（缺项 = 关闭）。
-#        关闭时不探测该来源根。仅提供此功能的版本获得单独授权后才可读取。
+#        关闭时不探测目录或安装。请在设置中单独授权，仅支持 Windows 版 1.16.5。
 #     auto_discover = true | false
 #         自动候选根为 ~/.gemini/antigravity，只读取其 conversations 下
 #         兼容的旧版 .pb 会话；不读取 brain、录制或账号等其它文件。

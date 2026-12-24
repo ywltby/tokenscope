@@ -8,13 +8,14 @@ import (
 
 	"github.com/ywltby/tokenscope/internal/core/aggregate"
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/settings"
 	"github.com/ywltby/tokenscope/internal/core/source/antigravityide"
 	"github.com/ywltby/tokenscope/internal/core/sqliteengine"
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
 func TestAntigravityIDECollectsFixtureAndKeepsHistoryOnEvidenceConflict(t *testing.T) {
-	ctx := antigravityide.WithConversationKey(t.Context(), []byte("safeCodeiumworldKeYsecretBalloon"))
+	ctx := antigravityide.WithConversationKey(t.Context(), []byte("TokenScope:IDE:test-only:v1:0000"))
 	raw, err := os.ReadFile(filepath.Join(testutil.CheckoutRoot(t), "testdata/fixtures/antigravity-ide/direct.pb"))
 	if err != nil {
 		t.Fatal(err)
@@ -38,6 +39,10 @@ func TestAntigravityIDECollectsFixtureAndKeepsHistoryOnEvidenceConflict(t *testi
 		// The same response from a physical copy is one fact, not two requests.
 		SourcePlans: []SourcePlan{{Agent: model.AntigravityIDE, Root: root}, {Agent: model.AntigravityIDE, Root: copyRoot}},
 	}
+	if got := resolvedSources(opts); len(got.Roots) != 0 {
+		t.Fatal("a supplied root bypassed the disabled IDE setting")
+	}
+	opts.Settings.Sources.AntigravityIDE = &settings.SourceConfig{Enabled: true, AutoDiscover: true}
 	historyPath := filepath.Join(opts.DataDir, "history.db")
 
 	svc := NewService(ServiceConfig{})
@@ -67,6 +72,49 @@ func TestAntigravityIDECollectsFixtureAndKeepsHistoryOnEvidenceConflict(t *testi
 	}
 	if groups != 1 || responses != 1 {
 		t.Fatalf("group evidence=%d/%d, want one group and one response", groups, responses)
+	}
+
+	// A matching digest reuses durable evidence without running the decoder.
+	// Force the decoder to fail if it is invoked, then prove that a forced scan
+	// does take that path while retaining the accepted history.
+	unreadable := antigravityide.WithConversationKey(t.Context(), nil)
+	cached := NewService(ServiceConfig{})
+	reused, err := cached.Summary(unreadable, opts)
+	if err != nil || reused.Totals.Requests != 1 || strings.Contains(strings.Join(reused.Warnings, "\n"), "会话读取失败") {
+		cached.Close()
+		t.Fatalf("cache hit: %v / %v", reused.Warnings, err)
+	}
+	force := opts
+	force.Refresh = true
+	rescanned, err := cached.Summary(unreadable, force)
+	cached.Close()
+	if err != nil || rescanned.Totals.Requests != 1 || !strings.Contains(strings.Join(rescanned.Warnings, "\n"), "会话读取失败") {
+		t.Fatalf("forced read should retain accepted usage on failure: %v / %v", rescanned.Warnings, err)
+	}
+
+	// An unverified installation cannot authorize a cache hit either.
+	unavailable := NewService(ServiceConfig{})
+	skipped, err := unavailable.Summary(t.Context(), opts)
+	statuses, statusErr := unavailable.SourceStatuses(t.Context(), opts)
+	unavailable.Close()
+	found := false
+	for _, status := range statuses {
+		if status.Agent == model.AntigravityIDE {
+			for _, fault := range status.Diagnostics {
+				found = found || fault.Kind == FaultLegacyIDEUnavailable
+			}
+		}
+	}
+	for i, warn := range skipped.Warnings {
+		if warn == LegacyIDEUnavailable && !skipped.WarningCoveredBySource(i, statuses) {
+			t.Fatal("installation warning should follow current source status")
+		}
+	}
+	if statusErr != nil || !found {
+		t.Fatalf("missing installation diagnostic in settings: %+v / %v", statuses, statusErr)
+	}
+	if err != nil || skipped.Totals.Requests != 1 || !strings.Contains(strings.Join(skipped.Warnings, "\n"), "1.16.5") {
+		t.Fatalf("unverified IDE should skip with a warning and retain history: %+v / %v", skipped.Warnings, err)
 	}
 
 	// Flip the durable level. The next scan may not silently replace the

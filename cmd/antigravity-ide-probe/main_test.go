@@ -12,7 +12,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
 
-const testConversationKey = "safeCodeiumworldKeYsecretBalloon"
+const testConversationKey = "TokenScope:IDE:test-only:v1:0000"
 
 func probeContext(t *testing.T) context.Context {
 	t.Helper()

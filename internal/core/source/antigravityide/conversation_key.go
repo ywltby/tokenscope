@@ -3,57 +3,107 @@ package antigravityide
 import (
 	"bytes"
 	"context"
+	json "encoding/json/v2"
+	"errors"
 	"path/filepath"
 	"sync"
 )
 
-const (
-	// legacyConversationKey is only a compatibility fallback when no installed
-	// IDE key can be read. New installations resolve the key from their own
-	// bundled IDE files instead.
-	legacyConversationKey  = "safeCodeiumworldKeYsecretBalloon"
-	maxLanguageServerBytes = 512 << 20
-)
+const maxLanguageServerBytes = 512 << 20
 
 type conversationKeyContextKey struct{}
 
-// WithConversationKey supplies an explicit 32-byte AES-256 key to the direct
-// reader. It is for synthetic fixtures and isolated acceptance runs; product
-// callers leave it unset so the key is resolved from the installed 1.16.5 IDE.
-func WithConversationKey(ctx context.Context, key []byte) context.Context {
-	return context.WithValue(ctx, conversationKeyContextKey{}, append([]byte(nil), key...))
+// Reader state belongs to one collection. No data from a previous installation
+// or a previous grant survives in a process-wide cache.
+type sessionReader struct {
+	version string
+	key     func() ([]byte, error)
 }
 
-var (
-	conversationKeyMu       sync.Mutex
-	resolvedConversationKey []byte
-)
+func readerFrom(ctx context.Context) (*sessionReader, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	r, _ := ctx.Value(conversationKeyContextKey{}).(*sessionReader)
+	if r == nil || r.version != Version {
+		return nil, ErrUnsupportedInstallation
+	}
+	return r, nil
+}
 
-func conversationKeyFor(ctx context.Context) ([]byte, error) {
-	if key, ok := ctx.Value(conversationKeyContextKey{}).([]byte); ok {
-		if len(key) != 32 {
+// WithConversationKey is used only by synthetic tests and isolated acceptance.
+func WithConversationKey(ctx context.Context, key []byte) context.Context {
+	copyKey := append([]byte(nil), key...)
+	return context.WithValue(ctx, conversationKeyContextKey{}, &sessionReader{version: Version, key: func() ([]byte, error) {
+		if len(copyKey) != 32 {
 			return nil, errIncomplete
 		}
-		return key, nil
-	}
+		return copyKey, nil
+	}})
+}
 
-	conversationKeyMu.Lock()
-	defer conversationKeyMu.Unlock()
-	if len(resolvedConversationKey) == 32 {
-		return resolvedConversationKey, nil
-	}
+func verifiedReader(ctx context.Context, roots []string) (*sessionReader, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	key := installedConversationKey(ctx, installedIDEApplicationRoots())
+	for _, root := range roots {
+		var product struct {
+			Name    string `json:"nameShort"`
+			Version string `json:"ideVersion"`
+		}
+		err := WithStableFile(ctx, filepath.Join(root, "resources", "app", "product.json"), 4<<20, func(data []byte) error {
+			return json.Unmarshal(data, &product)
+		})
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil || product.Name != "Antigravity" || product.Version != Version {
+			continue
+		}
+		return &sessionReader{version: product.Version, key: sync.OnceValues(func() ([]byte, error) {
+			key := installedConversationKey(ctx, []string{root})
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if len(key) != 32 {
+				return nil, ErrUnsupportedInstallation
+			}
+			return key, nil
+		})}, nil
+	}
+	return nil, ErrUnsupportedInstallation
+}
+
+var ErrUnsupportedInstallation = errors.New("compatible legacy Antigravity IDE installation required")
+
+type ReaderScope uint8
+
+const (
+	InjectedOnly ReaderScope = iota
+	AcceptanceFixture
+	LocalInstallation
+)
+
+// PrepareReader is called only for an enabled source. Isolated callers never
+// discover a host installation, including when fixture input is missing.
+func PrepareReader(ctx context.Context, scope ReaderScope) (context.Context, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if len(key) != 32 {
-		key = []byte(legacyConversationKey)
+	if _, err := readerFrom(ctx); err == nil {
+		return ctx, nil
 	}
-	resolvedConversationKey = key
-	return key, nil
+	if scope == AcceptanceFixture {
+		return isolatedReader(ctx)
+	}
+	if scope != LocalInstallation {
+		return nil, ErrUnsupportedInstallation
+	}
+	reader, err := verifiedReader(ctx, installedIDEApplicationRoots())
+	if err != nil {
+		return nil, err
+	}
+	return context.WithValue(ctx, conversationKeyContextKey{}, reader), nil
 }
 
 // installedConversationKey reads the key from the first installed IDE whose

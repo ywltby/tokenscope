@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,20 +14,15 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/sqliteengine"
 )
 
-// This is the synthetic 1.16.5 conversation also used by the source unit
-// tests. It decrypts to one response with 117 tokens; it contains no real
-// user paths or conversation content.
-const legacyIDEConversationFixture = "AQIDBAUGBwgJCgsMP0hH9GuM8Mn3m5vo1Ca3zpUG0fMo+9Ch3hPM4MMBkjMWtg5UuS5mY+SgRIYes+y0KTX22o3RlbHAPp12mP+Qh7ynHydTjznutt0A5Ez/MR/mQR3woQXnFWvaNzyIGyRmHGapA+NsehNpiVh8IdY1VzWwmjL/QN70N/kVkfPyykL9iDYD9cvb2GSAzjOUmf3aF17oo3HUsNBOpDFLbKcFcD+jkFnLbeSquw=="
-
 func uiAntigravityIDE(c *Case) error {
-	if err := uiSeed(c, nil); err != nil {
+	if err := uiSeed(c, func(opts *settings.Settings) { opts.CollectIntervalSecs = uiPtr(uint32(600)) }); err != nil {
 		return err
 	}
 	dir := filepath.Join(c.Root, "sources", "antigravity-ide", "conversations")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	raw, err := base64.StdEncoding.DecodeString(legacyIDEConversationFixture)
+	raw, err := os.ReadFile(filepath.Join(c.Repo, "testdata", "fixtures", "antigravity-ide", "direct.pb"))
 	if err != nil {
 		return err
 	}
@@ -39,11 +33,14 @@ func uiAntigravityIDE(c *Case) error {
 	if err != nil {
 		return err
 	}
+	if err := businessAppFilter(s, "Codex"); err != nil {
+		return err
+	}
 	if err := uiSettingsSection(s, "Data sources"); err != nil {
 		return err
 	}
 	if _, err := uiWaitNode(s, "legacy IDE source switch default off", func(n Node) bool {
-		return n.Label == "Antigravity IDE" && n.Role == "switch" && n.Supports("press") &&
+		return n.Label == "Antigravity IDE (Legacy)" && n.Role == "switch" && n.Supports("press") &&
 			!slices.Contains(n.States, "checked") && !slices.Contains(n.States, "disabled")
 	}); err != nil {
 		return err
@@ -59,8 +56,36 @@ func uiAntigravityIDE(c *Case) error {
 	}); err != nil {
 		return err
 	}
-	if err := uiSourceToggle(s, "Antigravity IDE", true); err != nil {
-		return err
+	for _, action := range []string{"Cancel", "Enable and read"} {
+		n, err := uiSourceSwitch(s, "Antigravity IDE (Legacy)")
+		if err != nil {
+			return err
+		}
+		if slices.Contains(n.States, "checked") {
+			return errors.New("legacy IDE was enabled before confirmation")
+		}
+		if err := s.Client.Act(c.Ctx, s.Window, n.ID, "press", nil); err != nil {
+			return err
+		}
+		if _, err := s.Wait("Enable legacy IDE usage?"); err != nil {
+			return err
+		}
+		if action == "Cancel" {
+			if err := s.Capture("legacy-ide-authorization.png"); err != nil {
+				return err
+			}
+		}
+		if err := s.Press(action); err != nil {
+			return err
+		}
+		if err := s.WaitGone("Enable legacy IDE usage?"); err != nil {
+			return err
+		}
+		if action == "Cancel" {
+			if _, err := waitLegacyIDESettings(c.Ctx, uiSettingsPath(c), false); err != nil {
+				return err
+			}
+		}
 	}
 	if _, err := waitLegacyIDESettings(c.Ctx, uiSettingsPath(c), true); err != nil {
 		return err
@@ -74,6 +99,14 @@ func uiAntigravityIDE(c *Case) error {
 	}); err != nil {
 		return err
 	}
+	if _, err := uiWaitNode(s, "previous app filter retained", func(n Node) bool {
+		return n.Role == "radio" && n.Label == "Codex" && slices.Contains(n.States, "checked")
+	}); err != nil {
+		return err
+	}
+	if err := businessAppFilter(s, "Antigravity IDE (Legacy)"); err != nil {
+		return err
+	}
 	if err := uiWaitRequests(s, 1, 15*time.Second); err != nil {
 		return err
 	}
@@ -84,24 +117,18 @@ func uiAntigravityIDE(c *Case) error {
 	if tokens, ok := uiMetric(nodes, "Total tokens"); !ok || tokens.Label != "117" {
 		return fmt.Errorf("direct-read token total = %+v, want 117", tokens)
 	}
-	for _, label := range []string{"Antigravity CLI", "Antigravity IDE"} {
+	for _, label := range []string{"Antigravity CLI", "Antigravity IDE (Legacy)"} {
 		if _, ok := uiNamedRole(nodes, label, "radio"); !ok {
 			return fmt.Errorf("legacy IDE filter missing or not distinct from its CLI peer: %s", label)
 		}
 	}
-	if err := businessAppFilter(s, "Antigravity IDE"); err != nil {
-		return err
-	}
-	if err := uiWaitRequests(s, 1, 8*time.Second); err != nil {
-		return err
-	}
 	c.check("antigravity_ide_direct_read_after_opt_in", true,
-		"默认关闭的旧版 Antigravity IDE 来源在开启后直接读取合成 .pb，摘要显示 1 个请求与 117 token，应用筛选与 CLI 分列。")
+		"取消后保持关闭，确认后保留 Codex 筛选并立即采入旧版 IDE 合成用量。切换到独立的旧版 IDE 筛选可见 1 个请求与 117 token。")
 
 	if err := uiSettingsSection(s, "Data sources"); err != nil {
 		return err
 	}
-	if err := uiSourceToggle(s, "Antigravity IDE", false); err != nil {
+	if err := uiSourceToggle(s, "Antigravity IDE (Legacy)", false); err != nil {
 		return err
 	}
 	if _, err := waitLegacyIDESettings(c.Ctx, uiSettingsPath(c), false); err != nil {
@@ -128,7 +155,7 @@ func uiAntigravityIDE(c *Case) error {
 		return err
 	}
 	if _, err := uiWaitNode(s, "legacy IDE switch remains off after restart", func(n Node) bool {
-		return n.Label == "Antigravity IDE" && n.Role == "switch" &&
+		return n.Label == "Antigravity IDE (Legacy)" && n.Role == "switch" &&
 			!slices.Contains(n.States, "checked") && !slices.Contains(n.States, "disabled")
 	}); err != nil {
 		return err
@@ -143,7 +170,7 @@ func waitLegacyIDESettings(ctx context.Context, path string, want bool) (setting
 	err := uiEventually(ctx, 8*time.Second, "legacy IDE source switch reached disk", func() (bool, error) {
 		var err error
 		got, err = loadBusinessSettings(ctx, path)
-		return err == nil && got.Sources.AntigravityIDE != nil && got.Sources.AntigravityIDE.Enabled == want, err
+		return err == nil && (got.Sources.AntigravityIDE != nil && got.Sources.AntigravityIDE.Enabled) == want, err
 	})
 	return got, err
 }

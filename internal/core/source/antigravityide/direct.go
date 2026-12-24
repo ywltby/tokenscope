@@ -47,7 +47,11 @@ func DirectPages(ctx context.Context, cascade string, raw []byte) (Pages, error)
 	if len(raw) > MaxFileBytes {
 		return nil, errLimit
 	}
-	key, err := conversationKeyFor(ctx)
+	reader, err := readerFrom(ctx)
+	if err != nil {
+		return nil, err
+	}
+	key, err := reader.key()
 	if err != nil {
 		return nil, err
 	}
@@ -654,11 +658,15 @@ func (d *directDecoder) trajectoryMetadata(m *directTrajectoryMetadata, b []byte
 
 func (d *directDecoder) trajectory(b []byte) (*directPages, error) {
 	var header Header
-	header.Version = Version
+	reader, err := readerFrom(d.ctx)
+	if err != nil {
+		return nil, err
+	}
+	header.Version = reader.version
 	var steps []Step
 	var generators []Generator
 	var metadata directTrajectoryMetadata
-	err := d.walk(b, func(f directField) error {
+	err = d.walk(b, func(f directField) error {
 		switch f.num {
 		case 1:
 			trajectory, err := directString(f)
@@ -741,6 +749,10 @@ func InspectDirect(ctx context.Context, dir string) (DirectInventory, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
+	ctx, err := PrepareReader(ctx, LocalInstallation)
+	if err != nil {
+		return inv, err
+	}
 	open, err := os.Open(dir)
 	if err != nil {
 		return inv, errUnsafe

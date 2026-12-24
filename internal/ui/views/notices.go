@@ -25,10 +25,12 @@ func noticeOpts(m locales.Messages, items []components.Notice, inline bool) comp
 func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.Notice {
 	var out []components.Notice
 	for _, row := range rows {
-		app := appName(row.Agent)
+		app := appName(m, row.Agent)
 		for _, f := range row.RepresentativeFirstDiagnostics() {
 			var msg string
 			switch f.Kind {
+			case report.FaultLegacyIDEUnavailable:
+				msg = m.LegacyIDEUnavailable()
 			case report.FaultMissing:
 				msg = m.SourceMissing(app, f.Path)
 				if row.Agent == model.ZCode || row.Agent == model.MiMo {
@@ -254,6 +256,14 @@ func (v *DashboardView) notices(c *ui.Context, p theme.Tokens, m locales.Message
 			continue
 		}
 		same := func(f report.SourceFault) bool { return f.WarningText == warn }
+		if warn == report.LegacyIDEUnavailable {
+			if slices.ContainsFunc(source.Rows, func(row report.SourceStatus) bool {
+				return slices.ContainsFunc(row.Diagnostics, same)
+			}) {
+				continue
+			}
+			warn = m.LegacyIDEUnavailable()
+		}
 		if !slices.ContainsFunc(d.Summary.ZCodeDiagnostics, same) && !slices.ContainsFunc(d.Summary.MiMoDiagnostics, same) {
 			items = append(items, components.Notice{Text: warn, Severity: components.NoticeWarning})
 		}

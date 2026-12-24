@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/ywltby/tokenscope/internal/app/controller"
 	"github.com/ywltby/tokenscope/internal/app/format"
+	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/pricing"
 	"github.com/ywltby/tokenscope/internal/core/report"
 	"github.com/ywltby/tokenscope/internal/ui/components"
@@ -59,7 +60,7 @@ func (v *SettingsView) usage(c *ui.Context, p theme.Tokens, m locales.Messages, 
 					ui.Text(c, m.NoPaths())
 				}
 				for _, path := range info.Value {
-					ui.Text(c, path.App).FontWeight(600)
+					ui.Text(c, appName(m, model.AgentKind(path.App))).FontWeight(600)
 					ui.Text(c, path.Path).Selectable().FillWidth()
 				}
 			}

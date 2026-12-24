@@ -34,6 +34,7 @@ const (
 	FaultMiMoEnvIgnored                   SourceFaultKind = "mimo_envignored"
 	FaultDeepSeekHarnessSQLiteUnsupported SourceFaultKind = "deepseek_harness_sqlite_unsupported"
 	FaultDeepSeekHarnessEnvIgnored        SourceFaultKind = "deepseek_harness_env_ignored"
+	FaultLegacyIDEUnavailable             SourceFaultKind = "legacy_ide_unavailable"
 	FaultMissing                          SourceFaultKind = "missing"
 	FaultUnreadable                       SourceFaultKind = "unreadable"
 	FaultNotDirectory                     SourceFaultKind = "not_directory"

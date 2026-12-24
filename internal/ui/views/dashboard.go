@@ -29,7 +29,7 @@ var agentIcons = [len(agentIDs)]ui.ImageSource{
 }
 var dimensions = [4]aggregate.GroupBy{aggregate.ByDay, aggregate.ByModel, aggregate.ByProject, aggregate.ByAgent}
 
-func appName(id model.AgentKind) string {
+func appName(m locales.Messages, id model.AgentKind) string {
 	switch id {
 	case model.ClaudeCode:
 		return "Claude Code"
@@ -42,7 +42,7 @@ func appName(id model.AgentKind) string {
 	case model.AntigravityCLI:
 		return "Antigravity CLI"
 	case model.AntigravityIDE:
-		return "Antigravity IDE"
+		return m.LegacyIDEName()
 	case model.CodeBuddyCLI:
 		return "CodeBuddy CLI"
 	case model.DeepSeekHarness:
@@ -101,7 +101,7 @@ func (v *DashboardView) render(c *ui.Context, p theme.Tokens, m locales.Messages
 			if dash.Summary.By == aggregate.ByModel {
 				for _, g := range dash.Summary.DataGroups() {
 					if g.Key == *migration.To {
-						v.drillLabel = groupLabel(g, aggregate.ByModel)
+						v.drillLabel = groupLabel(g, aggregate.ByModel, m)
 						break
 					}
 				}
@@ -240,7 +240,7 @@ func (v *DashboardView) filters(c *ui.Context, p theme.Tokens, m locales.Message
 	selectedApp, selectedDim := 0, 0
 	appItems := make([]components.Segment, len(agentIDs))
 	for i, id := range agentIDs {
-		label := appName(id)
+		label := appName(m, id)
 		if i == 0 {
 			label = m.AllApps()
 		}
@@ -360,12 +360,15 @@ func (v *DashboardView) storeFilters(b *Business) {
 	b.Settings.SetViewFilters(saved)
 }
 
-func groupLabel(g aggregate.Group, by aggregate.GroupBy) string {
+func groupLabel(g aggregate.Group, by aggregate.GroupBy, m locales.Messages) string {
+	if by == aggregate.ByAgent && g.Key == string(model.AntigravityIDE) {
+		return m.LegacyIDEName()
+	}
 	if g.Label != nil && *g.Label != "" {
 		return *g.Label
 	}
 	if by == aggregate.ByAgent {
-		return appName(model.AgentKind(g.Key))
+		return appName(m, model.AgentKind(g.Key))
 	}
 	return g.Key
 }
@@ -380,7 +383,7 @@ func displayModelLabel(key, label string, m locales.Messages) string {
 }
 
 func displayGroupLabel(g aggregate.Group, by aggregate.GroupBy, m locales.Messages) string {
-	label := groupLabel(g, by)
+	label := groupLabel(g, by, m)
 	if by == aggregate.ByModel {
 		return displayModelLabel(g.Key, label, m)
 	}

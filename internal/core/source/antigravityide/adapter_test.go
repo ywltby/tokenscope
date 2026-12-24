@@ -46,6 +46,50 @@ func TestInspectFrozenFilesOnly(t *testing.T) {
 		t.Fatal("broader root allowed")
 	}
 }
+
+func TestStableConversationSnapshot(t *testing.T) {
+	dir := testutil.RecycledTempDir(t)
+	path := filepath.Join(dir, "input.pb")
+	data := []byte("synthetic-only")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var accepted string
+	parses := 0
+	visit := func(raw []byte) error {
+		parses++
+		if !bytes.Equal(data, raw) {
+			t.Fatal("wrong snapshot")
+		}
+		return nil
+	}
+	for _, wantHit := range []bool{false, true, false} {
+		digest, hit, err := ReadConversation(t.Context(), path, accepted, visit)
+		if err != nil || hit != wantHit || len(digest) != 64 {
+			t.Fatal(hit, err)
+		}
+		accepted = digest
+		if wantHit {
+			old, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data[0] = 'S'
+			if err = os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err = os.Chtimes(path, old.ModTime(), old.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if parses != 2 {
+		t.Fatal(parses)
+	}
+	if got, _, err := ReadConversation(t.Context(), path, "", func([]byte) error { return os.ErrInvalid }); err == nil || got != "" {
+		t.Fatal("published unsuccessful read")
+	}
+}
 func TestSessionNames(t *testing.T) {
 	for _, s := range []string{"", "bad/id.pb", "..pb", "../a.pb", "a.pb.bak", "a:b.pb", "other..pb", strings.Repeat("a", 513) + ".pb"} {
 		if sessionName(s) != "" {

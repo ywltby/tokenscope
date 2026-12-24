@@ -1,6 +1,7 @@
 package antigravityide
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -20,7 +21,7 @@ const (
 	synthTrajectory     = "fixture-trajectory"
 	synthWorkspace      = "file:///D:/One"
 	synthBase           = int64(1767225600)
-	testConversationKey = "safeCodeiumworldKeYsecretBalloon"
+	testConversationKey = "TokenScope:IDE:test-only:v1:0000"
 )
 
 func directContext(ctx context.Context) context.Context {
@@ -447,5 +448,18 @@ func TestInspectDirect(t *testing.T) {
 	}
 	if got, err := InspectDirect(directContext(t.Context()), unsafe); err == nil || got != (DirectInventory{}) {
 		t.Fatalf("unsafe dir: %+v %v", got, err)
+	}
+}
+
+func TestSyntheticIDEFixture(t *testing.T) {
+	const cascade = "fixture-direct"
+	created := synthTimestamp(synthBase, 0)
+	usage := synthUsage(312, 10, 5, 100, 2, 0, 0, "synthetic-response")
+	gen := synthGenerator(synthChat(312, usage, created), []uint64{0}, true, "")
+	step := synthStep(14, 3, synthStepMeta(created, nil, synthSource(cascade, synthTrajectory, 0, 0)))
+	want := synthEncrypt(t, synthTrajectoryMessage(cascade, synthTrajectory, [][]byte{step}, [][]byte{gen}, synthWorkspace))
+	got, err := os.ReadFile(filepath.Join(testutil.CheckoutRoot(t), "testdata/fixtures/antigravity-ide/direct.pb"))
+	if err != nil || !bytes.Equal(want, got) {
+		t.Fatal("synthetic IDE fixture does not match the golden input")
 	}
 }

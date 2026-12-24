@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -61,6 +62,103 @@ func ordinaryDir(path string) error {
 // memory, and rechecks its contents and identity before returning success.
 // visit must stage, never publish, its result until this call succeeds.
 func WithStableFile(ctx context.Context, path string, limit int64, visit func([]byte) error) error {
+	return withStableInput(ctx, path, limit, func(file *os.File, size int64) error {
+		data, digest, err := readBytes(file, size)
+		if err != nil {
+			return err
+		}
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		if err = visit(data); err != nil {
+			return err
+		}
+		if sha256.Sum256(data) != digest {
+			return errUnsafe
+		}
+		return verifyAfterVisit(ctx, file, size, digest)
+	})
+}
+
+// ReadConversation compares the saved content digest even when timestamps
+// match. A cache hit reads one stream, with no session-sized allocation.
+// A miss decodes the same bytes used for the new fingerprint and verifies
+// the original file again before publishing anything.
+func ReadConversation(ctx context.Context, path, cached string, visit func([]byte) error) (string, bool, error) {
+	var digest string
+	var hit bool
+	err := withStableInput(ctx, path, MaxFileBytes, func(file *os.File, size int64) error {
+		if cached != "" {
+			first, err := streamHash(ctx, file, size)
+			if err != nil {
+				return err
+			}
+			digest = hex.EncodeToString(first)
+			if digest == cached {
+				hit = true
+				return nil
+			}
+			if _, err = file.Seek(0, io.SeekStart); err != nil {
+				return errUnsafe
+			}
+		}
+		data, sum, err := readBytes(file, size)
+		if err != nil {
+			return err
+		}
+		current := hex.EncodeToString(sum[:])
+		if digest != "" && current != digest {
+			return errUnsafe
+		}
+		digest = current
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		if err = visit(data); err != nil {
+			return err
+		}
+		return verifyAfterVisit(ctx, file, size, sum)
+	})
+	if err != nil {
+		return "", false, err
+	}
+	return digest, hit, nil
+}
+
+func readBytes(file *os.File, size int64) ([]byte, [sha256.Size]byte, error) {
+	data := make([]byte, size)
+	if _, err := io.ReadFull(file, data); err != nil {
+		return nil, [sha256.Size]byte{}, errUnsafe
+	}
+	return data, sha256.Sum256(data), nil
+}
+
+func streamHash(ctx context.Context, file *os.File, size int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	h := sha256.New()
+	if n, err := io.Copy(h, io.LimitReader(file, size+1)); err != nil || n != size {
+		return nil, errUnsafe
+	}
+	return h.Sum(nil), ctx.Err()
+}
+
+func verifyAfterVisit(ctx context.Context, file *os.File, size int64, digest [sha256.Size]byte) error {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return errUnsafe
+	}
+	check, err := streamHash(ctx, file, size)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(digest[:], check) {
+		return errUnsafe
+	}
+	return nil
+}
+
+func withStableInput(ctx context.Context, path string, limit int64, read func(*os.File, int64) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -94,30 +192,8 @@ func WithStableFile(ctx context.Context, path string, limit int64, visit func([]
 	if err != nil || !os.SameFile(fi, current) || !current.Mode().IsRegular() {
 		return errUnsafe
 	}
-	data := make([]byte, fi.Size())
-	if _, err = io.ReadFull(file, data); err != nil {
-		return errUnsafe
-	}
-	digest := sha256.Sum256(data)
-	if err = ctx.Err(); err != nil {
+	if err = read(file, fi.Size()); err != nil {
 		return err
-	}
-	if err = visit(data); err != nil {
-		return err
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if sha256.Sum256(data) != digest {
-		return errUnsafe
-	}
-	if _, err = file.Seek(0, io.SeekStart); err != nil {
-		return errUnsafe
-	}
-	check := sha256.New()
-	n, err := io.Copy(check, io.LimitReader(file, fi.Size()+1))
-	if err != nil || n != fi.Size() || !bytes.Equal(digest[:], check.Sum(nil)) {
-		return errUnsafe
 	}
 	after, err := fsutil.InspectNoFollow(path)
 	if err != nil || before != after || ordinaryDir(dir) != nil {

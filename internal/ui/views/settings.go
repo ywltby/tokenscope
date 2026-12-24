@@ -30,6 +30,7 @@ type SettingsView struct {
 	section                  int
 	scroll                   [sectionCount]pageScroll
 	resetOpen                bool
+	legacyIDEOpen            bool
 	resetApp                 model.AgentKind
 	legalOpen                bool
 	legal                    dialogs.LegalDocument
@@ -115,12 +116,18 @@ func (v *SettingsView) render(c *ui.Context, p theme.Tokens, m locales.Messages,
 			})
 		}
 	})
-	dialogs.SourceResetConfirm(c.Key("source-reset"), p, m, appName(v.resetApp), &v.resetOpen, func() {
+	dialogs.SourceResetConfirm(c.Key("source-reset"), p, m, appName(m, v.resetApp), &v.resetOpen, func() {
 		if b.Settings == nil {
 			return
 		}
 		if done := b.Settings.ResetSourceToDefault(v.resetApp); done != nil {
 			afterSourceChange(b, done, v.resetApp, false)
+		}
+	})
+	dialogs.LegacyIDEConfirm(c.Key("enable-legacy-ide"), p, m, &v.legacyIDEOpen, func() {
+		source := s.Sources[model.AntigravityIDE]
+		if b.Settings != nil && source.Enabled.Known && !source.Enabled.Value && !source.Enabled.Saving && !source.Resetting {
+			setSourceSwitch(b, model.AntigravityIDE, true)
 		}
 	})
 	dialogs.ShowLegal(c.Key("legal"), p, m, lang, v.legal, &v.legalOpen)
@@ -270,12 +277,14 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 				ctx := c.Key(id)
 				key := string(id) + "-"
 				item := s.Sources[id]
-				name := appName(id)
+				name := appName(m, id)
 				settingRow(ctx, p, name, i < len(agentIDs)-2, func() {
 					switchControl(ctx, p, name, item.Enabled.Value, !item.Enabled.Known || item.Enabled.Saving || item.Resetting, func(on bool) {
-						if done := b.Settings.SetSourceEnabled(id, on); done != nil {
-							afterSourceChange(b, done, id, on)
+						if id == model.AntigravityIDE && on {
+							v.legacyIDEOpen = true
+							return
 						}
+						setSourceSwitch(b, id, on)
 					})
 				})
 				writeFeedback(ctx.Key(key+"write"), p, m, item.Enabled.Saving || item.Resetting, item.Enabled.Err)
@@ -299,9 +308,24 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 	})
 }
 
+func setSourceSwitch(b *Business, id model.AgentKind, on bool) {
+	if done := b.Settings.SetSourceEnabled(id, on); done != nil {
+		afterSourceChange(b, done, id, on)
+	}
+}
+
 func afterSourceChange(b *Business, done <-chan struct{}, agent model.AgentKind, enabled bool) {
 	go func() {
 		<-done
+		if agent == model.AntigravityIDE && enabled {
+			state := b.Settings.Snapshot().Sources[agent].Enabled
+			if state.Err != nil || !state.Known || !state.Value || state.Saving {
+				return
+			}
+			if b.CollectLegacyIDE != nil {
+				b.CollectLegacyIDE()
+			}
+		}
 		if b.Resources != nil {
 			b.Resources.ReadSourceStatus()
 		}
@@ -309,14 +333,7 @@ func afterSourceChange(b *Business, done <-chan struct{}, agent model.AgentKind,
 			b.Auxiliary.LoadPaths()
 		}
 		if b.Dashboard != nil {
-			// The legacy IDE source collects once when its separate
-			// authorization is switched on; other source changes only need a
-			// refresh of already saved history.
-			if agent == model.AntigravityIDE && enabled {
-				b.Dashboard.Refresh(controller.RefreshManual)
-			} else {
-				b.Dashboard.Refresh(controller.RefreshAuto)
-			}
+			b.Dashboard.Refresh(controller.RefreshAuto)
 		}
 	}()
 }

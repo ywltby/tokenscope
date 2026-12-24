@@ -138,6 +138,15 @@ func (s *Service) readSourceStatuses(ctx context.Context, opts SummaryOptions, c
 	for i := range rows {
 		var current []SourceFault
 		switch rows[i].Agent {
+		case model.AntigravityIDE:
+			if rows[i].Enabled && rows[i].Files > 0 {
+				if _, err := prepareIDEReader(ctx, opts); err != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					current = []SourceFault{{Kind: FaultLegacyIDEUnavailable, WarningText: LegacyIDEUnavailable}}
+				}
+			}
 		case model.ZCode:
 			rows[i].ZCodeRuntimeRevision = revision
 			current = faults

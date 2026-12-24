@@ -2,8 +2,6 @@ package report
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"path/filepath"
 
@@ -12,30 +10,26 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source/antigravityide"
 )
 
-// antigravityIDEHash reads one stable file without decoding it so the cache
-// can fast-forward unchanged conversations. The stored fingerprint includes
-// this digest in addition to the ordinary stat stamp.
-func antigravityIDEHash(ctx context.Context, path string) (string, error) {
-	var digest string
-	err := antigravityide.WithStableFile(ctx, path, antigravityide.MaxFileBytes, func(raw []byte) error {
-		sum := sha256.Sum256(raw)
-		digest = hex.EncodeToString(sum[:])
-		return nil
-	})
-	return digest, err
+const LegacyIDEUnavailable = "无法确认本机安装的 Antigravity IDE 为 1.16.5，已跳过本轮读取。已保存的历史不受影响。"
+
+func prepareIDEReader(ctx context.Context, opts SummaryOptions) (context.Context, error) {
+	scope := antigravityide.LocalInstallation
+	if opts.AcceptanceRoot != "" {
+		scope = antigravityide.AcceptanceFixture
+	} else if opts.SourcePlans != nil {
+		scope = antigravityide.InjectedOnly
+	}
+	return antigravityide.PrepareReader(ctx, scope)
 }
 
-func parseAntigravityIDEFile(ctx context.Context, path string) (source.FileParse, error) {
+func readAntigravityIDEFile(ctx context.Context, path, cached string) (source.FileParse, bool, error) {
 	name := filepath.Base(path)
 	cascade := antigravityide.SessionName(name)
 	if cascade == "" {
-		return source.FileParse{}, fmt.Errorf("旧版 Antigravity IDE 会话文件名不在读取范围内")
+		return source.FileParse{}, false, fmt.Errorf("旧版 Antigravity IDE 会话文件名不在读取范围内")
 	}
 	var parsed source.FileParse
-	var digest string
-	err := antigravityide.WithStableFile(ctx, path, antigravityide.MaxFileBytes, func(raw []byte) error {
-		sum := sha256.Sum256(raw)
-		digest = hex.EncodeToString(sum[:])
+	digest, hit, err := antigravityide.ReadConversation(ctx, path, cached, func(raw []byte) error {
 		head, rows, groups, err := antigravityide.ParseConversation(ctx, cascade, raw)
 		if err != nil {
 			return err
@@ -59,13 +53,14 @@ func parseAntigravityIDEFile(ctx context.Context, path string) (source.FileParse
 			})
 		}
 		parsed = source.FileParse{
-			Events: events, AntigravityIDEGroups: groups, ContentSHA256: &digest,
+			Events: events, AntigravityIDEGroups: groups,
 			Stats: source.CollectStats{Events: uint64(len(events))},
 		}
 		return nil
 	})
 	if err != nil {
-		return source.FileParse{Stats: source.CollectStats{IOErrors: 1}}, err
+		return source.FileParse{Stats: source.CollectStats{IOErrors: 1}}, false, err
 	}
-	return parsed, nil
+	parsed.ContentSHA256 = &digest
+	return parsed, hit, nil
 }
