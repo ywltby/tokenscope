@@ -38,11 +38,12 @@
 - **DeepSeek Harness** 默认读取 `~/.dsh/sessions`。启动时追加 `DSH_HOME` 下的 `sessions`，支持绝对路径、`~`、`~/` 和 `~\`。空白值忽略，其他相对路径给出诊断。手动目录直接指向 `sessions`。
 - **Antigravity IDE 1.16.5**　默认关闭，关闭时不探测安装或会话目录。单独授权后仅处理 Windows 版 1.16.5 的兼容会话，详见 §2.9。
 - **ZCode** 默认读取 `~/.zcode/cli/db/db.sqlite`。可另外指定绝对数据库文件名，启动时优先取 `ZCODE_SESSION_DB_PATH`，未设置时才取 `ZCODE_SESSION_DB`。已有手动目录按 `<目录>/cli/db/db.sqlite` 解释。各文件可以处于同一父目录。
+- **Qoder 与 Qoder CN** 默认分别读取 `~/.qoder/projects` 与 `~/.qoder-cn/projects` 下二级目录的 `state.json`。
 - 设置页每个应用只显示总开关；旧有的自动发现、自定义目录及排除规则仍
   生效。处于自定义状态的应用才可确认「重置为默认」，清除该应用的自定义
   规则、保留总开关和已保存历史。生效目录见「用量数据 → 技术详情」。每轮
   采集先解析候选并冻结根集合，再整轮遍历（见 §2.2）。
-- `source_status` 按筛选范围返回状态和故障诊断。未筛选时涵盖十个应用，
+- `source_status` 按筛选范围返回状态和故障诊断。未筛选时涵盖十二个应用，
   供设置和总览共用。未安装、停用、可读空目录默认静默。明确配置的路径缺失、
   目录不可访问、跨应用根重叠及文件归属冲突都会提示。应用有可用日志时仍保留
   `ready` 与有效文件数，并列出其他故障。`CODEX_HOME` 两个候选之一可读时，
@@ -354,6 +355,13 @@ SQL NULL、空串和字面 `"NULL"` 分别保存。只改存在位也要复核�
 - **分组证据与冲突**　历史库 v10 新增 `antigravity_ide_groups`（会话、轨迹、组类型、全局组索引和本次采用的 `summary`/`detail` 层级）与 `antigravity_ide_group_responses`（组与响应关联）。同组 `summary` 必须保持同一响应 ID，`detail` 只允许在已保存响应集合上增加；层级切换、摘要 ID 改变或明细集合缩减保留旧事实、提示冲突并拒绝整个会话。相同 `responseId` 的四桶、时间或已确认模型冲突按同一规则处理。本轮多个候选对同一响应或组给出不同证据时不按文件遍历顺序选择赢家。
 - **写入与保留**　逐会话完成核对后，组证据、用量事件、别名、来源文件记录和成功指纹在同一事务提交；失败、超限或取消不登记成功指纹。指纹含大小、修改时间、文件 SHA-256 和解析修订。元数据和修订一致时流式核对摘要，命中即复用，不分配整份会话缓冲。新增会话和强制重读共用同一份内容计算摘要并解析，完成后复核文件身份、元数据和内容。关闭来源、删除文件或遇到不兼容版本不删除已保存事实。失败会话保留待重试，其他完整会话仍可入账。
 - **验证边界**　仅验证 Windows 旧版 1.16.5 的格式；目录名相同的新版桌面应用、其它 IDE 版本、ACP、附件、录制和图片不在读取范围。
+
+### 2.10 Qoder 与 Qoder CN
+
+- **范围与加密账本**：`qoder`（默认 `~/.qoder/projects`）与 `qoder-cn`（默认 `~/.qoder-cn/projects`）保持独立命名空间。仅扫描受控两级子目录 `<projectsRoot>/<project>/<session>/state.json`（跳过 symlink/junction 与 subagents 零值转录）；新版同级 `<session>.jsonl` 仅只读提取 `cwd` / `directories` 元字段用于校验 AES-256-GCM AAD `{sessionId, projectHash, segmentKey}`。
+- **运行期密钥恢复与隔离**：主密钥不写入 TokenScope。生产环境按需从本机安装的 `qoder-worker-runtime*.mjs` 只读提取；测试及验收构建禁止探测宿主注册表或真实安装目录，只使用注入密钥或验收根 `<root>/sources/<app>-install` 下的合成运行时。
+- **会话级累计与四桶归一**：每个非零 `Usage.Total` 会话以强身份 `(SessionID, SegmentKey)`（方案 `qoder-session`）记 1 条累计事件，四桶全零计入 `skipped_zero_usage`；`Input = max(0, input_tokens - cache_read_input_tokens)`，经 `ValidateBuckets()` 校验 `uint64` 上界。不把 `credits` 金额计为费用或 token。
+- **时间与模型口径**：时间戳优先取 `Usage.UpdatedAt`，依次回退顶层 `UpdatedAt` → `CreatedAt`，确保活跃续聊进入「当日 / 24h」。鉴于实采样本 `credits.byModel` 仅记录内部路由/档位别名（如 `dfmodel`、`gfmodel`、`qfmodel`、`hmodel`、`qmodel_latest`、`qmodel_latest_preview`、`auto` 等）且跨别名共享同一累计 `Total`，无法确认唯一真实模型名时统一标记 `Model = unknown` 与 `ModelMissing = true`（界面显示「未指定模型」，不计价）。续聊会话 `UpdatedAt` / `Revision` 推进且总量非递减时原地更新统计；较旧副本判为 stale；不可调和冲突或解密失败保留已采信事实、拒绝缓存成功指纹并输出诊断。
 
 ### 2.1 异常 token 算术（SF08）
 
@@ -971,7 +979,7 @@ v7 后新格式以强身份天然去重；弱记录（旧格式）沿用保守�
   成功采集的历史代次，失败时不清空。仅来源文件登记或诊断变化时，仍可更新界面中的
   文件数和告警。此时不推进用量代次，不发送用量更新通知，已打开的查询、分页和滚动位置
   均保持不变。界面以实际采集轮次显示正在读取、已更新或读取失败。
-- **设置页的计数**　「已采集文件」取历史库中的来源文件登记数。「已保存请求」取十个应用
+- **设置页的计数**　「已采集文件」取历史库中的来源文件登记数。「已保存请求」取十二个应用
   已保存的请求事实数，包含当前筛选之外的事实，日汇总行不计作请求。两个数来自同一
   只读快照。启动、定时、手动采集、重扫以及 CCS 导入成功后异步更新。点击「刷新」时
   按当前启用来源采集，不受汇总页的应用筛选影响。进入设置页不会触发 CCS 导入。
