@@ -90,7 +90,7 @@ func TestUISourceLayoutRejectsOldControlsAndWrongOrder(t *testing.T) {
 		{Label: "WorkBuddy", Role: "switch", Bounds: Rect{Y: 155, Width: 36, Height: 22}},
 		{Label: "WorkBuddy AI", Role: "switch", Bounds: Rect{Y: 190, Width: 36, Height: 22}},
 		{Label: "Antigravity CLI", Role: "switch", Bounds: Rect{Y: 225, Width: 36, Height: 22}},
-		{Label: "Antigravity IDE (Legacy)", Role: "switch", Bounds: Rect{Y: 260, Width: 36, Height: 22}},
+		{Label: uiLegacyIDEName, Role: "switch", Bounds: Rect{Y: 260, Width: 36, Height: 22}},
 		{Label: "CodeBuddy CLI", Role: "switch", Bounds: Rect{Y: 295, Width: 36, Height: 22}},
 		{Label: "ZCode", Role: "switch", Bounds: Rect{Y: 330, Width: 36, Height: 22}},
 		{Label: "DeepSeek Harness", Role: "switch", Bounds: Rect{Y: 365, Width: 36, Height: 22}},

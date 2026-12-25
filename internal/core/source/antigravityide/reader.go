@@ -7,9 +7,11 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/ywltby/tokenscope/internal/core/model"
 )
 
-const Version = "1.16.5"
+const Version = model.AntigravityIDEVersion
 
 // Bound both projected rows and page requests, including single-item pages.
 const (

@@ -271,7 +271,7 @@ func uiAppIconPixels(c *Case, tag string, dark bool, nodes []Node, img image.Ima
 			tile = color.NRGBA{A: 255}
 		case "DeepSeek Harness":
 			tile = color.NRGBA{R: 250, G: 250, B: 250, A: 255}
-		case "Antigravity IDE (Legacy)":
+		case uiLegacyIDEName:
 			tile = color.NRGBA{R: 20, G: 32, B: 51, A: 255}
 		}
 		tilePixels := 0
@@ -316,7 +316,7 @@ func uiAppIconPixels(c *Case, tag string, dark bool, nodes []Node, img image.Ima
 					if int(p.B)-int(p.R) > 65 && p.B > 180 {
 						counts[app]++
 					}
-				case "Antigravity IDE (Legacy)":
+				case uiLegacyIDEName:
 					// Dark roundel with a pale arch and blue terminal badge.
 					if p.R > 200 && p.G > 220 && p.B > 235 {
 						counts[app]++

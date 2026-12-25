@@ -119,13 +119,13 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			return
 		case aggregate.ByModel:
 			v.spec.Events.Model = &key
-			v.drillLabel = groupLabel(g, by, m)
+			v.drillLabel = groupLabel(g, by)
 		case aggregate.ByProject:
 			v.spec.Events.Project = &key
-			v.drillLabel = groupLabel(g, by, m)
+			v.drillLabel = groupLabel(g, by)
 		default:
 			v.spec.Events.Day = &key
-			v.drillLabel = groupLabel(g, by, m)
+			v.drillLabel = groupLabel(g, by)
 		}
 		v.updateDrill(b)
 	}
@@ -172,7 +172,7 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 		helpPopover(c.Key("heading"), p, m.Aggregation(), m.AggregationHelp(), 17, false, func() {
 			ui.Text(c, m.CollectionStats()).FontWeight(600)
 			for _, s := range d.Summary.Sources {
-				ui.Text(c, m.CollectionCount(appName(m, s.Agent), format.Count(s.Stats.FilesScanned), format.Count(s.Stats.Events)))
+				ui.Text(c, m.CollectionCount(appName(s.Agent), format.Count(s.Stats.FilesScanned), format.Count(s.Stats.Events)))
 			}
 			ui.Text(c, m.AggregationHelp()).FontWeight(600)
 			ui.Text(c, m.AggregateSemantics())
@@ -239,9 +239,9 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			return row.TS
 		case 1:
 			if row.Rollup != nil {
-				return appName(m, row.Agent) + " · CCS"
+				return appName(row.Agent) + " · CCS"
 			}
-			return appName(m, row.Agent)
+			return appName(row.Agent)
 		case 2:
 			if row.ModelMissing {
 				return m.UnknownModel()

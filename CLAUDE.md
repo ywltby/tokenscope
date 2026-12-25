@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目目标
 
-**TokenScope** 是 Windows 本地 AI 编程工具用量统计应用。产品形态是 Go + MyGo Native UI 桌面窗口，支持 Claude Code、Codex、WorkBuddy 国内版、WorkBuddy AI 国际版、Antigravity CLI、Antigravity IDE（旧版，默认关闭）、CodeBuddy CLI、ZCode、DeepSeek Harness 和 Xiaomi MiMo。只读发现与解析来源，统一保存精简用量，按日、模型、项目和应用查看 token、请求数及估算费用。
+**TokenScope** 是 Windows 本地 AI 编程工具用量统计应用。产品形态是 Go + MyGo Native UI 桌面窗口，支持 Claude Code、Codex、WorkBuddy 国内版、WorkBuddy AI 国际版、Antigravity CLI、Antigravity IDE 1.16.5（默认关闭）、CodeBuddy CLI、ZCode、DeepSeek Harness 和 Xiaomi MiMo。只读发现与解析来源，统一保存精简用量，按日、模型、项目和应用查看 token、请求数及估算费用。
 
 布局与操作见 [DESIGN.md](DESIGN.md)，统计语义见 [docs/stats-semantics.md](docs/stats-semantics.md)，进度与尚待取证事项见 [计划总账](docs/plans/README.md)。CCS 数据只在用户从设置页明确开始导入后读取，不作为默认发现源。本机 Claude Code 可以经 cc-switch 路由到任意模型（如 `grok-4.5-build`），解析与计价不得假定模型名格式。
 
@@ -31,7 +31,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **设置事务（SF02）**：全部应用内设置写者走 `settings.Update` 读改写锁（原子替换保留）；外部编辑器不受锁约束，勿与 GUI 同时写。日志初始化可失败（SF06）：降级 stderr 不阻断启动。
 - **桌面壳**：MyGo Native UI 是唯一产品界面。关窗三态仍是每次询问、最小化到托盘、直接退出，记忆值为 `settings.toml` 的 `close_action`。同意前强制走隐私退出确认、不读记忆动作、不写窗口状态；同意后才启动托盘、自启、窗口恢复、后台采集与价格同步。
 - **GUI 主线程纪律**：扫描、解析、缓存、SQL、价格联网移出渲染线程。状态由应用控制器协调，界面经 MyGo 线程安全的失效通知刷新；不在 painter 或点击事件里同步跑重活。JSONL/JSON 用真正的解析器，不用字符串替换推导业务字段。
-- **候选 agent**：当前支持 Claude Code、Codex、WorkBuddy（`~/.workbuddy`）、WorkBuddy AI（`~/.workbuddy-ai`）、Antigravity CLI（`~/.gemini/antigravity-cli`）、Antigravity IDE（旧版，`~/.gemini/antigravity/conversations`，默认关闭、单独授权）、CodeBuddy CLI（`~/.codebuddy/projects`）、ZCode（`~/.zcode/cli/db/db.sqlite`）、DeepSeek Harness（`~/.dsh/sessions`）与 Xiaomi MiMo（`~/.local/share/mimocode/mimocode.db`）；Antigravity 桌面版/ACP、Gemini CLI、OpenCode 等不是已接入来源。其余候选按 `docs/plans/README.md` 中用户确认的排期推进。
+- **候选 agent**：当前支持 Claude Code、Codex、WorkBuddy（`~/.workbuddy`）、WorkBuddy AI（`~/.workbuddy-ai`）、Antigravity CLI（`~/.gemini/antigravity-cli`）、Antigravity IDE 1.16.5（`~/.gemini/antigravity/conversations`，默认关闭、单独授权）、CodeBuddy CLI（`~/.codebuddy/projects`）、ZCode（`~/.zcode/cli/db/db.sqlite`）、DeepSeek Harness（`~/.dsh/sessions`）与 Xiaomi MiMo（`~/.local/share/mimocode/mimocode.db`）；Antigravity 桌面版/ACP、Gemini CLI、OpenCode 等不是已接入来源。其余候选按 `docs/plans/README.md` 中用户确认的排期推进。
 
 ## Go 工具链与常用命令
 
@@ -75,7 +75,7 @@ go tool mygo build -platform windows/amd64
 - 新适配器测试三件套：路径发现（含目录不存在的情形）、典型日志解析、畸形行容错（坏行跳过并计数，不 panic）。
 - **WorkBuddy 口径要点（WB03/WB09）**：只读 `projects/` 下的 `*.jsonl`（主文件与 `<sessionId>/subagents/agent-*.jsonl`），不打开 `workbuddy.db`、不读 `traces/`、`file-history/`、`models.json`；一次调用 = 一行 = 一个 `providerData.messageId`（跨文件全局唯一），三处用量容器只取 `rawUsage` 一处；缓存真值只在 `prompt_tokens_details.cached_tokens`（缺失回退 `prompt_cache_hit_tokens`），`input = prompt − cached`（OpenAI 语义）、输出不叠加 reasoning；失败调用（`status: incomplete`）与无 `messageId` 用量行不补造事件；模型取 `providerData.model`（缺失回退 `requestModelId`）；云端会话本机无用量记录，不在统计范围。权威口径见 `docs/stats-semantics.md` §2.3。
 - **Antigravity CLI 口径要点**：请求与四桶只来自目标 `transcript.jsonl`。工作区摘要与候选步骤的会话库均取受保护的只读内存快照，分别限定两列及 `steps.metadata` / `gen_metadata.data`。后者只给转写仍缺模型的同一步补值，不覆写已知转写和 checkpoint，不为无候选会话读库。冻结映射、FRESH 四桶、同会话步骤强身份、哈希复核门控和显式退选见 `docs/stats-semantics.md` §2.4、§3.3.2。`unknown` 不借名、不计价。专项本机真实数据对账仅在明确授权时单独执行，全部历史库、缓存、价格与脚本输出隔离；不使用会写真实缓存的预热命令。只回填脱敏计数、采样时刻与一致输入清单摘要前 12 位，不保留真实正文或路径。
-- **Antigravity IDE（旧版）口径要点**：与 CLI 分列，默认关闭。每次在界面开启需单独确认，保存成功后独立采集，不改变汇总筛选。关闭时不探测安装或会话。只枚举配置根或默认根下 `conversations` 的直接子文件。先核对 Windows 安装为 1.16.5，再逐份校验会话，仅在本进程内处理。不内置生产回退凭据，验收使用独立合成数据。响应 ID 是应用内强身份，`antigravity_ide_groups` 与 `antigravity_ide_group_responses` 保存分组层级和关联，汇总/明细切换等不可证明的层级变化保留旧事实并拒绝整个会话。详见 `docs/stats-semantics.md` §2.9。
+- **Antigravity IDE 1.16.5 口径要点**：与 CLI 分列，默认关闭。每次在界面开启需单独确认，保存成功后独立采集，不改变汇总筛选。关闭时不探测安装或会话。只枚举配置根或默认根下 `conversations` 的直接子文件。先核对 Windows 安装为 1.16.5，再逐份校验会话，仅在本进程内处理。不内置生产回退凭据，验收使用独立合成数据。响应 ID 是应用内强身份，`antigravity_ide_groups` 与 `antigravity_ide_group_responses` 保存分组层级和关联，汇总/明细切换等不可证明的层级变化保留旧事实并拒绝整个会话。详见 `docs/stats-semantics.md` §2.9。
 - **数据源与隐私门禁**：设置页提供十个应用总开关。仅遇已有旧自定义配置才显示重置，确认后用 `ResetSourceToDefault` 保留该应用最新总开关、其他应用配置和全部历史。设置和汇总页共用 `SourceStatus.Diagnostics`，技术详情展示完整生效目录。修订 **11** 过闸前不读写业务数据、不迁移旧偏好；旧修订 1–10 和损坏设置都不挂载业务界面。
 - **精确计费**：USD 单价、金额与累计均使用 `Decimal`，日汇总费率裁决用 `BigRat`，不以浮点容差判相等。JSON/TOML 从原文解析，金额以精确十进制值传递，序列化为字符串。CCS 原费用保存在既有 TEXT 列；重导旧批次若仅有浮点舍入差异，原位补齐精度但不改变原批次覆盖边界。官方优先规则使用 v13 价格索引，旧索引从本地来源重建，不迁移设置/历史表。
 - 合成夹具在 `testdata/fixtures/`，离线金标在 `testdata/golden/`，`TestGoldenReplay` 不依赖旧工具链。已有测试通过不代表目标被覆盖，跨日、时区、去重及精确费用须有定向回归。原生界面以[39 项交互台账](internal/ui/views/interaction-contracts.tsv)核对，不能用编译结果代替交互。

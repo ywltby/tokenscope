@@ -37,26 +37,26 @@ func Discover(root string) (files, diagnostics []string) {
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {
-		diagnostics = append(diagnostics, "无法访问旧版 Antigravity IDE 会话目录")
+		diagnostics = append(diagnostics, "无法访问 "+model.AntigravityIDEName+" 会话目录")
 		return nil, diagnostics
 	}
 	if ordinaryDir(dir) != nil {
-		diagnostics = append(diagnostics, "旧版 Antigravity IDE 会话目录不是受保护的普通目录")
+		diagnostics = append(diagnostics, model.AntigravityIDEName+" 会话目录不是受保护的普通目录")
 		return nil, diagnostics
 	}
 	d, err := os.Open(dir)
 	if err != nil {
-		diagnostics = append(diagnostics, "无法打开旧版 Antigravity IDE 会话目录")
+		diagnostics = append(diagnostics, "无法打开 "+model.AntigravityIDEName+" 会话目录")
 		return nil, diagnostics
 	}
 	defer d.Close()
 	entries, err := d.ReadDir(maxConversationFiles + 1)
 	if err != nil && !errors.Is(err, io.EOF) {
-		diagnostics = append(diagnostics, "无法枚举旧版 Antigravity IDE 会话目录")
+		diagnostics = append(diagnostics, "无法枚举 "+model.AntigravityIDEName+" 会话目录")
 		return nil, diagnostics
 	}
 	if len(entries) > maxConversationFiles {
-		diagnostics = append(diagnostics, "旧版 Antigravity IDE 会话文件超过读取上限，已跳过其余文件")
+		diagnostics = append(diagnostics, model.AntigravityIDEName+" 会话文件超过读取上限，已跳过其余文件")
 		entries = entries[:maxConversationFiles]
 	}
 	for _, entry := range entries {

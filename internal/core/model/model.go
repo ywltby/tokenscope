@@ -22,6 +22,12 @@ const (
 	CodexUnknownModel = "(unknown)"
 )
 
+// The supported IDE version is part of the display name, never the stored ID.
+const (
+	AntigravityIDEVersion = "1.16.5"
+	AntigravityIDEName    = "Antigravity IDE " + AntigravityIDEVersion
+)
+
 // AgentKind is the persistent identifier of a supported source.
 type AgentKind string
 

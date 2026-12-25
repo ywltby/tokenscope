@@ -60,7 +60,7 @@ func (v *SettingsView) usage(c *ui.Context, p theme.Tokens, m locales.Messages, 
 					ui.Text(c, m.NoPaths())
 				}
 				for _, path := range info.Value {
-					ui.Text(c, appName(m, model.AgentKind(path.App))).FontWeight(600)
+					ui.Text(c, appName(model.AgentKind(path.App))).FontWeight(600)
 					ui.Text(c, path.Path).Selectable().FillWidth()
 				}
 			}

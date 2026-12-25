@@ -233,7 +233,7 @@ func TestSettingsSourceResetCancellationAndPersistence(t *testing.T) {
 	click(t, tt, "Settings")
 	click(t, tt, "Data sources")
 	name := present(t, tt, "Automatic read interval")
-	for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "Antigravity IDE (Legacy)", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo"} {
+	for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "Antigravity IDE 1.16.5", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo"} {
 		n, ok := tt.AccessByRole(ui.RoleSwitch, app)
 		if !ok || n.Bounds.Y <= name.Y {
 			t.Fatalf("source switch %q: %+v", app, n)
@@ -407,7 +407,7 @@ func TestLegacyIDEStatusLocalized(t *testing.T) {
 	for _, locale := range []string{"en", "zh-Hans"} {
 		m := locales.In(locale)
 		items := sourceNotices(m, rows)
-		if len(items) != 1 || items[0].Text != m.LegacyIDEUnavailable() || !strings.Contains(items[0].Text, "1.16.5") {
+		if len(items) != 1 || items[0].Text != m.LegacyIDEUnavailable(model.AntigravityIDEName) || !strings.Contains(items[0].Text, "1.16.5") {
 			t.Fatalf("unexpected %s installation notice: %+v", locale, items)
 		}
 	}
@@ -433,14 +433,14 @@ func TestLegacyIDEConfirmBeforeSave(t *testing.T) {
 		click(t, tt, "Settings")
 		click(t, tt, "Data sources")
 		toggle := func() {
-			n, ok := tt.AccessByRole(ui.RoleSwitch, "Antigravity IDE (Legacy)")
+			n, ok := tt.AccessByRole(ui.RoleSwitch, "Antigravity IDE 1.16.5")
 			if !ok {
 				t.Fatal("missing legacy IDE switch")
 			}
 			tt.ClickAt(n.Bounds.X+n.Bounds.W/2, n.Bounds.Y+n.Bounds.H/2)
 		}
 		toggle()
-		present(t, tt, "Enable legacy IDE usage?")
+		present(t, tt, "Enable usage tracking for Antigravity IDE 1.16.5?")
 		click(t, tt, "Cancel")
 		if saved.Load() != 0 || scans.Load() != 0 || c.Snapshot().Sources[model.AntigravityIDE].Enabled.Value {
 			t.Fatal("cancel wrote settings or started collection")
@@ -464,7 +464,7 @@ func TestLegacyIDEConfirmBeforeSave(t *testing.T) {
 				t.Fatal("disable scanned again")
 			}
 			toggle()
-			present(t, tt, "Enable legacy IDE usage?")
+			present(t, tt, "Enable usage tracking for Antigravity IDE 1.16.5?")
 		}
 	}
 }

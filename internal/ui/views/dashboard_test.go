@@ -129,10 +129,7 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 		if !ok {
 			t.Fatalf("no all-app icon: %v", tt.Texts())
 		}
-		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "Antigravity IDE (Legacy)", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo"} {
-			if tc.locale == "zh-Hans" && app == "Antigravity IDE (Legacy)" {
-				app = "Antigravity IDE（旧版）"
-			}
+		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "Antigravity IDE 1.16.5", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo"} {
 			n, ok := tt.AccessByRole(ui.RoleRadio, app)
 			if !ok || n.Description != app || n.Bounds.Y != first.Bounds.Y || n.Bounds.H != 32 || n.Bounds.W < 32 || n.Bounds.X+n.Bounds.W > float32(tc.w) {
 				t.Fatalf("icon %q outside row: %+v", app, n)
@@ -327,7 +324,7 @@ func TestDashboardCyclesAllAppFilters(t *testing.T) {
 		{"WorkBuddy", model.WorkBuddy},
 		{"WorkBuddy AI", model.WorkBuddyAI},
 		{"Antigravity CLI", model.AntigravityCLI},
-		{"Antigravity IDE (Legacy)", model.AntigravityIDE},
+		{"Antigravity IDE 1.16.5", model.AntigravityIDE},
 		{"CodeBuddy CLI", model.CodeBuddyCLI},
 		{"ZCode", model.ZCode},
 		{"DeepSeek Harness", model.DeepSeekHarness},
@@ -355,7 +352,7 @@ func TestCodeBuddyFilterWithKeyboard(t *testing.T) {
 	b.OnQueryChange = func(current report.SummaryOptions) { options = current }
 	tt := newViewTester(readyRoot(t, b).Render, 980, 620)
 	tt.SetLocale("en")
-	click(t, tt, "Antigravity IDE (Legacy)")
+	click(t, tt, "Antigravity IDE 1.16.5")
 	tt.Key(0, ui.KeyRight)
 	last, ok := tt.AccessByRole(ui.RoleRadio, "CodeBuddy CLI")
 	if !ok || !last.Focused || !last.Checked || options.Agent == nil || *options.Agent != model.CodeBuddyCLI {

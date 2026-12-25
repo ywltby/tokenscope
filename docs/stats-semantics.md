@@ -29,7 +29,7 @@
   的 `history.jsonl` 当作 rollout）。
 - **Xiaomi MiMo** 默认检查 `~/.local/share/mimocode/mimocode.db` 及同目录的 `mimocode-<通道>.db`。环境数据目录按绝对 `MIMOCODE_HOME/data`、`XDG_DATA_HOME/mimocode`、默认目录的顺序解析，保留默认历史。`MIMOCODE_DB` 支持绝对路径或数据目录内的相对路径，不读取 `:memory:`。同一文件只读一次。停用后不探测。
 - **DeepSeek Harness** 默认读取 `~/.dsh/sessions`。启动时追加 `DSH_HOME` 下的 `sessions`，支持绝对路径、`~`、`~/` 和 `~\`。空白值忽略，其他相对路径给出诊断。手动目录直接指向 `sessions`。
-- **旧版 Antigravity IDE**　默认关闭，关闭时不探测安装或会话目录。单独授权后仅处理 Windows 版 1.16.5 的兼容会话，详见 §2.9。
+- **Antigravity IDE 1.16.5**　默认关闭，关闭时不探测安装或会话目录。单独授权后仅处理 Windows 版 1.16.5 的兼容会话，详见 §2.9。
 - **ZCode** 默认读取 `~/.zcode/cli/db/db.sqlite`。可另外指定绝对数据库文件名，启动时优先取 `ZCODE_SESSION_DB_PATH`，未设置时才取 `ZCODE_SESSION_DB`。已有手动目录按 `<目录>/cli/db/db.sqlite` 解释。各文件可以处于同一父目录。
 - 设置页每个应用只显示总开关；旧有的自动发现、自定义目录及排除规则仍
   生效。处于自定义状态的应用才可确认「重置为默认」，清除该应用的自定义
@@ -336,7 +336,7 @@ SQL NULL、空串和字面 `"NULL"` 分别保存。只改存在位也要复核�
 
 每条消息、部件或导入清单的 JSON 上限为 16 MiB。单库最多暂存 10 万条观察或 64 MiB，整轮 MiMo 采集最多 20 万条观察或 128 MiB。任一项超过上限时，该轮 MiMo 不提交，界面提示实测值与上限。观察数包含已确认导入和待核对标记。字节预算估算目录、事件、索引和佐证占用，可能先于条数到限。数据库整体大小不作为拒读条件。
 
-### 2.9 Antigravity IDE（旧版，Windows 1.16.5）
+### 2.9 Antigravity IDE 1.16.5（Windows）
 
 - **范围**　与 Antigravity CLI 分列，默认关闭。每次在界面确认开启并保存成功后，单独采集一次，不改变汇总筛选。只枚举默认根 `~/.gemini/antigravity` 或配置根的 `conversations` 下直接的 `.pb` 文件，也允许配置根指向该会话目录。关闭时不探测安装或会话。读取在本进程内完成，不启动其他程序，也不联网。
 - **安装与版本**　发现会话后，通过 Windows 安装信息、常用安装目录及产品元数据核对产品名和 1.16.5 版本。未确认兼容安装或所需安装组件不可用时跳过读取并提示，保留已有历史。会话文件不提供写入版本，仍须逐份核对结构和内容。

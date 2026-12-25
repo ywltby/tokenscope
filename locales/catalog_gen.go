@@ -584,31 +584,21 @@ func (msgs Messages) CloseNote() string {
 	return Catalog.Format(msgs.locale, "closeNote", nil)
 }
 
-// LegacyIDEName says "Antigravity IDE（旧版）"
+// LegacyIDEConfirmTitle says "开启 {app} 用量读取？"
 // in the language the app shows.
-func LegacyIDEName() string { return In(i18n.Locale()).LegacyIDEName() }
+func LegacyIDEConfirmTitle(app string) string { return In(i18n.Locale()).LegacyIDEConfirmTitle(app) }
 
-// LegacyIDEName says "Antigravity IDE（旧版）"
+// LegacyIDEConfirmTitle says "开启 {app} 用量读取？"
 // in the language of msgs.
-func (msgs Messages) LegacyIDEName() string {
-	return Catalog.Format(msgs.locale, "legacyIDEName", nil)
+func (msgs Messages) LegacyIDEConfirmTitle(app string) string {
+	return Catalog.Format(msgs.locale, "legacyIDEConfirmTitle", map[string]any{"app": app})
 }
 
-// LegacyIDEConfirmTitle says "开启旧版 IDE 用量读取？"
-// in the language the app shows.
-func LegacyIDEConfirmTitle() string { return In(i18n.Locale()).LegacyIDEConfirmTitle() }
-
-// LegacyIDEConfirmTitle says "开启旧版 IDE 用量读取？"
-// in the language of msgs.
-func (msgs Messages) LegacyIDEConfirmTitle() string {
-	return Catalog.Format(msgs.locale, "legacyIDEConfirmTitle", nil)
-}
-
-// LegacyIDEConfirmScope says "仅支持 Windows 版 Antigravity 1.16.5。应用会核对本机安装，读取 ~/.gemini/antigravity/conversations/ …"
+// LegacyIDEConfirmScope says "仅支持 Windows。应用会核对本机安装，读取 ~/.gemini/antigravity/conversations/ …"
 // in the language the app shows.
 func LegacyIDEConfirmScope() string { return In(i18n.Locale()).LegacyIDEConfirmScope() }
 
-// LegacyIDEConfirmScope says "仅支持 Windows 版 Antigravity 1.16.5。应用会核对本机安装，读取 ~/.gemini/antigravity/conversations/ …"
+// LegacyIDEConfirmScope says "仅支持 Windows。应用会核对本机安装，读取 ~/.gemini/antigravity/conversations/ …"
 // in the language of msgs.
 func (msgs Messages) LegacyIDEConfirmScope() string {
 	return Catalog.Format(msgs.locale, "legacyIDEConfirmScope", nil)
@@ -634,14 +624,14 @@ func (msgs Messages) LegacyIDEEnable() string {
 	return Catalog.Format(msgs.locale, "legacyIDEEnable", nil)
 }
 
-// LegacyIDEUnavailable says "无法确认本机安装的 Antigravity IDE 为 1.16.5，已跳过本轮读取。已保存的历史不受影响。"
+// LegacyIDEUnavailable says "无法确认本机已安装 {app}，已跳过本轮读取。已保存的历史不受影响。"
 // in the language the app shows.
-func LegacyIDEUnavailable() string { return In(i18n.Locale()).LegacyIDEUnavailable() }
+func LegacyIDEUnavailable(app string) string { return In(i18n.Locale()).LegacyIDEUnavailable(app) }
 
-// LegacyIDEUnavailable says "无法确认本机安装的 Antigravity IDE 为 1.16.5，已跳过本轮读取。已保存的历史不受影响。"
+// LegacyIDEUnavailable says "无法确认本机已安装 {app}，已跳过本轮读取。已保存的历史不受影响。"
 // in the language of msgs.
-func (msgs Messages) LegacyIDEUnavailable() string {
-	return Catalog.Format(msgs.locale, "legacyIDEUnavailable", nil)
+func (msgs Messages) LegacyIDEUnavailable(app string) string {
+	return Catalog.Format(msgs.locale, "legacyIDEUnavailable", map[string]any{"app": app})
 }
 
 // ResetSource says "重置为默认"
