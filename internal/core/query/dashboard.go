@@ -40,7 +40,7 @@ func (s *Snapshot) dashboardChecksum(ctx context.Context, d savedDashboard) (str
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal([]any{"dashboard-summary-v3", s.generation, count, highest, p.Agent, p.PricingRevision,
+	raw, err := json.Marshal([]any{"dashboard-summary-v4", s.generation, count, highest, p.apps(), p.PricingRevision,
 		p.TZLabel, p.Timezone.String(), p.RollupSelection, d.Rows, d.RecordBytes, d.Groups})
 	if err != nil {
 		return "", err
@@ -185,7 +185,7 @@ func (s *Snapshot) earlyPage(ctx context.Context, filter EventFilter) (EventList
 		}
 		after = &last.QueryRow
 	}
-	rows, err := s.prepared.Read.DashboardPage(ctx, s.prepared.Agent, after, n)
+	rows, err := s.prepared.Read.DashboardPage(ctx, s.prepared.apps(), after, n)
 	if err != nil {
 		return EventList{}, true, err
 	}

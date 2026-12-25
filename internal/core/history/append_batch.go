@@ -57,7 +57,7 @@ func (b *appendBatch) stop(conn *sql.Conn) {
 
 // AddedRows proves that the original visible rows are still unchanged and
 // returns the additional row keys. Never infer this from MAX(id) or time.
-func (s *ReadSnapshot) AddedRows(ctx context.Context, previous *ReadSnapshot, from, to uint64, app *model.AgentKind) ([]QueryRow, bool, error) {
+func (s *ReadSnapshot) AddedRows(ctx context.Context, previous *ReadSnapshot, from, to uint64, apps QueryApps) ([]QueryRow, bool, error) {
 	if previous == nil || s.owner == nil || s.owner != previous.owner {
 		return nil, false, nil
 	}
@@ -78,7 +78,7 @@ func (s *ReadSnapshot) AddedRows(ctx context.Context, previous *ReadSnapshot, fr
 			return nil, false, nil
 		}
 		for _, r := range rows {
-			if (app != nil && r.App != app.String()) || (r.App != model.ClaudeCode.String() && r.OriginRank < 1) {
+			if !apps.Includes(model.AgentKind(r.App)) || (r.App != model.ClaudeCode.String() && r.OriginRank < 1) {
 				continue
 			}
 			out = append(out, QueryRow{ID: r.ID, TS: time.Unix(r.TsSeconds, r.TsNanos).UTC(), RecordID: queryText(r.RecordID, "")})

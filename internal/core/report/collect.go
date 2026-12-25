@@ -372,7 +372,7 @@ func sourceDisplayName(a model.AgentKind) string {
 	case model.AntigravityCLI:
 		return "Antigravity CLI"
 	case model.AntigravityIDE:
-		return "Antigravity IDE (旧版)"
+		return model.AntigravityIDEName
 	case model.CodeBuddyCLI:
 		return "CodeBuddy CLI"
 	default:

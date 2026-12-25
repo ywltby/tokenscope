@@ -146,7 +146,7 @@ func loadAntigravityIDEStoredGroups(ctx context.Context, q *sqlcgen.Queries, cas
 			case "detail":
 				detailed = true
 			default:
-				return nil, fmt.Errorf("旧版 Antigravity IDE 组层级无效：%q", row.Level)
+				return nil, fmt.Errorf(model.AntigravityIDEName+" 组层级无效：%q", row.Level)
 			}
 			groups[ideGroupKey{row.CascadeID, row.TrajectoryID, row.Kind, row.GroupIndex}] = ideGroupEvidence{detailed: detailed}
 		}
@@ -158,7 +158,7 @@ func loadAntigravityIDEStoredGroups(ctx context.Context, q *sqlcgen.Queries, cas
 			key := ideGroupKey{row.CascadeID, row.TrajectoryID, row.Kind, row.GroupIndex}
 			group, ok := groups[key]
 			if !ok {
-				return nil, errors.New("旧版 Antigravity IDE 组响应证据缺少组层级")
+				return nil, errors.New(model.AntigravityIDEName + " 组响应证据缺少组层级")
 			}
 			group.ids = append(group.ids, row.ResponseID)
 			groups[key] = group
@@ -263,13 +263,13 @@ func writeAntigravityIDEGroups(ctx context.Context, q *sqlcgen.Queries, files []
 		return false, err
 	}
 	if len(conflicts) != 0 {
-		return false, errors.New("旧版 Antigravity IDE 分组证据冲突，拒绝整批写入")
+		return false, errors.New(model.AntigravityIDEName + " 分组证据冲突，拒绝整批写入")
 	}
 	changed := false
 	for _, file := range selected {
 		groups, ok := normalizeAntigravityIDEGroups(file.AntigravityIDEGroups)
 		if !ok {
-			return false, errors.New("旧版 Antigravity IDE 分组证据无效")
+			return false, errors.New(model.AntigravityIDEName + " 分组证据无效")
 		}
 		for _, key := range sortedIDEGroupKeys(groups) {
 			evidence := groups[key]
@@ -378,7 +378,7 @@ func checkAntigravityIDECandidates(ctx context.Context, q *sqlcgen.Queries, cand
 	for index, candidate := range candidates {
 		for _, event := range candidate.Events {
 			if event.Agent != model.AntigravityIDE {
-				return nil, fmt.Errorf("旧版 Antigravity IDE 候选包含其它来源：%s", event.Agent)
+				return nil, fmt.Errorf(model.AntigravityIDEName+" 候选包含其它来源：%s", event.Agent)
 			}
 			scheme, value, ok := event.NativeIdentity()
 			if !ok {

@@ -181,7 +181,7 @@ func TestRollupSelectionKeepsSameDayModelSeparateAcrossSourceZones(t *testing.T)
 		t.Fatalf("persist two providers in different source zones: %+v: %v", written, err)
 	}
 	read := rollupTestRead(t, h)
-	rows, err := read.DailyRollups(ctx, nil)
+	rows, err := read.DailyRollups(ctx, history.QueryApps{})
 	if err != nil || len(rows) != 2 || rows[0].SourceTZ != "UTC" || rows[1].SourceTZ != "Asia/Shanghai" {
 		t.Fatalf("frozen rollups = %+v: %v", rows, err)
 	}

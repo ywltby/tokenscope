@@ -911,10 +911,7 @@ func businessIdentityHistory(c *Case) (err error) {
 	if err = businessGoSummary(s); err != nil {
 		return err
 	}
-	if err = businessAppFilter(s, "Claude Code"); err != nil {
-		return err
-	}
-	if err = uiWaitRequests(s, 8, 8*time.Second); err != nil {
+	if err = uiWaitHiddenSources(s, 15, "Claude Code"); err != nil {
 		return err
 	}
 	after, err := readIdentityFacts(c.Ctx, businessHistory(c))
@@ -922,7 +919,7 @@ func businessIdentityHistory(c *Case) (err error) {
 		return err
 	}
 	if err = businessCheck(c, "source_disable_keeps_history", reflect.DeepEqual(baseline, after),
-		"禁用配置已落盘，Claude 历史筛选仍显示 8 条，全部历史事实逐条未改变"); err != nil {
+		"停用 Claude Code 后图标隐藏，汇总从 23 条减至 15 条，库中 23 条历史逐条未变"); err != nil {
 		return err
 	}
 	if err = s.Capture("ui-identity-history-retained"); err != nil {

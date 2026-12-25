@@ -71,6 +71,86 @@ func TestCacheReadCoalescesInvalidationsAndDropsLateValue(t *testing.T) {
 	}
 }
 
+func TestDashboardKeepsSourceVisibleUntilSaveSucceeds(t *testing.T) {
+	v := DashboardView{}
+	var refreshes int
+	b := &Business{OnQueryChange: func(report.SummaryOptions) { refreshes++ }}
+	set := func(saving, enabled bool, err error) {
+		v.syncSources(b, controller.SettingsSnapshot{Sources: map[model.AgentKind]controller.SourceSettingState{
+			model.Codex: {Enabled: controller.SettingState[bool]{Known: true, Saving: saving, Value: enabled, Err: err}},
+		}})
+	}
+	set(true, false, nil)
+	set(false, true, errors.New("rejected"))
+	if refreshes != 0 || v.spec.Options.DisabledApps.Contains(model.Codex) {
+		t.Fatal("unsaved setting affected dashboard")
+	}
+	set(false, false, nil)
+	set(false, false, nil)
+	if refreshes != 1 || !v.spec.Options.DisabledApps.Contains(model.Codex) {
+		t.Fatal("confirmed change was not applied once")
+	}
+}
+
+func TestDashboardAllDisabledHasOnlyAllAppsAndGuidance(t *testing.T) {
+	b, f := testUsage(t)
+	for _, app := range model.AgentKinds() {
+		b.Initial.Options.DisabledApps.Set(app, true)
+	}
+	f.r.Groups = nil
+	f.events = nil
+	<-b.Dashboard.SetQuery(b.Initial)
+	tt := newViewTester(readyRoot(t, b).Render, 980, 620)
+	tt.SetLocale("en")
+	present(t, tt, "No apps enabled")
+	if n, ok := tt.AccessByRole(ui.RoleRadio, "All apps"); !ok || !n.Checked {
+		t.Fatal("all-apps entry missing or deselected")
+	}
+	for _, app := range model.AgentKinds() {
+		if _, ok := tt.AccessByRole(ui.RoleRadio, appName(app)); ok {
+			t.Fatalf("disabled filter %v", app)
+		}
+	}
+}
+
+func TestDashboardOnlyShowsEnabledApps(t *testing.T) {
+	s := settings.Default()
+	s.Sources.Codex = &settings.SourceConfig{Enabled: false}
+	b, _ := testUsage(t)
+	b.Settings = controller.NewSettingsController(controller.SettingsDeps{
+		Load: func() (settings.Settings, error) { return s, nil },
+		Save: func(func(*settings.Settings) error) error { return nil },
+	})
+	<-b.Settings.Refresh()
+	var selected *model.AgentKind
+	b.OnQueryChange = func(current report.SummaryOptions) { selected = current.Agent }
+	tt := newViewTester(readyRoot(t, b).Render, 980, 620)
+	tt.SetLocale("en")
+	for _, name := range []string{"Codex", model.AntigravityIDEName} {
+		if _, ok := tt.AccessByRole(ui.RoleRadio, name); ok {
+			t.Errorf("disabled app %q still has a filter", name)
+		}
+	}
+	click(t, tt, "Claude Code")
+	tt.Key(0, ui.KeyRight)
+	if selected == nil || *selected != model.WorkBuddy {
+		t.Fatalf("keyboard selected %v instead of WorkBuddy after hidden Codex", selected)
+	}
+	click(t, tt, "Settings")
+	click(t, tt, "Data sources")
+	if _, ok := tt.AccessByRole(ui.RoleSwitch, "Codex"); !ok {
+		t.Fatal("disabled app disappeared from settings")
+	}
+	<-b.Settings.SetSourceEnabled(model.WorkBuddy, false)
+	click(t, tt, "Summary")
+	if node, ok := tt.AccessByRole(ui.RoleRadio, "All apps"); !ok || !node.Checked || selected != nil {
+		t.Fatal("disabling selected app did not restore all enabled apps")
+	}
+	if _, ok := tt.AccessByRole(ui.RoleRadio, "WorkBuddy"); ok {
+		t.Fatal("selected app still in filters after disable")
+	}
+}
+
 func TestCacheActionRetriesCollectionAndCoalescesExplicitRequests(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -233,7 +313,7 @@ func TestSettingsSourceResetCancellationAndPersistence(t *testing.T) {
 	click(t, tt, "Settings")
 	click(t, tt, "Data sources")
 	name := present(t, tt, "Automatic read interval")
-	for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "Antigravity IDE (Legacy)", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo"} {
+	for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "Antigravity IDE 1.16.5", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo"} {
 		n, ok := tt.AccessByRole(ui.RoleSwitch, app)
 		if !ok || n.Bounds.Y <= name.Y {
 			t.Fatalf("source switch %q: %+v", app, n)
@@ -407,7 +487,7 @@ func TestLegacyIDEStatusLocalized(t *testing.T) {
 	for _, locale := range []string{"en", "zh-Hans"} {
 		m := locales.In(locale)
 		items := sourceNotices(m, rows)
-		if len(items) != 1 || items[0].Text != m.LegacyIDEUnavailable() || !strings.Contains(items[0].Text, "1.16.5") {
+		if len(items) != 1 || items[0].Text != m.LegacyIDEUnavailable(model.AntigravityIDEName) || !strings.Contains(items[0].Text, "1.16.5") {
 			t.Fatalf("unexpected %s installation notice: %+v", locale, items)
 		}
 	}
@@ -433,14 +513,14 @@ func TestLegacyIDEConfirmBeforeSave(t *testing.T) {
 		click(t, tt, "Settings")
 		click(t, tt, "Data sources")
 		toggle := func() {
-			n, ok := tt.AccessByRole(ui.RoleSwitch, "Antigravity IDE (Legacy)")
+			n, ok := tt.AccessByRole(ui.RoleSwitch, "Antigravity IDE 1.16.5")
 			if !ok {
 				t.Fatal("missing legacy IDE switch")
 			}
 			tt.ClickAt(n.Bounds.X+n.Bounds.W/2, n.Bounds.Y+n.Bounds.H/2)
 		}
 		toggle()
-		present(t, tt, "Enable legacy IDE usage?")
+		present(t, tt, "Enable usage tracking for Antigravity IDE 1.16.5?")
 		click(t, tt, "Cancel")
 		if saved.Load() != 0 || scans.Load() != 0 || c.Snapshot().Sources[model.AntigravityIDE].Enabled.Value {
 			t.Fatal("cancel wrote settings or started collection")
@@ -464,7 +544,7 @@ func TestLegacyIDEConfirmBeforeSave(t *testing.T) {
 				t.Fatal("disable scanned again")
 			}
 			toggle()
-			present(t, tt, "Enable legacy IDE usage?")
+			present(t, tt, "Enable usage tracking for Antigravity IDE 1.16.5?")
 		}
 	}
 }

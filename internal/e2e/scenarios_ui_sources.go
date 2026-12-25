@@ -163,7 +163,8 @@ func uiSourcePaths(c *Case) error {
 	if err = s.Press("Summary"); err != nil {
 		return err
 	}
-	if err = uiWaitRequests(s, seededRequests, 8*time.Second); err != nil {
+	hidden := []string{"Claude Code", "CodeBuddy CLI", "WorkBuddy AI", "DeepSeek Harness", "ZCode", "Xiaomi MiMo", uiLegacyIDEName}
+	if err = uiWaitHiddenSources(s, 0, hidden...); err != nil {
 		return err
 	}
 	if err = uiClose(s); err != nil {
@@ -179,7 +180,7 @@ func uiSourcePaths(c *Case) error {
 	if err != nil {
 		return err
 	}
-	if err = uiWaitRequests(s, seededRequests, 10*time.Second); err != nil {
+	if err = uiWaitHiddenSources(s, 0, hidden...); err != nil {
 		return err
 	}
 	if err = uiSettingsSection(s, "Data sources"); err != nil {
@@ -843,6 +844,30 @@ func uiSourcesLayoutOnScreen(s *Session, custom bool) error {
 func uiSourceSwitch(s *Session, label string) (Node, error) {
 	return uiWaitNode(s, label+" enabled switch", func(n Node) bool {
 		return n.Label == label && n.Role == "switch" && n.Supports("press") && !slices.Contains(n.States, "disabled")
+	})
+}
+
+func uiWaitHiddenSources(s *Session, requests int, hidden ...string) error {
+	return uiEventually(s.Case.Ctx, 12*time.Second, fmt.Sprintf("all enabled apps, %d requests, hidden %v", requests, hidden), func() (bool, error) {
+		nodes, err := s.Tree()
+		if err != nil {
+			return false, err
+		}
+		all, ok := uiNamedRole(nodes, "All apps", "radio")
+		if !ok || !slices.Contains(all.States, "checked") {
+			return false, nil
+		}
+		for _, name := range hidden {
+			if _, found := uiNamedRole(nodes, name, "radio"); found {
+				return false, nil
+			}
+		}
+		n, found := uiRequestMetric(nodes)
+		if requests > 0 {
+			return found && n == requests, nil
+		}
+		_, empty := uiFind(nodes, func(n Node) bool { return n.Label == "No usage in this range" })
+		return empty && (!found || n == 0), nil
 	})
 }
 

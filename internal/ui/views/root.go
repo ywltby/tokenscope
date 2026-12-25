@@ -198,6 +198,7 @@ func (v *RootView) renderBusiness(c *ui.Context, p theme.Tokens, m locales.Messa
 			}
 		}
 	}
+	v.dashboard.syncSources(b, prefs)
 	if v.page == 0 {
 		v.dashboard.syncPreferences(b, prefs)
 	}

@@ -22,6 +22,19 @@ func TestNativeWindowStartsWithMatchingCanvas(t *testing.T) {
 	}
 }
 
+func TestInitialQueryDropsDisabledAppAndDrill(t *testing.T) {
+	s := settings.Default()
+	s.UI = &settings.UISettings{ViewFilters: &settings.ViewFilters{
+		By: "model", Agent: "antigravity-ide", Preset: &settings.RangePreset{Kind: "days", Days: 7},
+		Drill: &settings.EventDrill{Type: "model", Key: "stored", Label: "Stored"},
+	}}
+	got, label := initialQuery(report.SummaryOptions{}, s)
+	if got.Options.Agent != nil || got.Events.Model != nil || got.LegacyModel || label != "" ||
+		got.Options.By != "model" || got.Options.Range.Days == nil || *got.Options.Range.Days != 7 {
+		t.Fatalf("restored disabled app or lost unaffected filters: %+v %q", got, label)
+	}
+}
+
 func TestInitialQueryRestoresSavedLegacyDrill(t *testing.T) {
 	s := settings.Default()
 	s.UI = &settings.UISettings{ViewFilters: &settings.ViewFilters{By: "model", Agent: "codex", RollupsMode: "detail_only",

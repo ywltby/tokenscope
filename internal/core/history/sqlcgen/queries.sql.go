@@ -544,7 +544,7 @@ func (q *Queries) CoverageIdentities(ctx context.Context, modelAfter interface{}
 
 const dashboardPage = `-- name: DashboardPage :many
 SELECT id, ts_seconds, ts_nanos, record_id FROM usage_events
-WHERE (app = coalesce(?1, app))
+WHERE app IN (SELECT value FROM json_each(CAST(?1 AS TEXT)))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND (ts_seconds, ts_nanos) <= (?2, ?3)
   AND ((ts_seconds, ts_nanos) < (?2, ?3)
@@ -555,7 +555,7 @@ LIMIT ?6
 `
 
 type DashboardPageParams struct {
-	AppFilter    *string
+	Apps         string
 	BeforeSecond int64
 	BeforeNanos  int64
 	LastRecord   string
@@ -572,7 +572,7 @@ type DashboardPageRow struct {
 
 func (q *Queries) DashboardPage(ctx context.Context, arg DashboardPageParams) ([]DashboardPageRow, error) {
 	rows, err := q.db.QueryContext(ctx, dashboardPage,
-		arg.AppFilter,
+		arg.Apps,
 		arg.BeforeSecond,
 		arg.BeforeNanos,
 		arg.LastRecord,
@@ -637,7 +637,7 @@ func (q *Queries) DeleteSourceFingerprints(ctx context.Context) (int64, error) {
 
 const distinctQueryModelIdentities = `-- name: DistinctQueryModelIdentities :many
 SELECT DISTINCT model_identity FROM usage_events
-WHERE (app = coalesce(?1, app))
+WHERE app IN (SELECT value FROM json_each(CAST(?1 AS TEXT)))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND (?2 IS NULL OR model_identity > ?2)
 ORDER BY model_identity
@@ -645,12 +645,12 @@ LIMIT 256
 `
 
 type DistinctQueryModelIdentitiesParams struct {
-	AppFilter  *string
+	Apps       string
 	ModelAfter interface{}
 }
 
 func (q *Queries) DistinctQueryModelIdentities(ctx context.Context, arg DistinctQueryModelIdentitiesParams) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, distinctQueryModelIdentities, arg.AppFilter, arg.ModelAfter)
+	rows, err := q.db.QueryContext(ctx, distinctQueryModelIdentities, arg.Apps, arg.ModelAfter)
 	if err != nil {
 		return nil, err
 	}
@@ -2596,7 +2596,7 @@ const scanDashboard = `-- name: ScanDashboard :many
 SELECT id, app, ts_seconds, ts_nanos, record_id, model_raw, model_missing, project_key,
   input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
 FROM usage_events
-WHERE (app = coalesce(?1, app))
+WHERE app IN (SELECT value FROM json_each(CAST(?1 AS TEXT)))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND (ts_seconds, ts_nanos, id) < (?2, ?3, ?4)
 ORDER BY ts_seconds DESC, ts_nanos DESC, id DESC
@@ -2604,7 +2604,7 @@ LIMIT 256
 `
 
 type ScanDashboardParams struct {
-	AppFilter    *string
+	Apps         string
 	BeforeSecond int64
 	BeforeNanos  int64
 	BeforeID     int64
@@ -2629,7 +2629,7 @@ type ScanDashboardRow struct {
 
 func (q *Queries) ScanDashboard(ctx context.Context, arg ScanDashboardParams) ([]ScanDashboardRow, error) {
 	rows, err := q.db.QueryContext(ctx, scanDashboard,
-		arg.AppFilter,
+		arg.Apps,
 		arg.BeforeSecond,
 		arg.BeforeNanos,
 		arg.BeforeID,
@@ -2672,7 +2672,7 @@ func (q *Queries) ScanDashboard(ctx context.Context, arg ScanDashboardParams) ([
 
 const scanEventsPage = `-- name: ScanEventsPage :many
 SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms FROM usage_events
-WHERE (app = coalesce(?1, app))
+WHERE app IN (SELECT value FROM json_each(CAST(?1 AS TEXT)))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND ts_seconds >= ?2 AND ts_seconds <= ?3
   AND (ts_seconds, ts_nanos, id) > (?4, ?5, ?6)
@@ -2681,7 +2681,7 @@ LIMIT ?7
 `
 
 type ScanEventsPageParams struct {
-	AppFilter   *string
+	Apps        string
 	WindowStart int64
 	WindowEnd   int64
 	AfterSecond int64
@@ -2692,7 +2692,7 @@ type ScanEventsPageParams struct {
 
 func (q *Queries) ScanEventsPage(ctx context.Context, arg ScanEventsPageParams) ([]UsageEvent, error) {
 	rows, err := q.db.QueryContext(ctx, scanEventsPage,
-		arg.AppFilter,
+		arg.Apps,
 		arg.WindowStart,
 		arg.WindowEnd,
 		arg.AfterSecond,
@@ -2751,7 +2751,7 @@ func (q *Queries) ScanEventsPage(ctx context.Context, arg ScanEventsPageParams) 
 
 const scanQueryRowIndex = `-- name: ScanQueryRowIndex :many
 SELECT id, ts_seconds, ts_nanos, record_id FROM usage_events
-WHERE (app = coalesce(?1, app))
+WHERE app IN (SELECT value FROM json_each(CAST(?1 AS TEXT)))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND ts_seconds >= ?2 AND ts_seconds <= ?3
   AND (ts_seconds, ts_nanos, id) > (?4, ?5, ?6)
@@ -2760,7 +2760,7 @@ LIMIT ?7
 `
 
 type ScanQueryRowIndexParams struct {
-	AppFilter   *string
+	Apps        string
 	WindowStart int64
 	WindowEnd   int64
 	AfterSecond int64
@@ -2778,7 +2778,7 @@ type ScanQueryRowIndexRow struct {
 
 func (q *Queries) ScanQueryRowIndex(ctx context.Context, arg ScanQueryRowIndexParams) ([]ScanQueryRowIndexRow, error) {
 	rows, err := q.db.QueryContext(ctx, scanQueryRowIndex,
-		arg.AppFilter,
+		arg.Apps,
 		arg.WindowStart,
 		arg.WindowEnd,
 		arg.AfterSecond,

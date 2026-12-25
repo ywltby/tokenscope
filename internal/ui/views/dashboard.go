@@ -22,14 +22,16 @@ import (
 	"github.com/ywltby/tokenscope/resources/icons"
 )
 
-var agentIDs = [...]model.AgentKind{"", model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo}
-var agentIcons = [len(agentIDs)]ui.ImageSource{
-	lineIcon(`<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>`),
-	icons.Claude, icons.OpenAI, icons.WorkBuddy, icons.WorkBuddy, icons.Antigravity, icons.AntigravityIDE, icons.CodeBuddy, icons.ZCode, icons.DeepSeekHarness, icons.MiMo,
+var agentIDs = model.AgentKinds()
+var agentIcons = map[model.AgentKind]ui.ImageSource{
+	"":               lineIcon(`<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>`),
+	model.ClaudeCode: icons.Claude, model.Codex: icons.OpenAI, model.WorkBuddy: icons.WorkBuddy, model.WorkBuddyAI: icons.WorkBuddy,
+	model.AntigravityCLI: icons.Antigravity, model.AntigravityIDE: icons.AntigravityIDE, model.CodeBuddyCLI: icons.CodeBuddy,
+	model.ZCode: icons.ZCode, model.DeepSeekHarness: icons.DeepSeekHarness, model.MiMo: icons.MiMo,
 }
 var dimensions = [4]aggregate.GroupBy{aggregate.ByDay, aggregate.ByModel, aggregate.ByProject, aggregate.ByAgent}
 
-func appName(m locales.Messages, id model.AgentKind) string {
+func appName(id model.AgentKind) string {
 	switch id {
 	case model.ClaudeCode:
 		return "Claude Code"
@@ -42,7 +44,7 @@ func appName(m locales.Messages, id model.AgentKind) string {
 	case model.AntigravityCLI:
 		return "Antigravity CLI"
 	case model.AntigravityIDE:
-		return m.LegacyIDEName()
+		return model.AntigravityIDEName
 	case model.CodeBuddyCLI:
 		return "CodeBuddy CLI"
 	case model.DeepSeekHarness:
@@ -68,6 +70,31 @@ type DashboardView struct {
 	readUntil                 time.Time
 	lastRead                  collectionstatus.Status
 	lastTimezone              string
+}
+
+// Observe only committed changes. A switch is optimistic while saving,
+// and the first settings read can finish after the first dashboard frame.
+func (v *DashboardView) syncSources(b *Business, pref controller.SettingsSnapshot) {
+	next := v.spec.Options.DisabledApps
+	for id, source := range pref.Sources {
+		if enabled := source.Enabled; enabled.Known && !enabled.Saving {
+			next.Set(id, !enabled.Value)
+		}
+	}
+	if next == v.spec.Options.DisabledApps {
+		return
+	}
+	v.spec.Options.DisabledApps = next
+	save := v.spec.Options.Agent != nil || v.spec.Events.Project != nil || v.spec.Events.Model != nil || v.spec.Events.Day != nil
+	if app := v.spec.Options.Agent; app != nil {
+		if !next.Contains(*app) {
+			// An unrelated switch does not change a single app's pages.
+			return
+		}
+		v.spec.Options.Agent = nil
+	}
+	v.clearDrill()
+	v.updateQuery(b, save)
 }
 
 func (v *DashboardView) syncPreferences(b *Business, pref controller.SettingsSnapshot) {
@@ -101,7 +128,7 @@ func (v *DashboardView) render(c *ui.Context, p theme.Tokens, m locales.Messages
 			if dash.Summary.By == aggregate.ByModel {
 				for _, g := range dash.Summary.DataGroups() {
 					if g.Key == *migration.To {
-						v.drillLabel = groupLabel(g, aggregate.ByModel, m)
+						v.drillLabel = groupLabel(g, aggregate.ByModel)
 						break
 					}
 				}
@@ -146,8 +173,12 @@ func (v *DashboardView) render(c *ui.Context, p theme.Tokens, m locales.Messages
 				})
 			} else if dash.Query.QueryID != "" && dash.SummaryError == nil {
 				components.Card(c.Key("empty"), p, components.CardOptions{}, func() {
-					ui.Text(c, m.EmptyUsage()).FontSize(16).TextAlign(ui.Center).FillWidth()
-					ui.Text(c, m.EmptyHint()).FontSize(12).TextAlign(ui.Center).FillWidth().TextColor(p.TextSecondary)
+					title, hint := m.EmptyUsage(), m.EmptyHint()
+					if len(v.spec.Options.DisabledApps.Enabled(nil)) == 0 {
+						title, hint = m.NoSourcesEnabled(), m.EnableSourcesHint()
+					}
+					ui.Text(c, title).FontSize(16).TextAlign(ui.Center).FillWidth()
+					ui.Text(c, hint).FontSize(12).TextAlign(ui.Center).FillWidth().TextColor(p.TextSecondary)
 				})
 			}
 			selection := v.selection
@@ -238,13 +269,14 @@ func (v *DashboardView) capsule(c *ui.Context, p theme.Tokens, m locales.Message
 
 func (v *DashboardView) filters(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, d controller.Dashboard, b *Business) {
 	selectedApp, selectedDim := 0, 0
-	appItems := make([]components.Segment, len(agentIDs))
-	for i, id := range agentIDs {
-		label := appName(m, id)
+	visible := append([]model.AgentKind{""}, v.spec.Options.DisabledApps.Enabled(nil)...)
+	appItems := make([]components.Segment, len(visible))
+	for i, id := range visible {
+		label := appName(id)
 		if i == 0 {
 			label = m.AllApps()
 		}
-		symbol := agentIcons[i]
+		symbol := agentIcons[id]
 		appItems[i] = components.Segment{Label: label, Icon: func(c *ui.Context, ink ui.Color) {
 			if glyph, ok := symbol.(*ui.SVG); ok && (id == "" || id == model.Codex) {
 				ui.Icon(c, glyph).Size(18, 18).TextColor(ink).AccessHidden(true)
@@ -268,7 +300,7 @@ func (v *DashboardView) filters(c *ui.Context, p theme.Tokens, m locales.Message
 		components.Segmented(c.Key("apps"), p, components.SegmentedOptions{Label: m.Apps(), Selected: &selectedApp, Items: appItems, OnChange: func(i int) {
 			v.spec.Options.Agent = nil
 			if i != 0 {
-				id := agentIDs[i]
+				id := visible[i]
 				v.spec.Options.Agent = &id
 			}
 			v.clearDrill()
@@ -360,15 +392,15 @@ func (v *DashboardView) storeFilters(b *Business) {
 	b.Settings.SetViewFilters(saved)
 }
 
-func groupLabel(g aggregate.Group, by aggregate.GroupBy, m locales.Messages) string {
+func groupLabel(g aggregate.Group, by aggregate.GroupBy) string {
 	if by == aggregate.ByAgent && g.Key == string(model.AntigravityIDE) {
-		return m.LegacyIDEName()
+		return model.AntigravityIDEName
 	}
 	if g.Label != nil && *g.Label != "" {
 		return *g.Label
 	}
 	if by == aggregate.ByAgent {
-		return appName(m, model.AgentKind(g.Key))
+		return appName(model.AgentKind(g.Key))
 	}
 	return g.Key
 }
@@ -383,7 +415,7 @@ func displayModelLabel(key, label string, m locales.Messages) string {
 }
 
 func displayGroupLabel(g aggregate.Group, by aggregate.GroupBy, m locales.Messages) string {
-	label := groupLabel(g, by, m)
+	label := groupLabel(g, by)
 	if by == aggregate.ByModel {
 		return displayModelLabel(g.Key, label, m)
 	}

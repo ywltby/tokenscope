@@ -115,6 +115,33 @@ func (f *slowFirstPage) QueryEvents(ctx context.Context, id string, filter query
 	return f.queryCalls.QueryEvents(ctx, id, filter)
 }
 
+func TestDisabledAppsInvalidatePagedAndPendingData(t *testing.T) {
+	f := &queryCalls{}
+	c := controller.New(controller.Deps{Context: t.Context(), Query: f})
+	defer c.Close()
+	awaitController(t, c.Refresh(controller.RefreshStartup))
+	awaitController(t, c.LoadMore())
+	if got := len(c.Snapshot().Events.Rows); got != 2 {
+		t.Fatalf("initial rows %d", got)
+	}
+	hold := make(chan struct{})
+	f.hold = hold
+	done := c.Refresh(controller.RefreshManual)
+	spec := controller.QuerySpec{}
+	spec.Options.DisabledApps.Set(model.Codex, true)
+	c.SetQuery(spec)
+	before := c.Snapshot()
+	close(hold)
+	awaitController(t, done)
+	if before.Query.QueryID != "" || before.Summary.QueryID != "" || len(before.Events.Rows) != 0 || before.Preview != nil {
+		t.Fatalf("displaying stale results during source change: %+v", before)
+	}
+	after := c.Snapshot()
+	if after.Query.QueryID != "3" || after.Events.QueryID != "3" || len(after.Events.Rows) != 1 || after.RefreshHint {
+		t.Fatalf("late result from stale scope or wrong page: %+v", after)
+	}
+}
+
 func TestSummaryBeforeFirstPage(t *testing.T) {
 	f := &slowFirstPage{entered: make(chan struct{}), resume: make(chan struct{})}
 	c := controller.New(controller.Deps{Context: t.Context(), Query: f})

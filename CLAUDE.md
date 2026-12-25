@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 项目目标
 
-**TokenScope** 是 Windows 本地 AI 编程工具用量统计应用。产品形态是 Go + MyGo Native UI 桌面窗口，支持 Claude Code、Codex、WorkBuddy 国内版、WorkBuddy AI 国际版、Antigravity CLI、Antigravity IDE（旧版，默认关闭）、CodeBuddy CLI、ZCode、DeepSeek Harness 和 Xiaomi MiMo。只读发现与解析来源，统一保存精简用量，按日、模型、项目和应用查看 token、请求数及估算费用。
+**TokenScope** 是 Windows 本地 AI 编程工具用量统计应用。产品形态是 Go + MyGo Native UI 桌面窗口，支持 Claude Code、Codex、WorkBuddy 国内版、WorkBuddy AI 国际版、Antigravity CLI、Antigravity IDE 1.16.5（默认关闭）、CodeBuddy CLI、ZCode、DeepSeek Harness 和 Xiaomi MiMo。只读发现与解析来源，统一保存精简用量，按日、模型、项目和应用查看 token、请求数及估算费用。
 
 布局与操作见 [DESIGN.md](DESIGN.md)，统计语义见 [docs/stats-semantics.md](docs/stats-semantics.md)，进度与尚待取证事项见 [计划总账](docs/plans/README.md)。CCS 数据只在用户从设置页明确开始导入后读取，不作为默认发现源。本机 Claude Code 可以经 cc-switch 路由到任意模型（如 `grok-4.5-build`），解析与计价不得假定模型名格式。
 
@@ -31,7 +31,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **设置事务（SF02）**：全部应用内设置写者走 `settings.Update` 读改写锁（原子替换保留）；外部编辑器不受锁约束，勿与 GUI 同时写。日志初始化可失败（SF06）：降级 stderr 不阻断启动。
 - **桌面壳**：MyGo Native UI 是唯一产品界面。关窗三态仍是每次询问、最小化到托盘、直接退出，记忆值为 `settings.toml` 的 `close_action`。同意前强制走隐私退出确认、不读记忆动作、不写窗口状态；同意后才启动托盘、自启、窗口恢复、后台采集与价格同步。
 - **GUI 主线程纪律**：扫描、解析、缓存、SQL、价格联网移出渲染线程。状态由应用控制器协调，界面经 MyGo 线程安全的失效通知刷新；不在 painter 或点击事件里同步跑重活。JSONL/JSON 用真正的解析器，不用字符串替换推导业务字段。
-- **候选 agent**：当前支持 Claude Code、Codex、WorkBuddy（`~/.workbuddy`）、WorkBuddy AI（`~/.workbuddy-ai`）、Antigravity CLI（`~/.gemini/antigravity-cli`）、Antigravity IDE（旧版，`~/.gemini/antigravity/conversations`，默认关闭、单独授权）、CodeBuddy CLI（`~/.codebuddy/projects`）、ZCode（`~/.zcode/cli/db/db.sqlite`）、DeepSeek Harness（`~/.dsh/sessions`）与 Xiaomi MiMo（`~/.local/share/mimocode/mimocode.db`）；Antigravity 桌面版/ACP、Gemini CLI、OpenCode 等不是已接入来源。其余候选按 `docs/plans/README.md` 中用户确认的排期推进。
+- **候选 agent**：当前支持 Claude Code、Codex、WorkBuddy（`~/.workbuddy`）、WorkBuddy AI（`~/.workbuddy-ai`）、Antigravity CLI（`~/.gemini/antigravity-cli`）、Antigravity IDE 1.16.5（`~/.gemini/antigravity/conversations`，默认关闭、单独授权）、CodeBuddy CLI（`~/.codebuddy/projects`）、ZCode（`~/.zcode/cli/db/db.sqlite`）、DeepSeek Harness（`~/.dsh/sessions`）与 Xiaomi MiMo（`~/.local/share/mimocode/mimocode.db`）；Antigravity 桌面版/ACP、Gemini CLI、OpenCode 等不是已接入来源。其余候选按 `docs/plans/README.md` 中用户确认的排期推进。
 
 ## Go 工具链与常用命令
 
@@ -75,8 +75,8 @@ go tool mygo build -platform windows/amd64
 - 新适配器测试三件套：路径发现（含目录不存在的情形）、典型日志解析、畸形行容错（坏行跳过并计数，不 panic）。
 - **WorkBuddy 口径要点（WB03/WB09）**：只读 `projects/` 下的 `*.jsonl`（主文件与 `<sessionId>/subagents/agent-*.jsonl`），不打开 `workbuddy.db`、不读 `traces/`、`file-history/`、`models.json`；一次调用 = 一行 = 一个 `providerData.messageId`（跨文件全局唯一），三处用量容器只取 `rawUsage` 一处；缓存真值只在 `prompt_tokens_details.cached_tokens`（缺失回退 `prompt_cache_hit_tokens`），`input = prompt − cached`（OpenAI 语义）、输出不叠加 reasoning；失败调用（`status: incomplete`）与无 `messageId` 用量行不补造事件；模型取 `providerData.model`（缺失回退 `requestModelId`）；云端会话本机无用量记录，不在统计范围。权威口径见 `docs/stats-semantics.md` §2.3。
 - **Antigravity CLI 口径要点**：请求与四桶只来自目标 `transcript.jsonl`。工作区摘要与候选步骤的会话库均取受保护的只读内存快照，分别限定两列及 `steps.metadata` / `gen_metadata.data`。后者只给转写仍缺模型的同一步补值，不覆写已知转写和 checkpoint，不为无候选会话读库。冻结映射、FRESH 四桶、同会话步骤强身份、哈希复核门控和显式退选见 `docs/stats-semantics.md` §2.4、§3.3.2。`unknown` 不借名、不计价。专项本机真实数据对账仅在明确授权时单独执行，全部历史库、缓存、价格与脚本输出隔离；不使用会写真实缓存的预热命令。只回填脱敏计数、采样时刻与一致输入清单摘要前 12 位，不保留真实正文或路径。
-- **Antigravity IDE（旧版）口径要点**：与 CLI 分列，默认关闭。每次在界面开启需单独确认，保存成功后独立采集，不改变汇总筛选。关闭时不探测安装或会话。只枚举配置根或默认根下 `conversations` 的直接子文件。先核对 Windows 安装为 1.16.5，再逐份校验会话，仅在本进程内处理。不内置生产回退凭据，验收使用独立合成数据。响应 ID 是应用内强身份，`antigravity_ide_groups` 与 `antigravity_ide_group_responses` 保存分组层级和关联，汇总/明细切换等不可证明的层级变化保留旧事实并拒绝整个会话。详见 `docs/stats-semantics.md` §2.9。
-- **数据源与隐私门禁**：设置页提供十个应用总开关。仅遇已有旧自定义配置才显示重置，确认后用 `ResetSourceToDefault` 保留该应用最新总开关、其他应用配置和全部历史。设置和汇总页共用 `SourceStatus.Diagnostics`，技术详情展示完整生效目录。修订 **11** 过闸前不读写业务数据、不迁移旧偏好；旧修订 1–10 和损坏设置都不挂载业务界面。
+- **Antigravity IDE 1.16.5 口径要点**：与 CLI 分列，默认关闭。每次在界面开启需单独确认，保存成功后独立采集，不改变汇总筛选。关闭时不探测安装或会话。只枚举配置根或默认根下 `conversations` 的直接子文件。先核对 Windows 安装为 1.16.5，再逐份校验会话，仅在本进程内处理。不内置生产回退凭据，验收使用独立合成数据。响应 ID 是应用内强身份，`antigravity_ide_groups` 与 `antigravity_ide_group_responses` 保存分组层级和关联，汇总/明细切换等不可证明的层级变化保留旧事实并拒绝整个会话。详见 `docs/stats-semantics.md` §2.9。
+- **数据源与隐私门禁**：设置页提供十个应用总开关。汇总筛选仅列已启用的应用，停用后历史保留，重新启用后再参与统计与展示。仅遇已有旧自定义配置才显示重置，确认后用 `ResetSourceToDefault` 保留该应用最新总开关、其他应用配置和全部历史。设置和汇总页共用 `SourceStatus.Diagnostics`，技术详情展示完整生效目录。修订 **11** 过闸前不读写业务数据、不迁移旧偏好；旧修订 1–10 和损坏设置都不挂载业务界面。
 - **精确计费**：USD 单价、金额与累计均使用 `Decimal`，日汇总费率裁决用 `BigRat`，不以浮点容差判相等。JSON/TOML 从原文解析，金额以精确十进制值传递，序列化为字符串。CCS 原费用保存在既有 TEXT 列；重导旧批次若仅有浮点舍入差异，原位补齐精度但不改变原批次覆盖边界。官方优先规则使用 v13 价格索引，旧索引从本地来源重建，不迁移设置/历史表。
 - 合成夹具在 `testdata/fixtures/`，离线金标在 `testdata/golden/`，`TestGoldenReplay` 不依赖旧工具链。已有测试通过不代表目标被覆盖，跨日、时区、去重及精确费用须有定向回归。原生界面以[39 项交互台账](internal/ui/views/interaction-contracts.tsv)核对，不能用编译结果代替交互。
 
@@ -96,7 +96,7 @@ go tool mygo build -platform windows/amd64
 
 ### 发版检查清单（向 `main` 合入新版本前必核对）
 
-1. **先登记上一已发布版本基线（最易遗漏）**：先执行 `git fetch origin main --tags`，确认当前最新已发布标签是否已录入 `scripts/fixtures/upgrade_baselines.json`。未录入则先运行 `python -B scripts/upgrade_baselines.py add --tag v<上一已发布版本>`，并核对标签解引用、原安装包与哈希。按目标版本执行 `python -B scripts/upgrade_baselines.py select --current-version <目标版本>`，升级起点上限 10 个，超限先评审。
+1. **先登记上一已发布版本基线（最易遗漏）**：先执行 `git fetch origin main --tags`，确认当前最新已发布标签是否已录入 `scripts/fixtures/upgrade_baselines.json`。未录入则先运行 `python -B scripts/upgrade_baselines.py add --tag v<上一已发布版本>`，并核对标签解引用、原安装包与哈希。按目标版本执行 `python -B scripts/upgrade_baselines.py select --current-version <目标版本>`，升级起点上限 11 个，超限先评审。
 2. **递增版本并本地自查**：仅涉及安装包的产品改动才运行 `python -B scripts/bump_version.py --bump <patch|minor> --summary "本轮变更说明"`（同一 PR 补修不重复加号；纯文档/CI/脚本/测试改动不递增，且 `release-change.json` 须与 `origin/main` 逐字节一致），随后执行 `python -B scripts/bump_version.py --check --base-ref origin/main` 核验。
 3. **合并 PR 前核对门禁与产物**：确认基于最新 `main` 的 `gate`、`native-ui` 通过；涉及产物时，用同一次 `Install test` 运行产物核对 `build-metadata.json`、`install-test`、`upgrade-test`（及 `upgrade-chain`）的安装包/可执行文件 SHA-256 与构建提交一致。
 4. **合并后跟踪发布与收尾**：合入 `main` 后持续跟进 `Release`、`CI`、`Native UI E2E` 全部绿灯（不手推标签），核对 GitHub Release 四件套（安装包、`SHA256SUMS.txt`、`build-metadata.json`、`provenance.sigstore.json`）与同次 `Release` 证据一致；新版本发完后，下一轮向 `main` 合入新版本时第一时间重复第 1 步登记刚发布的版本。
@@ -104,7 +104,7 @@ go tool mygo build -platform windows/amd64
 - **版本递增**：只有进入安装包的产品改动才要求递增一次 `0.x.y`，修复/维护用 patch，新功能或不兼容变化用 minor，混合取高，暂不发 `1.x`。用 `scripts/build-inputs.json` 判定 default 资源（例如法律正文虽在文档目录仍属产品）。明确排除的纯文档、CI、脚本和测试不递增、不发布；未知路径按产品处理。同一个 PR 的补修不重复加号。不发布的改动保证 `release-change.json` 与基线逐字节一致，非产品改动可以按需主动递增。
 - **版本工具**：先 fetch 最新 main，再执行 `python -B scripts/bump_version.py --bump minor --summary "本轮变更说明"`（修复换 patch）。工具只同步应用的 `mygo.json` 与发布声明；不手改版本、不捎带升级依赖。`--check --base-ref origin/main` 自查，不发布时输出 `release: false`。旧版版本与隐私修订按历史 Git ref 自身布局读取，不要求工作树保留旧栈。
 - **发布与升级**：合并前要求最新 main 的 PR 必需检查 `gate`、`native-ui` 通过，并用 Install test 同一运行产物核对 `upgrade-test` / `upgrade-chain` 的安装包 SHA-256 和构建提交。main 的版本不变时 Release 只跑 gate，跳过打包、安装、升级和发布；有版本变化时门禁、五场景安装、真实旧包矩阵及 `present` / `deleted` 升级链通过才由流水线发布，历史不可覆盖。新 main 推送不取消另一个版本的发布。实际安装、卸载与升级只在一次性 GitHub-hosted Runner，本机只跑契约与隔离正式包冒烟，不触碰真实用户数据。细则见[发布指南](docs/releasing.md)。
-- **升级起点**：准备合入前登记上一已发布版本 `python -B scripts/upgrade_baselines.py add --tag v<上一版>`，核对标签解引用、原安装包与哈希，矩阵从 `scripts/fixtures/upgrade_baselines.json` 选固定 v0.1.0、上一版、每种持久格式的代表，最多 10 个，超出重新评审。历史 v0.1.0 固定使用 `8d1d90de` 原资产。`go run ./cmd/print-persistent-formats` 从源码常量输出，构建时由 `release_assets.py print-persistent-format` 写入 `build-metadata.json`。设置格式版本变动同步 `scripts/fixtures/settings_migrations.json`。撤回先取消在途发布，再提交登记 `withdrawn`，合入后才删除发布页。
+- **升级起点**：准备合入前登记上一已发布版本 `python -B scripts/upgrade_baselines.py add --tag v<上一版>`，核对标签解引用、原安装包与哈希，矩阵从 `scripts/fixtures/upgrade_baselines.json` 选固定 v0.1.0、上一版、每种持久格式的代表，最多 11 个，超出重新评审。历史 v0.1.0 固定使用 `8d1d90de` 原资产。`go run ./cmd/print-persistent-formats` 从源码常量输出，构建时由 `release_assets.py print-persistent-format` 写入 `build-metadata.json`。设置格式版本变动同步 `scripts/fixtures/settings_migrations.json`。撤回先取消在途发布，再提交登记 `withdrawn`，合入后才删除发布页。
 - **失败与压测**：Native UI E2E 失败用原 `evidence.json`、`launches[]` 与日志查清来源，不以复跑碰绿代替解释。20 轮重启、跨午夜、多显示器及长时间休眠取证仍单独跟踪，20 轮压测不进 CI。不要把本地探针、真实 DPI 观测或原生缩放互称替代。
 - **默认自动提交推送**：完成任何文件修改后，除非用户明确说"不 commit / 暂不提交 / 先别提交 / 不要 push"等同义要求，或存在验证失败/未解决阻断，自动执行验证 → commit → push，不再等待用户额外提醒。文档修改也算一批文件修改。
 - 完成修改后：先自查（本地按暂存区选择——提交钩子只跑选中检查；要一次跑全可用 `TOKENSCOPE_PRECOMMIT_MODE=full`，未知变更、清单缺失或损坏一律完整兜底；PR CI 的完整门禁不减）→ `git add`（优先具体文件名，避免目录级 add）→ `git commit` → `git push`，**严格串行执行，禁止并行**。验证失败不得提交；禁止 `--no-verify`，不得关闭 CI 或降低验收阈值。

@@ -33,6 +33,9 @@ func uiAntigravityIDE(c *Case) error {
 	if err != nil {
 		return err
 	}
+	if err := uiWaitHiddenSources(s, 0, uiLegacyIDEName); err != nil {
+		return err
+	}
 	if err := businessAppFilter(s, "Codex"); err != nil {
 		return err
 	}
@@ -40,7 +43,7 @@ func uiAntigravityIDE(c *Case) error {
 		return err
 	}
 	if _, err := uiWaitNode(s, "legacy IDE source switch default off", func(n Node) bool {
-		return n.Label == "Antigravity IDE (Legacy)" && n.Role == "switch" && n.Supports("press") &&
+		return n.Label == uiLegacyIDEName && n.Role == "switch" && n.Supports("press") &&
 			!slices.Contains(n.States, "checked") && !slices.Contains(n.States, "disabled")
 	}); err != nil {
 		return err
@@ -57,7 +60,7 @@ func uiAntigravityIDE(c *Case) error {
 		return err
 	}
 	for _, action := range []string{"Cancel", "Enable and read"} {
-		n, err := uiSourceSwitch(s, "Antigravity IDE (Legacy)")
+		n, err := uiSourceSwitch(s, uiLegacyIDEName)
 		if err != nil {
 			return err
 		}
@@ -67,7 +70,7 @@ func uiAntigravityIDE(c *Case) error {
 		if err := s.Client.Act(c.Ctx, s.Window, n.ID, "press", nil); err != nil {
 			return err
 		}
-		if _, err := s.Wait("Enable legacy IDE usage?"); err != nil {
+		if _, err := s.Wait("Enable usage tracking for Antigravity IDE 1.16.5?"); err != nil {
 			return err
 		}
 		if action == "Cancel" {
@@ -78,7 +81,7 @@ func uiAntigravityIDE(c *Case) error {
 		if err := s.Press(action); err != nil {
 			return err
 		}
-		if err := s.WaitGone("Enable legacy IDE usage?"); err != nil {
+		if err := s.WaitGone("Enable usage tracking for Antigravity IDE 1.16.5?"); err != nil {
 			return err
 		}
 		if action == "Cancel" {
@@ -104,7 +107,7 @@ func uiAntigravityIDE(c *Case) error {
 	}); err != nil {
 		return err
 	}
-	if err := businessAppFilter(s, "Antigravity IDE (Legacy)"); err != nil {
+	if err := businessAppFilter(s, uiLegacyIDEName); err != nil {
 		return err
 	}
 	if err := uiWaitRequests(s, 1, 15*time.Second); err != nil {
@@ -117,18 +120,18 @@ func uiAntigravityIDE(c *Case) error {
 	if tokens, ok := uiMetric(nodes, "Total tokens"); !ok || tokens.Label != "117" {
 		return fmt.Errorf("direct-read token total = %+v, want 117", tokens)
 	}
-	for _, label := range []string{"Antigravity CLI", "Antigravity IDE (Legacy)"} {
+	for _, label := range []string{"Antigravity CLI", uiLegacyIDEName} {
 		if _, ok := uiNamedRole(nodes, label, "radio"); !ok {
 			return fmt.Errorf("legacy IDE filter missing or not distinct from its CLI peer: %s", label)
 		}
 	}
 	c.check("antigravity_ide_direct_read_after_opt_in", true,
-		"取消后保持关闭，确认后保留 Codex 筛选并立即采入旧版 IDE 合成用量。切换到独立的旧版 IDE 筛选可见 1 个请求与 117 token。")
+		"取消后保持关闭，确认后保留 Codex 筛选并立即采入 Antigravity IDE 1.16.5 的合成用量。切换到它的应用筛选可见 1 个请求与 117 token。")
 
 	if err := uiSettingsSection(s, "Data sources"); err != nil {
 		return err
 	}
-	if err := uiSourceToggle(s, "Antigravity IDE (Legacy)", false); err != nil {
+	if err := uiSourceToggle(s, uiLegacyIDEName, false); err != nil {
 		return err
 	}
 	if _, err := waitLegacyIDESettings(c.Ctx, uiSettingsPath(c), false); err != nil {
@@ -137,31 +140,67 @@ func uiAntigravityIDE(c *Case) error {
 	if err := s.Press("Summary"); err != nil {
 		return err
 	}
-	if err := uiWaitRequests(s, 1, 8*time.Second); err != nil {
-		return fmt.Errorf("disabling the legacy IDE source removed saved usage: %w", err)
+	if err := uiWaitHiddenSources(s, 0, uiLegacyIDEName); err != nil {
+		return err
 	}
 	if err := uiClose(s); err != nil {
 		return err
 	}
 
+	// Make the synthetic fixture unavailable before restarting. Restoring
+	// the total on re-enable must only depend on the saved facts.
+	if err := os.Rename(filepath.Join(dir, "fixture-direct.pb"), filepath.Join(dir, "fixture-direct.off")); err != nil {
+		return err
+	}
 	s, err = c.Start()
 	if err != nil {
 		return err
 	}
-	if err := uiWaitRequests(s, 1, 12*time.Second); err != nil {
-		return fmt.Errorf("restart did not retain saved legacy IDE usage: %w", err)
+	if err := uiWaitHiddenSources(s, 0, uiLegacyIDEName); err != nil {
+		return err
+	}
+	if requests, tokens, available, err := legacyIDEHistory(c); err != nil || !available || requests != 1 || tokens != 117 {
+		return fmt.Errorf("saved usage after restart = %d requests, %d tokens: %v", requests, tokens, err)
 	}
 	if err := uiSettingsSection(s, "Data sources"); err != nil {
 		return err
 	}
 	if _, err := uiWaitNode(s, "legacy IDE switch remains off after restart", func(n Node) bool {
-		return n.Label == "Antigravity IDE (Legacy)" && n.Role == "switch" &&
+		return n.Label == uiLegacyIDEName && n.Role == "switch" &&
 			!slices.Contains(n.States, "checked") && !slices.Contains(n.States, "disabled")
 	}); err != nil {
 		return err
 	}
+	if err := s.Press(uiLegacyIDEName); err != nil {
+		return err
+	}
+	if _, err := s.Wait("Enable usage tracking for Antigravity IDE 1.16.5?"); err != nil {
+		return err
+	}
+	if err := s.Press("Enable and read"); err != nil {
+		return err
+	}
+	if _, err := waitLegacyIDESettings(c.Ctx, uiSettingsPath(c), true); err != nil {
+		return err
+	}
+	if err := s.Press("Summary"); err != nil {
+		return err
+	}
+	if err := uiWaitRequests(s, 1, 12*time.Second); err != nil {
+		return err
+	}
+	nodes, err = s.Tree()
+	if err != nil {
+		return err
+	}
+	if tokens, ok := uiMetric(nodes, "Total tokens"); !ok || tokens.Label != "117" {
+		return fmt.Errorf("restored tokens = %+v, want 117", tokens)
+	}
+	if _, ok := uiNamedRole(nodes, uiLegacyIDEName, "radio"); !ok {
+		return errors.New("re-enabled IDE filter missing")
+	}
 	c.check("antigravity_ide_history_survives_disable_and_restart", true,
-		"关闭旧版 Antigravity IDE 来源并重启后，已保存的 1 个请求仍在汇总中；来源默认保持关闭，未自动重新授权。")
+		"关闭后图标和用量隐藏，重启仍关闭。隔离库保留 1 个请求与 117 token，移开合成文件后再次授权仍能恢复原有用量。")
 	return uiClose(s)
 }
 

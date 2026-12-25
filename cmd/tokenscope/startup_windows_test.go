@@ -95,6 +95,9 @@ func TestStartupPreviewMatchesFrozenInputs(t *testing.T) {
 	zone, date := "UTC", "2026-12-17"
 	for _, change := range []func(*report.SummaryOptions, *query.QueryHandle){
 		func(o *report.SummaryOptions, _ *query.QueryHandle) { o.Agent = &agent },
+		func(o *report.SummaryOptions, _ *query.QueryHandle) {
+			o.DisabledApps.Set(agent, !o.DisabledApps.Contains(agent))
+		},
 		func(o *report.SummaryOptions, _ *query.QueryHandle) { o.Timezone = &zone },
 		func(o *report.SummaryOptions, _ *query.QueryHandle) { o.By = "model" },
 		func(o *report.SummaryOptions, _ *query.QueryHandle) { o.Rollups = report.DetailOnly },

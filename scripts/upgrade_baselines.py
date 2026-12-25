@@ -53,8 +53,8 @@ STATUSES = ("published", "withdrawn", "unpublished")
 PROFILES = ("legacy-cache", "history")
 SOURCE_STATES = ("present", "deleted")
 LEGACY_VERSION = "0.1.0"
-# v0.15.1 首次发布历史结构 9 和设置格式 8，见 installer-exit 计划的起点评审。
-MAX_ORIGINS = 10
+# v0.17.0 首次发布历史结构 10，见 2026-12-25-upgrade-origins-018 起点评审。
+MAX_ORIGINS = 11
 HASH = re.compile(r"[0-9a-f]{64}")
 # 传输层瞬断（代理 TLS EOF、连接重置、超时）的总尝试次数；HTTP 状态错误不重试。
 NETWORK_ATTEMPTS = 3

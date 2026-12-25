@@ -312,10 +312,10 @@ func (m *Manager) EventsWithLegacyModel(ctx context.Context, id string, filter E
 				}
 			}
 		}
-		if err := s.prepared.Read.ForEachQueryModelIdentity(ctx, s.prepared.Agent, visit); err != nil {
+		if err := s.prepared.Read.ForEachQueryModelIdentity(ctx, s.prepared.apps(), visit); err != nil {
 			return err
 		}
-		rollups, err := s.prepared.Read.DailyRollups(ctx, s.prepared.Agent)
+		rollups, err := s.prepared.Read.DailyRollups(ctx, s.prepared.apps())
 		if err != nil {
 			return err
 		}

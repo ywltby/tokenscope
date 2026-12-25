@@ -114,9 +114,7 @@ type SourceRootObservation struct {
 	DSHSQLite    bool
 }
 
-var statusAgentOrder = [...]model.AgentKind{
-	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo,
-}
+var statusAgentOrder = model.AgentKinds()
 
 // BuildSourceStatuses combines resolved metadata and the already arbitrated
 // file claims. Both collection and the settings/overview status query can

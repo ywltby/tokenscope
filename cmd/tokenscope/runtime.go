@@ -595,6 +595,9 @@ func (r *businessRuntime) logSync(source string, count uint64, err error) {
 }
 
 func initialQuery(base report.SummaryOptions, s settings.Settings) (controller.QuerySpec, string) {
+	for _, app := range model.AgentKinds() {
+		base.DisabledApps.Set(app, !s.SourceConfig(app).Enabled)
+	}
 	base.By = aggregate.ByDay
 	base.Rollups = report.RollupsAuto
 	tz := timeutil.EffectiveTimezone(s.Timezone)
@@ -610,8 +613,12 @@ func initialQuery(base report.SummaryOptions, s settings.Settings) (controller.Q
 	case aggregate.ByDay, aggregate.ByModel, aggregate.ByProject, aggregate.ByAgent:
 		spec.Options.By = by
 	}
+	disabledSelection := false
 	if id, err := model.ParseAgentKind(f.Agent); err == nil {
-		spec.Options.Agent = &id
+		disabledSelection = base.DisabledApps.Contains(id)
+		if !disabledSelection {
+			spec.Options.Agent = &id
+		}
 	}
 	if report.RollupsMode(f.RollupsMode) == report.DetailOnly {
 		spec.Options.Rollups = report.DetailOnly
@@ -643,7 +650,7 @@ func initialQuery(base report.SummaryOptions, s settings.Settings) (controller.Q
 			}
 		}
 	}
-	if d := f.Drill; d != nil && d.Key != "" {
+	if d := f.Drill; !disabledSelection && d != nil && d.Key != "" {
 		switch d.Type {
 		case "model":
 			spec.Events.Model = &d.Key

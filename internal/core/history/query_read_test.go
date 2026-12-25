@@ -67,7 +67,7 @@ func TestQueryProjectionsRemainFrozenAndUseHistoricalVisibility(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(models, []string{"sample"}) {
 		t.Fatalf("visible model projection %v, %v", models, err)
 	}
-	rows, err := s.DailyRollups(ctx, nil)
+	rows, err := s.DailyRollups(ctx, QueryApps{})
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("unexpected frozen daily rows %v, %v", rows, err)
 	}
@@ -95,7 +95,7 @@ func TestRefreshRejectsMixedWritesAndGenerationGaps(t *testing.T) {
 	check := func(name string, want bool) {
 		t.Helper()
 		next, to := read()
-		added, ok, err := next.AddedRows(ctx, prev, from, to, nil)
+		added, ok, err := next.AddedRows(ctx, prev, from, to, QueryApps{})
 		if err != nil || from == to || ok != want || (ok && len(added) != 1) {
 			t.Fatalf("%s: from=%d to=%d rows=%v ok=%v err=%v", name, from, to, added, ok, err)
 		}

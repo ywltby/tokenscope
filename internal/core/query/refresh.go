@@ -21,10 +21,10 @@ func (s *Snapshot) prepareRows(ctx context.Context, previous string) error {
 	reused := false
 	err := s.manager.withSnapshot(previous, false, func(old *Snapshot) error {
 		p, prior := s.prepared, old.prepared
-		if !sameValue(p.Agent, prior.Agent) {
+		if !sameValue(p.Agent, prior.Agent) || p.DisabledApps != prior.DisabledApps {
 			return nil
 		}
-		added, ok, err := p.Read.AddedRows(ctx, prior.Read, old.generation, s.generation, p.Agent)
+		added, ok, err := p.Read.AddedRows(ctx, prior.Read, old.generation, s.generation, p.apps())
 		if err != nil || !ok {
 			return err
 		}

@@ -186,6 +186,12 @@ func (c *Controller) Refresh(kind RefreshKind) <-chan struct{} {
 
 func (c *Controller) SetQuery(spec QuerySpec) <-chan struct{} {
 	c.mu.Lock()
+	if c.spec.Options.DisabledApps != spec.Options.DisabledApps {
+		// A stale result would expose hidden usage even if the replacement
+		// query fails. Keep the old lease only until normal replacement.
+		c.state = Dashboard{}
+		c.paged, c.failedAppend, c.reusable = false, false, false
+	}
 	c.spec = spec
 	return c.selectLocked(RefreshFilter)
 }
@@ -322,7 +328,7 @@ func (c *Controller) nextLocked() (work, bool) {
 	prev, next := c.liveOptions, w.spec.Options
 	if kind == RefreshFilter && c.cachedID != "" && !clock && !c.state.RefreshHint && !c.state.QueryExpired &&
 		c.latest <= c.state.Query.Generation && c.state.SummaryError == nil && c.state.EventsError == nil &&
-		prev.By != next.By && prev.Rollups == next.Rollups && prev.AsOf.Equal(next.AsOf) &&
+		prev.DisabledApps == next.DisabledApps && prev.By != next.By && prev.Rollups == next.Rollups && prev.AsOf.Equal(next.AsOf) &&
 		reflect.DeepEqual(prev.Range, next.Range) && reflect.DeepEqual(prev.Agent, next.Agent) && reflect.DeepEqual(prev.Timezone, next.Timezone) {
 		gen := c.state.Query.Generation
 		w.spec.Options.RegroupFrom = &gen

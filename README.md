@@ -6,14 +6,14 @@ TokenScope 是一个本地用量统计桌面应用。它只读扫描 AI 编程�
 
 ## 功能
 
-- **多 agent 统计**：默认合并全部已装 agent，也可单独查看 Claude Code、Codex、WorkBuddy 国内版、WorkBuddy AI、Antigravity CLI、Antigravity IDE（旧版，默认关闭、单独授权）、CodeBuddy CLI、ZCode、DeepSeek Harness 或 Xiaomi MiMo。
+- **多 agent 统计**：默认合并全部已启用的应用，也可单独查看 Claude Code、Codex、WorkBuddy 国内版、WorkBuddy AI、Antigravity CLI、Antigravity IDE 1.16.5（默认关闭、单独授权）、CodeBuddy CLI、ZCode、DeepSeek Harness 或 Xiaomi MiMo。
 - **多维度聚合**：按日 / 模型 / 项目 / 应用分组；时间支持预设（近 N 天，统计时区下 `[起始自然日, 今天]` 闭区间）与**自定义区间**（日期区间选择器）
 - **下钻明细**：点击汇总行可查看去重后的请求明细与实际纳入统计的 CCS 日汇总。按模型时，已确认的同版本渠道及计费档（如 Hy3 普通/免费档）合为一行，明细仍可追溯原始模型 ID
 - **Dashboard**：概览卡片、按日堆叠趋势图、明细表、来源采集统计
 - **明暗双模式**：默认跟随系统，可手动切换并记忆
 - **托盘常驻**：关闭窗口三态——未配置默认动作时弹窗询问「最小化到托盘 / 直接退出」并记忆选择（设置页可改回每次询问）；托盘菜单恢复或退出
 - **桌面体验**：单实例互斥（二次启动唤起已有窗口）、窗口尺寸/位置记忆、开机自启（设置页开关）
-- **统一用量历史库**：`~/.tokenscope/history.db` 保存精简 token、cwd、请求身份和来源元数据，不保存完整 JSONL；日志删除或来源停用后，已采集用量仍可查。旧 `cache.db` 只读迁移，重扫日志不清历史
+- **统一用量历史库**：`~/.tokenscope/history.db` 保存精简 token、cwd、请求身份和来源元数据，不保存完整 JSONL。删除原日志不会清空历史。关闭应用后，汇总页隐藏其图标，统计和明细排除其用量。重新启用即可查看原有记录。旧 `cache.db` 只读迁移，重扫日志不清历史
 - **CCS 手动导入**：设置页手动预览、确认后导入一次；与已有历史去重求并集，不自动读取或同步 CCS。日汇总保留日粒度，不伪造请求明细
 - **三来源计价（无内置表）**：外置 `pricing.toml`、models.dev 主源与 OpenRouter 补充源保留独立候选，优先使用已确认的官方渠道；找不到官方或无法确认时，按请求选最高估算费用。未收录模型显示「未知」。设置页可同步双源，离线使用本地快照
 - **时区可配**：存储一律 UTC，展示按解析链（显式指定 > 本机 > 默认 Asia/Shanghai）一次转换
@@ -30,16 +30,16 @@ TokenScope 是一个本地用量统计桌面应用。它只读扫描 AI 编程�
 | WorkBuddy（国内版） | ✅ | `~/.workbuddy/projects/**/*.jsonl`，含子 agent 日志 |
 | WorkBuddy AI（国际版） | ✅ | `~/.workbuddy-ai/projects/**/*.jsonl`，含子 agent 日志 |
 | Antigravity CLI | ✅ | `~/.gemini/antigravity-cli/brain/<conv_id>/.system_generated/logs/transcript.jsonl`，含子代理日志，不读取桌面版、IDE 或 ACP 数据 |
-| Antigravity IDE（旧版） | ✅ 默认关闭 | `~/.gemini/antigravity/conversations/<cascadeId>.pb`（1.16.5）；仅在单独开启后于应用进程内直接解密解析，不启动其他程序 |
+| Antigravity IDE 1.16.5 | ✅ 默认关闭 | `~/.gemini/antigravity/conversations/<cascadeId>.pb`，仅在单独开启后于应用进程内直接解密解析，不启动其他程序 |
 | CodeBuddy CLI | ✅ | `~/.codebuddy/projects/<项目>/<会话>.jsonl` 和同名会话目录下的 `subagents/*.jsonl`，按模型调用的步骤统计 |
 | DeepSeek Harness | ✅ | `~/.dsh/sessions` 下的 JSONL 和 Zstd 压缩日志，含子代理和压缩摘要。可选 SQLite 后端暂未覆盖 |
 | ZCode | ✅ | `~/.zcode/cli/db/db.sqlite` 的 `model_usage` 请求账本，早期仅有消息记录的会话可能缺失 |
 | Xiaomi MiMo | ✅ | `~/.local/share/mimocode/mimocode.db` 及通道库，保留原始模型 ID 和请求工作目录。只统计本地记录，Max Mode 可能缺少额外候选及评判用量 |
 | Gemini CLI / OpenCode 等 | 规划中 | — |
 
-这里的 `~` 表示当前登录用户的主目录；`**/*.jsonl` 表示在该来源目录内递归查找日志。自动发现使用当前用户的默认目录，Claude Code、Codex 与 CodeBuddy CLI 分别按启动时的 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 与 `CODEBUDDY_CONFIG_DIR` 追加对应的日志目录。ZCode 在默认库之外也可读取启动时 `ZCODE_SESSION_DB_PATH` 指定的绝对文件路径，未设置时采用 `ZCODE_SESSION_DB`。已有手动 ZCode 目录按 `<目录>/cli/db/db.sqlite` 读取。DeepSeek Harness 还会读取启动时 `DSH_HOME` 下的 `sessions`，支持绝对路径和 `~` 展开。MiMo 还会按启动时的 `MIMOCODE_HOME/data` 或 `XDG_DATA_HOME/mimocode` 查找，并支持 `MIMOCODE_DB`。设置页提供十个应用的采集总开关；旧版 Antigravity IDE 默认关闭，关闭时不探测其目录，开启前须单独授权。已有自定义目录仍然有效，可在对应应用下确认重置。实际生效目录见「用量数据 → 技术详情」。
+这里的 `~` 表示当前登录用户的主目录；`**/*.jsonl` 表示在该来源目录内递归查找日志。自动发现使用当前用户的默认目录，Claude Code、Codex 与 CodeBuddy CLI 分别按启动时的 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 与 `CODEBUDDY_CONFIG_DIR` 追加对应的日志目录。ZCode 在默认库之外也可读取启动时 `ZCODE_SESSION_DB_PATH` 指定的绝对文件路径，未设置时采用 `ZCODE_SESSION_DB`。已有手动 ZCode 目录按 `<目录>/cli/db/db.sqlite` 读取。DeepSeek Harness 还会读取启动时 `DSH_HOME` 下的 `sessions`，支持绝对路径和 `~` 展开。MiMo 还会按启动时的 `MIMOCODE_HOME/data` 或 `XDG_DATA_HOME/mimocode` 查找，并支持 `MIMOCODE_DB`。设置页提供十个应用的采集总开关；Antigravity IDE 1.16.5 默认关闭，关闭时不探测其目录，开启前须单独授权。已有自定义目录仍然有效，可在对应应用下确认重置。实际生效目录见「用量数据 → 技术详情」。
 
-在「设置 → 数据源」开启「Antigravity IDE（旧版）」并选择「开启并读取」后，应用会单独采集一次，保留汇总页的应用筛选。要只看这批请求，可在汇总页选择旧版 IDE 图标。每轮发现会话后先核对本机是否安装了 Windows 版 Antigravity 1.16.5，再逐份校验会话。无法确认安装、文件不兼容时跳过并提示。关闭来源、删除文件或升级 IDE 都不会删除已入库的用量。
+在「设置 → 数据源」开启「Antigravity IDE 1.16.5」并选择「开启并读取」后，应用会单独采集一次，保留汇总页的应用筛选。要只看这批请求，可在汇总页选择「Antigravity IDE 1.16.5」图标。每轮发现会话后先核对本机是否安装了 Windows 版 Antigravity 1.16.5，再逐份校验会话。无法确认安装、文件不兼容时跳过并提示。关闭来源、删除文件或升级 IDE 都不会删除已入库的用量。
 
 ZCode 持续占用数据库时，TokenScope 会在写者释放后补采。采集按需读取主库页，并校验 WAL 中已提交的修改。数据库不会仅因文件大而被拒绝。每库待写请求上限为 10 万条或 64 MiB，整轮为 20 万条或 128 MiB。占用、暂存超限和副本冲突会在来源详情中显示，已采历史仍可查询。
 
@@ -53,7 +53,7 @@ ZCode 持续占用数据库时，TokenScope 会在写者释放后补采。采集
 
 ## 统计口径
 
-- **去重**：Claude 按 `(sessionId, message.id)` 更新有效终值；Codex 新格式使用 `(thread_id, response_id)` 强响应身份；旧版 Antigravity IDE 以应用内 `responseId` 为强身份并保留分组层级证据；其他旧格式无可证实标识时，仅用 `(session, 原始模型, 四桶)` 作保守重播指纹，在此模式下同会话、同模型、同桶数值的不同请求可能被合并。历史迁移与跨来源边界的未闭合项见整合计划 N01–N03。
+- **去重**：Claude 按 `(sessionId, message.id)` 更新有效终值；Codex 新格式使用 `(thread_id, response_id)` 强响应身份；Antigravity IDE 1.16.5 以应用内 `responseId` 为强身份并保留分组层级证据；其他旧格式无可证实标识时，仅用 `(session, 原始模型, 四桶)` 作保守重播指纹，在此模式下同会话、同模型、同桶数值的不同请求可能被合并。历史迁移与跨来源边界的未闭合项见整合计划 N01–N03。
 - **归一化**：Codex 的 `input_tokens` 含缓存（`total = input + output`、`cached ⊆ input`），入账时拆为剔除缓存 input + cache_read，与 Claude 口径对齐。
 - **时间**：缓存与存储一律 UTC（RFC3339）；聚合与展示按解析出的单一时区一次性转换——默认 Asia/Shanghai，GUI 下拉可选本机或任意 IANA 时区，避免多次转换。一次查询冻结一个「今天」，预设近 N 天为统计时区下 `[起始自然日, 今天]` 闭区间，不含未来日期。
 - **全部代理用量**：有效主代理/子代理请求均纳入，不建立代理关系分类。`<synthetic>`、零分量占位与坏行跳过并计数；来源缺失不删除已保存历史。
@@ -123,7 +123,7 @@ python -B scripts/bump_version.py --check --base-ref origin/main
 ### 隐私政策与授权说明
 本软件秉持本地离线优先原则，相关数据处理受 [TokenScope 隐私政策](docs/privacy.md) 约束与保护。本软件在客户端内置前置知情同意机制：
 - 本软件在首次启动或隐私政策发生重大修订（政策修订号递增）时，将通过交互界面完整呈现最新政策并请求用户明确授权；
-- 共同同意修订 11 明确旧版 Antigravity IDE 的单独授权范围。该来源默认关闭，同意两份协议不会开启读取。修订 11 继续覆盖 Xiaomi MiMo 本地用量与去重证据、DeepSeek Harness 的会话日志、CodeBuddy CLI 主会话与子代理的用量，以及 ZCode 请求账本、会话项目目录与一致性快照。修订 1–10 的记录须重新确认，重同意前不读取业务数据、旧版偏好，不进行价格联网。
+- 共同同意修订 11 明确 Antigravity IDE 1.16.5 的单独授权范围。该来源默认关闭，同意两份协议不会开启读取。修订 11 继续覆盖 Xiaomi MiMo 本地用量与去重证据、DeepSeek Harness 的会话日志、CodeBuddy CLI 主会话与子代理的用量，以及 ZCode 请求账本、会话项目目录与一致性快照。修订 1–10 的记录须重新确认，重同意前不读取业务数据、旧版偏好，不进行价格联网。
 
 ### 准据语言声明
 本项目的所有法律文件（包括但不限于许可协议与隐私政策）均以简体中文版本为唯一权威依据并具有排他性法律效力；任何其他语言的翻译版本仅供用户阅读参考，若存在任何分歧或不一致，一律以简体中文版本为准。

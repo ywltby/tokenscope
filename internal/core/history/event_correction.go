@@ -528,7 +528,7 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				continue
 			}
 			if w.App == model.AntigravityIDE && decision.class == Conflict {
-				return false, errors.New("旧版 Antigravity IDE 响应身份冲突")
+				return false, errors.New(model.AntigravityIDEName + " 响应身份冲突")
 			}
 			if err := rememberIncomingProxy(ctx, q, old, w); err != nil {
 				return false, err
