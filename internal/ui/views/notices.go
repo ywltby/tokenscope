@@ -122,6 +122,18 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 				msg = m.ZcodeLegacySession(format.Count(f.Actual), f.Path)
 			case report.FaultZCodePartial:
 				msg = m.ZcodePartial(f.Path)
+			case report.FaultQoderKeyMissing:
+				msg = m.QoderKeyMissing(app, f.Path)
+			case report.FaultQoderDecryption:
+				msg = m.QoderDecryption(app, f.Path)
+			case report.FaultQoderMalformed:
+				msg = m.QoderMalformed(app, f.Path)
+			case report.FaultQoderProjectRoot:
+				msg = m.QoderProjectRoot(app, f.Path)
+			case report.FaultQoderAmbiguous:
+				msg = m.QoderAmbiguous(app, f.Path)
+			case report.FaultQoderConflict:
+				msg = m.QoderConflict(app, f.Path)
 			case report.FaultNotDirectory:
 				msg = m.SourceNotDir(app, f.Path)
 			case report.FaultRootConflict:
@@ -153,15 +165,18 @@ func withDatabaseFaults(rows []report.SourceStatus, app model.AgentKind, frozen 
 		}
 		// The frozen result has the complete runtime diagnoses for its round.
 		latest := row.ZCodeRuntimeRevision
-		if app == model.MiMo {
+		switch app {
+		case model.MiMo:
 			latest = row.MiMoRuntimeRevision
+		case model.Qoder, model.QoderCN:
+			latest = row.QoderRuntimeRevision
 		}
 		if !row.Enabled || latest > revision {
 			return rows
 		}
 		diagnostics := make([]report.SourceFault, 0, len(row.Diagnostics)+len(frozen))
 		for _, f := range row.Diagnostics {
-			if !f.Kind.IsZCodeRuntime() && !f.Kind.IsMiMoRuntime() {
+			if !f.Kind.IsZCodeRuntime() && !f.Kind.IsMiMoRuntime() && !f.Kind.IsQoderRuntime() {
 				diagnostics = append(diagnostics, f)
 			}
 		}
@@ -213,6 +228,8 @@ func priceNotice(m locales.Messages, s controller.PricingSnapshot, res *controll
 }
 func (v *DashboardView) notices(c *ui.Context, p theme.Tokens, m locales.Messages, d controller.Dashboard, b *Business, source controller.SourceSnapshot, price controller.PricingSnapshot, goSources func()) {
 	rows := withDatabaseFaults(source.Rows, model.MiMo, d.Summary.MiMoDiagnostics, d.Summary.MiMoRuntimeRevision)
+	rows = withDatabaseFaults(rows, model.Qoder, d.Summary.QoderDiagnostics, d.Summary.QoderRuntimeRevision)
+	rows = withDatabaseFaults(rows, model.QoderCN, d.Summary.QoderCNDiagnostics, d.Summary.QoderCNRuntimeRevision)
 	items := dashboardSourceNotices(m, rows, d.Summary.ZCodeDiagnostics, d.Summary.ZCodeRuntimeRevision)
 	for i := range items {
 		items[i].Actions = []components.NoticeAction{{Label: m.GoSettings(), Run: goSources}}
@@ -264,7 +281,8 @@ func (v *DashboardView) notices(c *ui.Context, p theme.Tokens, m locales.Message
 			}
 			warn = m.LegacyIDEUnavailable(model.AntigravityIDEName)
 		}
-		if !slices.ContainsFunc(d.Summary.ZCodeDiagnostics, same) && !slices.ContainsFunc(d.Summary.MiMoDiagnostics, same) {
+		if !slices.ContainsFunc(d.Summary.ZCodeDiagnostics, same) && !slices.ContainsFunc(d.Summary.MiMoDiagnostics, same) &&
+			!slices.ContainsFunc(d.Summary.QoderDiagnostics, same) && !slices.ContainsFunc(d.Summary.QoderCNDiagnostics, same) {
 			items = append(items, components.Notice{Text: warn, Severity: components.NoticeWarning})
 		}
 	}

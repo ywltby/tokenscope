@@ -114,4 +114,10 @@ const settingsTemplate = `# TokenScope 设置文件（~/.tokenscope/settings.tom
 #     auto_discover = true | false
 #         默认库 ~/.zcode/cli/db/db.sqlite。启动环境可用 ZCODE_SESSION_DB_PATH
 #         追加一个绝对库文件路径，兼容旧名 ZCODE_SESSION_DB。手动目录按 ZCode 配置根解释。
+#
+# [sources.qoder] / [sources.qoder_cn]
+#     enabled = true | false    Qoder / Qoder CN 会话用量总开关（缺失 = 启用）。
+#     auto_discover = true | false
+#         默认扫描 ~/.qoder/projects 与 ~/.qoder-cn/projects 下的 state.json
+#         会话账本（仅配合本机只读恢复的运行期密钥解密用量段，不启动客户端）。
 `

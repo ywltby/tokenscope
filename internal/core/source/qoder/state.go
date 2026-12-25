@@ -7,14 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/ywltby/tokenscope/internal/core/fsutil"
 	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/source"
+	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 )
 
 const maxStateBytes = 8 << 20
@@ -119,20 +120,30 @@ type ledgerPayload struct {
 
 // DecryptSessionState decrypts the usage segment of one state.json. When
 // projectRoot is empty, the sibling transcript's workspace directories and cwd
-// fields are tried until GCM authentication succeeds. A nil keys uses the
-// default installation discovery for app.
+// fields are tried until GCM authentication succeeds. A nil keys respects the
+// context's key ring or isolation scope.
 func DecryptSessionState(ctx context.Context, app App, statePath, projectRoot string, keys *KeyRing) (Session, error) {
+	return DecryptSessionFile(ctx, app, statePath, projectRoot, acceptanceRootFromContext(ctx), keys)
+}
+
+// DecryptSessionFile decrypts one state.json while enforcing acceptanceRoot constraints
+// on both state.json and its sibling transcript.
+func DecryptSessionFile(ctx context.Context, app App, statePath, projectRoot, acceptanceRoot string, keys *KeyRing) (Session, error) {
 	if err := app.validate(); err != nil {
 		return Session{}, err
 	}
 	if keys == nil {
+		scope := LocalInstallation
+		if strings.TrimSpace(acceptanceRoot) != "" {
+			scope = AcceptanceFixture
+		}
 		var err error
-		keys, err = NewKeyRing(app)
+		keys, err = PrepareKeyRing(ctx, app, scope, acceptanceRoot)
 		if err != nil {
 			return Session{}, err
 		}
 	}
-	doc, err := loadStateDocument(statePath)
+	doc, err := loadStateDocument(statePath, acceptanceRoot)
 	if err != nil {
 		return Session{}, err
 	}
@@ -191,8 +202,9 @@ func DecryptSessionState(ctx context.Context, app App, statePath, projectRoot st
 	stop := errors.New("project root found")
 	var found Session
 	transcript := base.TranscriptPath
-	if info, err := os.Stat(transcript); err == nil && info.Mode().IsRegular() {
-		file, err := os.Open(transcript)
+	info, statErr := fsutil.InspectNoFollow(transcript)
+	if statErr == nil && !info.Reparse && !info.IsDir && (acceptanceRoot == "" || info.Links <= 1) {
+		file, err := source.OpenInput(transcript, acceptanceRoot)
 		if err != nil {
 			return Session{}, err
 		}
@@ -244,6 +256,7 @@ func ReadAppUsage(ctx context.Context, app App, projectsRoot string, keys *KeyRi
 	if err := app.validate(); err != nil {
 		return Collection{}, err
 	}
+	acceptanceRoot := acceptanceRootFromContext(ctx)
 	if projectsRoot == "" {
 		var err error
 		projectsRoot, err = DefaultProjectsRoot("", app)
@@ -252,59 +265,37 @@ func ReadAppUsage(ctx context.Context, app App, projectsRoot string, keys *KeyRi
 		}
 	}
 	if keys == nil {
+		scope := LocalInstallation
+		if strings.TrimSpace(acceptanceRoot) != "" {
+			scope = AcceptanceFixture
+		}
 		var err error
-		keys, err = NewKeyRing(app)
+		keys, err = PrepareKeyRing(ctx, app, scope, acceptanceRoot)
 		if err != nil {
 			return Collection{}, err
 		}
 	}
-	projects, err := os.ReadDir(projectsRoot)
-	if errors.Is(err, os.ErrNotExist) {
-		return Collection{}, nil
-	}
+	discovered, err := Discover(app, projectsRoot, discovery.NewDirVisitLedger(false), acceptanceRoot)
 	if err != nil {
 		return Collection{}, err
 	}
 	var result Collection
-	for _, project := range projects {
+	for _, statePath := range discovered.Files {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		if !project.IsDir() {
+		session, decErr := DecryptSessionFile(ctx, app, statePath, "", acceptanceRoot, keys)
+		if decErr != nil {
+			result.Failures = append(result.Failures, SessionFailure{StatePath: statePath, Err: decErr})
 			continue
 		}
-		sessions, err := os.ReadDir(filepath.Join(projectsRoot, project.Name()))
-		if err != nil {
-			result.Failures = append(result.Failures, SessionFailure{
-				StatePath: filepath.Join(projectsRoot, project.Name()),
-				Err:       err,
-			})
-			continue
-		}
-		for _, sessionDir := range sessions {
-			if err := ctx.Err(); err != nil {
-				return result, err
-			}
-			if !sessionDir.IsDir() {
-				continue
-			}
-			statePath := filepath.Join(projectsRoot, project.Name(), sessionDir.Name(), "state.json")
-			if !isFile(statePath) {
-				continue
-			}
-			session, err := DecryptSessionState(ctx, app, statePath, "", keys)
-			if err != nil {
-				result.Failures = append(result.Failures, SessionFailure{StatePath: statePath, Err: err})
-				continue
-			}
-			result.Sessions = append(result.Sessions, session)
-		}
+		result.Sessions = append(result.Sessions, session)
 	}
 	return result, nil
 }
 
-func loadStateDocument(path string) (*stateDocument, error) {
-	data, err := readBoundedFile(path, maxStateBytes)
+func loadStateDocument(path, acceptanceRoot string) (*stateDocument, error) {
+	data, err := readBoundedFile(path, acceptanceRoot, maxStateBytes)
 	if err != nil {
 		return nil, err
 	}

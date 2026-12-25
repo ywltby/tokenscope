@@ -280,6 +280,8 @@ func uiAppIconPixels(c *Case, tag string, dark bool, nodes []Node, img image.Ima
 			tile = color.NRGBA{R: 250, G: 250, B: 250, A: 255}
 		case uiLegacyIDEName:
 			tile = color.NRGBA{R: 20, G: 32, B: 51, A: 255}
+		case "Qoder", "Qoder CN":
+			tile = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
 		}
 		tilePixels := 0
 		for y := r.Min.Y + r.Dy()/4; y < r.Max.Y-r.Dy()/4; y++ {
@@ -326,6 +328,10 @@ func uiAppIconPixels(c *Case, tag string, dark bool, nodes []Node, img image.Ima
 				case uiLegacyIDEName:
 					// Dark roundel with a pale arch and blue terminal badge.
 					if p.R > 200 && p.G > 220 && p.B > 235 {
+						counts[app]++
+					}
+				case "Qoder", "Qoder CN":
+					if p.R < 110 && p.G < 110 && p.B < 110 {
 						counts[app]++
 					}
 				}

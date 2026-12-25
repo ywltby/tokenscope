@@ -26,7 +26,7 @@ type rejectedFile struct {
 
 func validateBeforeDedupe(app model.AgentKind) bool {
 	switch app {
-	case model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.DeepSeekHarness, model.MiMo:
+	case model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.DeepSeekHarness, model.MiMo, model.Qoder, model.QoderCN:
 		return true
 	}
 	return false
@@ -259,8 +259,12 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 			empty := ""
 			w.SessionID = &empty
 		}
+	} else if e.Agent == model.Qoder || e.Agent == model.QoderCN {
+		w.SourceFile = e.SourcePath
+		w.ModelMissing = e.ModelMissing
+		w.SourceUpdatedMS = e.QoderRevision
 	}
-	if (e.Agent == model.MiMo || e.Agent == model.AntigravityCLI || e.Agent == model.AntigravityIDE || e.Agent == model.ZCode || e.Agent == model.DeepSeekHarness) && e.Project == model.UnknownProject {
+	if (e.Agent == model.MiMo || e.Agent == model.AntigravityCLI || e.Agent == model.AntigravityIDE || e.Agent == model.ZCode || e.Agent == model.DeepSeekHarness || e.Agent == model.Qoder || e.Agent == model.QoderCN) && e.Project == model.UnknownProject {
 		w.ProjectKey = nil
 	}
 	strong := addNativeIdentity(&w, e)

@@ -356,6 +356,10 @@ func (c *SettingsController) SetSourceEnabled(agent model.AgentKind, enabled boo
 				s.Sources.DeepSeekHarness = &config
 			case model.MiMo:
 				s.Sources.MiMo = &config
+			case model.Qoder:
+				s.Sources.Qoder = &config
+			case model.QoderCN:
+				s.Sources.QoderCN = &config
 			}
 		})
 }

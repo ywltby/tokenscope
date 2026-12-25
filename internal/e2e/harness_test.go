@@ -53,7 +53,7 @@ func TestSelectScenarios(t *testing.T) {
 	if all, err := selectScenarios("all", extended); err != nil || !slices.Contains(all, "ui-future") {
 		t.Fatalf("new scenario excluded: %v, %v", all, err)
 	}
-	for _, name := range []string{"privacy-revision10-consent", "ui-antigravity-ide", "ui-single-instance"} {
+	for _, name := range []string{"privacy-revision11-consent", "privacy-revision10-consent", "ui-antigravity-ide", "ui-single-instance"} {
 		changed := slices.Clone(registered)
 		i := slices.Index(changed, name)
 		if i < 0 {

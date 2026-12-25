@@ -46,7 +46,7 @@ def configured_temp_parent():
     candidate = candidate.resolve()
     profile = real_user_profile()
     protected = [profile / part for part in (".tokenscope", ".claude", ".codex", ".cc-switch",
-                                             ".workbuddy", ".workbuddy-ai", ".codebuddy", ".gemini", ".antigravity", ".zcode", ".dsh", ".local/share/mimocode")]
+                                             ".workbuddy", ".workbuddy-ai", ".codebuddy", ".gemini", ".antigravity", ".zcode", ".dsh", ".qoder", ".qoder-cn", ".local/share/mimocode")]
     for name, child in (("MIMOCODE_HOME", "data"), ("XDG_DATA_HOME", "mimocode")):
         base = Path(os.environ.get(name, "").strip())
         if base.is_absolute():

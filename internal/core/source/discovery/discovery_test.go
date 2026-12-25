@@ -87,6 +87,8 @@ func TestDefaultRootsAndStartupEnvironmentSnapshot(t *testing.T) {
 		model.WorkBuddyAI:    {filepath.Join(home, ".workbuddy-ai", "projects"): true},
 		model.AntigravityCLI: {filepath.Join(home, ".gemini", "antigravity-cli"): true},
 		model.CodeBuddyCLI:   {filepath.Join(home, ".codebuddy", "projects"): true, filepath.Join(buddyEnv, "projects"): true},
+		model.Qoder:          {filepath.Join(home, ".qoder", "projects"): true},
+		model.QoderCN:        {filepath.Join(home, ".qoder-cn", "projects"): true},
 	} {
 		if have := discoveryPaths(got, app); !reflect.DeepEqual(have, want) {
 			t.Errorf("%s roots = %v, want %v", app, have, want)

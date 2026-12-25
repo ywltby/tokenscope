@@ -256,6 +256,34 @@
       ]
     },
     {
+      "path": "resources/icons/qoder-cn.png",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
+      "path": "resources/icons/qoder.png",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
       "path": "resources/icons/workbuddy.svg",
       "kind": "file",
       "consumers": [

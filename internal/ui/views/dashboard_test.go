@@ -129,7 +129,7 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 		if !ok {
 			t.Fatalf("no all-app icon: %v", tt.Texts())
 		}
-		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "Antigravity IDE 1.16.5", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo"} {
+		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "Antigravity IDE 1.16.5", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo", "Qoder", "Qoder CN"} {
 			n, ok := tt.AccessByRole(ui.RoleRadio, app)
 			if !ok || n.Description != app || n.Bounds.Y != first.Bounds.Y || n.Bounds.H != 32 || n.Bounds.W < 32 || n.Bounds.X+n.Bounds.W > float32(tc.w) {
 				t.Fatalf("icon %q outside row: %+v", app, n)
@@ -173,6 +173,10 @@ func TestDashboardDesktopIconsKeepTheirOwnColors(t *testing.T) {
 			{"Xiaomi MiMo", 0, 0, ui.Hex("#000000")},
 			{"Xiaomi MiMo", 4, 3, ui.Hex("#fff2e4")},
 			{"Xiaomi MiMo", -3, -3, ui.Hex("#fff2e4")},
+			{"Qoder", -5, 0, ui.Hex("#ffffff")},
+			{"Qoder", 3, -4, ui.Hex("#3f3e3d")},
+			{"Qoder CN", -5, 0, ui.Hex("#ffffff")},
+			{"Qoder CN", 3, -4, ui.Hex("#e5e5e5")},
 		} {
 			n, ok := tt.AccessByRole(ui.RoleRadio, tc.app)
 			if !ok || n.Offscreen {
@@ -329,6 +333,8 @@ func TestDashboardCyclesAllAppFilters(t *testing.T) {
 		{"ZCode", model.ZCode},
 		{"DeepSeek Harness", model.DeepSeekHarness},
 		{"Xiaomi MiMo", model.MiMo},
+		{"Qoder", model.Qoder},
+		{"Qoder CN", model.QoderCN},
 	} {
 		if i == 0 {
 			click(t, tt, app.name)

@@ -108,6 +108,7 @@ type WriteSummary struct {
 	InsertedTokens, RemovedTokens                                                                                  model.BigTokenCounts
 	ZCodeConflicts                                                                                                 map[string]uint64
 	ZCodeLegacySessions                                                                                            map[string]uint64
+	QoderConflicts                                                                                                 map[string]uint64
 	UnprovenNative                                                                                                 map[model.AgentKind]uint64
 	UnprovenClaude                                                                                                 uint64
 	AmbiguousClaudeProxies                                                                                         uint64
@@ -164,6 +165,9 @@ func validateWrite(w EventWrite) error {
 	}
 	if w.App == model.ZCode {
 		return validateZCodeWrite(w)
+	}
+	if isQoderApp(w.App) {
+		return validateQoderWrite(w)
 	}
 	return nil
 }
@@ -416,6 +420,9 @@ func classifyRow(row Row, w EventWrite, byCopy bool) (WriteClass, error) {
 	}
 	if w.App == model.AntigravityIDE {
 		return classifyAntigravityIDERow(row, w), nil
+	}
+	if isQoderApp(w.App) {
+		return classifyQoderRow(row, w, old), nil
 	}
 	rowTime := time.Unix(row.TsSeconds, row.TsNanos)
 	if byCopy && rowTime.Equal(w.TS) && row.ModelRaw == w.ModelRaw && old == w.Tokens {

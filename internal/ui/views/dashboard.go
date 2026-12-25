@@ -28,6 +28,7 @@ var agentIcons = map[model.AgentKind]ui.ImageSource{
 	model.ClaudeCode: icons.Claude, model.Codex: icons.OpenAI, model.WorkBuddy: icons.WorkBuddy, model.WorkBuddyAI: icons.WorkBuddy,
 	model.AntigravityCLI: icons.Antigravity, model.AntigravityIDE: icons.AntigravityIDE, model.CodeBuddyCLI: icons.CodeBuddy,
 	model.ZCode: icons.ZCode, model.DeepSeekHarness: icons.DeepSeekHarness, model.MiMo: icons.MiMo,
+	model.Qoder: icons.Qoder, model.QoderCN: icons.QoderCN,
 }
 var dimensions = [4]aggregate.GroupBy{aggregate.ByDay, aggregate.ByModel, aggregate.ByProject, aggregate.ByAgent}
 
@@ -53,6 +54,10 @@ func appName(id model.AgentKind) string {
 		return "Xiaomi MiMo"
 	case model.ZCode:
 		return "ZCode"
+	case model.Qoder:
+		return "Qoder"
+	case model.QoderCN:
+		return "Qoder CN"
 	default:
 		return string(id)
 	}

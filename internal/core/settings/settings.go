@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	SettingsFormatRevision       = 8
-	PrivacyPolicyRevision  uint8 = 11
+	SettingsFormatRevision       = 9
+	PrivacyPolicyRevision  uint8 = 12
 )
 
 type AdditionalSourcePath struct {
@@ -58,6 +58,8 @@ type AgentSources struct {
 	ZCode           *SourceConfig
 	DeepSeekHarness *SourceConfig
 	MiMo            *SourceConfig
+	Qoder           *SourceConfig
+	QoderCN         *SourceConfig
 }
 
 var sources = []struct {
@@ -74,6 +76,8 @@ var sources = []struct {
 	{"zcode", model.ZCode},
 	{"deepseek_harness", model.DeepSeekHarness},
 	{"mimo", model.MiMo},
+	{"qoder", model.Qoder},
+	{"qoder_cn", model.QoderCN},
 }
 
 func (s *AgentSources) slot(agent model.AgentKind) **SourceConfig {
@@ -98,6 +102,10 @@ func (s *AgentSources) slot(agent model.AgentKind) **SourceConfig {
 		return &s.DeepSeekHarness
 	case model.MiMo:
 		return &s.MiMo
+	case model.Qoder:
+		return &s.Qoder
+	case model.QoderCN:
+		return &s.QoderCN
 	}
 	return nil
 }

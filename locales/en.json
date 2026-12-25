@@ -265,5 +265,11 @@
   "priceSegment": "Segment",
   "priceSchedule": "Schedule",
   "priceTokenRange": "{min} to below {max} tokens",
-  "priceTokenMin": "{min} tokens and above"
+  "priceTokenMin": "{min} tokens and above",
+  "qoderKeyMissing": "Could not recover the session decryption key from the installed {app} client. {path}",
+  "qoderDecryption": "{app} session state decryption failed. Saved usage was retained. {path}",
+  "qoderMalformed": "{app} session state file is invalid or damaged. Skipped. {path}",
+  "qoderProjectRoot": "{app} session is missing a project directory needed to verify the state file. {path}",
+  "qoderAmbiguous": "{app} session state contains multiple usage ledgers and cannot be safely attributed. {path}",
+  "qoderConflict": "{app} copies disagree on session usage. The previously accepted usage was retained. {path}"
 }

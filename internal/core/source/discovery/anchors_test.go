@@ -50,6 +50,8 @@ func TestProductionRootAnchorsAreFixedWithoutEnumeratingHome(t *testing.T) {
 		model.AgentKind("deepseek-harness"): {filepath.Join(home, ".dsh", "sessions")},
 		model.ZCode:                         {filepath.Join(home, ".zcode", "cli", "db", "db.sqlite")},
 		model.MiMo:                          {filepath.Join(home, ".local", "share", "mimocode", "mimocode.db")},
+		model.Qoder:                         {filepath.Join(home, ".qoder", "projects")},
+		model.QoderCN:                       {filepath.Join(home, ".qoder-cn", "projects")},
 	}
 	wantCount := 0
 	for _, paths := range expect {

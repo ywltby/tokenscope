@@ -17,6 +17,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/ywltby/tokenscope/internal/core/fsutil"
+	"github.com/ywltby/tokenscope/internal/core/source"
+	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 )
 
 const (
@@ -32,11 +36,12 @@ var byteArrayPattern = regexp.MustCompile(`(?:Buffer|Uint8Array)\.from\(\s*\[([0
 // KeyRing recovers candidate master keys lazily from the installed worker
 // runtimes and keeps them for the duration of one collection only.
 type KeyRing struct {
-	mu       sync.Mutex
-	sources  []string
-	next     int
-	keys     []loadedKey
-	loadErrs []error
+	mu             sync.Mutex
+	acceptanceRoot string
+	sources        []string
+	next           int
+	keys           []loadedKey
+	loadErrs       []error
 }
 
 type loadedKey struct {
@@ -52,6 +57,9 @@ func NewKeyRing(app App, installRoots ...string) (*KeyRing, error) {
 		return nil, err
 	}
 	if len(installRoots) == 0 {
+		if !localInstallAllowed {
+			return &KeyRing{}, nil
+		}
 		installRoots = defaultInstallRoots(app)
 	}
 	return &KeyRing{sources: runtimeSources(installRoots)}, nil
@@ -175,7 +183,7 @@ func (r *KeyRing) open(ctx context.Context, nonce, ciphertext, tag, aad []byte) 
 		if r.next < len(r.sources) {
 			source := r.sources[r.next]
 			r.next++
-			key, err := readMasterKey(ctx, source)
+			key, err := readMasterKey(ctx, source, r.acceptanceRoot)
 			if err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					return nil, ctxErr
@@ -228,11 +236,11 @@ func hasLoadedKey(keys []loadedKey, key []byte) bool {
 	return false
 }
 
-func readMasterKey(ctx context.Context, path string) ([]byte, error) {
+func readMasterKey(ctx context.Context, path, acceptanceRoot string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	data, err := readBoundedFile(path, maxRuntimeBytes)
+	data, err := readBoundedFile(path, acceptanceRoot, maxRuntimeBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -249,22 +257,25 @@ func readMasterKey(ctx context.Context, path string) ([]byte, error) {
 	return key, nil
 }
 
-func readBoundedFile(path string, limit int64) ([]byte, error) {
-	file, err := os.Open(path)
+func readBoundedFile(path, acceptanceRoot string, limit int64) ([]byte, error) {
+	info, err := fsutil.InspectNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Reparse || info.IsDir {
+		return nil, errors.New("不是普通文件")
+	}
+	if acceptanceRoot != "" && info.Links > 1 {
+		return nil, errors.New("验收文件存在非独立链接")
+	}
+	if info.Size > uint64(limit) {
+		return nil, fmt.Errorf("文件超过 %d 字节上限", limit)
+	}
+	file, err := source.OpenInput(path, acceptanceRoot)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("不是普通文件")
-	}
-	if info.Size() > limit {
-		return nil, fmt.Errorf("文件超过 %d 字节上限", limit)
-	}
 	data, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err != nil {
 		return nil, err
@@ -276,6 +287,10 @@ func readBoundedFile(path string, limit int64) ([]byte, error) {
 }
 
 func runtimeSources(roots []string) []string {
+	return runtimeSourcesScoped(roots, "")
+}
+
+func runtimeSourcesScoped(roots []string, acceptanceRoot string) []string {
 	var out []string
 	seen := make(map[string]bool)
 	add := func(path string) {
@@ -293,15 +308,24 @@ func runtimeSources(roots []string) []string {
 		if strings.TrimSpace(root) == "" {
 			continue
 		}
-		root = filepath.Clean(root)
-		if info, err := os.Stat(root); err == nil && info.Mode().IsRegular() {
+		if acceptanceRoot != "" {
+			scoped, err := discovery.ScopedPath(root, acceptanceRoot)
+			if err != nil {
+				continue
+			}
+			root = scoped
+		} else {
+			root = filepath.Clean(root)
+		}
+		info, err := fsutil.InspectNoFollow(root)
+		if err == nil && !info.Reparse && !info.IsDir {
 			if strings.HasPrefix(strings.ToLower(filepath.Base(root)), "qoder-worker-runtime") {
 				add(root)
 			}
 			continue
 		}
-		for _, resources := range installedResourcesDirs(root) {
-			for _, path := range workerRuntimeFiles(resources) {
+		for _, resources := range installedResourcesDirs(root, acceptanceRoot) {
+			for _, path := range workerRuntimeFiles(resources, acceptanceRoot) {
 				add(path)
 			}
 		}
@@ -309,9 +333,9 @@ func runtimeSources(roots []string) []string {
 	return out
 }
 
-func installedResourcesDirs(root string) []string {
+func installedResourcesDirs(root, acceptanceRoot string) []string {
 	root = filepath.Clean(root)
-	if isDir(filepath.Join(root, "app.asar.unpacked")) || isFile(filepath.Join(root, "app.asar")) {
+	if isScopedDir(filepath.Join(root, "app.asar.unpacked"), acceptanceRoot) || isScopedFile(filepath.Join(root, "app.asar"), acceptanceRoot) {
 		return []string{root}
 	}
 	var out []string
@@ -327,7 +351,7 @@ func installedResourcesDirs(root string) []string {
 		}
 	}
 	versionsDir := filepath.Join(root, ".qoder-versions")
-	if entries, err := os.ReadDir(versionsDir); err == nil {
+	if entries, err := readDirEntries(versionsDir, acceptanceRoot); err == nil {
 		var versions []string
 		for _, entry := range entries {
 			if entry.IsDir() {
@@ -338,26 +362,26 @@ func installedResourcesDirs(root string) []string {
 			return compareVersions(versions[i], versions[j]) > 0
 		})
 		for _, version := range versions {
-			add(findResourcesDir(filepath.Join(versionsDir, version)))
+			add(findResourcesDir(filepath.Join(versionsDir, version), acceptanceRoot))
 		}
 	}
-	add(findResourcesDir(root))
+	add(findResourcesDir(root, acceptanceRoot))
 	return out
 }
 
-func findResourcesDir(parent string) string {
+func findResourcesDir(parent, acceptanceRoot string) string {
 	for _, name := range []string{"resources", "Resources"} {
 		path := filepath.Join(parent, name)
-		if isDir(path) {
+		if isScopedDir(path, acceptanceRoot) {
 			return path
 		}
 	}
 	return ""
 }
 
-func workerRuntimeFiles(resources string) []string {
+func workerRuntimeFiles(resources, acceptanceRoot string) []string {
 	sdkRoot := filepath.Join(resources, "app.asar.unpacked", "node_modules", "@qoder-ai")
-	entries, err := os.ReadDir(sdkRoot)
+	entries, err := readDirEntries(sdkRoot, acceptanceRoot)
 	if err != nil {
 		return nil
 	}
@@ -367,31 +391,31 @@ func workerRuntimeFiles(resources string) []string {
 			continue
 		}
 		workerDir := filepath.Join(sdkRoot, entry.Name(), "dist", "_worker")
-		entrypoint := workerEntrypoint(workerDir)
+		entrypoint := workerEntrypoint(workerDir, acceptanceRoot)
 		if entrypoint == "" {
 			continue
 		}
 		path := filepath.Join(workerDir, entrypoint)
-		if isFile(path) {
+		if isScopedFile(path, acceptanceRoot) {
 			out = append(out, path)
 		}
 	}
 	return out
 }
 
-func workerEntrypoint(workerDir string) string {
-	if data, err := readBoundedFile(filepath.Join(workerDir, "runtime-info.json"), 4<<20); err == nil {
+func workerEntrypoint(workerDir, acceptanceRoot string) string {
+	if data, err := readBoundedFile(filepath.Join(workerDir, "runtime-info.json"), acceptanceRoot, 4<<20); err == nil {
 		var info struct {
 			Entrypoint string `json:"entrypoint"`
 		}
 		if json.Unmarshal(data, &info) == nil && info.Entrypoint != "" &&
 			filepath.Base(info.Entrypoint) == info.Entrypoint {
-			if isFile(filepath.Join(workerDir, info.Entrypoint)) {
+			if isScopedFile(filepath.Join(workerDir, info.Entrypoint), acceptanceRoot) {
 				return info.Entrypoint
 			}
 		}
 	}
-	entries, err := os.ReadDir(workerDir)
+	entries, err := readDirEntries(workerDir, acceptanceRoot)
 	if err != nil {
 		return ""
 	}
@@ -408,6 +432,37 @@ func workerEntrypoint(workerDir string) string {
 		return names[0]
 	}
 	return ""
+}
+
+func readDirEntries(path, acceptanceRoot string) ([]os.DirEntry, error) {
+	if acceptanceRoot != "" {
+		return discovery.ReadScopedDirectory(path, acceptanceRoot)
+	}
+	return os.ReadDir(path)
+}
+
+func isScopedDir(path, acceptanceRoot string) bool {
+	if acceptanceRoot != "" {
+		scoped, err := discovery.ScopedPath(path, acceptanceRoot)
+		if err != nil {
+			return false
+		}
+		path = scoped
+	}
+	info, err := fsutil.InspectNoFollow(path)
+	return err == nil && !info.Reparse && info.IsDir
+}
+
+func isScopedFile(path, acceptanceRoot string) bool {
+	if acceptanceRoot != "" {
+		scoped, err := discovery.ScopedPath(path, acceptanceRoot)
+		if err != nil {
+			return false
+		}
+		path = scoped
+	}
+	info, err := fsutil.InspectNoFollow(path)
+	return err == nil && !info.Reparse && !info.IsDir && (acceptanceRoot == "" || info.Links <= 1)
 }
 
 func compareVersions(left, right string) int {

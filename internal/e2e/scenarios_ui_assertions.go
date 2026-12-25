@@ -37,7 +37,7 @@ func uiPixelRect(node, content Rect, pixels image.Rectangle) image.Rectangle {
 
 const uiLegacyIDEName = "Antigravity IDE 1.16.5"
 
-var uiAppLabels = [...]string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", uiLegacyIDEName, "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo"}
+var uiAppLabels = [...]string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", uiLegacyIDEName, "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo", "Qoder", "Qoder CN"}
 
 func uiValidateSources(nodes []Node, custom bool) error {
 	switches := map[string]Node{}

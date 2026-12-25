@@ -88,6 +88,10 @@ type SummaryReport struct {
 	warningSources         []warningOwners          // indices in Warnings owned by live source discovery
 	ZCodeDiagnostics       []SourceFault            `json:"-"`
 	ZCodeRuntimeRevision   uint64                   `json:"-"`
+	QoderDiagnostics       []SourceFault            `json:"-"`
+	QoderRuntimeRevision   uint64                   `json:"-"`
+	QoderCNDiagnostics     []SourceFault            `json:"-"`
+	QoderCNRuntimeRevision uint64                   `json:"-"`
 	RollupCoverage         aggregate.RollupCoverage `json:"rollup_coverage"`
 	GeneratedAt            string                   `json:"generated_at"`
 	Range                  *query.RangeView         `json:"range"`
@@ -526,7 +530,7 @@ func collectionKey(opts SummaryOptions, priceSignature string) (string, bool) {
 		fault, _ := activeRootConflict(row)
 		part(fault.Path)
 		part(fault.Peer)
-		if (row.App == model.AntigravityCLI || row.App == model.ZCode || row.App == model.MiMo) && row.SelectedForCollection() && includeAgent(opts.Agent, row.App) {
+		if (row.App == model.AntigravityCLI || row.App == model.ZCode || row.App == model.MiMo || isQoderAgent(row.App)) && row.SelectedForCollection() && includeAgent(opts.Agent, row.App) {
 			needsSourceCheck = true
 		}
 	}
@@ -551,6 +555,12 @@ func collectionBytes(c *CollectionSnapshot) int {
 	n += cap(c.zcodeFaults) * int(unsafe.Sizeof(SourceFault{}))
 	for _, fault := range c.zcodeFaults {
 		n += len(fault.Path) + len(fault.Peer) + len(fault.Unit)
+	}
+	for _, fault := range [][]SourceFault{c.qoderFaults, c.qoderCNFaults} {
+		n += cap(fault) * int(unsafe.Sizeof(SourceFault{}))
+		for _, item := range fault {
+			n += len(item.Path) + len(item.Peer) + len(item.Unit) + len(item.WarningText)
+		}
 	}
 	for _, s := range c.Sources {
 		n += len(s.Agent)
@@ -613,6 +623,14 @@ func (r *SummaryReport) setSources(c *CollectionSnapshot, agent model.AgentKind)
 	if agent == "" || agent == model.MiMo {
 		r.MiMoDiagnostics = slices.Clone(c.mimoFaults)
 		r.MiMoRuntimeRevision = c.mimoRuntimeRevision
+	}
+	if agent == "" || agent == model.Qoder {
+		r.QoderDiagnostics = slices.Clone(c.qoderFaults)
+		r.QoderRuntimeRevision = c.qoderRuntimeRevision
+	}
+	if agent == "" || agent == model.QoderCN {
+		r.QoderCNDiagnostics = slices.Clone(c.qoderCNFaults)
+		r.QoderCNRuntimeRevision = c.qoderCNRuntimeRevision
 	}
 }
 

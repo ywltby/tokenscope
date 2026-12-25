@@ -296,6 +296,8 @@ func portNativeAcceptanceDefaultsChild(t *testing.T, cfg acceptance.Config) {
 		model.ZCode:           {"zcode/cli/db/db.sqlite"},
 		model.DeepSeekHarness: {"deepseek-harness/sessions"},
 		model.MiMo:            {"mimocode/mimocode.db"},
+		model.Qoder:           {"qoder/projects"},
+		model.QoderCN:         {"qoder-cn/projects"},
 	}
 	for app, relative := range expected {
 		want := make([]string, len(relative))

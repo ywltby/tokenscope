@@ -2747,3 +2747,73 @@ func PriceTokenMin(min string) string { return In(i18n.Locale()).PriceTokenMin(m
 func (msgs Messages) PriceTokenMin(min string) string {
 	return Catalog.Format(msgs.locale, "priceTokenMin", map[string]any{"min": min})
 }
+
+// QoderKeyMissing says "{app} 未能从已安装客户端恢复会话解密密钥。{path}"
+// in the language the app shows.
+func QoderKeyMissing(app string, path string) string {
+	return In(i18n.Locale()).QoderKeyMissing(app, path)
+}
+
+// QoderKeyMissing says "{app} 未能从已安装客户端恢复会话解密密钥。{path}"
+// in the language of msgs.
+func (msgs Messages) QoderKeyMissing(app string, path string) string {
+	return Catalog.Format(msgs.locale, "qoderKeyMissing", map[string]any{"app": app, "path": path})
+}
+
+// QoderDecryption says "{app} 会话状态文件解密校验失败，已保留历史统计。{path}"
+// in the language the app shows.
+func QoderDecryption(app string, path string) string {
+	return In(i18n.Locale()).QoderDecryption(app, path)
+}
+
+// QoderDecryption says "{app} 会话状态文件解密校验失败，已保留历史统计。{path}"
+// in the language of msgs.
+func (msgs Messages) QoderDecryption(app string, path string) string {
+	return Catalog.Format(msgs.locale, "qoderDecryption", map[string]any{"app": app, "path": path})
+}
+
+// QoderMalformed says "{app} 会话状态文件格式无效或已损坏，已跳过该文件。{path}"
+// in the language the app shows.
+func QoderMalformed(app string, path string) string {
+	return In(i18n.Locale()).QoderMalformed(app, path)
+}
+
+// QoderMalformed says "{app} 会话状态文件格式无效或已损坏，已跳过该文件。{path}"
+// in the language of msgs.
+func (msgs Messages) QoderMalformed(app string, path string) string {
+	return Catalog.Format(msgs.locale, "qoderMalformed", map[string]any{"app": app, "path": path})
+}
+
+// QoderProjectRoot says "{app} 会话缺少项目目录信息，无法校验状态文件。{path}"
+// in the language the app shows.
+func QoderProjectRoot(app string, path string) string {
+	return In(i18n.Locale()).QoderProjectRoot(app, path)
+}
+
+// QoderProjectRoot says "{app} 会话缺少项目目录信息，无法校验状态文件。{path}"
+// in the language of msgs.
+func (msgs Messages) QoderProjectRoot(app string, path string) string {
+	return Catalog.Format(msgs.locale, "qoderProjectRoot", map[string]any{"app": app, "path": path})
+}
+
+// QoderAmbiguous says "{app} 会话状态文件包含多个用量段，无法安全归账。{path}"
+// in the language the app shows.
+func QoderAmbiguous(app string, path string) string {
+	return In(i18n.Locale()).QoderAmbiguous(app, path)
+}
+
+// QoderAmbiguous says "{app} 会话状态文件包含多个用量段，无法安全归账。{path}"
+// in the language of msgs.
+func (msgs Messages) QoderAmbiguous(app string, path string) string {
+	return Catalog.Format(msgs.locale, "qoderAmbiguous", map[string]any{"app": app, "path": path})
+}
+
+// QoderConflict says "{app} 会话副本存在冲突，已保留先采信的用量。{path}"
+// in the language the app shows.
+func QoderConflict(app string, path string) string { return In(i18n.Locale()).QoderConflict(app, path) }
+
+// QoderConflict says "{app} 会话副本存在冲突，已保留先采信的用量。{path}"
+// in the language of msgs.
+func (msgs Messages) QoderConflict(app string, path string) string {
+	return Catalog.Format(msgs.locale, "qoderConflict", map[string]any{"app": app, "path": path})
+}

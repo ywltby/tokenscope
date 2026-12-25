@@ -265,5 +265,11 @@
   "priceSegment": "分段",
   "priceSchedule": "峰谷",
   "priceTokenRange": "{min} 至不足 {max} token",
-  "priceTokenMin": "{min} token 及以上"
+  "priceTokenMin": "{min} token 及以上",
+  "qoderKeyMissing": "{app} 未能从已安装客户端恢复会话解密密钥。{path}",
+  "qoderDecryption": "{app} 会话状态文件解密校验失败，已保留历史统计。{path}",
+  "qoderMalformed": "{app} 会话状态文件格式无效或已损坏，已跳过该文件。{path}",
+  "qoderProjectRoot": "{app} 会话缺少项目目录信息，无法校验状态文件。{path}",
+  "qoderAmbiguous": "{app} 会话状态文件包含多个用量段，无法安全归账。{path}",
+  "qoderConflict": "{app} 会话副本存在冲突，已保留先采信的用量。{path}"
 }

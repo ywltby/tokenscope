@@ -43,6 +43,8 @@ const (
 	ZCode           AgentKind = "zcode"
 	DeepSeekHarness AgentKind = "deepseek-harness"
 	MiMo            AgentKind = "mimo"
+	Qoder           AgentKind = "qoder"
+	QoderCN         AgentKind = "qoder-cn"
 
 	// DefaultAgentKind is only for callers requesting the historical default.
 	// Invalid stored identifiers must never be interpreted as Claude Code.
@@ -56,7 +58,7 @@ func (a AgentKind) IsUnknownModel(raw string) bool {
 	if a == Codex {
 		return raw == CodexUnknownModel
 	}
-	if a != AntigravityCLI && a != AntigravityIDE && a != CodeBuddyCLI && a != ZCode && a != DeepSeekHarness {
+	if a != AntigravityCLI && a != AntigravityIDE && a != CodeBuddyCLI && a != ZCode && a != DeepSeekHarness && a != Qoder && a != QoderCN {
 		return false
 	}
 	raw = strings.TrimSpace(raw)
@@ -71,7 +73,7 @@ func (a AgentKind) IsUnknownModel(raw string) bool {
 	return true
 }
 
-var agentKinds = [...]AgentKind{ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, AntigravityIDE, CodeBuddyCLI, ZCode, DeepSeekHarness, MiMo}
+var agentKinds = [...]AgentKind{ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, AntigravityIDE, CodeBuddyCLI, ZCode, DeepSeekHarness, MiMo, Qoder, QoderCN}
 
 // AgentKinds returns the supported applications in display order.
 func AgentKinds() [len(agentKinds)]AgentKind { return agentKinds }
@@ -178,6 +180,8 @@ type UsageEvent struct {
 	DSHAttempt bool
 	// DSHAddOnly prevents partial input from changing existing observations.
 	DSHAddOnly bool
+	// QoderRevision carries the monotonic state.json revision for session ledger progression.
+	QoderRevision int64
 }
 
 // MiMoWorkspaceContext is transient input for repairing pruned rows during
@@ -339,6 +343,13 @@ func (e UsageEvent) NativeIdentity() (scheme, value string, ok bool) {
 		return e.dshIdentity()
 	case CodeBuddyCLI:
 		return e.codeBuddyIdentity()
+	case Qoder, QoderCN:
+		if strings.TrimSpace(e.SessionID) == "" || strings.TrimSpace(e.RecordID) == "" ||
+			strings.IndexByte(e.SessionID, 0) >= 0 || strings.IndexByte(e.RecordID, 0) >= 0 ||
+			!utf8.ValidString(e.SessionID) || !utf8.ValidString(e.RecordID) {
+			return "", "", false
+		}
+		return "qoder-session", IdentityPair(e.SessionID, e.RecordID), true
 	default:
 		return "", "", false
 	}

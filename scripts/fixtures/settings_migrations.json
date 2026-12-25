@@ -823,6 +823,343 @@
     },
     "8->8": {
       "operations": []
+    },
+    "1->9": {
+      "operations": [
+        {
+          "kind": "source_dir_to_additional_path",
+          "agent": "claude"
+        },
+        {
+          "kind": "source_dir_to_additional_path",
+          "agent": "codex"
+        },
+        {
+          "kind": "default",
+          "path": "sources.workbuddy.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.workbuddy_ai.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.antigravity_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.codebuddy_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.zcode.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.deepseek_harness.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.mimo.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "proxy_mode",
+          "value": "system",
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.qoder.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.qoder_cn.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "2->9": {
+      "operations": [
+        {
+          "kind": "default",
+          "path": "sources.workbuddy.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.workbuddy_ai.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.antigravity_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.codebuddy_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.zcode.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.deepseek_harness.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.mimo.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "proxy_mode",
+          "value": "system",
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.qoder.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.qoder_cn.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "3->9": {
+      "operations": [
+        {
+          "kind": "default",
+          "path": "sources.antigravity_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.codebuddy_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.zcode.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.deepseek_harness.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.mimo.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "proxy_mode",
+          "value": "system",
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.qoder.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.qoder_cn.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "4->9": {
+      "operations": [
+        {
+          "kind": "default",
+          "path": "sources.codebuddy_cli.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.zcode.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.deepseek_harness.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.mimo.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "proxy_mode",
+          "value": "system",
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.qoder.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.qoder_cn.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "5->9": {
+      "operations": [
+        {
+          "kind": "default",
+          "path": "sources.deepseek_harness.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.mimo.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "proxy_mode",
+          "value": "system",
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.qoder.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.qoder_cn.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "6->9": {
+      "operations": [
+        {
+          "kind": "default",
+          "path": "sources.mimo.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "proxy_mode",
+          "value": "system",
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.qoder.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.qoder_cn.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "7->9": {
+      "operations": [
+        {
+          "kind": "default",
+          "path": "proxy_mode",
+          "value": "system",
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.qoder.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.qoder_cn.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "8->9": {
+      "operations": [
+        {
+          "kind": "default",
+          "path": "sources.qoder.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.qoder_cn.enabled",
+          "value": true,
+          "allow_missing": true
+        }
+      ]
+    },
+    "9->9": {
+      "operations": []
     }
   }
 }

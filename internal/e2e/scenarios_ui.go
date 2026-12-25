@@ -35,6 +35,7 @@ func uiSeed(c *Case, change func(*settings.Settings)) error {
 	for _, root := range [][]string{
 		{"claude", "projects"}, {"codex", "sessions"}, {"codex", "archived_sessions"},
 		{"workbuddy", "projects"}, {"workbuddy-ai", "projects"}, {"antigravity-cli"}, {"codebuddy-cli", "projects"},
+		{"qoder", "projects"}, {"qoder-cn", "projects"},
 	} {
 		if err := os.MkdirAll(filepath.Join(append([]string{c.Root, "sources"}, root...)...), 0700); err != nil {
 			return err

@@ -184,3 +184,13 @@ func TestEmptyDedupeReportsNothing(t *testing.T) {
 		t.Fatalf("empty dedupe: %+v", got)
 	}
 }
+
+func TestQoderAndQoderCNPreserveDistinctLedgerObservations(t *testing.T) {
+	q1 := event("q1", model.Qoder, "s1", "s0", "synthetic/qoder/a/s1/state.json", 0, 10, 100)
+	q2 := event("q2", model.Qoder, "s1", "s0", "synthetic/qoder/b/s1/state.json", 0, 11, 200)
+	cn := event("cn", model.QoderCN, "s1", "s0", "synthetic/qoder-cn/a/s1/state.json", 0, 12, 300)
+	got := dedupe.Events([]model.UsageEvent{q1, q2, cn})
+	if len(got.Events) != 3 || len(got.Dropped) != 0 {
+		t.Fatalf("Qoder observations should pass through for history session arbitration: events=%d dropped=%v", len(got.Events), got.Dropped)
+	}
+}

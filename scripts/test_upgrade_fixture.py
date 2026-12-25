@@ -557,6 +557,32 @@ class UpgradeFixtureCase(unittest.TestCase):
             self.assertEqual(rules[old, 5], [*rules[old, 4], *added])
         self.assertEqual(rules[5, 5], [])
 
+    def test_format_9_adds_qoder_and_qoder_cn_and_preserves_existing_switches(self):
+        rules = fixture.load_migrations()
+        added = [
+            {"kind": "default", "path": f"sources.{source}.enabled", "value": True, "allow_missing": True}
+            for source in ("qoder", "qoder_cn")
+        ]
+        for old in range(1, 9):
+            self.assertEqual(rules[old, 9], [*rules[old, 8], *added])
+        self.assertEqual(rules[9, 9], [])
+        old = "[sources.mimo]\nenabled = false\n"
+        original = self.original_with_dir(old)
+        current = "privacy_policy_accepted = true\n" + old
+        for extra in ("", "[sources.qoder]\nenabled = true\n[sources.qoder_cn]\nenabled = true\n"):
+            self.write_current(current + extra)
+            self.assertTrue(fixture.verify_settings(self.data, original, 8, 9)["ok"])
+        self.write_current(current + "[sources.qoder]\nenabled = false\n")
+        with self.assertRaisesRegex(ValueError, "sources.qoder.enabled"):
+            fixture.verify_settings(self.data, original, 8, 9)
+        self.write_current(current + "[sources.qoder_cn]\nenabled = false\n")
+        with self.assertRaisesRegex(ValueError, "sources.qoder_cn.enabled"):
+            fixture.verify_settings(self.data, original, 8, 9)
+        disabled = "[sources.qoder]\nenabled = false\n[sources.qoder_cn]\nenabled = false\n"
+        original = self.original_with_dir(old + disabled)
+        self.write_current("privacy_policy_accepted = true\n" + old + disabled)
+        self.assertTrue(fixture.verify_settings(self.data, original, 9, 9)["ok"])
+
     def test_format_8_defaults_to_system_and_preserves_manual_proxy(self):
         rules = fixture.load_migrations()
         default = {"kind": "default", "path": "proxy_mode", "value": "system", "allow_missing": True}

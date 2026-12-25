@@ -18,7 +18,7 @@ import (
 )
 
 var orderedApps = [...]model.AgentKind{
-	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo,
+	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo, model.Qoder, model.QoderCN,
 }
 
 type ProbeState uint8
@@ -87,6 +87,8 @@ func ContextForHome(home string, env StartupEnv) Context {
 			model.DeepSeekHarness: {filepath.Join(home, ".dsh", "sessions")},
 			model.ZCode:           {zcodeDB(filepath.Join(home, ".zcode"))},
 			model.MiMo:            {filepath.Join(home, ".local", "share", "mimocode", "mimocode.db")},
+			model.Qoder:           {filepath.Join(home, ".qoder", "projects")},
+			model.QoderCN:         {filepath.Join(home, ".qoder-cn", "projects")},
 		},
 	}
 }
@@ -111,6 +113,8 @@ func ContextForAcceptance(root string, env StartupEnv) Context {
 			model.DeepSeekHarness: {source("deepseek-harness", "sessions")},
 			model.ZCode:           {zcodeDB(source("zcode"))},
 			model.MiMo:            {source("mimocode", "mimocode.db")},
+			model.Qoder:           {source("qoder", "projects")},
+			model.QoderCN:         {source("qoder-cn", "projects")},
 		},
 	}
 }

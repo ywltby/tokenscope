@@ -49,12 +49,22 @@ const (
 	FaultZCodePartial                     SourceFaultKind = "zcode_partial"
 	FaultZCodeEnvIgnored                  SourceFaultKind = "zcode_env_ignored"
 	FaultZCodeEnvPreference               SourceFaultKind = "zcode_env_preference"
+	FaultQoderKeyMissing                  SourceFaultKind = "qoder_key_missing"
+	FaultQoderDecryption                  SourceFaultKind = "qoder_decryption"
+	FaultQoderMalformed                   SourceFaultKind = "qoder_malformed"
+	FaultQoderProjectRoot                 SourceFaultKind = "qoder_project_root"
+	FaultQoderAmbiguous                   SourceFaultKind = "qoder_ambiguous"
+	FaultQoderConflict                    SourceFaultKind = "qoder_conflict"
 	FaultRootConflict                     SourceFaultKind = "root_conflict"
 	FaultFileConflict                     SourceFaultKind = "file_conflict"
 )
 
 func (k SourceFaultKind) IsMiMoRuntime() bool {
 	return strings.HasPrefix(string(k), "mimo_") && k != FaultMiMoEnvIgnored
+}
+
+func (k SourceFaultKind) IsQoderRuntime() bool {
+	return strings.HasPrefix(string(k), "qoder_")
 }
 
 // SourceFault contains structured display parameters, not OS error prose.
@@ -74,6 +84,7 @@ type SourceFault struct {
 type SourceStatus struct {
 	MiMoRuntimeRevision  uint64          `json:"-"`
 	ZCodeRuntimeRevision uint64          `json:"-"`
+	QoderRuntimeRevision uint64          `json:"-"`
 	Agent                model.AgentKind `json:"agent"`
 	Dir                  string          `json:"dir"`
 	Enabled              bool            `json:"enabled"`

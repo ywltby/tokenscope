@@ -13,7 +13,7 @@ import run_go_tests as runner
 class GoTestRunnerCase(unittest.TestCase):
     def test_protected_temp_is_rejected_before_allocating_a_fixture(self):
         profile = Path(__file__).resolve().parents[1]
-        for directory in (".tokenscope", ".claude", ".codex", ".codebuddy", ".antigravity", ".zcode", ".dsh", ".local/share/mimocode"):
+        for directory in (".tokenscope", ".claude", ".codex", ".codebuddy", ".antigravity", ".zcode", ".dsh", ".qoder", ".qoder-cn", ".local/share/mimocode"):
             with self.subTest(directory=directory), \
                     patch.dict(os.environ, {"TMPDIR": str(profile / directory / "temp")}), \
                     patch.object(runner, "real_user_profile", return_value=profile), \

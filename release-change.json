@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
   "kind": "minor",
-  "summary": "汇总页只展示已启用应用的图标和用量。关闭应用后，其用量不再计入统计和费用，重新启用即可查看已保存的历史。Antigravity IDE 的名称现已标明支持的版本 1.16.5。"
+  "summary": "接入 Qoder 与 Qoder CN 本地加密会话用量采集，默认启用并升级共同同意至修订 12。"
 }

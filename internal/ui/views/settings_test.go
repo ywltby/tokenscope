@@ -313,7 +313,7 @@ func TestSettingsSourceResetCancellationAndPersistence(t *testing.T) {
 	click(t, tt, "Settings")
 	click(t, tt, "Data sources")
 	name := present(t, tt, "Automatic read interval")
-	for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "Antigravity IDE 1.16.5", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo"} {
+	for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "Antigravity IDE 1.16.5", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo", "Qoder", "Qoder CN"} {
 		n, ok := tt.AccessByRole(ui.RoleSwitch, app)
 		if !ok || n.Bounds.Y <= name.Y {
 			t.Fatalf("source switch %q: %+v", app, n)

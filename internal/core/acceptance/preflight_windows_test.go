@@ -48,6 +48,8 @@ func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
 		filepath.Join(profile, ".gemini"),
 		filepath.Join(profile, ".gemini", "antigravity", "conversations"),
 		filepath.Join(synthetic, ".gemini", "antigravity", "conversations"),
+		filepath.Join(profile, ".qoder"),
+		filepath.Join(profile, ".qoder-cn"),
 		profile,
 		filepath.Join(synthetic, ".tokenscope"),
 	} {

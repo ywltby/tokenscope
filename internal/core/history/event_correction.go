@@ -188,6 +188,9 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 		if f.Key.App == model.MiMo && (summary.MiMoConflicts[f.Key.Path] > 0 || summary.MiMoRetained > 0 || summary.MiMoRepeated > 0) {
 			files[i].Fingerprint = ""
 		}
+		if isQoderApp(f.Key.App) && summary.QoderConflicts[f.Key.Path] > 0 {
+			files[i].Fingerprint = ""
+		}
 	}
 	if len(summary.retryFiles) > 0 {
 		for i, rec := range files {
@@ -547,6 +550,13 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				summary.Unchanged++
 			case Conflict:
 				summary.Conflicts++
+				if isQoderApp(w.App) {
+					if summary.QoderConflicts == nil {
+						summary.QoderConflicts = make(map[string]uint64)
+					}
+					summary.QoderConflicts[w.SourceFile]++
+					continue
+				}
 			case Stale:
 				summary.Stale++
 			}
@@ -603,6 +613,13 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 						}
 						summary.ZCodeLegacySessions[w.SourceFile]++
 					}
+					continue
+				}
+				if isQoderApp(w.App) {
+					if summary.QoderConflicts == nil {
+						summary.QoderConflicts = make(map[string]uint64)
+					}
+					summary.QoderConflicts[w.SourceFile]++
 					continue
 				}
 			case Stale:

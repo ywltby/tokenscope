@@ -340,6 +340,7 @@ func ExportWorkspace(ctx context.Context, root string, at time.Time, tz string) 
 	// the separately authorized legacy IDE source are outside that contract.
 	out.SourceStatus = slices.DeleteFunc(out.SourceStatus, func(row report.SourceStatus) bool {
 		return row.Agent == model.MiMo || row.Agent == model.ZCode || row.Agent == model.AntigravityIDE ||
+			row.Agent == model.Qoder || row.Agent == model.QoderCN ||
 			row.Agent == model.DeepSeekHarness && !slices.ContainsFunc(plans, func(p report.SourcePlan) bool { return p.Agent == row.Agent })
 	})
 	out.Pricing, err = report.PricingViewFor(ctx, statement)

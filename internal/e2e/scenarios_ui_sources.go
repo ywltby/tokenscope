@@ -43,7 +43,10 @@ func uiSourcePaths(c *Case) error {
 	if err := seedPrivacyMiMo(c); err != nil {
 		return err
 	}
-	const seededRequests = 7 // Claude, two CodeBuddy steps, two ZCode requests, DeepSeek Harness and MiMo.
+	if err := seedPrivacyQoder(c); err != nil {
+		return err
+	}
+	const seededRequests = 9 // Claude, two CodeBuddy steps, two ZCode requests, DeepSeek Harness, MiMo, Qoder and Qoder CN.
 	s, err := c.Start()
 	if err != nil {
 		return err
@@ -69,6 +72,12 @@ func uiSourcePaths(c *Case) error {
 	if err = uiSourceToggle(s, "ZCode", false); err != nil {
 		return err
 	}
+	if err = uiSourceToggle(s, "Qoder", false); err != nil {
+		return err
+	}
+	if err = uiSourceToggle(s, "Qoder CN", false); err != nil {
+		return err
+	}
 	if err = uiSourceIntervalChoices(s); err != nil {
 		return err
 	}
@@ -91,7 +100,8 @@ func uiSourcePaths(c *Case) error {
 		return prefs.Sources.Claude != nil && !prefs.Sources.Claude.Enabled &&
 			prefs.Sources.CodeBuddyCLI != nil && !prefs.Sources.CodeBuddyCLI.Enabled &&
 			prefs.Sources.MiMo != nil && !prefs.Sources.MiMo.Enabled &&
-			prefs.Sources.DeepSeekHarness != nil && !prefs.Sources.DeepSeekHarness.Enabled && prefs.Sources.ZCode != nil && !prefs.Sources.ZCode.Enabled, err
+			prefs.Sources.DeepSeekHarness != nil && !prefs.Sources.DeepSeekHarness.Enabled && prefs.Sources.ZCode != nil && !prefs.Sources.ZCode.Enabled &&
+			prefs.Sources.Qoder != nil && !prefs.Sources.Qoder.Enabled && prefs.Sources.QoderCN != nil && !prefs.Sources.QoderCN.Enabled, err
 	}); err != nil {
 		return err
 	}
@@ -163,7 +173,7 @@ func uiSourcePaths(c *Case) error {
 	if err = s.Press("Summary"); err != nil {
 		return err
 	}
-	hidden := []string{"Claude Code", "CodeBuddy CLI", "WorkBuddy AI", "DeepSeek Harness", "ZCode", "Xiaomi MiMo", uiLegacyIDEName}
+	hidden := []string{"Claude Code", "CodeBuddy CLI", "WorkBuddy AI", "DeepSeek Harness", "ZCode", "Xiaomi MiMo", "Qoder", "Qoder CN", uiLegacyIDEName}
 	if err = uiWaitHiddenSources(s, 0, hidden...); err != nil {
 		return err
 	}
@@ -201,6 +211,12 @@ func uiSourcePaths(c *Case) error {
 	if err = uiSourceToggle(s, "ZCode", true); err != nil {
 		return fmt.Errorf("ZCode switch did not retain the disabled setting across restart: %w", err)
 	}
+	if err = uiSourceToggle(s, "Qoder", true); err != nil {
+		return err
+	}
+	if err = uiSourceToggle(s, "Qoder CN", true); err != nil {
+		return err
+	}
 	if err = uiSourceToggle(s, "Claude Code", true); err != nil {
 		return err
 	}
@@ -217,6 +233,12 @@ func uiSourcePaths(c *Case) error {
 		return err
 	}
 	if err = uiRevealEffectiveSourcePath(s, "effective ZCode database file", privacyZCodePath(c)); err != nil {
+		return err
+	}
+	if err = uiRevealEffectiveSourcePath(s, "effective Qoder projects directory", filepath.Join(c.Root, "sources", "qoder", "projects")); err != nil {
+		return err
+	}
+	if err = uiRevealEffectiveSourcePath(s, "effective Qoder CN projects directory", filepath.Join(c.Root, "sources", "qoder-cn", "projects")); err != nil {
 		return err
 	}
 	expected := filepath.ToSlash(uiDefaultClaude(c))
@@ -249,7 +271,7 @@ func uiSourcePaths(c *Case) error {
 	c.Record("source_cancel_settings_byte_count", len(canceled))
 	c.Record("source_cancel_file_identity_before_and_after", []uint64{originalFile.FileIndex, canceledFile.FileIndex})
 	c.Record("restored_effective_projects_path", expected)
-	c.Prove("source_paths_management_contract", "原生读取间隔置顶，十个应用各一个总开关。取消不写入设置，确认只恢复 Claude 发现规则。重启后保留旧请求和开关状态，重新启用 CodeBuddy CLI 后采集新增步骤。技术详情显示 MiMo 等来源的生效路径。")
+	c.Prove("source_paths_management_contract", "原生读取间隔置顶，十二个应用各一个总开关。取消不写入设置，确认只恢复 Claude 发现规则。重启后保留旧请求和开关状态，重新启用 CodeBuddy CLI 后采集新增步骤。技术详情显示 MiMo、Qoder 等来源的生效路径。")
 	if err := uiClose(s); err != nil {
 		return err
 	}
@@ -502,22 +524,25 @@ func uiShowSourceNotices(s *Session, page string, recovering, other func(Node) b
 	if err := businessPress(s, label); err != nil {
 		return err
 	}
-	if _, err := businessSeek(s, "temporary source notice in "+page, "", func(nodes []Node, w Window) (Node, bool) {
-		var fallback Node
-		for _, n := range nodes {
-			if recovering(n) {
-				if businessInWindow(n, w) {
-					return n, true
+	seekNotice := func(description string, match func(Node) bool) error {
+		_, err := businessSeek(s, description, "", func(nodes []Node, w Window) (Node, bool) {
+			var fallback Node
+			for _, n := range nodes {
+				if match(n) {
+					if businessInWindow(n, w) {
+						return n, true
+					}
+					fallback = n
 				}
-				fallback = n
 			}
-		}
-		return fallback, fallback.ID != ""
-	}); err != nil {
+			return fallback, fallback.ID != ""
+		})
 		return err
 	}
-	_, err := uiWaitNode(s, "independent source notice in "+page, other)
-	return err
+	if err := seekNotice("temporary source notice in "+page, recovering); err != nil {
+		return err
+	}
+	return seekNotice("independent source notice in "+page, other)
 }
 
 func uiWaitSourceRecovered(s *Session, page string, recovered, other func(Node) bool) error {

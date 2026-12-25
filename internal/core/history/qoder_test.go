@@ -1,0 +1,92 @@
+package history
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ywltby/tokenscope/internal/core/history/sqlcgen"
+	"github.com/ywltby/tokenscope/internal/core/model"
+)
+
+func qoderWrite(app model.AgentKind, sessionID, seg, path, project string, ts time.Time, rev int64, input, output, write, read uint64) EventWrite {
+	e := model.UsageEvent{
+		TS: ts, Agent: app, Model: model.UnknownModel, ModelMissing: true,
+		SessionID: sessionID, RecordID: seg, Project: project, SourcePath: path,
+		InputTokens: input, OutputTokens: output, CacheWriteTokens: write, CacheReadTokens: read,
+		QoderRevision: rev,
+	}
+	scheme, value, _ := e.NativeIdentity()
+	return EventWrite{
+		EventKey: e.NativeSourceKey(), App: app, TS: ts, ObservedAt: ts,
+		ModelRaw: e.Model, ModelIdentity: e.Model, ModelMissing: true,
+		SessionID: &e.SessionID, RecordID: &e.RecordID, ProjectKey: &e.Project,
+		SourceFile: path, SourceUpdatedMS: rev,
+		Tokens:     model.TokenCounts{Input: input, Output: output, CacheWrite: write, CacheRead: read},
+		Precedence: NativeLog,
+		Origins:    []EventOrigin{{Kind: "native_file", Key: e.NativeSourceKey(), App: app, ParserRevision: ParserRevision}},
+		Aliases:    []EventAlias{{App: app, Scheme: scheme, Value: value}},
+	}
+}
+
+func TestQoderSessionGrowthStaleConflictAndAppIsolation(t *testing.T) {
+	db, ctx := openFixtureHistory(t)
+	blockCorrectionBackup(t, db) // Normal session progress must update in place without backup.
+
+	t1 := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 12, 25, 11, 0, 0, 0, time.UTC)
+	pathQ := "C:/fixture/.qoder/projects/p/s1/state.json"
+	pathCN := "C:/fixture/.qoder-cn/projects/p/s1/state.json"
+
+	w1 := qoderWrite(model.Qoder, "s1", "s0", pathQ, "C:/repo", t1, 1, 100, 20, 5, 40)
+	wCN := qoderWrite(model.QoderCN, "s1", "s0", pathCN, "C:/repo", t1, 1, 30, 10, 0, 5)
+	sum, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{w1, wCN}, nil, nil)
+	if err != nil || sum.Inserted != 2 {
+		t.Fatalf("initial insert sum=%+v err=%v", sum, err)
+	}
+
+	// Resuming s1 in Qoder advances timestamp, revision, and tokens: must update in-place cleanly.
+	w2 := qoderWrite(model.Qoder, "s1", "s0", pathQ, "C:/repo", t2, 2, 180, 35, 10, 80)
+	sum, err = db.WriteCollectedWithRegistrations(ctx, []EventWrite{w2}, nil, []SourceFileRecord{
+		{Key: SourceFileKey{App: model.Qoder, Root: pathQ, Path: pathQ}, Fingerprint: "fp2"},
+	})
+	if err != nil || sum.Updated != 1 || sum.Conflicts != 0 {
+		t.Fatalf("session growth sum=%+v err=%v", sum, err)
+	}
+
+	// Older snapshot of s1 is classified Stale without overwriting accepted tokens.
+	older := qoderWrite(model.Qoder, "s1", "s0", pathQ+".bak", "C:/repo", t1, 1, 90, 10, 0, 20)
+	sum, err = db.WriteCollectedWithRegistrations(ctx, []EventWrite{older}, nil, nil)
+	if err != nil || sum.Stale != 1 || sum.Conflicts != 0 {
+		t.Fatalf("stale snapshot sum=%+v err=%v", sum, err)
+	}
+
+	// Conflicting copy at same TS with lower tokens records conflict and drops registration fingerprint.
+	conflictPath := "C:/fixture/conflict/state.json"
+	conflicting := qoderWrite(model.Qoder, "s1", "s0", conflictPath, "C:/repo", t2, 2, 50, 5, 0, 0)
+	sum, err = db.WriteCollectedWithRegistrations(ctx, []EventWrite{conflicting}, nil, []SourceFileRecord{
+		{Key: SourceFileKey{App: model.Qoder, Root: conflictPath, Path: conflictPath}, Fingerprint: "fp-bad"},
+	})
+	if err != nil || sum.Conflicts != 1 || sum.QoderConflicts[conflictPath] != 1 {
+		t.Fatalf("conflict summary=%+v err=%v", sum, err)
+	}
+
+	q := sqlcgen.New(db.reader)
+	row, err := q.GetEvent(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.InputTokens != "180" || row.OutputTokens != "35" || row.ModelMissing != 1 {
+		t.Fatalf("accepted Qoder row corrupted: %+v", row)
+	}
+	rowCN, err := q.GetEvent(ctx, 2)
+	if err != nil || rowCN.App != "qoder-cn" || rowCN.InputTokens != "30" {
+		t.Fatalf("Qoder CN row affected: %+v err=%v", rowCN, err)
+	}
+	sf, err := db.SourceFile(ctx, SourceFileKey{App: model.Qoder, Root: conflictPath, Path: conflictPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sf.Fingerprint != "" {
+		t.Fatalf("expected conflicted source file fingerprint cleared, got %q", sf.Fingerprint)
+	}
+}
