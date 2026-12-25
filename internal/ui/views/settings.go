@@ -273,12 +273,12 @@ func (v *SettingsView) sources(c *ui.Context, p theme.Tokens, m locales.Messages
 				})
 			})
 			writeFeedback(c.Key("interval-write"), p, m, s.CollectInterval.Saving, s.CollectInterval.Err)
-			for i, id := range agentIDs[1:] {
+			for i, id := range agentIDs {
 				ctx := c.Key(id)
 				key := string(id) + "-"
 				item := s.Sources[id]
 				name := appName(id)
-				settingRow(ctx, p, name, i < len(agentIDs)-2, func() {
+				settingRow(ctx, p, name, i < len(agentIDs)-1, func() {
 					switchControl(ctx, p, name, item.Enabled.Value, !item.Enabled.Known || item.Enabled.Saving || item.Resetting, func(on bool) {
 						if id == model.AntigravityIDE && on {
 							v.legacyIDEOpen = true

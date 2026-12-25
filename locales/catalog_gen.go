@@ -2466,6 +2466,26 @@ func (msgs Messages) Covered() string {
 	return Catalog.Format(msgs.locale, "covered", nil)
 }
 
+// NoSourcesEnabled says "未启用任何应用"
+// in the language the app shows.
+func NoSourcesEnabled() string { return In(i18n.Locale()).NoSourcesEnabled() }
+
+// NoSourcesEnabled says "未启用任何应用"
+// in the language of msgs.
+func (msgs Messages) NoSourcesEnabled() string {
+	return Catalog.Format(msgs.locale, "noSourcesEnabled", nil)
+}
+
+// EnableSourcesHint says "在「设置 → 数据源」中启用应用，即可查看已保存的用量。"
+// in the language the app shows.
+func EnableSourcesHint() string { return In(i18n.Locale()).EnableSourcesHint() }
+
+// EnableSourcesHint says "在「设置 → 数据源」中启用应用，即可查看已保存的用量。"
+// in the language of msgs.
+func (msgs Messages) EnableSourcesHint() string {
+	return Catalog.Format(msgs.locale, "enableSourcesHint", nil)
+}
+
 // EmptyUsage says "当前范围没有用量"
 // in the language the app shows.
 func EmptyUsage() string { return In(i18n.Locale()).EmptyUsage() }

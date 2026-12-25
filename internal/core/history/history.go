@@ -294,9 +294,12 @@ type Row sqlcgen.UsageEvent
 
 // RowWindow sets an optional agent filter and exact inclusive/exclusive UTC bounds.
 type RowWindow struct {
-	Start, End *time.Time
-	App        *model.AgentKind
+	Start, End   *time.Time
+	App          *model.AgentKind
+	DisabledApps model.DisabledApps
 }
+
+func (w RowWindow) apps() QueryApps { return QueryApps{Agent: w.App, Disabled: w.DisabledApps} }
 
 const MaxScanBatch = 1024
 
@@ -316,12 +319,9 @@ func (s *ReadSnapshot) ForEachRowBatchWindow(ctx context.Context, window RowWind
 		return nil
 	}
 	p := sqlcgen.ScanEventsPageParams{
+		Apps:        window.apps().json(),
 		WindowStart: start, WindowEnd: end,
 		AfterSecond: start, AfterNanos: startNano - 1, AfterID: math.MaxInt64, BatchSize: int64(batch),
-	}
-	if window.App != nil {
-		app := window.App.String()
-		p.AppFilter = &app
 	}
 	for {
 		// Seek to the cursor second without skipping rows tied at that second.

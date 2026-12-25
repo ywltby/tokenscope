@@ -134,8 +134,9 @@ func TestDashboardResumeFirstPageBeforeIndex(t *testing.T) {
 		other.Close()
 	}
 	for name, change := range map[string]func(*Prepared){
-		"app":  func(p *Prepared) { v := model.ClaudeCode; p.Agent = &v },
-		"zone": func(p *Prepared) { p.TZLabel = "Shanghai"; p.Timezone = time.FixedZone("Shanghai", 28800) },
+		"visibility": func(p *Prepared) { p.DisabledApps.Set(model.Codex, true) },
+		"app":        func(p *Prepared) { v := model.ClaudeCode; p.Agent = &v },
+		"zone":       func(p *Prepared) { p.TZLabel = "Shanghai"; p.Timezone = time.FixedZone("Shanghai", 28800) },
 		"range": func(p *Prepared) {
 			days := uint32(100)
 			p.Range, _ = timeutil.ResolveQueryRange(timeutil.QueryRangeOptions{Days: &days}, p.AsOf, p.Timezone)

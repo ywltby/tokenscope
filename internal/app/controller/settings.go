@@ -127,9 +127,9 @@ func NewSettingsController(deps SettingsDeps) *SettingsController {
 			state:   SettingState[uint32]{Value: settings.DefaultCollectIntervalSecs, Known: true},
 			settled: settings.DefaultCollectIntervalSecs,
 		},
-		sources: make(map[model.AgentKind]*sourceSetting, 10),
+		sources: make(map[model.AgentKind]*sourceSetting, len(model.AgentKinds())),
 	}
-	for _, agent := range [...]model.AgentKind{model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo} {
+	for _, agent := range model.AgentKinds() {
 		enabled := settings.DefaultSourceConfigFor(agent).Enabled
 		source := &sourceSetting{enabled: settingField[bool]{state: SettingState[bool]{Value: enabled}, settled: enabled}}
 		c.sources[agent] = source

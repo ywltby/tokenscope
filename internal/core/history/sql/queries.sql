@@ -30,7 +30,7 @@ WHERE history_meta.value <> excluded.value;
 
 -- name: DashboardPage :many
 SELECT id, ts_seconds, ts_nanos, record_id FROM usage_events
-WHERE (app = coalesce(sqlc.narg(app_filter), app))
+WHERE app IN (SELECT value FROM json_each(CAST(sqlc.arg(apps) AS TEXT)))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND (ts_seconds, ts_nanos) <= (sqlc.arg(before_second), sqlc.arg(before_nanos))
   AND ((ts_seconds, ts_nanos) < (sqlc.arg(before_second), sqlc.arg(before_nanos))
@@ -41,7 +41,7 @@ LIMIT sqlc.arg(page_size);
 
 -- name: ScanEventsPage :many
 SELECT * FROM usage_events
-WHERE (app = coalesce(sqlc.narg(app_filter), app))
+WHERE app IN (SELECT value FROM json_each(CAST(sqlc.arg(apps) AS TEXT)))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND ts_seconds >= sqlc.arg(window_start) AND ts_seconds <= sqlc.arg(window_end)
   AND (ts_seconds, ts_nanos, id) > (sqlc.arg(after_second), sqlc.arg(after_nanos), sqlc.arg(after_id))
@@ -59,7 +59,7 @@ SELECT COUNT(*) FROM usage_events;
 
 -- name: ScanQueryRowIndex :many
 SELECT id, ts_seconds, ts_nanos, record_id FROM usage_events
-WHERE (app = coalesce(sqlc.narg(app_filter), app))
+WHERE app IN (SELECT value FROM json_each(CAST(sqlc.arg(apps) AS TEXT)))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND ts_seconds >= sqlc.arg(window_start) AND ts_seconds <= sqlc.arg(window_end)
   AND (ts_seconds, ts_nanos, id) > (sqlc.arg(after_second), sqlc.arg(after_nanos), sqlc.arg(after_id))
@@ -78,7 +78,7 @@ FROM usage_events WHERE id IN (sqlc.slice('ids')) LIMIT 256;
 SELECT id, app, ts_seconds, ts_nanos, record_id, model_raw, model_missing, project_key,
   input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
 FROM usage_events
-WHERE (app = coalesce(sqlc.narg(app_filter), app))
+WHERE app IN (SELECT value FROM json_each(CAST(sqlc.arg(apps) AS TEXT)))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND (ts_seconds, ts_nanos, id) < (sqlc.arg(before_second), sqlc.arg(before_nanos), sqlc.arg(before_id))
 ORDER BY ts_seconds DESC, ts_nanos DESC, id DESC
@@ -86,7 +86,7 @@ LIMIT 256;
 
 -- name: DistinctQueryModelIdentities :many
 SELECT DISTINCT model_identity FROM usage_events
-WHERE (app = coalesce(sqlc.narg(app_filter), app))
+WHERE app IN (SELECT value FROM json_each(CAST(sqlc.arg(apps) AS TEXT)))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND (sqlc.narg(model_after) IS NULL OR model_identity > sqlc.narg(model_after))
 ORDER BY model_identity

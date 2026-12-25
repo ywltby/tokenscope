@@ -45,7 +45,7 @@ func (s *Snapshot) prefetch(parent context.Context) bool {
 	batches := make(chan []history.QueryEvent, 2)
 	var readErr error
 	go func() {
-		readErr = s.prepared.Read.StreamDashboard(ctx, s.prepared.Agent, func(batch []history.QueryEvent) error {
+		readErr = s.prepared.Read.StreamDashboard(ctx, s.prepared.apps(), func(batch []history.QueryEvent) error {
 			select {
 			case batches <- batch:
 				return nil

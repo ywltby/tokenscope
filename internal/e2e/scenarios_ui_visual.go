@@ -22,7 +22,8 @@ const desktopVisualScenario = "ui-visual"
 func uiVisual(c *Case) error {
 	if err := uiSeed(c, func(s *settings.Settings) {
 		s.UI.ViewFilters = &settings.ViewFilters{By: "model", Agent: "all"}
-		s.Sources.Codex = &settings.SourceConfig{AutoDiscover: true}
+		// Exercise all ten logos, including the opt-in IDE, in this isolated fixture.
+		s.Sources.AntigravityIDE = &settings.SourceConfig{Enabled: true, AutoDiscover: true}
 	}); err != nil {
 		return err
 	}
@@ -163,6 +164,9 @@ func uiVisualSize(s *Session, mode string, size [2]int) error {
 	if err = uiSettingsSection(s, "Data sources"); err != nil {
 		return err
 	}
+	if err = uiSourceToggle(s, "Codex", false); err != nil {
+		return err
+	}
 	if err = uiVisualSettle(c); err != nil {
 		return err
 	}
@@ -186,6 +190,9 @@ func uiVisualSize(s *Session, mode string, size [2]int) error {
 	}
 	if ratio < minimum {
 		return fmt.Errorf("%s off switch has contrast %.2f:1, want at least %.1f:1", tag, ratio, minimum)
+	}
+	if err = uiSourceToggle(s, "Codex", true); err != nil {
+		return err
 	}
 	if size[0] == 1280 {
 		for _, section := range []string{"General", "Usage data", "Pricing", "Proxy", "Appearance", "About"} {

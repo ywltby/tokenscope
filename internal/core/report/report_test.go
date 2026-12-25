@@ -71,6 +71,90 @@ func TestCollectorMovedClaudeCopyRemainsOneFact(t *testing.T) {
 	}
 }
 
+func TestDisabledAppsExcludedBeforeAggregationAndPaging(t *testing.T) {
+	ctx, root := t.Context(), testutil.RecycledTempDir(t)
+	service := NewService(ServiceConfig{Tracker: collectionstatus.New(), Queries: query.Config{PrecomputeGroups: true}})
+	defer service.Close()
+	db, err := service.openHistory(ctx, filepath.Join(root, "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := rollupTestInstant(t, "2026-05-11T00:30:00Z")
+	claude := rollupTestEvent("claude", "sample", "sample", at, 12, 8)
+	codex := rollupTestEvent("codex", "sample", "sample", at.Add(time.Hour), 6, 1)
+	codex.App = model.Codex
+	if _, err = db.WriteCollected(ctx, []history.EventWrite{claude, codex}, nil); err != nil {
+		t.Fatal(err)
+	}
+	row := rollupTestRow("ccs", "daily", "UTC", 2, 29, 1, nil, false).DailyRollupWrite
+	row.InputSemantics = 2
+	run := history.ImportRunRecord{LogicalSource: "ccs", SourcePath: filepath.Join(root, "fixture.db"), SourceSchema: "daily",
+		StartedUTC: "2026-05-12T00:00:00Z", Status: "committed", ImportRevision: history.ImportRunRevisionDecimalCost}
+	if _, err = db.ApplyRollupImport(ctx, []history.DailyRollupWrite{row}, history.KeepExisting, run, nil); err != nil {
+		t.Fatal(err)
+	}
+	zone, day := "UTC", "2026-05-11"
+	opts := SummaryOptions{DataDir: root, AsOf: at.AddDate(0, 0, 2), Timezone: &zone, SourcePlans: []SourcePlan{}, Rollups: RollupsAuto}
+	var previous string
+	check := func(by aggregate.GroupBy, requests uint64, tokens string, wantRows int) {
+		t.Helper()
+		opts.By = by
+		h, err := service.QueryBegin(ctx, opts, previous == "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if previous != "" {
+			service.Release(previous)
+		}
+		previous = h.QueryID
+		s, err := service.QuerySummary(ctx, h.QueryID)
+		if err != nil || s.Totals.Requests != requests || s.Totals.Tokens.Total().String() != tokens {
+			t.Fatalf("%s: requests=%d tokens=%s, want %d/%s, err=%v", by, s.Totals.Requests, s.Totals.Tokens.Total().String(), requests, tokens, err)
+		}
+		<-service.WarmGroups(ctx, h.QueryID)
+		limit := 1
+		f := query.EventFilter{Limit: &limit}
+		for i := 0; ; i++ {
+			page, err := service.QueryEvents(ctx, h.QueryID, f)
+			if err != nil || page.Total != uint64(wantRows) || len(page.Rows) != min(1, wantRows-i) {
+				t.Fatalf("%s page %d: %+v %v", by, i, page, err)
+			}
+			if wantRows == 0 {
+				break
+			}
+			r := page.Rows[0]
+			if opts.DisabledApps.Contains(r.Agent) {
+				t.Fatalf("disabled app on page %d: %s", i, r.Agent)
+			}
+			if i+1 == wantRows {
+				break
+			}
+			f.Before = &r.Cursor
+		}
+	}
+	check(aggregate.ByModel, 4, "57", 3)
+	opts.DisabledApps.Set(model.ClaudeCode, true)
+	for _, by := range []aggregate.GroupBy{aggregate.ByModel, aggregate.ByDay, aggregate.ByAgent, aggregate.ByProject} {
+		check(by, 1, "7", 1)
+	}
+	opts.Range = timeutil.QueryRangeOptions{From: &day, To: &day}
+	check(aggregate.ByModel, 1, "7", 1)
+	opts.Range = timeutil.QueryRangeOptions{}
+	for _, app := range model.AgentKinds() {
+		opts.DisabledApps.Set(app, true)
+	}
+	check(aggregate.ByAgent, 0, "0", 0)
+	opts.DisabledApps.Set(model.ClaudeCode, false)
+	check(aggregate.ByDay, 3, "50", 2)
+	opts.DisabledApps.Set(model.Codex, false)
+	check(aggregate.ByModel, 4, "57", 3)
+	for _, id := range []model.AgentKind{model.ClaudeCode, model.Codex} {
+		if n, err := db.EventCountOf(ctx, id); err != nil || n != 1 {
+			t.Fatalf("%s stored count=%d %v", id, n, err)
+		}
+	}
+}
+
 func TestPrecomputeDoesNotMixDayAndForeignRollups(t *testing.T) {
 	ctx, root := t.Context(), testutil.RecycledTempDir(t)
 	service := NewService(ServiceConfig{Tracker: collectionstatus.New(), Queries: query.Config{PrecomputeGroups: true}})

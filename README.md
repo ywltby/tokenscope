@@ -6,14 +6,14 @@ TokenScope 是一个本地用量统计桌面应用。它只读扫描 AI 编程�
 
 ## 功能
 
-- **多 agent 统计**：默认合并全部已装 agent，也可单独查看 Claude Code、Codex、WorkBuddy 国内版、WorkBuddy AI、Antigravity CLI、Antigravity IDE 1.16.5（默认关闭、单独授权）、CodeBuddy CLI、ZCode、DeepSeek Harness 或 Xiaomi MiMo。
+- **多 agent 统计**：默认合并全部已启用的应用，也可单独查看 Claude Code、Codex、WorkBuddy 国内版、WorkBuddy AI、Antigravity CLI、Antigravity IDE 1.16.5（默认关闭、单独授权）、CodeBuddy CLI、ZCode、DeepSeek Harness 或 Xiaomi MiMo。
 - **多维度聚合**：按日 / 模型 / 项目 / 应用分组；时间支持预设（近 N 天，统计时区下 `[起始自然日, 今天]` 闭区间）与**自定义区间**（日期区间选择器）
 - **下钻明细**：点击汇总行可查看去重后的请求明细与实际纳入统计的 CCS 日汇总。按模型时，已确认的同版本渠道及计费档（如 Hy3 普通/免费档）合为一行，明细仍可追溯原始模型 ID
 - **Dashboard**：概览卡片、按日堆叠趋势图、明细表、来源采集统计
 - **明暗双模式**：默认跟随系统，可手动切换并记忆
 - **托盘常驻**：关闭窗口三态——未配置默认动作时弹窗询问「最小化到托盘 / 直接退出」并记忆选择（设置页可改回每次询问）；托盘菜单恢复或退出
 - **桌面体验**：单实例互斥（二次启动唤起已有窗口）、窗口尺寸/位置记忆、开机自启（设置页开关）
-- **统一用量历史库**：`~/.tokenscope/history.db` 保存精简 token、cwd、请求身份和来源元数据，不保存完整 JSONL；日志删除或来源停用后，已采集用量仍可查。旧 `cache.db` 只读迁移，重扫日志不清历史
+- **统一用量历史库**：`~/.tokenscope/history.db` 保存精简 token、cwd、请求身份和来源元数据，不保存完整 JSONL。删除原日志不会清空历史。关闭应用后，汇总页隐藏其图标，统计和明细排除其用量。重新启用即可查看原有记录。旧 `cache.db` 只读迁移，重扫日志不清历史
 - **CCS 手动导入**：设置页手动预览、确认后导入一次；与已有历史去重求并集，不自动读取或同步 CCS。日汇总保留日粒度，不伪造请求明细
 - **三来源计价（无内置表）**：外置 `pricing.toml`、models.dev 主源与 OpenRouter 补充源保留独立候选，优先使用已确认的官方渠道；找不到官方或无法确认时，按请求选最高估算费用。未收录模型显示「未知」。设置页可同步双源，离线使用本地快照
 - **时区可配**：存储一律 UTC，展示按解析链（显式指定 > 本机 > 默认 Asia/Shanghai）一次转换

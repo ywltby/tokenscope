@@ -40,6 +40,27 @@ func checkDashboardNoticePage(t *testing.T, r *businessRuntime, before controlle
 	}
 }
 
+func checkDashboardAfterDisable(t *testing.T, r *businessRuntime, tt *ui.Tester, before controller.Dashboard, app string, want uint64) {
+	t.Helper()
+	awaitRuntimeSourceCondition(t, "dashboard refreshed for enabled sources", func() bool {
+		tt.Frame()
+		d := r.business.Dashboard.Snapshot()
+		return !d.Busy && !d.RefreshPending && d.Query.QueryID != "" && d.Query.QueryID != before.Query.QueryID
+	})
+	d := r.business.Dashboard.Snapshot()
+	if _, ok := tt.AccessByRole(ui.RoleRadio, app); ok || d.EventsError != nil || d.SummaryError != nil ||
+		d.Events.Total != want || d.Summary.Totals.Requests != want || len(d.Events.Rows) != int(min(2, want)) || d.Query.Generation != before.Query.Generation {
+		t.Fatalf("unexpected results after disabling %s: query=%+v, total=%d, events=%+v", app, d.Query, d.Summary.Totals.Requests, d.Events)
+	}
+	if want > 2 {
+		awaitRuntimeRead(t, r.business.Dashboard.LoadMore())
+		next := r.business.Dashboard.Snapshot()
+		if next.Events.QueryID != d.Query.QueryID || len(next.Events.Rows) != 4 || next.Events.Rows[3].Cursor == before.Events.Rows[3].Cursor {
+			t.Fatal("pagination reused an obsolete cursor")
+		}
+	}
+}
+
 func TestDashboardDisablingZCodeClearsBusyBeforeNextTick(t *testing.T) {
 	r, tt, path, _ := newRuntimeSourceWitness(t)
 	held := busyRuntimeSource(t, r, tt, path)
@@ -54,7 +75,7 @@ func TestDashboardDisablingZCodeClearsBusyBeforeNextTick(t *testing.T) {
 	assertRuntimeBusyNotice(t, tt, false)
 	clickRuntimeSourceWitness(t, tt, "Summary")
 	assertRuntimeBusyNotice(t, tt, false)
-	checkDashboardNoticePage(t, r, paged)
+	checkDashboardAfterDisable(t, r, tt, paged, "ZCode", 0)
 }
 
 func TestDashboardCrossAppConflictUsesLiveRows(t *testing.T) {
@@ -116,7 +137,11 @@ func TestDashboardCrossAppConflictUsesLiveRows(t *testing.T) {
 				clickRuntimeSourceWitness(t, tt, "Summary")
 			}
 			check(false)
-			checkDashboardNoticePage(t, r, paged)
+			if mode == "switch" {
+				checkDashboardAfterDisable(t, r, tt, paged, "Claude Code", 6)
+			} else {
+				checkDashboardNoticePage(t, r, paged)
+			}
 		})
 	}
 }

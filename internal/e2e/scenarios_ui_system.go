@@ -545,6 +545,12 @@ func uiDashboardResizing(s *Session) error {
 		prevX := -1.0
 		for _, label := range apps {
 			n, ok := uiNamedRole(nodes, label, "radio")
+			if label == uiLegacyIDEName {
+				if ok {
+					return fmt.Errorf("default-disabled IDE visible at %d×%d", size[0], size[1])
+				}
+				continue
+			}
 			if !ok || n.Bounds.X <= prevX || (appY >= 0 && math.Abs(n.Bounds.Y-appY) > 1) ||
 				n.Bounds.X+n.Bounds.Width > win.ContentBounds.Width {
 				return fmt.Errorf("%d×%d icon strip wraps or clips at %s: %+v", size[0], size[1], label, n.Bounds)
@@ -565,7 +571,7 @@ func uiDashboardResizing(s *Session) error {
 			return err
 		}
 	}
-	c.Prove("ui_adjustment_shapes", "在原生 980×620 与 1280×820 DIP 窗口测到「全部＋七应用」等高单行无溢出；日期与四维度位于独立的第二行。")
+	c.Prove("ui_adjustment_shapes", "在原生 980×620 与 1280×820 DIP 窗口测到「全部＋九个默认启用的应用」等高单行无溢出；日期与四维度位于独立的第二行。")
 
 	window, err := uiWindow(s)
 	if err != nil {

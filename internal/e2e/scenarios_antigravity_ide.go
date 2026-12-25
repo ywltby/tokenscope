@@ -33,6 +33,9 @@ func uiAntigravityIDE(c *Case) error {
 	if err != nil {
 		return err
 	}
+	if err := uiWaitHiddenSources(s, 0, uiLegacyIDEName); err != nil {
+		return err
+	}
 	if err := businessAppFilter(s, "Codex"); err != nil {
 		return err
 	}
@@ -137,19 +140,27 @@ func uiAntigravityIDE(c *Case) error {
 	if err := s.Press("Summary"); err != nil {
 		return err
 	}
-	if err := uiWaitRequests(s, 1, 8*time.Second); err != nil {
-		return fmt.Errorf("disabling the legacy IDE source removed saved usage: %w", err)
+	if err := uiWaitHiddenSources(s, 0, uiLegacyIDEName); err != nil {
+		return err
 	}
 	if err := uiClose(s); err != nil {
 		return err
 	}
 
+	// Make the synthetic fixture unavailable before restarting. Restoring
+	// the total on re-enable must only depend on the saved facts.
+	if err := os.Rename(filepath.Join(dir, "fixture-direct.pb"), filepath.Join(dir, "fixture-direct.off")); err != nil {
+		return err
+	}
 	s, err = c.Start()
 	if err != nil {
 		return err
 	}
-	if err := uiWaitRequests(s, 1, 12*time.Second); err != nil {
-		return fmt.Errorf("restart did not retain saved legacy IDE usage: %w", err)
+	if err := uiWaitHiddenSources(s, 0, uiLegacyIDEName); err != nil {
+		return err
+	}
+	if requests, tokens, available, err := legacyIDEHistory(c); err != nil || !available || requests != 1 || tokens != 117 {
+		return fmt.Errorf("saved usage after restart = %d requests, %d tokens: %v", requests, tokens, err)
 	}
 	if err := uiSettingsSection(s, "Data sources"); err != nil {
 		return err
@@ -160,8 +171,36 @@ func uiAntigravityIDE(c *Case) error {
 	}); err != nil {
 		return err
 	}
+	if err := s.Press(uiLegacyIDEName); err != nil {
+		return err
+	}
+	if _, err := s.Wait("Enable usage tracking for Antigravity IDE 1.16.5?"); err != nil {
+		return err
+	}
+	if err := s.Press("Enable and read"); err != nil {
+		return err
+	}
+	if _, err := waitLegacyIDESettings(c.Ctx, uiSettingsPath(c), true); err != nil {
+		return err
+	}
+	if err := s.Press("Summary"); err != nil {
+		return err
+	}
+	if err := uiWaitRequests(s, 1, 12*time.Second); err != nil {
+		return err
+	}
+	nodes, err = s.Tree()
+	if err != nil {
+		return err
+	}
+	if tokens, ok := uiMetric(nodes, "Total tokens"); !ok || tokens.Label != "117" {
+		return fmt.Errorf("restored tokens = %+v, want 117", tokens)
+	}
+	if _, ok := uiNamedRole(nodes, uiLegacyIDEName, "radio"); !ok {
+		return errors.New("re-enabled IDE filter missing")
+	}
 	c.check("antigravity_ide_history_survives_disable_and_restart", true,
-		"关闭 Antigravity IDE 1.16.5 来源并重启后，已保存的 1 个请求仍在汇总中；来源默认保持关闭，未自动重新授权。")
+		"关闭后图标和用量隐藏，重启仍关闭。隔离库保留 1 个请求与 117 token，移开合成文件后再次授权仍能恢复原有用量。")
 	return uiClose(s)
 }
 

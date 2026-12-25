@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -70,14 +71,44 @@ func (a AgentKind) IsUnknownModel(raw string) bool {
 	return true
 }
 
+var agentKinds = [...]AgentKind{ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, AntigravityIDE, CodeBuddyCLI, ZCode, DeepSeekHarness, MiMo}
+
+// AgentKinds returns the supported applications in display order.
+func AgentKinds() [len(agentKinds)]AgentKind { return agentKinds }
+
 func ParseAgentKind(text string) (AgentKind, error) {
 	a := AgentKind(text)
-	switch a {
-	case ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, AntigravityIDE, CodeBuddyCLI, ZCode, DeepSeekHarness, MiMo:
+	if slices.Contains(agentKinds[:], a) {
 		return a, nil
-	default:
-		return "", fmt.Errorf("未知应用标识: %q", text)
 	}
+	return "", fmt.Errorf("未知应用标识: %q", text)
+}
+
+// DisabledApps freezes the dashboard exclusions by value. The zero value
+// preserves unrestricted reads for callers outside the desktop dashboard.
+type DisabledApps [len(agentKinds)]bool
+
+func (d *DisabledApps) Set(app AgentKind, disabled bool) {
+	if i := slices.Index(agentKinds[:], app); i >= 0 {
+		d[i] = disabled
+	}
+}
+
+func (d DisabledApps) Contains(app AgentKind) bool {
+	i := slices.Index(agentKinds[:], app)
+	return i >= 0 && d[i]
+}
+
+// Enabled returns the intersection of a single-app filter (nil means all)
+// and the enabled apps. An empty result must match no rows.
+func (d DisabledApps) Enabled(selected *AgentKind) []AgentKind {
+	apps := make([]AgentKind, 0, len(agentKinds))
+	for i, app := range agentKinds {
+		if !d[i] && (selected == nil || *selected == app) {
+			apps = append(apps, app)
+		}
+	}
+	return apps
 }
 
 // ClaudeCopyEvidence describes a cross-session copy of a native observation.

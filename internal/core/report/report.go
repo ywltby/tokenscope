@@ -53,6 +53,7 @@ type SummaryOptions struct {
 	Settings                                                                settings.Settings
 	By                                                                      aggregate.GroupBy
 	Agent                                                                   *model.AgentKind
+	DisabledApps                                                            model.DisabledApps
 	Timezone                                                                *string
 	Range                                                                   timeutil.QueryRangeOptions
 	Rollups                                                                 RollupsMode
@@ -292,7 +293,8 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 			s.startupHistory(opts, query.QueryHandle{Generation: gen, PricingRevision: p.collection.PricingRevision,
 				Timezone: label, Range: query.NewRangeView(rng)})
 		}
-		rollups, err := p.read.DailyRollups(call, opts.Agent)
+		apps := history.QueryApps{Agent: opts.Agent, Disabled: opts.DisabledApps}
+		rollups, err := p.read.DailyRollups(call, apps)
 		if err != nil {
 			_ = p.read.Close()
 			return query.Prepared{}, err
@@ -308,7 +310,7 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 			reuseCoverage = rng.Kind() == timeutil.RangeUnbounded && !slices.ContainsFunc(rollups, func(r history.StoredRollup) bool { return r.SourceTZ != label })
 		}
 		var pending uint64
-		if includeAgent(opts.Agent, model.ClaudeCode) {
+		if apps.Includes(model.ClaudeCode) {
 			pending, err = p.read.PendingClaudeProxies(call)
 			if err != nil {
 				_ = p.read.Close()
@@ -318,7 +320,7 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 		warnings, sources := p.collection.warningMessages(opts.Agent)
 		retained := collectionBytes(p.collection) + cap(sources)*int(unsafe.Sizeof(warningOwners{}))
 		return query.Prepared{Read: p.read, Pricing: p.collection.Pricing, PricingRevision: p.collection.PricingRevision,
-			MainFingerprint: p.collection.SourceFingerprint, AsOf: opts.AsOf, Timezone: loc, TZLabel: label, Range: rng, Agent: opts.Agent,
+			MainFingerprint: p.collection.SourceFingerprint, AsOf: opts.AsOf, Timezone: loc, TZLabel: label, Range: rng, Agent: opts.Agent, DisabledApps: opts.DisabledApps,
 			By: opts.By, Auto: opts.Trigger == Auto, Warnings: warnings, PrefetchSummary: true,
 			CacheDashboard: s.cacheDashboard && p.cacheablePrices && opts.Rollups != DetailOnly,
 			SelectRollups:  selectCoverage, ReuseRollups: reuseCoverage,

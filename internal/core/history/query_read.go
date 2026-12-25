@@ -2,6 +2,7 @@ package history
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -43,9 +44,27 @@ func (s *ReadSnapshot) StorageCounts(ctx context.Context, apps []model.AgentKind
 	return uint64(n), events, nil
 }
 
+// QueryApps freezes the selected app and the enabled set for the entire read.
+// Its zero value includes all supported apps.
+type QueryApps struct {
+	Agent    *model.AgentKind
+	Disabled model.DisabledApps
+}
+
+func (a QueryApps) Includes(app model.AgentKind) bool {
+	return (a.Agent == nil || *a.Agent == app) && !a.Disabled.Contains(app)
+}
+
+// Bind a single array so the numbered keyset parameters stay at fixed
+// positions even with no apps or several apps selected.
+func (a QueryApps) json() string {
+	raw, _ := json.Marshal(a.Disabled.Enabled(a.Agent))
+	return string(raw)
+}
+
 // DailyRollups returns rollups from the same frozen snapshot as query rows.
-func (s *ReadSnapshot) DailyRollups(ctx context.Context, app *model.AgentKind) ([]StoredRollup, error) {
-	if app != nil && *app != model.ClaudeCode {
+func (s *ReadSnapshot) DailyRollups(ctx context.Context, apps QueryApps) ([]StoredRollup, error) {
+	if !apps.Includes(model.ClaudeCode) {
 		return []StoredRollup{}, nil
 	}
 	return listStatsRollups(ctx, s.q)
@@ -84,11 +103,11 @@ func (s *ReadSnapshot) DashboardExtent(ctx context.Context) (count, highest int6
 }
 
 // DashboardPage follows the exact unbounded row-index order, including ties.
-func (s *ReadSnapshot) DashboardPage(ctx context.Context, app *model.AgentKind, after *QueryRow, n int) ([]QueryRow, error) {
+func (s *ReadSnapshot) DashboardPage(ctx context.Context, apps QueryApps, after *QueryRow, n int) ([]QueryRow, error) {
 	if n < 0 || n > queryReadBatch {
 		return nil, fmt.Errorf("明细查询条数无效: %d", n)
 	}
-	p := sqlcgen.DashboardPageParams{AppFilter: queryAppFilter(app), PageSize: int64(n), BeforeSecond: math.MaxInt64, BeforeNanos: 1_000_000_000}
+	p := sqlcgen.DashboardPageParams{Apps: apps.json(), PageSize: int64(n), BeforeSecond: math.MaxInt64, BeforeNanos: 1_000_000_000}
 	if after != nil {
 		p.BeforeSecond, p.BeforeNanos = after.TS.Unix(), int64(after.TS.Nanosecond())
 		p.LastRecord, p.LastID = after.RecordID, after.ID
@@ -118,7 +137,7 @@ func (s *ReadSnapshot) StreamQueryRows(ctx context.Context, window RowWindow, vi
 		return nil
 	}
 	p := sqlcgen.ScanQueryRowIndexParams{
-		AppFilter: queryAppFilter(window.App), WindowStart: start, WindowEnd: end,
+		Apps: window.apps().json(), WindowStart: start, WindowEnd: end,
 		AfterSecond: start, AfterNanos: startNano - 1, AfterID: math.MaxInt64, BatchSize: queryReadBatch,
 	}
 	for {
@@ -152,8 +171,8 @@ type QueryEvent struct {
 
 // StreamDashboard reads the index and pricing inputs together for an
 // unbounded summary. Equal instants are ordered by the query layer.
-func (s *ReadSnapshot) StreamDashboard(ctx context.Context, app *model.AgentKind, visit func([]QueryEvent) error) error {
-	p := sqlcgen.ScanDashboardParams{AppFilter: queryAppFilter(app),
+func (s *ReadSnapshot) StreamDashboard(ctx context.Context, apps QueryApps, visit func([]QueryEvent) error) error {
+	p := sqlcgen.ScanDashboardParams{Apps: apps.json(),
 		BeforeSecond: math.MaxInt64, BeforeNanos: 1_000_000_000, BeforeID: math.MaxInt64}
 	for {
 		rows, err := s.q.ScanDashboard(ctx, p)
@@ -267,7 +286,7 @@ func queryEventBase(id int64, agent string, seconds, nanos int64, raw string, pr
 
 func (s *ReadSnapshot) DistinctQueryModelIdentities(ctx context.Context, app *model.AgentKind) ([]string, error) {
 	out := []string{}
-	err := s.ForEachQueryModelIdentity(ctx, app, func(identity string) {
+	err := s.ForEachQueryModelIdentity(ctx, QueryApps{Agent: app}, func(identity string) {
 		out = append(out, identity)
 	})
 	return out, err
@@ -275,8 +294,8 @@ func (s *ReadSnapshot) DistinctQueryModelIdentities(ctx context.Context, app *mo
 
 // ForEachQueryModelIdentity pages the ordered distinct dimension keys rather
 // than materializing all event facts for old preference or coverage lookup.
-func (s *ReadSnapshot) ForEachQueryModelIdentity(ctx context.Context, app *model.AgentKind, visit func(string)) error {
-	p := sqlcgen.DistinctQueryModelIdentitiesParams{AppFilter: queryAppFilter(app)}
+func (s *ReadSnapshot) ForEachQueryModelIdentity(ctx context.Context, apps QueryApps, visit func(string)) error {
+	p := sqlcgen.DistinctQueryModelIdentitiesParams{Apps: apps.json()}
 	for {
 		models, err := s.q.DistinctQueryModelIdentities(ctx, p)
 		if err != nil {

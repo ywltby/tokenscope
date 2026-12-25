@@ -55,6 +55,7 @@ type Prepared struct {
 	TZLabel                          string
 	Range                            timeutil.QueryRange
 	Agent                            *model.AgentKind
+	DisabledApps                     model.DisabledApps
 	By                               aggregate.GroupBy
 	Auto                             bool
 	PrefetchSummary                  bool
@@ -67,6 +68,10 @@ type Prepared struct {
 	ReuseRollups            bool
 	Collection              any
 	CollectionRetainedBytes int
+}
+
+func (p *Prepared) apps() history.QueryApps {
+	return history.QueryApps{Agent: p.Agent, Disabled: p.DisabledApps}
 }
 
 type QueryHandle struct {
@@ -533,7 +538,7 @@ func expired(message string) error { return fmt.Errorf("%w: %s", ErrQueryExpired
 
 func (s *Snapshot) buildRows(ctx context.Context) error {
 	p := s.prepared
-	window := history.RowWindow{App: p.Agent}
+	window := history.RowWindow{App: p.Agent, DisabledApps: p.DisabledApps}
 	if p.Range.Kind() != "" && p.Range.Kind() != timeutil.RangeUnbounded {
 		end := p.AsOf.Add(time.Nanosecond)
 		window.End = &end

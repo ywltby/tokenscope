@@ -34,8 +34,8 @@ func previewChecksum(o report.SummaryOptions, h query.QueryHandle, totals json.R
 		return "", err
 	}
 	// Bump this version for changes to the aggregate or its serialization.
-	raw, err := json.Marshal([]any{"dashboard-v1", info.VolumeSerial, info.FileIndex, h.Generation,
-		h.PricingRevision, h.Timezone, o.Timezone, o.Agent, o.By, o.Rollups, o.Range, h.Range, totals})
+	raw, err := json.Marshal([]any{"dashboard-v2", info.VolumeSerial, info.FileIndex, h.Generation,
+		h.PricingRevision, h.Timezone, o.Timezone, o.Agent, o.DisabledApps, o.By, o.Rollups, o.Range, h.Range, totals})
 	if err != nil {
 		return "", err
 	}

@@ -15,6 +15,56 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/timeutil"
 )
 
+func TestDisabledAppsStayExcludedAcrossIncrementalRefreshAndDrill(t *testing.T) {
+	ctx, db := t.Context(), queryTestDB(t)
+	ts := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	queryTestWrite(t, db, "visible", "a", ts)
+	m := NewManager(Config{})
+	defer m.Close()
+	var last string
+	check := func(hidden bool, want uint64) {
+		t.Helper()
+		h, err := m.Begin(ctx, func(ctx context.Context) (Prepared, error) {
+			p, err := queryTestPrepare(db, "same", 1, 0)(ctx)
+			p.By = aggregate.ByModel
+			p.DisabledApps.Set(model.Codex, hidden)
+			return p, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if last != "" {
+			m.Release(last)
+		}
+		last = h.QueryID
+		g, err := m.sessions[last].Aggregate(ctx)
+		if err != nil || g.Totals.Requests != want || g.Totals.CostUSD.String() != fmt.Sprint(want) || len(g.DataGroups()) != 1 {
+			t.Fatalf("hidden=%t total=%+v err=%v", hidden, g.Totals, err)
+		}
+		key := g.DataGroups()[0].Key
+		page, err := m.Events(ctx, last, EventFilter{Model: &key})
+		if err != nil || page.Total != want || len(page.Rows) != int(want) {
+			t.Fatalf("drill=%+v err=%v", page, err)
+		}
+		for _, r := range page.Rows {
+			if hidden && r.Agent == model.Codex {
+				t.Fatal("hidden row leaked into drill")
+			}
+		}
+	}
+	check(true, 1)
+	if _, err := db.WriteCollected(ctx, []history.EventWrite{{
+		App: model.Codex, EventKey: "hidden", TS: ts, ObservedAt: ts, ModelRaw: "synthetic-model", ModelIdentity: "syntheticmodel",
+		Tokens: model.TokenCounts{Input: 1_000_000}, Precedence: history.NativeLog,
+	}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(true, 1)
+	queryTestWrite(t, db, "visible2", "b", ts)
+	check(true, 2)
+	check(false, 3)
+}
+
 func TestRefreshKeepsFreshSessionWithoutRebuildingIdenticalRows(t *testing.T) {
 	ctx := t.Context()
 	db := queryTestDB(t)
@@ -274,7 +324,7 @@ func TestRefreshMatchesFullQueryAfterInsertOrRegroup(t *testing.T) {
 		h, got := run(m, step.by, step.revision)
 		cur, old := m.sessions[h.QueryID], m.sessions[prev.QueryID]
 		if h.Generation != prev.Generation {
-			added, ok, err := cur.prepared.Read.AddedRows(ctx, old.prepared.Read, prev.Generation, h.Generation, nil)
+			added, ok, err := cur.prepared.Read.AddedRows(ctx, old.prepared.Read, prev.Generation, h.Generation, history.QueryApps{})
 			if err != nil || !ok || len(added) != 1 {
 				t.Fatalf("%s: missing insert evidence, %v, %v", step.name, ok, err)
 			}
