@@ -13,6 +13,20 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/modelid"
 )
 
+func TestCodexSettingsBackfillRejectsContradictoryCopies(t *testing.T) {
+	fast := Row{CodexSpeedTier: "Fast"}
+	high := Row{CodexReasoningEffort: "high"}
+	both := model.CodexSettings{SpeedTier: "Fast", ReasoningEffort: "high"}
+	if !fast.canFillCodexSettings(both) || !high.canFillCodexSettings(both) {
+		t.Fatal("a compatible replay should supply a missing setting")
+	}
+	if fast.canFillCodexSettings(model.CodexSettings{SpeedTier: "Standard", ReasoningEffort: "high"}) ||
+		high.canFillCodexSettings(model.CodexSettings{SpeedTier: "Fast", ReasoningEffort: "low"}) ||
+		fast.canFillCodexSettings(model.CodexSettings{}) {
+		t.Fatal("incompatible or empty observations must leave settings alone")
+	}
+}
+
 func TestCollectedCodexModelCorrectionKeepsFactIDOldProofAndReplay(t *testing.T) {
 	db, ctx := openFixtureHistory(t)
 	q := sqlcgen.New(db.reader)

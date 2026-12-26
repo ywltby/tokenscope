@@ -71,7 +71,9 @@ CREATE TABLE IF NOT EXISTS usage_events (
     cwd_evidence TEXT NOT NULL DEFAULT '',
     source_updated_ms INTEGER NOT NULL DEFAULT 0,
     observed_requests INTEGER NOT NULL DEFAULT 0 CHECK (observed_requests >= 0),
-    request_usage TEXT NOT NULL DEFAULT ''
+    request_usage TEXT NOT NULL DEFAULT '',
+    codex_speed_tier TEXT NOT NULL DEFAULT '',
+    codex_reasoning_effort TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS mimo_source_signatures (
     request_key TEXT NOT NULL,

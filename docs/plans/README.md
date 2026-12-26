@@ -5,6 +5,8 @@
 
 ## 已修复 · 待发布
 
+- **2026-12-26 Codex 请求设置与历史补全（v0.19.0）。** 在请求明细的模型 ID 上悬停，查看速度档位和思考等级。升级后自动重扫可访问的 Codex 会话，保持原有请求、用量和计价口径。见[实施与验收记录](archive/implemented/2026-12-26-codex-request-settings.md)。
+
 - **2026-12-26 Qoder 双版请求数、原始 ID 与用量（v0.19.0）。** 汇总保留全部去重请求，明细只列有用量的请求，每次一行，按时间倒序显示原始 ID 和用量，图标与时间列沿用通用样式。见[请求数接入](archive/implemented/2026-12-26-qoder-request-evidence.md)、[用量核对](archive/implemented/2026-12-26-qoder-raw-usage.md)、[明细修正](archive/implemented/2026-12-26-qoder-request-rows.md)、[明细过滤](archive/implemented/2026-12-26-qoder-detail-visibility.md)和[模型用量提示](archive/implemented/2026-12-26-qoder-usage-tooltip.md)。
 
 - **2026-12-26 Qoder 与 Qoder CN 采集规范对齐（v0.19.0）。** 修复同毫秒等长改写漏采、转写读取范围、异常计数、测试隔离与副本冲突。四种全仓 Go 测试和两项定向原生验收通过。见[实施与验收记录](archive/implemented/2026-12-26-qoder-integration-followup.md)。

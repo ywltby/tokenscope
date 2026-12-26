@@ -112,6 +112,46 @@ func TestQoderRequestUsageShowsFullAndInputOnlyRows(t *testing.T) {
 	}
 }
 
+func TestCodexModelTooltipUsesOnlyRecordedSettings(t *testing.T) {
+	var d controller.Dashboard
+	d.Query.QueryID = "codex-settings"
+	d.Events.Rows = []query.EventRow{
+		{Agent: model.Codex, RowID: "1", Model: "raw/gpt-5", CodexSettings: model.CodexSettings{SpeedTier: "Fast", ReasoningEffort: "xhigh"}},
+		{Agent: model.Codex, RowID: "2", Model: "only-tier", CodexSettings: model.CodexSettings{SpeedTier: "Ultrafast"}},
+		{Agent: model.Codex, RowID: "3", Model: "only-effort", CodexSettings: model.CodexSettings{ReasoningEffort: "persistent"}},
+		{Agent: model.Codex, RowID: "4", Model: "older"},
+		{Agent: model.ClaudeCode, RowID: "5", Model: "other", CodexSettings: model.CodexSettings{SpeedTier: "Fast"}},
+	}
+	d.Events.Total = uint64(len(d.Events.Rows))
+	var v DashboardView
+	tt := newViewTester(func(c *ui.Context) {
+		lang := c.Locale()
+		v.details(c, theme.Palette(false), locales.In(lang), lang, false, d, &Business{}, 620)
+	}, 980, 620)
+	for _, lang := range []string{"en", "zh-Hans"} {
+		tt.SetLocale(lang)
+		tt.Frame()
+		m := locales.In(lang)
+		both := m.CodexSpeedTier("Fast") + "\n" + m.CodexReasoningEffort("xhigh")
+		absent(t, tt, both)
+		for _, tc := range []struct{ label, hint string }{
+			{"raw/gpt-5", both}, {"only-tier", m.CodexSpeedTier("Ultrafast")},
+			{"only-effort", m.CodexReasoningEffort("persistent")}, {"older", ""}, {"other", ""},
+		} {
+			n, ok := tt.AccessByRole(ui.RoleText, tc.label)
+			if !ok || n.Description != tc.hint {
+				t.Fatalf("%s %s hint %q, want %q", lang, tc.label, n.Description, tc.hint)
+			}
+			tt.Move(n.Bounds.X+n.Bounds.W/2, n.Bounds.Y+n.Bounds.H/2)
+			tt.Advance(time.Second)
+			if tc.hint != "" && !tt.HasText(tc.hint) || tt.HasText(both) != (tc.hint == both) {
+				t.Fatalf("hover %s: %v", tc.label, tt.Texts())
+			}
+		}
+		dragCopyTableText(t, tt, m.Detail(), "raw/gpt-5")
+	}
+}
+
 func TestDashboardDistinguishesUnspecifiedCodexModel(t *testing.T) {
 	a, err := aggregate.Aggregate([]model.UsageEvent{
 		{Agent: model.Codex, Model: model.CodexUnknownModel, InputTokens: 7, OutputTokens: 3},

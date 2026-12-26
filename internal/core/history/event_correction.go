@@ -574,7 +574,9 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				if !(w.App == model.Codex && old.RecordID == nil && w.RecordID != nil) {
 					payload.EventKey = old.EventKey
 				}
-				if w.App == model.AntigravityIDE {
+				if decision.codexSettingsOnly {
+					err = fillCodexSettings(ctx, q, id, payload)
+				} else if w.App == model.AntigravityIDE {
 					// A copy can identify the model without owning the original session or project.
 					old.ModelRaw, old.ModelIdentity, old.ModelMissing = payload.ModelRaw, payload.ModelIdentity, 0
 					old.IdentityRevision = IdentityRevision

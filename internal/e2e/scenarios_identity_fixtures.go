@@ -106,8 +106,9 @@ func writeIdentityFixture(root string, allApps bool) (string, error) {
 	codex := filepath.Join(root, "sources", "codex", "sessions", "2026", "10", "07", "rollout-acceptance.jsonl")
 	if err := writeBusinessRows(codex,
 		businessJSON{"timestamp": "2026-10-07T05:00:00Z", "type": "session_meta", "payload": businessJSON{"id": "acceptance-codex", "cwd": businessProjectC}},
-		businessJSON{"timestamp": "2026-10-07T05:00:00Z", "type": "turn_context", "payload": businessJSON{"turn_id": "acceptance-turn", "model": "Claude_Opus_5.5", "cwd": businessProjectC}},
+		businessJSON{"timestamp": "2026-10-07T05:00:00Z", "type": "turn_context", "payload": businessJSON{"turn_id": "acceptance-turn", "model": "Claude_Opus_5.5", "cwd": businessProjectC, "service_tier": "priority", "effort": "xhigh"}},
 		businessCodex("2026-10-07T05:00:10Z", 2000, 800, 100, 1000),
+		businessJSON{"timestamp": "2026-10-07T05:00:15Z", "type": "event_msg", "payload": businessJSON{"type": "thread_settings_applied", "thread_settings": businessJSON{"model": "Claude_Opus_5.5", "service_tier": "default", "reasoning_effort": "persistent"}}},
 		businessCodex("2026-10-07T05:00:20Z", 100, 20, 0, 0)); err != nil {
 		return "", err
 	}

@@ -3,10 +3,12 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/history/sqlcgen"
 	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/modelid"
+	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
 	"github.com/ywltby/tokenscope/internal/core/source/codex"
 	"github.com/ywltby/tokenscope/internal/core/sqliteengine"
@@ -205,7 +208,7 @@ func TestCodexQuotaNotificationColdAndV7Checkpoint(t *testing.T) {
 				if opts.Refresh {
 					n++
 				}
-				if err != nil || reg.Observations != n || reg.Fingerprint != codexFileProof(info, body) || reg.ContextRevision != "7|codex-quota-v4" || (reg.Diagnostic != nil) != (want == 2) {
+				if err != nil || reg.Observations != n || reg.Fingerprint != codexFileProof(info, body) || reg.ContextRevision != "7|codex-settings-v5" || (reg.Diagnostic != nil) != (want == 2) {
 					t.Fatalf("round %d registration %+v / %v", round, reg, err)
 				}
 				if err := db.Close(); err != nil {
@@ -420,7 +423,7 @@ func TestPortCodexArchivedPathAndLineChangeCorrectsOnlyTheOldModel(t *testing.T)
 	usage := codexPortUsage{input: 100, output: 10, read: 20, total: 110}
 	lines := append(codexPortStart(at, session, oldModel),
 		codexPortMakeLine(at, "event_msg", map[string]any{"type": "thread_settings_applied",
-			"thread_settings": map[string]any{"model": newModel}}),
+			"thread_settings": map[string]any{"model": newModel, "service_tier": "priority", "reasoning_effort": "high"}}),
 		codexPortCount(at, usage, usage))
 	archivedBytes := append([]byte("\n\n"), codexPortJSONL(t, lines)...)
 	portWrite(t, archived, string(archivedBytes))
@@ -464,6 +467,9 @@ func TestPortCodexArchivedPathAndLineChangeCorrectsOnlyTheOldModel(t *testing.T)
 		rows[0].ModelIdentity != modelid.IdentityKey(newModel) || rows[0].ParserRevision != history.ParserRevision {
 		t.Fatalf("model-only correction overrode the historical physical identity: %+v", rows)
 	}
+	if rows[0].CodexSpeedTier != "Fast" || rows[0].CodexReasoningEffort != "high" {
+		t.Fatalf("archived request did not receive settings during model correction: %+v", rows[0])
+	}
 	read, err := sqliteengine.OpenReadOnly(db.Path(), time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -479,6 +485,114 @@ func TestPortCodexArchivedPathAndLineChangeCorrectsOnlyTheOldModel(t *testing.T)
 	if n, err := db.Generation(ctx); err != nil || n != 2 {
 		t.Fatalf("model correction should advance generation once: %v / %v", n, err)
 	}
+}
+
+func TestCodexV12ReplaysSettingsWithoutChangingFacts(t *testing.T) {
+	ctx := t.Context()
+	root := testutil.RecycledTempDir(t)
+	logs, data := filepath.Join(root, "logs"), filepath.Join(root, "data")
+	opts := portReportOptions(data, []report.SourcePlan{{Agent: model.Codex, Root: logs}})
+	at := time.Date(2026, 10, 7, 8, 0, 0, 0, time.UTC)
+	u := codexPortUsage{input: 100, output: 10, read: 20, write: 5, total: 110}
+	v := codexPortUsage{input: 22, output: 3, total: 25}
+	lines := codexPortStart(at, "session", "gpt-5")
+	lines = append(lines,
+		codexPortMakeLine(at, "event_msg", map[string]any{"type": "thread_settings_applied", "thread_settings": map[string]any{"model": "gpt-5", "service_tier": "priority", "reasoning_effort": "xhigh"}}),
+		codexPortRecord(at, "session", "t", "response", u), codexPortCount(at, u, u),
+		codexPortMakeLine(at, "turn_context", map[string]any{"model": "gpt-5", "service_tier": "default", "effort": "persistent"}),
+		codexPortCount(at.Add(time.Second), v, v))
+	path := filepath.Join(logs, "rollout-original.jsonl")
+	body := string(codexPortJSONL(t, lines))
+	portWrite(t, path, body)
+	var baseline report.SummaryReport
+	var original []query.EventRow
+	check := func(phase string) {
+		t.Helper()
+		s := portService(t)
+		r, err := s.Summary(ctx, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.QueryEvents(ctx, r.QueryID, query.EventFilter{})
+		s.Release(r.QueryID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if r.Totals.Requests != 2 || r.Totals.Tokens.Total().String() != "135" || p.Total != 2 || len(p.Rows) != 2 {
+			t.Fatalf("%s: totals=%+v details=%d", phase, r.Totals, p.Total)
+		}
+		for i, want := range []model.CodexSettings{{SpeedTier: "Standard", ReasoningEffort: "persistent"}, {SpeedTier: "Fast", ReasoningEffort: "xhigh"}} {
+			if p.Rows[i].CodexSettings != want {
+				t.Fatalf("%s row %d: got %+v, want %+v", phase, i, p.Rows[i].CodexSettings, want)
+			}
+			p.Rows[i].Cursor = ""
+		}
+		if original == nil {
+			baseline, original = r, p.Rows
+		} else if !reflect.DeepEqual(r.Totals, baseline.Totals) || !reflect.DeepEqual(r.Groups, baseline.Groups) || !reflect.DeepEqual(original, p.Rows) {
+			t.Fatalf("%s changed the original request rows or totals: %+v", phase, p.Rows)
+		}
+	}
+	check("fresh")
+	// Recreate v12 with exactly the same source fingerprint and usage.
+	var initialGeneration int
+	editPositionFixture(t, data, func(db *sql.DB) {
+		if err := db.QueryRowContext(ctx, "SELECT value FROM history_meta WHERE key='generation'").Scan(&initialGeneration); err != nil {
+			t.Fatal(err)
+		}
+		_, err := db.ExecContext(ctx, `ALTER TABLE usage_events DROP COLUMN codex_speed_tier;
+			ALTER TABLE usage_events DROP COLUMN codex_reasoning_effort;
+			UPDATE usage_events SET parser_revision=2;
+			UPDATE source_files SET context_revision='7|codex-quota-v4';
+			CREATE TRIGGER interrupt_backfill BEFORE UPDATE OF context_revision ON source_files
+			BEGIN SELECT RAISE(ABORT, 'interrupted backfill'); END;
+			PRAGMA user_version=12;`)
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	interrupted := portService(t)
+	if _, _, err := interrupted.CollectOnly(ctx, opts); err == nil || !strings.Contains(err.Error(), "interrupted backfill") {
+		t.Fatalf("expected registration to fail, got %v", err)
+	}
+	if err := interrupted.Close(); err != nil {
+		t.Fatal(err)
+	}
+	editPositionFixture(t, data, func(db *sql.DB) {
+		var untouched int
+		err := db.QueryRowContext(ctx, `SELECT count(*) FROM usage_events WHERE codex_speed_tier='' AND codex_reasoning_effort=''`).Scan(&untouched)
+		if err != nil || untouched != 2 {
+			t.Fatalf("interrupted backfill left %d untouched rows: %v", untouched, err)
+		}
+		if _, err := db.ExecContext(ctx, "DROP TRIGGER interrupt_backfill"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	check("automatic backfill")
+	if _, err := os.Stat(filepath.Join(data, "history.db.backup-v12")); err != nil {
+		t.Fatal(err)
+	}
+	check("restart")
+	editPositionFixture(t, data, func(db *sql.DB) {
+		var generation, observations int
+		err := db.QueryRowContext(ctx, `SELECT value, observations FROM history_meta, source_files WHERE key='generation'`).Scan(&generation, &observations)
+		if err != nil || generation != initialGeneration+1 || observations != 2 {
+			t.Fatalf("expected exactly one backfill after generation %d: gen=%d observations=%d err=%v", initialGeneration, generation, observations, err)
+		}
+		var preserved int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM usage_events WHERE parser_revision=2").Scan(&preserved); err != nil || preserved != 2 {
+			t.Fatalf("settings backfill replaced original observation metadata: preserved=%d err=%v", preserved, err)
+		}
+	})
+	opts.Refresh = true
+	check("forced rescan")
+	portWrite(t, filepath.Join(logs, "rollout-z-copy.jsonl"), strings.ReplaceAll(body, "priority", "default"))
+	check("conflicting copy")
+	opts.SourcePlans = []report.SourcePlan{{Agent: model.Codex, Root: filepath.Join(root, "missing")}}
+	check("source no longer available")
 }
 
 // codex_parse_revision.rs v2 collects unchanged bytes again because the

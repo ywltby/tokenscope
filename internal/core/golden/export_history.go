@@ -91,7 +91,7 @@ func exportHistory(ctx context.Context, path, seed string, w nativeWitnesses) (o
 	if err != nil {
 		return nil, err
 	}
-	// The frozen v0.11 oracle exports schema 6. Prove the schema 7–10
+	// The frozen v0.11 oracle exports schema 6. Prove the schema 7–13
 	// extension is empty for those sources before projecting that shape.
 	if out["user_version"] != int64(history.SchemaVersion) {
 		return nil, fmt.Errorf("unexpected replay schema %v", out["user_version"])
@@ -144,6 +144,11 @@ func exportHistory(ctx context.Context, path, seed string, w nativeWitnesses) (o
 				}
 				delete(record, "observed_requests")
 				delete(record, "request_usage")
+				if record["codex_speed_tier"] != "" || record["codex_reasoning_effort"] != "" {
+					return errors.New("unexpected Codex settings in legacy request")
+				}
+				delete(record, "codex_speed_tier")
+				delete(record, "codex_reasoning_effort")
 			}
 			keyCol := ""
 			switch tbl.table {

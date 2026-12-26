@@ -19,7 +19,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source/projectpath"
 )
 
-const ParseRevision = "codex-quota-v4"
+const ParseRevision = "codex-settings-v5"
 
 // Discover walks explicitly supplied roots, including sessions and archived
 // sessions when configured. Missing ordinary roots are reported by the
@@ -87,12 +87,13 @@ func Parse(r io.Reader, sourcePath string) (source.FileParse, error) {
 }
 
 type scanState struct {
-	session string
-	model   string
-	tracker projectpath.ProjectRootTracker
-	initial *string
-	weak    *model.UsageEvent
-	strong  *pendingResponse
+	session  string
+	model    string
+	settings model.CodexSettings
+	tracker  projectpath.ProjectRootTracker
+	initial  *string
+	weak     *model.UsageEvent
+	strong   *pendingResponse
 }
 
 type pendingResponse struct {
@@ -208,6 +209,7 @@ func (p *parser) ingest(line string, lineNo uint64) {
 		p.state.observeCWD(pl.cwd)
 	case "turn_context":
 		p.state.strong = nil
+		p.state.observeSettings(object(pl.turnSettings), false)
 		p.state.observeModel(pl.model)
 		p.state.observeCWD(pl.cwd)
 	case "token_usage_record":
@@ -215,7 +217,9 @@ func (p *parser) ingest(line string, lineNo uint64) {
 	case "event_msg":
 		switch pl.kind {
 		case "thread_settings_applied":
-			p.state.observeModel(object(pl.threadSettings)["model"])
+			settings := object(pl.threadSettings)
+			p.state.observeModel(settings["model"])
+			p.state.observeSettings(settings, true)
 		case "token_count":
 			p.ingestCount(record, lineNo)
 		}
@@ -351,7 +355,8 @@ func (p *parser) event(ts time.Time, lineNo uint64, u usage, id *model.CodexResp
 	}
 	out := model.UsageEvent{
 		TS: ts, Agent: model.Codex, Model: p.state.model, SessionID: p.state.session,
-		Project: project, SessionInitialCWD: p.state.initial, CodexResponse: id, Line: lineNo,
+		CodexSettings: p.state.settings,
+		Project:       project, SessionInitialCWD: p.state.initial, CodexResponse: id, Line: lineNo,
 		SourcePath: p.sourcePath, InputTokens: u.input - cached, OutputTokens: u.output,
 		CacheReadTokens: u.read, CacheWriteTokens: u.write,
 	}

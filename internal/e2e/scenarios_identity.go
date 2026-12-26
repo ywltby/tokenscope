@@ -902,6 +902,9 @@ func businessIdentityHistory(c *Case) (err error) {
 	if _, err = os.Stat(index); err != nil {
 		return fmt.Errorf("missing rebuilt price index: %w", err)
 	}
+	if err = businessCodexSettings(s); err != nil {
+		return err
+	}
 	if err = businessGoSettings(s, "Data sources"); err != nil {
 		return err
 	}
@@ -926,6 +929,38 @@ func businessIdentityHistory(c *Case) (err error) {
 		return err
 	}
 	return uiClose(s)
+}
+
+func businessCodexSettings(s *Session) error {
+	if err := businessAppFilter(s, "Codex"); err != nil {
+		return err
+	}
+	if err := uiWaitRequests(s, 2, 8*time.Second); err != nil {
+		return err
+	}
+	for _, tc := range []struct{ tier, effort string }{{"Fast", "xhigh"}, {"Standard", "persistent"}} {
+		hint := "Speed tier  " + tc.tier + "\nReasoning effort  " + tc.effort
+		n, err := businessReveal(s, "Claude_Opus_5.5", func(n Node) bool { return n.Description == hint })
+		if err != nil {
+			return fmt.Errorf("Codex %s settings after restart: %w", tc.tier, err)
+		}
+		if err = s.Move(n.Bounds.Center()); err != nil {
+			return err
+		}
+		if _, err = s.Wait(hint); err != nil {
+			return err
+		}
+		if err = s.Capture("codex-settings-" + strings.ToLower(tc.tier) + ".png"); err != nil {
+			return err
+		}
+		if err = s.Move(10, 10); err != nil {
+			return err
+		}
+		if err = s.WaitGone(hint); err != nil {
+			return err
+		}
+	}
+	return businessAppFilter(s, "All apps")
 }
 
 func businessDisableClaudeSource(s *Session) error {

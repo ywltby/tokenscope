@@ -1362,6 +1362,28 @@ func (msgs Messages) Model() string {
 	return Catalog.Format(msgs.locale, "model", nil)
 }
 
+// CodexSpeedTier says "速度档位\u3000{tier}"
+// in the language the app shows.
+func CodexSpeedTier(tier string) string { return In(i18n.Locale()).CodexSpeedTier(tier) }
+
+// CodexSpeedTier says "速度档位\u3000{tier}"
+// in the language of msgs.
+func (msgs Messages) CodexSpeedTier(tier string) string {
+	return Catalog.Format(msgs.locale, "codexSpeedTier", map[string]any{"tier": tier})
+}
+
+// CodexReasoningEffort says "思考等级\u3000{effort}"
+// in the language the app shows.
+func CodexReasoningEffort(effort string) string {
+	return In(i18n.Locale()).CodexReasoningEffort(effort)
+}
+
+// CodexReasoningEffort says "思考等级\u3000{effort}"
+// in the language of msgs.
+func (msgs Messages) CodexReasoningEffort(effort string) string {
+	return Catalog.Format(msgs.locale, "codexReasoningEffort", map[string]any{"effort": effort})
+}
+
 // UnknownModel says "未指定模型"
 // in the language the app shows.
 func UnknownModel() string { return In(i18n.Locale()).UnknownModel() }

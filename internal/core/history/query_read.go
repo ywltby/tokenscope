@@ -224,6 +224,7 @@ func (s *ReadSnapshot) FetchQueryEvents(ctx context.Context, ids []int64) ([]Que
 			return QueryEvent{}, err
 		}
 		item.Event.CWDEvidence = r.CwdEvidence
+		item.Event.CodexSettings = model.CodexSettings{SpeedTier: r.CodexSpeedTier, ReasoningEffort: r.CodexReasoningEffort}
 		item.Event.RecordID = queryText(r.RecordID, "")
 		item.Event.SessionID = queryText(r.SessionID, "")
 		item.Event.ZCodeSessionPresent = item.Event.Agent == model.ZCode && r.SessionID != nil

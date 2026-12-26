@@ -83,7 +83,7 @@ func TestMigrateV1V2V5V6V7V8PreservingFactsAndRecoverableBackup(t *testing.T) {
 	for _, tc := range []struct {
 		version int
 		high    string
-	}{{1, "1"}, {2, "42"}, {5, "73"}, {6, "73"}, {7, "73"}, {8, "73"}, {10, "73"}, {11, "73"}} {
+	}{{1, "1"}, {2, "42"}, {5, "73"}, {6, "73"}, {7, "73"}, {8, "73"}, {10, "73"}, {11, "73"}, {12, "73"}} {
 		t.Run(fmt.Sprintf("v%d", tc.version), func(t *testing.T) {
 			root := testutil.RecycledTempDir(t)
 			path := filepath.Join(root, "有单引号's-history", "history.db")
@@ -106,8 +106,11 @@ func TestMigrateV1V2V5V6V7V8PreservingFactsAndRecoverableBackup(t *testing.T) {
 						if tc.version >= 10 {
 							execFixture(t, db, schemaV9+schemaV10+"; PRAGMA user_version=10")
 						}
-						if tc.version == 11 {
+						if tc.version >= 11 {
 							execFixture(t, db, "ALTER TABLE usage_events ADD COLUMN observed_requests INTEGER NOT NULL DEFAULT 0 CHECK (observed_requests >= 0); PRAGMA user_version=11")
+						}
+						if tc.version == 12 {
+							execFixture(t, db, "ALTER TABLE usage_events ADD COLUMN request_usage TEXT NOT NULL DEFAULT ''; PRAGMA user_version=12")
 						}
 					}
 				}
@@ -128,7 +131,7 @@ func TestMigrateV1V2V5V6V7V8PreservingFactsAndRecoverableBackup(t *testing.T) {
 				}
 			}
 			var marked int
-			if err := db.QueryRow("SELECT count(*) FROM usage_events WHERE model_missing<>0 OR cwd_evidence<>'' OR source_updated_ms<>0 OR observed_requests<>0 OR request_usage<>''").Scan(&marked); err != nil || marked != 0 {
+			if err := db.QueryRow("SELECT count(*) FROM usage_events WHERE model_missing<>0 OR cwd_evidence<>'' OR source_updated_ms<>0 OR observed_requests<>0 OR request_usage<>'' OR codex_speed_tier<>'' OR codex_reasoning_effort<>''").Scan(&marked); err != nil || marked != 0 {
 				t.Fatalf("unexpected source metadata on pre-existing rows: %d / %v", marked, err)
 			}
 

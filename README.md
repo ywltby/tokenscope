@@ -41,6 +41,8 @@ TokenScope 是一个本地用量统计桌面应用。它只读扫描 AI 编程�
 
 这里的 `~` 表示当前登录用户的主目录；`**/*.jsonl` 表示在该来源目录内递归查找日志。自动发现使用当前用户的默认目录，Claude Code、Codex 与 CodeBuddy CLI 分别按启动时的 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 与 `CODEBUDDY_CONFIG_DIR` 追加对应的日志目录。ZCode 在默认库之外也可读取启动时 `ZCODE_SESSION_DB_PATH` 指定的绝对文件路径，未设置时采用 `ZCODE_SESSION_DB`。已有手动 ZCode 目录按 `<目录>/cli/db/db.sqlite` 读取。DeepSeek Harness 还会读取启动时 `DSH_HOME` 下的 `sessions`，支持绝对路径和 `~` 展开。MiMo 还会按启动时的 `MIMOCODE_HOME/data` 或 `XDG_DATA_HOME/mimocode` 查找，并支持 `MIMOCODE_DB`。Qoder 与 Qoder CN 自动发现 `~/.qoder/projects` 与 `~/.qoder-cn/projects`。两版按主转写去重统计请求。明细只列有可核实用量的请求，每次一行，按时间倒序显示原始模型 ID 和用量。只有会话总量的部分仅计入汇总，模式、内部代号及无法确定单一计价模型的用量不估价。详见[统计口径](docs/stats-semantics.md#210-qoder-与-qoder-cn)。设置页提供十二个应用的采集总开关；Antigravity IDE 1.16.5 默认关闭，关闭时不探测其目录，开启前须单独授权。已有自定义目录仍然有效，可在对应应用下确认重置。实际生效目录见「用量数据 → 技术详情」。
 
+在「请求明细」中，将鼠标悬停在 **Codex** 的模型 ID 上，可查看该次请求记录的速度档位和思考等级。升级后首次采集会自动重扫已启用目录中仍保留的会话。缺少记录的项目不显示，已有用量保留，费用估算不变。
+
 在「设置 → 数据源」开启「Antigravity IDE 1.16.5」并选择「开启并读取」后，应用会单独采集一次，保留汇总页的应用筛选。要只看这批请求，可在汇总页选择「Antigravity IDE 1.16.5」图标。每轮发现会话后先核对本机是否安装了 Windows 版 Antigravity 1.16.5，再逐份校验会话。无法确认安装、文件不兼容时跳过并提示。关闭来源、删除文件或升级 IDE 都不会删除已入库的用量。
 
 ZCode 持续占用数据库时，TokenScope 会在写者释放后补采。采集按需读取主库页，并校验 WAL 中已提交的修改。数据库不会仅因文件大而被拒绝。每库待写请求上限为 10 万条或 64 MiB，整轮为 20 万条或 128 MiB。占用、暂存超限和副本冲突会在来源详情中显示，已采历史仍可查询。

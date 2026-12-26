@@ -349,6 +349,9 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 					return
 				}
 				text := ui.Text(c, cell(row, col)).FillWidth().FontFeatures("tnum").TextAlign(ui.Center)
+				if col == 2 && row.Agent == model.Codex && row.Rollup == nil {
+					text.Tooltip(codexSettingsHint(row.CodexSettings, m))
+				}
 				if col >= 4 {
 					components.SelectableNumberClicked(text)
 				} else {
@@ -357,6 +360,20 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			},
 		})
 	})
+}
+
+func codexSettingsHint(settings model.CodexSettings, m locales.Messages) string {
+	var hint string
+	if settings.SpeedTier != "" {
+		hint = m.CodexSpeedTier(settings.SpeedTier)
+	}
+	if settings.ReasoningEffort != "" {
+		if hint != "" {
+			hint += "\n"
+		}
+		hint += m.CodexReasoningEffort(settings.ReasoningEffort)
+	}
+	return hint
 }
 
 func miMoWorkspace(row query.EventRow, m locales.Messages) string {

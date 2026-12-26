@@ -16,13 +16,13 @@ type rollout struct {
 }
 
 type payload struct {
-	kind                      string
-	id, sessionID, cwd, model json.RawMessage
-	hasInfo                   bool
-	last                      *usage
-	rateLimits, usage         json.RawMessage
-	threadID, responseID      json.RawMessage
-	threadSettings            json.RawMessage
+	kind                         string
+	id, sessionID, cwd, model    json.RawMessage
+	hasInfo                      bool
+	last                         *usage
+	rateLimits, usage            json.RawMessage
+	threadID, responseID         json.RawMessage
+	threadSettings, turnSettings json.RawMessage
 }
 
 type usage struct {
@@ -60,6 +60,9 @@ func decodeRollout(raw []byte) (rollout, bool) {
 		pl, ok := decodePayload(fields[2])
 		if !ok {
 			return out, false
+		}
+		if out.kind == "turn_context" {
+			pl.turnSettings = fields[2]
 		}
 		out.payload = &pl
 	}

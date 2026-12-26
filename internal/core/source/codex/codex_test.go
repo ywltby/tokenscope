@@ -143,6 +143,41 @@ func input(rest ...string) io.Reader {
 	return strings.NewReader(strings.Join(append([]string{meta, context}, rest...), "\r\n"))
 }
 
+func TestRequestSettingsFollowRecordedUsage(t *testing.T) {
+	const fast = `{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"m","service_tier":"priority","reasoning_effort":"xhigh"}}}`
+	const clear = `{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"m","reasoning_effort":null}}}`
+	const turn = `{"type":"turn_context","payload":{"effort":"persistent"}}`
+	const quota = `{"type":"event_msg","timestamp":"2026-07-17T15:02:00Z","payload":{"type":"token_count","info":null,"rate_limits":{}}}`
+	c := count(countTS, usage)
+	out, err := codex.Parse(input(
+		c, fast, c, turn, record("t", "a", usage), quota, clear, c, c,
+		`{"type":"turn_context","payload":{"service_tier":"ultrafast","reasoning":{"effort":"high"}}}`,
+		record("", "", usage), fast, count(countTS, usageZero),
+		context, c, meta, context, c,
+		`{"type":"turn_context","payload":{"service_tier":"fast","info":{"effort":"none"}}}`, c,
+		`{"type":"turn_context","payload":{"service_tier":"default","effort":" low "}}`, c,
+		`{"type":"turn_context","payload":{"service_tier":"other","effort":"unexpected value"}}`, c,
+		`{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{}}}`, c,
+		fast, `{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"effort":"medium"}}}`, c,
+		`{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"m","service_tier":null,"reasoning_effort":7}}}`, c,
+	), sourcePath)
+	want := []model.CodexSettings{
+		{}, {SpeedTier: "Fast", ReasoningEffort: "xhigh"}, {SpeedTier: "Fast", ReasoningEffort: "persistent"},
+		{SpeedTier: "Standard"}, {SpeedTier: "Ultrafast", ReasoningEffort: "high"},
+		{SpeedTier: "Fast"}, {}, {SpeedTier: "Fast", ReasoningEffort: "none"},
+		{SpeedTier: "Standard", ReasoningEffort: "low"}, {},
+		{}, {SpeedTier: "Fast", ReasoningEffort: "medium"}, {SpeedTier: "Standard"},
+	}
+	if err != nil || len(out.Events) != len(want) || out.Stats.BadLines != 0 {
+		t.Fatalf("parse: %+v %v", out.Stats, err)
+	}
+	for i, event := range out.Events {
+		if event.CodexSettings != want[i] {
+			t.Errorf("request %d: got %+v, want %+v", i, event.CodexSettings, want[i])
+		}
+	}
+}
+
 func TestQuotaNoticeDoesNotConsumeUsagePair(t *testing.T) {
 	const quota = `{"type":"event_msg","timestamp":"2026-07-17T15:02:00Z","payload":{"type":"token_count","info":null,"rate_limits":{"primary":{"used_percent":12}}}}`
 	const noLast = `{"type":"event_msg","timestamp":"2026-07-17T15:02:00Z","payload":{"type":"token_count","info":{},"rate_limits":{}}}`

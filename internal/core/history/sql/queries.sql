@@ -214,6 +214,12 @@ UPDATE usage_events
 SET model_raw = sqlc.arg(model_raw), model_identity = sqlc.arg(model_identity), parser_revision = sqlc.arg(parser_revision)
 WHERE id = sqlc.arg(id);
 
+-- name: FillCodexSettings :exec
+UPDATE usage_events
+SET codex_speed_tier = CASE WHEN codex_speed_tier = '' THEN sqlc.arg(codex_speed_tier) ELSE codex_speed_tier END,
+    codex_reasoning_effort = CASE WHEN codex_reasoning_effort = '' THEN sqlc.arg(codex_reasoning_effort) ELSE codex_reasoning_effort END
+WHERE id = sqlc.arg(id) AND app = 'codex';
+
 -- name: MaxEventID :one
 SELECT CAST(COALESCE(MAX(id), 0) AS INTEGER) FROM usage_events;
 
@@ -221,16 +227,19 @@ SELECT CAST(COALESCE(MAX(id), 0) AS INTEGER) FROM usage_events;
 INSERT INTO usage_events (id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision,
   session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens,
   cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds,
-  observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage)
+  observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage,
+  codex_speed_tier, codex_reasoning_effort)
 VALUES (sqlc.arg(id), sqlc.arg(event_key), sqlc.arg(app), sqlc.arg(ts_seconds), sqlc.arg(ts_nanos),
   sqlc.arg(model_raw), sqlc.arg(model_identity), sqlc.arg(identity_revision), sqlc.narg(session_id),
   sqlc.narg(record_id), sqlc.narg(project_key), sqlc.narg(session_initial_cwd), sqlc.narg(event_cwd),
   sqlc.arg(input_tokens), sqlc.arg(output_tokens), sqlc.arg(cache_write_tokens), sqlc.arg(cache_read_tokens),
   sqlc.arg(origin_rank), sqlc.arg(observed_at_utc), sqlc.arg(observed_at_seconds), sqlc.arg(observed_at_nanos),
-  sqlc.arg(parser_revision), sqlc.narg(cache_write_5m), sqlc.narg(cache_write_1h), sqlc.arg(model_missing), sqlc.arg(cwd_evidence), sqlc.arg(source_updated_ms), sqlc.arg(observed_requests), sqlc.arg(request_usage));
+  sqlc.arg(parser_revision), sqlc.narg(cache_write_5m), sqlc.narg(cache_write_1h), sqlc.arg(model_missing), sqlc.arg(cwd_evidence), sqlc.arg(source_updated_ms), sqlc.arg(observed_requests), sqlc.arg(request_usage),
+  sqlc.arg(codex_speed_tier), sqlc.arg(codex_reasoning_effort));
 
 -- name: UpdateEvent :exec
 UPDATE usage_events SET request_usage=sqlc.arg(request_usage), observed_requests=sqlc.arg(observed_requests), model_missing=sqlc.arg(model_missing), cwd_evidence=sqlc.arg(cwd_evidence),
+  codex_speed_tier=sqlc.arg(codex_speed_tier), codex_reasoning_effort=sqlc.arg(codex_reasoning_effort),
   source_updated_ms=sqlc.arg(source_updated_ms), event_key=sqlc.arg(event_key), ts_seconds=sqlc.arg(ts_seconds), ts_nanos=sqlc.arg(ts_nanos),
   model_raw=sqlc.arg(model_raw), model_identity=sqlc.arg(model_identity),
   identity_revision=sqlc.arg(identity_revision), session_id=sqlc.narg(session_id),
