@@ -126,6 +126,7 @@ type EventRow struct {
 	Agent             model.AgentKind     `json:"agent"`
 	Model             string              `json:"model"`
 	ModelMissing      bool                `json:"model_missing,omitempty"`
+	ObservedRequests  int64               `json:"observed_requests,omitempty"`
 	CWDEvidence       string              `json:"cwd_evidence,omitempty"`
 	SessionID         string              `json:"session_id"`
 	Project           string              `json:"project"`
@@ -464,7 +465,7 @@ func (s *Snapshot) eventRow(idx *rowIndex, e model.UsageEvent, drill string) (Ev
 	r := EventRow{TS: civilDate(local) + local.Format(" 15:04:05"), RecordID: e.RecordID,
 		Cursor: cursor, RowID: "event:" + strconv.FormatInt(idx.ID, 10),
 		Agent: e.Agent, Model: e.Model, SessionID: e.SessionID, Project: e.Project,
-		SessionInitialCWD: e.SessionInitialCWD, EventCWD: e.EventCWD, ModelMissing: e.ModelMissing, CWDEvidence: e.CWDEvidence}
+		SessionInitialCWD: e.SessionInitialCWD, EventCWD: e.EventCWD, ModelMissing: e.ModelMissing, ObservedRequests: e.ObservedRequests, CWDEvidence: e.CWDEvidence}
 	r.setTokens(e.TokenCounts().ToBig())
 	if e.ModelMissing {
 		return r, nil

@@ -162,10 +162,12 @@ func TestQoderCacheTracksOnlyRequiredInputs(t *testing.T) {
 			next := start.Add(300 * time.Microsecond)
 			stamp(write(2, 200), next)
 			check(ring, "220", "")
-			// No usable credentials on this round. An unrelated transcript must not force a read.
+			// A new companion can supply request evidence even with an existing workspace.
 			if err := os.WriteFile(filepath.Join(projects, "p", "direct.jsonl"), []byte("{}\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			check(nil, "220", FaultQoderKeyMissing)
+			check(ring, "220", "")
 			check(nil, "220", "")
 			if err := os.WriteFile(companion, []byte("{\"cwd\":\"C:\\\\else\"}\n"), 0o600); err != nil {
 				t.Fatal(err)
@@ -270,8 +272,8 @@ func TestQoderCollectionGrowthCacheHitAndDiagnostics(t *testing.T) {
 	if rep.Totals.Requests != 2 || rep.Totals.Tokens.Total().String() != "875" || rep.Totals.TotalCostUSD != nil || !rep.Totals.UnknownPricing {
 		t.Fatalf("unexpected totals: %+v", rep.Totals)
 	}
-	if len(rep.DataGroups()) != 1 || rep.DataGroups()[0].Key != modelid.MissingKey {
-		t.Fatalf("expected ModelMissing group key, got %+v", rep.DataGroups())
+	if len(rep.DataGroups()) != 1 || rep.DataGroups()[0].Key != modelid.RouteKey("qfmodel") {
+		t.Fatalf("expected unpriced route key, got %+v", rep.DataGroups())
 	}
 	page, err := svc.QueryEvents(ctx, rep.QueryID, query.EventFilter{})
 	if err != nil || page.Total != 2 {

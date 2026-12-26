@@ -1372,6 +1372,56 @@ func (msgs Messages) UnknownModel() string {
 	return Catalog.Format(msgs.locale, "unknownModel", nil)
 }
 
+// MixedModels says "多模型"
+// in the language the app shows.
+func MixedModels() string { return In(i18n.Locale()).MixedModels() }
+
+// MixedModels says "多模型"
+// in the language of msgs.
+func (msgs Messages) MixedModels() string {
+	return Catalog.Format(msgs.locale, "mixedModels", nil)
+}
+
+// SessionRequests says "会话累计 · {count} 次请求"
+// in the language the app shows.
+func SessionRequests(count string) string { return In(i18n.Locale()).SessionRequests(count) }
+
+// SessionRequests says "会话累计 · {count} 次请求"
+// in the language of msgs.
+func (msgs Messages) SessionRequests(count string) string {
+	return Catalog.Format(msgs.locale, "sessionRequests", map[string]any{"count": count})
+}
+
+// SessionSingle says "会话累计 · 1 次请求"
+// in the language the app shows.
+func SessionSingle() string { return In(i18n.Locale()).SessionSingle() }
+
+// SessionSingle says "会话累计 · 1 次请求"
+// in the language of msgs.
+func (msgs Messages) SessionSingle() string {
+	return Catalog.Format(msgs.locale, "sessionSingle", nil)
+}
+
+// SessionMinimum says "会话累计 · 至少 1 次请求"
+// in the language the app shows.
+func SessionMinimum() string { return In(i18n.Locale()).SessionMinimum() }
+
+// SessionMinimum says "会话累计 · 至少 1 次请求"
+// in the language of msgs.
+func (msgs Messages) SessionMinimum() string {
+	return Catalog.Format(msgs.locale, "sessionMinimum", nil)
+}
+
+// SessionSemantics says "Qoder 和 Qoder CN 按主会话去重统计请求，缺少请求标识时按 1 …"
+// in the language the app shows.
+func SessionSemantics() string { return In(i18n.Locale()).SessionSemantics() }
+
+// SessionSemantics says "Qoder 和 Qoder CN 按主会话去重统计请求，缺少请求标识时按 1 …"
+// in the language of msgs.
+func (msgs Messages) SessionSemantics() string {
+	return Catalog.Format(msgs.locale, "sessionSemantics", nil)
+}
+
 // MimoInitial says "初始目录 · {path}"
 // in the language the app shows.
 func MimoInitial(path string) string { return In(i18n.Locale()).MimoInitial(path) }

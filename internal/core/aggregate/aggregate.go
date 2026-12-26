@@ -145,11 +145,12 @@ func (a *Aggregated) UnmarshalJSON(raw []byte) error {
 
 // Event is the narrow view needed in the streamed history query path.
 type Event struct {
-	TS             time.Time
-	Agent          model.AgentKind
-	Model, Project string
-	Tokens         model.TokenCounts
-	ModelMissing   bool
+	TS               time.Time
+	Agent            model.AgentKind
+	Model, Project   string
+	Tokens           model.TokenCounts
+	ModelMissing     bool
+	ObservedRequests int64
 }
 
 type groupState struct {
@@ -268,7 +269,7 @@ type PricedEvent struct {
 }
 
 func (s *State) PriceEvent(e model.UsageEvent) PricedEvent {
-	return s.price(Event{TS: e.TS, Agent: e.Agent, Model: e.Model, Project: e.Project, Tokens: e.TokenCounts(), ModelMissing: e.ModelMissing})
+	return s.price(Event{TS: e.TS, Agent: e.Agent, Model: e.Model, Project: e.Project, Tokens: e.TokenCounts(), ModelMissing: e.ModelMissing, ObservedRequests: e.ObservedRequests})
 }
 
 func (s *State) price(e Event) PricedEvent {
@@ -304,7 +305,7 @@ func (s *State) PushPriced(e PricedEvent) error {
 	}
 	acc := s.groups[key]
 	g := &acc.group
-	requests, err := model.CheckedAddU64(g.Requests, 1)
+	requests, err := model.CheckedAddU64(g.Requests, uint64(max(1, e.ObservedRequests)))
 	if err != nil {
 		return fmt.Errorf("分组 %s 的请求数累计超出可表示范围", key)
 	}
@@ -327,7 +328,7 @@ func (s *State) PushPriced(e PricedEvent) error {
 	g.Key, g.Requests = key, requests
 	g.Tokens = g.Tokens.AddCounts(e.Tokens)
 	g.CostDetail = mergeDetail(g.CostDetail, "detail")
-	acc.unknownModel = acc.unknownModel || e.ModelMissing || e.Agent.IsUnknownModel(e.Model)
+	acc.unknownModel = acc.unknownModel || (e.ModelMissing && !e.Agent.HasModelLabel(e.Model, e.ModelMissing)) || e.Agent.IsUnknownModel(e.Model)
 	s.remember(key, acc, e.Model, e.Agent)
 	return nil
 }
@@ -436,6 +437,9 @@ func dateKey(t time.Time) string {
 // ModelLabel resolves group labels from trusted model-name evidence and keeps
 // the stable representative's original leaf as the final display fallback.
 func ModelLabel(key, representative string, p *pricing.Pricing) string {
+	if modelid.IsRouteKey(key) {
+		return modelid.RouteLabel(representative)
+	}
 	if modelid.IsTaggedKey(key) {
 		return representative
 	}

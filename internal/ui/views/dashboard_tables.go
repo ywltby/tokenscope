@@ -10,6 +10,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/bigint"
 	"github.com/ywltby/tokenscope/internal/core/decimal"
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/modelid"
 	"github.com/ywltby/tokenscope/internal/core/pricing"
 	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/ui/components"
@@ -176,6 +177,12 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			}
 			ui.Text(c, m.AggregationHelp()).FontWeight(600)
 			ui.Text(c, m.AggregateSemantics())
+			for _, s := range d.Summary.Sources {
+				if s.Agent == model.Qoder || s.Agent == model.QoderCN {
+					ui.Text(c, m.SessionSemantics())
+					break
+				}
+			}
 		})
 	}}, func() {
 		components.ScrollTable(c.Key("groups"), &v.groupTable, components.ScrollTableOptions{
@@ -236,6 +243,15 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			if row.CoveredByRollup != nil {
 				return row.TS + "\n" + m.Covered()
 			}
+			if row.Agent == model.Qoder || row.Agent == model.QoderCN {
+				if row.ObservedRequests == 1 {
+					return row.TS + "\n" + m.SessionSingle()
+				}
+				if row.ObservedRequests == 0 {
+					return row.TS + "\n" + m.SessionMinimum()
+				}
+				return row.TS + "\n" + m.SessionRequests(format.Count(uint64(row.ObservedRequests)))
+			}
 			return row.TS
 		case 1:
 			if row.Rollup != nil {
@@ -243,6 +259,15 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			}
 			return appName(row.Agent)
 		case 2:
+			if row.Agent.HasModelLabel(row.Model, row.ModelMissing) {
+				if row.Model == model.MixedModels {
+					return m.MixedModels()
+				}
+				if label := modelid.RouteLabel(row.Model); label != row.Model {
+					return label + "\n" + row.Model
+				}
+				return row.Model
+			}
 			if row.ModelMissing {
 				return m.UnknownModel()
 			}

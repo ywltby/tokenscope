@@ -263,6 +263,10 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 		w.SourceFile = e.SourcePath
 		w.ModelMissing = e.ModelMissing
 		w.SourceUpdatedMS = e.QoderRevision
+		w.ObservedRequests = e.ObservedRequests
+		if e.Agent.HasModelLabel(e.Model, e.ModelMissing) {
+			w.ModelIdentity = modelid.RouteKey(e.Model)
+		}
 	}
 	if (e.Agent == model.MiMo || e.Agent == model.AntigravityCLI || e.Agent == model.AntigravityIDE || e.Agent == model.ZCode || e.Agent == model.DeepSeekHarness || e.Agent == model.Qoder || e.Agent == model.QoderCN) && e.Project == model.UnknownProject {
 		w.ProjectKey = nil

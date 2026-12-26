@@ -78,6 +78,7 @@ type Session struct {
 	UpdatedAt      time.Time
 	SegmentKey     string
 	Usage          Ledger
+	Transcript     TranscriptEvidence
 }
 
 // SessionFailure records a session whose usage could not be established. The
@@ -150,6 +151,12 @@ func (a *Adapter) read(ctx context.Context, in *sessionInput, projectRoot string
 	session, err := a.readSession(ctx, in, projectRoot)
 	if err != nil {
 		return Session{}, err
+	}
+	if session.Usage.Total != (TokenUsage{}) {
+		session.Transcript, err = in.evidence(ctx, session)
+		if err != nil {
+			return Session{}, err
+		}
 	}
 	if err := in.verify(); err != nil {
 		return Session{}, err

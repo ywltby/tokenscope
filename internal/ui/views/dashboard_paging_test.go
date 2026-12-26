@@ -14,6 +14,36 @@ import (
 	"github.com/ywltby/tokenscope/locales"
 )
 
+func TestDashboardQoderModelLabels(t *testing.T) {
+	var events []model.UsageEvent
+	for _, label := range []string{"dfmodel", "qfmodel", "gfmodel", "Auto", model.MixedModels, model.UnknownModel} {
+		events = append(events, model.UsageEvent{Agent: model.QoderCN, Model: label, ModelMissing: true, ObservedRequests: 3, InputTokens: 10})
+	}
+	a, err := aggregate.Aggregate(events, aggregate.ByModel, time.UTC, nil)
+	if err != nil || len(a.DataGroups()) != 6 || a.Totals.Requests != 18 || a.Totals.TotalCostUSD != nil {
+		t.Fatalf("incorrect route aggregation %+v, %v", a, err)
+	}
+	var d controller.Dashboard
+	d.Summary = report.SummaryReport{By: a.By, Groups: a.Groups, Totals: a.Totals}
+	d.Query.QueryID = "routes"
+	var v DashboardView
+	v.spec.Options.By = a.By
+	tt := newViewTester(func(c *ui.Context) {
+		lang := c.Locale()
+		v.aggregation(c, theme.Palette(false), locales.In(lang), lang, false, d, &Business{}, 820)
+	}, 980, 620)
+	for _, lang := range []string{"zh-Hans", "en"} {
+		tt.SetLocale(lang)
+		tt.Frame()
+		m := locales.In(lang)
+		for _, label := range []string{"DeepSeek-Flash", "Qwen3.8-Flash", "GLM-5.3-Flash", "Auto", m.MixedModels(), m.UnknownModel()} {
+			if row, ok := tt.AccessByRole(ui.RoleRow, label); !ok || !row.Focusable {
+				t.Errorf("missing %s row %q: %v", lang, label, tt.Texts())
+			}
+		}
+	}
+}
+
 func TestDashboardDistinguishesUnspecifiedCodexModel(t *testing.T) {
 	a, err := aggregate.Aggregate([]model.UsageEvent{
 		{Agent: model.Codex, Model: model.CodexUnknownModel, InputTokens: 7, OutputTokens: 3},

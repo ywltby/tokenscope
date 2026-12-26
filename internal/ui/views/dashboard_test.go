@@ -160,6 +160,10 @@ func TestDashboardDesktopIconsKeepTheirOwnColors(t *testing.T) {
 		tt.SetLocale("en")
 		tt.Frame()
 		img := tt.Image()
+		cn, ok := tt.AccessByRole(ui.RoleRadio, "Qoder CN")
+		if !ok || cn.Bounds.W < 52 {
+			t.Errorf("Qoder CN needs space for a visible CN label")
+		}
 		for _, tc := range []struct {
 			app    string
 			dx, dy int
@@ -182,7 +186,11 @@ func TestDashboardDesktopIconsKeepTheirOwnColors(t *testing.T) {
 			if !ok || n.Offscreen {
 				t.Fatalf("%s filter not visible", tc.app)
 			}
-			x, y := int(n.Bounds.X+n.Bounds.W/2)+tc.dx, int(n.Bounds.Y+n.Bounds.H/2)+tc.dy
+			center := n.Bounds.X + n.Bounds.W/2
+			if tc.app == "Qoder CN" {
+				center = n.Bounds.X + 16
+			}
+			x, y := int(center)+tc.dx, int(n.Bounds.Y+n.Bounds.H/2)+tc.dy
 			got := img.RGBAAt(x, y)
 			if !near(got.R, tc.want.R) || !near(got.G, tc.want.G) || !near(got.B, tc.want.B) {
 				t.Errorf("%s dark=%v offset=(%d,%d) got %v, want near %v", tc.app, dark, tc.dx, tc.dy, got, tc.want)

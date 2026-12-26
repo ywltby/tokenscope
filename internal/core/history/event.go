@@ -54,6 +54,7 @@ type EventWrite struct {
 	ModelMissing, MiMoImported                                   bool
 	CWDEvidence, MiMoSource                                      string
 	SourceUpdatedMS                                              int64
+	ObservedRequests                                             int64
 	EventKey                                                     string
 	App                                                          model.AgentKind
 	TS, ObservedAt                                               time.Time
@@ -510,6 +511,7 @@ func eventParams(id int64, w EventWrite, parserRev int64) sqlcgen.AddEventParams
 		OriginRank: int64(w.Precedence), ObservedAtUtc: timeutil.FormatTimestampUTC(w.ObservedAt), ObservedAtSeconds: w.ObservedAt.Unix(),
 		ObservedAtNanos: int64(w.ObservedAt.Nanosecond()), ParserRevision: parserRev}
 	p.CwdEvidence, p.SourceUpdatedMs = w.CWDEvidence, w.SourceUpdatedMS
+	p.ObservedRequests = w.ObservedRequests
 	if w.ModelMissing {
 		p.ModelMissing = 1
 	}
@@ -569,7 +571,7 @@ func updateEvent(ctx context.Context, q *sqlcgen.Queries, id int64, w EventWrite
 }
 
 func updateEventRow(ctx context.Context, q *sqlcgen.Queries, p Row) error {
-	return q.UpdateEvent(ctx, sqlcgen.UpdateEventParams{ModelMissing: p.ModelMissing, CwdEvidence: p.CwdEvidence, SourceUpdatedMs: p.SourceUpdatedMs, ID: p.ID, EventKey: p.EventKey, TsSeconds: p.TsSeconds, TsNanos: p.TsNanos,
+	return q.UpdateEvent(ctx, sqlcgen.UpdateEventParams{ObservedRequests: p.ObservedRequests, ModelMissing: p.ModelMissing, CwdEvidence: p.CwdEvidence, SourceUpdatedMs: p.SourceUpdatedMs, ID: p.ID, EventKey: p.EventKey, TsSeconds: p.TsSeconds, TsNanos: p.TsNanos,
 		ModelRaw: p.ModelRaw, ModelIdentity: p.ModelIdentity, IdentityRevision: p.IdentityRevision, SessionID: p.SessionID, RecordID: p.RecordID,
 		ProjectKey: p.ProjectKey, SessionInitialCwd: p.SessionInitialCwd, EventCwd: p.EventCwd, InputTokens: p.InputTokens, OutputTokens: p.OutputTokens,
 		CacheWriteTokens: p.CacheWriteTokens, CacheReadTokens: p.CacheReadTokens, CacheWrite5m: p.CacheWrite5m, CacheWrite1h: p.CacheWrite1h,

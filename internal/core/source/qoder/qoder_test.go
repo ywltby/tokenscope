@@ -358,7 +358,7 @@ func TestExtractMasterKeyAndScopeIsolation(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("ParseSession got ok=%t err=%v", ok, err)
 	}
-	if ev.Agent != model.Qoder || ev.Model != model.UnknownModel || !ev.ModelMissing {
+	if ev.Agent != model.Qoder || ev.Model != "qfmodel" || !ev.ModelMissing {
 		t.Fatalf("internal qfmodel must map to ModelMissing: %+v", ev)
 	}
 	if ev.InputTokens != 300 || ev.OutputTokens != 80 || ev.CacheWriteTokens != 20 || ev.CacheReadTokens != 200 {
@@ -400,7 +400,7 @@ func TestParseAndErrorTolerance(t *testing.T) {
 	if ev.Agent != model.QoderCN || ev.InputTokens != 0 || ev.CacheReadTokens != 50 || ev.CacheWriteTokens != 5 || ev.OutputTokens != 10 {
 		t.Fatalf("CN floor normalization / agent mismatch: %+v", ev)
 	}
-	if !ev.ModelMissing || ev.Model != model.UnknownModel {
+	if !ev.ModelMissing || ev.Model != model.MixedModels {
 		t.Fatalf("multi-alias credits must be ModelMissing: %+v", ev)
 	}
 	if !ev.TS.Equal(time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)) {
@@ -424,13 +424,16 @@ func TestParseAndErrorTolerance(t *testing.T) {
 		t.Fatalf("concrete model lost: %+v ok=%t err=%v", evConcrete, ok, err)
 	}
 
-	// 3. Internal routing/tier aliases all map to ModelMissing.
-	for _, alias := range []string{"dfmodel", "gfmodel", "qfmodel", "hmodel", "qmodel_latest", "qmodel_latest_preview", "auto", "<synthetic>", "unknown"} {
-		if raw, missing := resolveUsageModel(json.RawMessage(fmt.Sprintf(`{"byModel":{%q:{}}}`, alias))); !missing || raw != model.UnknownModel {
-			t.Errorf("alias %q -> (%q, %t), want unknown missing", alias, raw, missing)
+	// 3. Route labels are observable but must never participate in pricing.
+	for _, alias := range []string{"dfmodel", "gfmodel", "qfmodel", "hmodel", "qmodel_latest", "qmodel_latest_preview", "auto", "fast", "<synthetic>", "unknown"} {
+		want := modelLabel(alias)
+		if want == "" {
+			want = model.UnknownModel
+		}
+		if raw, missing := sessionModel(json.RawMessage(fmt.Sprintf(`{"byModel":{%q:{}}}`, alias)), ""); !missing || raw != want {
+			t.Errorf("alias %q -> (%q, %t), want %s unpriced", alias, raw, missing, want)
 		}
 	}
-
 	// 4. Zero-total session is skipped cleanly (no event emitted).
 	zeroState := writeEncryptedState(t, projects, "proj-z", "s-zero", key, `D:\work\z`, []string{`D:\work\z`}, nil, "s0",
 		map[string]any{

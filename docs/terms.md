@@ -77,7 +77,7 @@ DeepSeek Harness 启用时，应用只读扫描 `~/.dsh/sessions`、`DSH_HOME` �
 
 ZCode 来源默认读取 `~/.zcode/cli/db/db.sqlite` 中的 `model_usage` 请求账本。启用后，本软件按需只读访问数据库页，校验 WAL 中已提交的修改，仅保留统计所需的精简用量、项目及来源证据。早期只有消息记录的会话可能缺少用量；缓存、重试和错误状态会影响与其他软件的请求数对比。具体读取范围见[隐私政策](privacy.md)。
 
-Qoder 与 Qoder CN 启用时，本软件只读扫描 `~/.qoder/projects`、`~/.qoder-cn/projects` 及已配置目录中的 `state.json` 会话账本，并在需要校验项目摘要时读取同级 `<session>.jsonl` 的目录字段，同时在进程内只读提取已安装 `qoder-worker-runtime*.mjs` 中的主密钥以完成解密；不启动第三方客户端，不保存主密钥、`credits`、对话正文或内部别名推测模型名。具体读取范围见[隐私政策](privacy.md)。
+Qoder 与 Qoder CN 启用时，本软件只读扫描 `~/.qoder/projects`、`~/.qoder-cn/projects` 及已配置目录中的 `state.json` 会话账本，读取同级 `<session>.jsonl` 中核对主会话请求数和模型所需的元数据，并在需要校验项目摘要时读取目录字段，同时在进程内只读提取已安装 `qoder-worker-runtime*.mjs` 中的主密钥以完成解密；不启动第三方客户端，不保存主密钥、`credits`、转写请求标识或对话正文。未能确认的路由代号只用于展示。具体读取范围见[隐私政策](privacy.md)。
 
 Windows 版界面采用本地原生 GPU 渲染，不依赖 WebView2 运行时。从旧版升级时，仅在用户明确同意修订 12 后，本软件才会对旧版 TokenScope 的专用本地 WebView2 偏好库进行一次性只读迁移。仅迁移主题、四桶配色、筛选偏好及历史时区（`tokenscope-tz`）至 `~/.tokenscope/settings.toml`。迁移不修改或删除旧目录及其中的文件，不读取其他应用的数据，也不通过网络传输偏好。
 
@@ -91,7 +91,7 @@ Windows 版界面采用本地原生 GPU 渲染，不依赖 WebView2 运行时。
 
 ### 共同同意修订记录
 
-- 共同同意修订 12 新增 Qoder（`~/.qoder/projects`）与 Qoder CN（`~/.qoder-cn/projects`）本地会话 `state.json` 用量及本机运行时主密钥的只读采集说明。已同意修订 1–11 的用户须重新明确同意两份文档后才会读取业务数据和旧版偏好。
+- 共同同意修订 12 新增 Qoder（`~/.qoder/projects`）与 Qoder CN（`~/.qoder-cn/projects`）本地会话 `state.json` 用量、转写请求与模型元数据及本机运行时主密钥的只读采集说明。已同意修订 1–11 的用户须重新明确同意两份文档后才会读取业务数据和旧版偏好。
 - 共同同意修订 11 新增旧版 Antigravity IDE 会话用量的处理范围和单独授权要求。已同意修订 1–10 的用户须重新明确同意两份文档，随后才会在单独授权后读取旧版 IDE 来源，重新同意不会开启该来源。
 - 共同同意修订 10（自 v0.15.0 起）新增 Xiaomi MiMo 本地用量采集和价格同步代理设置。持有修订 1–9 的用户须重新明确同意两份文档，随后才能读取业务数据与旧版偏好。
 - 共同同意修订 9（自 v0.14.0 起）新增 DeepSeek Harness 会话用量采集。修订 1–8 的用户须重新明确同意两份文档后才会读取业务数据和旧版偏好。

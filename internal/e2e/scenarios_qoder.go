@@ -49,10 +49,22 @@ func seedQoderApp(c *Case, dir, installDir string, key []byte, useTranscriptCWD 
 	workspaceDirs := []string{projectRoot}
 	if useTranscriptCWD {
 		workspaceDirs = []string{}
-		transcript := filepath.Join(filepath.Dir(filepath.Dir(statePath)), sessionID+".jsonl")
-		if err := privacyWrite(transcript, []byte(`{"cwd":"C:\\acceptance\\workspace\\tokenscope"}`+"\n")); err != nil {
-			return err
-		}
+	}
+	// Exercise both the directory fallback and a self-contained workspace.
+	transcript := filepath.Join(filepath.Dir(filepath.Dir(statePath)), sessionID+".jsonl")
+	selection := "auto"
+	if dir == "qoder" {
+		selection = "claude-sonnet-4-5"
+	}
+	var lines strings.Builder
+	for _, id := range []string{"first", "first", "second"} {
+		line, _ := json.Marshal(map[string]any{"cwd": projectRoot, "type": "assistant", "sessionId": sessionID,
+			"message": map[string]any{"model": selection, "id": id}, "requestTokenAnchor": map[string]string{"requestId": id}})
+		lines.Write(line)
+		lines.WriteByte('\n')
+	}
+	if err := privacyWrite(transcript, []byte(lines.String())); err != nil {
+		return err
 	}
 	norm := "c:/acceptance/workspace/tokenscope"
 	sum := sha256.Sum256([]byte(norm))
@@ -120,19 +132,19 @@ func seedPrivacyQoder(c *Case) error {
 
 func privacyCheckQoder(s *Session) error {
 	for _, tc := range []struct {
-		label, project, totalIn, out, write, read string
+		label, selection, project, totalIn, out, write, read string
 	}{
-		{"Qoder", "C:/acceptance/workspace/tokenscope", "160", "30", "10", "50"},
-		{"Qoder CN", "C:/acceptance/workspace/tokenscope", "85", "15", "5", "20"},
+		{"Qoder", "claude-sonnet-4-5", "C:/acceptance/workspace/tokenscope", "160", "30", "10", "50"},
+		{"Qoder CN", "Auto", "C:/acceptance/workspace/tokenscope", "85", "15", "5", "20"},
 	} {
 		if err := businessAppFilter(s, tc.label); err != nil {
 			return err
 		}
-		if err := uiWaitRequests(s, 1, 12*time.Second); err != nil {
+		if err := uiWaitRequests(s, 2, 12*time.Second); err != nil {
 			return err
 		}
 		_, err := businessFindRow(s, "Request details", tc.label+" session row", func(r businessTableRow) bool {
-			if !slices.Contains(r.Text, tc.project) || !slices.Contains(r.Text, "Unspecified model") {
+			if !slices.Contains(r.Text, tc.project) || !slices.Contains(r.Text, tc.selection) || !strings.Contains(strings.Join(r.Text, " "), "Session total · 2 requests") {
 				return false
 			}
 			for i := 0; i+4 <= len(r.Text); i++ {
@@ -144,6 +156,10 @@ func privacyCheckQoder(s *Session) error {
 		})
 		if err != nil {
 			return fmt.Errorf("%s check: %w", tc.label, err)
+		}
+		shot := fmt.Sprintf("%s-session-%d.png", strings.ReplaceAll(strings.ToLower(tc.label), " ", "-"), len(s.Case.sessions))
+		if err := s.Capture(shot); err != nil {
+			return err
 		}
 	}
 	return businessAppFilter(s, "All apps")
@@ -158,10 +174,10 @@ func privacyQoderFacts(c *Case) ([]privacyProjectionRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(qRows) != 1 || qRows[0].Input != "100" || qRows[0].Output != "30" || qRows[0].Write != "10" || qRows[0].Read != "50" || qRows[0].Model != "unknown" {
+	if len(qRows) != 1 || qRows[0].Input != "100" || qRows[0].Output != "30" || qRows[0].Write != "10" || qRows[0].Read != "50" || qRows[0].Model != "claude-sonnet-4-5" {
 		return nil, fmt.Errorf("unexpected persisted Qoder facts: %+v", qRows)
 	}
-	if len(cnRows) != 1 || cnRows[0].Input != "60" || cnRows[0].Output != "15" || cnRows[0].Write != "5" || cnRows[0].Read != "20" || cnRows[0].Model != "unknown" {
+	if len(cnRows) != 1 || cnRows[0].Input != "60" || cnRows[0].Output != "15" || cnRows[0].Write != "5" || cnRows[0].Read != "20" || cnRows[0].Model != "Auto" {
 		return nil, fmt.Errorf("unexpected persisted Qoder CN facts: %+v", cnRows)
 	}
 	return append(qRows, cnRows...), nil

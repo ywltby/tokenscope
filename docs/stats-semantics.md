@@ -38,7 +38,7 @@
 - **DeepSeek Harness** 默认读取 `~/.dsh/sessions`。启动时追加 `DSH_HOME` 下的 `sessions`，支持绝对路径、`~`、`~/` 和 `~\`。空白值忽略，其他相对路径给出诊断。手动目录直接指向 `sessions`。
 - **Antigravity IDE 1.16.5**　默认关闭，关闭时不探测安装或会话目录。单独授权后仅处理 Windows 版 1.16.5 的兼容会话，详见 §2.9。
 - **ZCode** 默认读取 `~/.zcode/cli/db/db.sqlite`。可另外指定绝对数据库文件名，启动时优先取 `ZCODE_SESSION_DB_PATH`，未设置时才取 `ZCODE_SESSION_DB`。已有手动目录按 `<目录>/cli/db/db.sqlite` 解释。各文件可以处于同一父目录。
-- **Qoder 与 Qoder CN** 默认分别读取 `~/.qoder/projects` 与 `~/.qoder-cn/projects` 下二级目录的 `state.json`。
+- **Qoder 与 Qoder CN** 默认分别读取 `~/.qoder/projects` 与 `~/.qoder-cn/projects` 下二级目录的 `state.json`，再关联同一会话的主转写元数据。
 - 设置页每个应用只显示总开关；旧有的自动发现、自定义目录及排除规则仍
   生效。处于自定义状态的应用才可确认「重置为默认」，清除该应用的自定义
   规则、保留总开关和已保存历史。生效目录见「用量数据 → 技术详情」。每轮
@@ -358,12 +358,14 @@ SQL NULL、空串和字面 `"NULL"` 分别保存。只改存在位也要复核�
 
 ### 2.10 Qoder 与 Qoder CN
 
-- **读取范围**　`qoder` 与 `qoder-cn` 分别使用 `~/.qoder/projects` 与 `~/.qoder-cn/projects`，仅扫描 `<projectsRoot>/<project>/<session>/state.json`。只在 `workspaceDirectories` 缺失或为空数组时读取 `<project>/<session>.jsonl` 的 `cwd`、`directories` 元字段。已有工作目录校验失败时保留诊断，禁止改用转写覆盖。读取时校验文件及父目录，拒绝重解析点和多链接文件。
+- **读取范围**　`qoder` 与 `qoder-cn` 分别使用 `~/.qoder/projects` 与 `~/.qoder-cn/projects`，仅扫描 `<projectsRoot>/<project>/<session>/state.json`。非零累计会话关联 `<project>/<session>.jsonl` 的请求和模型元数据。只有 `workspaceDirectories` 缺失或为空数组时才使用转写中的 `cwd`、`directories` 推导项目。已有工作目录校验失败时保留诊断，禁止改用转写覆盖。读取时校验文件及父目录，拒绝重解析点和多链接文件。
 - **运行期隔离**　生产环境按需从本机安装的 `qoder-worker-runtime*.mjs` 只读获取主密钥，在进程内校验 AES-256-GCM AAD `{sessionId, projectHash, segmentKey}`。不保存主密钥。普通测试与验收均禁止探测宿主注册表或真实安装目录，只使用注入密钥或隔离目录内的合成运行时。
 - **会话级累计**　两款应用独立记账。每个非零 `Usage.Total` 按 `qoder-session` 身份 `(SessionID, SegmentKey)` 记 1 条主链会话事件，不拆分请求或叠加子代理。输入按 `max(0, input_tokens - cache_read_input_tokens)` 归一，四桶经 `ValidateBuckets()` 检查。全零计入 `skipped_zero_usage`，结构损坏、无效时间、用量段歧义或 token 溢出计入 `bad_lines`，文件读取失败计入 `io_errors`。
-- **时间与模型**　时间戳优先取 `Usage.UpdatedAt`，依次回退顶层 `UpdatedAt`、`CreatedAt`。仅 `credits.byModel` 提供唯一可识别的真实模型时保留该 ID。缺失、多模型或仅有 `dfmodel`、`gfmodel`、`qfmodel`、`hmodel`、`qmodel_latest`、`qmodel_latest_preview`、`auto` 等内部别名时标记 `Model = unknown` 与 `ModelMissing = true`，显示「未指定模型」且不计价。`credits` 金额不计费用或 token。
-- **续聊与副本**　事件时间、`Revision`、总量均未回退且至少一项增加时原位更新。时间或版本较旧且其他两项未增加的副本视为过期。三者相同时，只有四桶一致且所有已知模型、项目和目录信息兼容才允许补全缺失的模型或项目。其他冲突保留已采信事实，仅对冲突应用和文件提示并重试。
-- **缓存与重试**　`qoder-state-v2` 用文件大小和文件系统提供的完整修改时间判断是否复用，只有实际使用转写的会话才纳入转写指纹。命中缓存无需查找运行时。解析后复核文件身份、大小和修改时间。读取中变化、解析或认证失败、冲突均保留已有历史，不登记成功指纹。
+- **请求数与明细**　同会话主转写只计成功的 `assistant` 响应。排除错误、合成消息和旁链。优先用 `requestTokenAnchor.requestId`，其次为 `message.usage.request_id`、顶层 `requestId`，再用 `message.id` 补缺。按身份关联流式消息块并去重。能匹配账本 `latestRequestId` 时截到该请求。普通用量全零或缺失仍可提供请求标识。无可用标识的非零累计按至少一次展示。历史库 v11 增加 `observed_requests`，旧行默认 0，重扫可补全。汇总和已保存请求使用同一计数，明细分页仍按会话行。时间优先取 `Usage.UpdatedAt`，依次回退顶层 `UpdatedAt`、`CreatedAt`。整段用量和请求数归入同一更新时间，不推算逐日分布，也不额外累加 `compactUsage`。
+- **模型与计价**　核对 `credits.byModel` 和同会话响应的 `message.model`。唯一具体模型优先，完整 ID 留在明细。具体 ID 互相冲突、多个模型或转写切换选择时显示「多模型」。同一个 Auto 等选项可对应多个内部路由。单一选择器模式和路由代号保留标签，完全无证据时显示「未指定模型」。模式、路由和混合标签标记 `ModelMissing`，使用独立统计键，不参与费用估算或与同名真实模型合并。`credits` 金额和次数不当作费用、token 或请求数。
+- **展示依据**　参考 [Qoder 选择器](https://docs.qoder.com/qoder/model-selector)、[Qoder CN 选择器](https://docs.qoder.cn/user-guide/model-selector)、[客户端选择器与 ACP 键的对照](https://github.com/stablyai/orca/issues/72948)和[公开目录记录](https://jishuzhan.net/article/2121240587014504449)。`dfmodel`、`qfmodel`、`gfmodel` 的展示名分别为 DeepSeek-Flash、Qwen3.8-Flash、GLM-5.3-Flash。明细同时保留代号。目录会变化，显示名不能证明历史服务端版本。无法核实的代号保留原文。对照 [CC Switch](https://github.com/farion1231/cc-switch/blob/main/src-tauri/src/services/session_usage_qoder.rs) 的同消息去重，区分转写请求证据和会话累计的四桶口径。
+- **续聊与副本**　事件时间、`Revision`、总量均未回退且至少一项增加时原位更新。时间或版本较旧且其他两项未增加的副本视为过期。三者相同时，四桶一致、已知事实兼容时可补全缺失模型、项目或新增的请求证据。请求计数回退时保留已采信结果。其他冲突保留已采信事实，仅对冲突应用和文件提示并重试。
+- **缓存与重试**　`qoder-state-v3` 按文件大小和完整修改时间判断复用。转写补写、出现或移除会触发重读。命中缓存无需查找运行时。解析后复核文件身份、大小和修改时间。读取中变化、解析或认证失败、冲突均保留已有历史，不登记成功指纹。
 
 ### 2.1 异常 token 算术（SF08）
 

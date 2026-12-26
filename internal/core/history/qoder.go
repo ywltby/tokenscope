@@ -13,6 +13,9 @@ func isQoderApp(app model.AgentKind) bool {
 }
 
 func validateQoderWrite(w EventWrite) error {
+	if w.ObservedRequests < 0 {
+		return errors.New("Qoder 请求计数无效")
+	}
 	if w.Precedence != NativeLog || !nonempty(w.SessionID) || !nonempty(w.RecordID) {
 		return errors.New("Qoder 会话记录缺少原生来源或身份")
 	}
@@ -45,6 +48,9 @@ func classifyQoderRow(row Row, w EventWrite, old model.TokenCounts) WriteClass {
 		return Conflict
 	case total < 0:
 		return Conflict
+	case w.ObservedRequests < row.ObservedRequests:
+		// A partial transcript cannot replace a more complete accepted count.
+		return Conflict
 	case clock > 0 || revision > 0 || total > 0:
 		return Update
 	}
@@ -52,7 +58,9 @@ func classifyQoderRow(row Row, w EventWrite, old model.TokenCounts) WriteClass {
 	// At the same time, revision and total, a copy may only fill gaps.
 	// Equal totals alone do not prove equal billing buckets.
 	missing := row.ModelMissing != 0
-	addsModel := missing && !w.ModelMissing
+	addsCount := w.ObservedRequests > row.ObservedRequests
+	addsModel := missing && (row.ModelRaw == model.UnknownModel && w.ModelRaw != model.UnknownModel || !w.ModelMissing ||
+		addsCount && (row.ObservedRequests == 0 || w.ModelRaw == model.MixedModels))
 	addsProject := row.ProjectKey == nil && w.ProjectKey != nil
 	if old != w.Tokens || (!addsModel && (row.ModelRaw != w.ModelRaw || missing != w.ModelMissing)) ||
 		(!addsProject && !sameText(row.ProjectKey, w.ProjectKey)) ||
@@ -60,7 +68,7 @@ func classifyQoderRow(row Row, w EventWrite, old model.TokenCounts) WriteClass {
 		(row.EventCwd != nil && !sameText(row.EventCwd, w.EventCWD)) {
 		return Conflict
 	}
-	if addsModel || addsProject {
+	if addsCount || addsModel || addsProject {
 		return Update
 	}
 	return Unchanged

@@ -49,7 +49,7 @@ func TestFreshMigrationMatchesSQLcV9AndReopenDoesNotBackup(t *testing.T) {
 	ddl := schemaObjects(t, db)
 	for _, table := range tables {
 		if _, ok := ddl[table]; !ok {
-			t.Errorf("missing v9 table %s", table)
+			t.Errorf("missing table %s", table)
 		}
 	}
 	if len(ddl) != 24 {
@@ -83,7 +83,7 @@ func TestMigrateV1V2V5V6V7V8PreservingFactsAndRecoverableBackup(t *testing.T) {
 	for _, tc := range []struct {
 		version int
 		high    string
-	}{{1, "1"}, {2, "42"}, {5, "73"}, {6, "73"}, {7, "73"}, {8, "73"}} {
+	}{{1, "1"}, {2, "42"}, {5, "73"}, {6, "73"}, {7, "73"}, {8, "73"}, {10, "73"}} {
 		t.Run(fmt.Sprintf("v%d", tc.version), func(t *testing.T) {
 			root := testutil.RecycledTempDir(t)
 			path := filepath.Join(root, "有单引号's-history", "history.db")
@@ -101,8 +101,11 @@ func TestMigrateV1V2V5V6V7V8PreservingFactsAndRecoverableBackup(t *testing.T) {
                     ALTER TABLE usage_events ADD COLUMN source_updated_ms INTEGER NOT NULL DEFAULT 0;
                     INSERT INTO mimo_observations VALUES ('req','owner','sig','import','','','',0,'',0,0);
                     PRAGMA user_version=7;`)
-					if tc.version == 8 {
+					if tc.version >= 8 {
 						execFixture(t, db, schemaV8+"; PRAGMA user_version=8")
+						if tc.version == 10 {
+							execFixture(t, db, schemaV9+schemaV10+"; PRAGMA user_version=10")
+						}
 					}
 				}
 			} else {
@@ -122,8 +125,8 @@ func TestMigrateV1V2V5V6V7V8PreservingFactsAndRecoverableBackup(t *testing.T) {
 				}
 			}
 			var marked int
-			if err := db.QueryRow("SELECT count(*) FROM usage_events WHERE model_missing<>0 OR cwd_evidence<>'' OR source_updated_ms<>0").Scan(&marked); err != nil || marked != 0 {
-				t.Fatalf("unexpected MiMo metadata on pre-existing rows: %d / %v", marked, err)
+			if err := db.QueryRow("SELECT count(*) FROM usage_events WHERE model_missing<>0 OR cwd_evidence<>'' OR source_updated_ms<>0 OR observed_requests<>0").Scan(&marked); err != nil || marked != 0 {
+				t.Fatalf("unexpected source metadata on pre-existing rows: %d / %v", marked, err)
 			}
 
 			var count int

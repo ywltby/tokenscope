@@ -11,7 +11,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source/projectpath"
 )
 
-const ParseRevision = "qoder-state-v2"
+const ParseRevision = "qoder-state-v3"
 
 // AgentKind returns the core model identifier corresponding to App.
 func (a App) AgentKind() (model.AgentKind, error) {
@@ -83,12 +83,13 @@ func ParseSession(s Session) (model.UsageEvent, bool, error) {
 		}
 	}
 
-	rawModel, modelMissing := resolveUsageModel(s.Usage.Credits)
+	rawModel, modelMissing := sessionModel(s.Usage.Credits, s.Transcript.Model)
 	return model.UsageEvent{
 		TS:                ts,
 		Agent:             agent,
 		Model:             rawModel,
 		ModelMissing:      modelMissing,
+		ObservedRequests:  s.Transcript.Requests,
 		SessionID:         sessionID,
 		RecordID:          segmentKey,
 		Project:           project,
@@ -103,45 +104,92 @@ func ParseSession(s Session) (model.UsageEvent, bool, error) {
 	}, true, nil
 }
 
-func resolveUsageModel(credits json.RawMessage) (string, bool) {
-	trimmed := strings.TrimSpace(string(credits))
-	if trimmed == "" || trimmed == "null" {
-		return model.UnknownModel, true
+// ModelMissing means there is no single priceable model. Keep the source
+// selection for display without using a routing mode as a pricing identity.
+func modelLabel(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if strings.ContainsAny(raw, "<>") || strings.ContainsFunc(raw, unicode.IsControl) {
+		return ""
+	}
+	switch strings.ToLower(raw) {
+	case "", "unknown", "none", "default", "null":
+		return ""
+	case "auto":
+		return "Auto"
+	case "fast":
+		return "Fast"
+	case "ultimate":
+		return "Ultimate"
+	case "performance":
+		return "Performance"
+	case "efficient":
+		return "Efficient"
+	}
+	if isInternalCode(raw) {
+		return strings.ToLower(raw)
+	}
+	return raw
+}
+
+func isInternalCode(raw string) bool {
+	lower := strings.ToLower(raw)
+	base, _, _ := strings.Cut(lower, "_")
+	switch base {
+	case "qmodel", "dfmodel", "gfmodel", "qfmodel", "hmodel", "dmodel", "gmodel", "kmodel", "mmodel", "xmodel", "jmodel", "q37fmodel", "gm51model", "smodel", "cmodel":
+		return true
+	}
+	return strings.HasPrefix(lower, "qoder_") || strings.HasPrefix(lower, "qoder-")
+}
+
+func isRoute(label string) bool {
+	switch label {
+	case "Auto", "Fast", "Ultimate", "Performance", "Efficient", model.MixedModels:
+		return true
+	}
+	return isInternalCode(label)
+}
+
+func sessionModel(credits json.RawMessage, observed string) (string, bool) {
+	if observed == model.MixedModels {
+		return model.MixedModels, true
 	}
 	var payload struct {
 		ByModel map[string]json.RawMessage `json:"byModel"`
 	}
-	if json.Unmarshal(credits, &payload) != nil || len(payload.ByModel) == 0 {
-		return model.UnknownModel, true
-	}
-	var models []string
-	seen := make(map[string]bool, len(payload.ByModel))
-	for raw := range payload.ByModel {
-		candidate := strings.TrimSpace(raw)
-		if candidate == "" || seen[candidate] {
-			continue
+	var ledger string
+	onlyCodes := true
+	if json.Unmarshal(credits, &payload) == nil {
+		for raw := range payload.ByModel {
+			candidate := modelLabel(raw)
+			if candidate == "" {
+				continue
+			}
+			onlyCodes = onlyCodes && isInternalCode(candidate)
+			if ledger == "" {
+				ledger = candidate
+			} else if ledger != candidate {
+				ledger = model.MixedModels
+			}
 		}
-		seen[candidate] = true
-		models = append(models, candidate)
 	}
-	if len(models) != 1 {
+	// A visible mode can fan out to different internal routes. It does
+	// not identify a particular backend or justify a price.
+	if onlyCodes && isRoute(observed) && !isInternalCode(observed) {
+		return observed, true
+	}
+	switch {
+	case ledger == model.MixedModels:
+		return ledger, true
+	case ledger != "" && !isRoute(ledger):
+		if observed != "" && !isRoute(observed) && observed != ledger {
+			return model.MixedModels, true
+		}
+		return ledger, false
+	case observed != "":
+		return observed, isRoute(observed)
+	case ledger != "":
+		return ledger, true
+	default:
 		return model.UnknownModel, true
 	}
-	single := models[0]
-	if isInternalOrMissingModel(single) {
-		return model.UnknownModel, true
-	}
-	return single, false
-}
-
-func isInternalOrMissingModel(raw string) bool {
-	if raw == "" || strings.ContainsAny(raw, "<>") || strings.ContainsFunc(raw, unicode.IsControl) {
-		return true
-	}
-	lower := strings.ToLower(strings.TrimSpace(raw))
-	switch lower {
-	case "", "unknown", "none", "default", "auto", "qfmodel", "dfmodel", "gfmodel", "hmodel":
-		return true
-	}
-	return strings.HasPrefix(lower, "qmodel_") || strings.HasPrefix(lower, "qoder_") || strings.HasPrefix(lower, "qoder-")
 }

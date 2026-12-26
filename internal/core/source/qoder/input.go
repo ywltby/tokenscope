@@ -119,17 +119,17 @@ func (in *sessionInput) fingerprint() string {
 	return fp
 }
 
-// The previous successful parse determines whether the companion is needed.
-// A changed state may be self-contained even if the old one was not.
+// A companion may arrive after state.json. Its presence then changes the
+// request count and model even if the workspace came from the state.
 func (in *sessionInput) matches(cached string) bool {
 	state, transcript, used := strings.Cut(cached, "|")
 	if state != in.state.stamp() {
 		return false
 	}
-	if !used {
-		return true
-	}
 	_, err := in.openTranscript()
+	if !used {
+		return errors.Is(err, fs.ErrNotExist)
+	}
 	return err == nil && transcript == in.transcript.stamp()
 }
 

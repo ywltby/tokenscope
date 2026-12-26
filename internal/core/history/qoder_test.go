@@ -73,6 +73,39 @@ func TestQoderEnrichmentCannotReplaceKnownFacts(t *testing.T) {
 	}
 }
 
+func TestQoderRequestCountEnrichmentAndStorage(t *testing.T) {
+	db, ctx := openFixtureHistory(t)
+	ts := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	row := qoderWrite(model.Qoder, "s", "seg", "p", "C:/repo", ts, 1, 10, 2, 3, 4)
+	cn := qoderWrite(model.QoderCN, "s", "seg", "p", "C:/repo", ts, 1, 10, 2, 3, 4)
+	if _, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{row, cn}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	row.ObservedRequests = 40
+	row.ModelRaw, row.ModelIdentity = "Auto", "route"
+	sum, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{row}, nil, nil)
+	if err != nil || sum.Updated != 1 {
+		t.Fatal(sum, err)
+	}
+	row.ObservedRequests = 5
+	sum, err = db.WriteCollectedWithRegistrations(ctx, []EventWrite{row}, nil, nil)
+	if err != nil || sum.Conflicts != 1 {
+		t.Fatal(sum, err)
+	}
+	snap, err := db.ReadSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snap.Close()
+	_, requests, err := snap.StorageCounts(ctx, []model.AgentKind{model.Qoder, model.QoderCN})
+	if err != nil || requests != 41 {
+		t.Fatalf("requests %d err %v", requests, err)
+	}
+	if facts, err := db.EventCountOf(ctx, model.Qoder); err != nil || facts != 1 {
+		t.Fatalf("facts %d err %v", facts, err)
+	}
+}
+
 func TestQoderSessionGrowthStaleConflictAndAppIsolation(t *testing.T) {
 	db, ctx := openFixtureHistory(t)
 	blockCorrectionBackup(t, db) // Normal session progress must update in place without backup.

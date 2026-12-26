@@ -53,6 +53,15 @@ const (
 
 func (a AgentKind) String() string { return string(a) }
 
+// MixedModels denotes an unsplittable session with more than one selection.
+// Only meaningful with ModelMissing, never a price lookup key.
+const MixedModels = "<mixed>"
+
+// HasModelLabel distinguishes a recorded routing label from a missing ID.
+func (a AgentKind) HasModelLabel(raw string, missing bool) bool {
+	return (a == Qoder || a == QoderCN) && missing && raw != "" && !a.IsUnknownModel(raw)
+}
+
 // IsUnknownModel identifies sources that explicitly preserve unlabelled usage.
 func (a AgentKind) IsUnknownModel(raw string) bool {
 	if a == Codex {
@@ -182,6 +191,9 @@ type UsageEvent struct {
 	DSHAddOnly bool
 	// QoderRevision carries the monotonic state.json revision for session ledger progression.
 	QoderRevision int64
+	// ObservedRequests is the deduplicated transcript count for a cumulative event.
+	// Zero means there was no request evidence, so a nonzero event counts once.
+	ObservedRequests int64
 }
 
 // MiMoWorkspaceContext is transient input for repairing pruned rows during

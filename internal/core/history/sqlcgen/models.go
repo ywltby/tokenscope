@@ -210,4 +210,5 @@ type UsageEvent struct {
 	ModelMissing      int64
 	CwdEvidence       string
 	SourceUpdatedMs   int64
+	ObservedRequests  int64
 }

@@ -139,6 +139,10 @@ func exportHistory(ctx context.Context, path, seed string, w nativeWitnesses) (o
 				delete(record, "model_missing")
 				delete(record, "cwd_evidence")
 				delete(record, "source_updated_ms")
+				if record["observed_requests"] != int64(0) {
+					return errors.New("unexpected session request count in legacy request")
+				}
+				delete(record, "observed_requests")
 			}
 			keyCol := ""
 			switch tbl.table {

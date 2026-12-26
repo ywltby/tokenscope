@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS usage_events (
     cache_write_1h TEXT,
     model_missing INTEGER NOT NULL DEFAULT 0,
     cwd_evidence TEXT NOT NULL DEFAULT '',
-    source_updated_ms INTEGER NOT NULL DEFAULT 0
+    source_updated_ms INTEGER NOT NULL DEFAULT 0,
+    observed_requests INTEGER NOT NULL DEFAULT 0 CHECK (observed_requests >= 0)
 );
 CREATE TABLE IF NOT EXISTS mimo_source_signatures (
     request_key TEXT NOT NULL,
