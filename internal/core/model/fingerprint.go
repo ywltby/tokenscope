@@ -84,7 +84,7 @@ func (e UsageEvent) NativeSourceKey() string {
 	if e.Agent == ZCode {
 		return "native|zcode|" + strconv.Itoa(len(e.SourcePath)) + ":" + e.SourcePath + e.RecordID
 	}
-	if e.Agent == Qoder || e.Agent == QoderCN {
+	if e.Agent == Qoder || e.Agent == QoderCN || e.Agent == OpenCode {
 		return "native|" + e.Agent.String() + "|" + IdentityPair(e.SourcePath, IdentityPair(e.SessionID, e.RecordID))
 	}
 	key := e.nativeSourceKey(e.PrepareContentFingerprint())

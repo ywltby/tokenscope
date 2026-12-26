@@ -19,18 +19,20 @@ type checkedDiscovery struct {
 // discovery per application and runtime faults on their own revision so a
 // settings change never reorders diagnostics in a frozen usage query.
 type sourceDiagnostics struct {
-	mimoRuntimeRevision    uint64
-	mimoFaults             []SourceFault
-	round                  uint64
-	collected              map[model.AgentKind]checkedDiscovery
-	observed               map[model.AgentKind]SourceStatus
-	noticeRevision         uint64
-	zcodeRuntimeRevision   uint64
-	zcodeFaults            []SourceFault
-	qoderRuntimeRevision   uint64
-	qoderFaults            []SourceFault
-	qoderCNRuntimeRevision uint64
-	qoderCNFaults          []SourceFault
+	mimoRuntimeRevision     uint64
+	mimoFaults              []SourceFault
+	round                   uint64
+	collected               map[model.AgentKind]checkedDiscovery
+	observed                map[model.AgentKind]SourceStatus
+	noticeRevision          uint64
+	zcodeRuntimeRevision    uint64
+	zcodeFaults             []SourceFault
+	qoderRuntimeRevision    uint64
+	qoderFaults             []SourceFault
+	qoderCNRuntimeRevision  uint64
+	qoderCNFaults           []SourceFault
+	openCodeRuntimeRevision uint64
+	openCodeFaults          []SourceFault
 }
 
 func (s *Service) updateSourceDiagnostics(dataDir string, current *CollectionSnapshot) *collectionstatus.SourceDiagnosticsChange {
@@ -82,6 +84,14 @@ func (s *Service) updateSourceDiagnostics(dataDir string, current *CollectionSna
 				state.qoderCNFaults = slices.Clone(current.qoderCNFaults)
 			}
 			current.qoderCNRuntimeRevision = state.qoderCNRuntimeRevision
+		}
+		if row.Agent == model.OpenCode {
+			if !known || !slices.Equal(state.openCodeFaults, current.openCodeFaults) {
+				changed = true
+				state.openCodeRuntimeRevision++
+				state.openCodeFaults = slices.Clone(current.openCodeFaults)
+			}
+			current.openCodeRuntimeRevision = state.openCodeRuntimeRevision
 		}
 	}
 	current.discoveryRows = nil
@@ -138,14 +148,15 @@ func (s *Service) readSourceStatuses(ctx context.Context, opts SummaryOptions, c
 	// Pair this discovery walk with the runtime state at its start. A
 	// newer collection may know about a source this walk did not see.
 	var revision, noticeRevision, round uint64
-	var faults, miMoFaults, qoderFaults, qoderCNFaults []SourceFault
-	var miMoRevision, qoderRevision, qoderCNRevision uint64
+	var faults, miMoFaults, qoderFaults, qoderCNFaults, openCodeFaults []SourceFault
+	var miMoRevision, qoderRevision, qoderCNRevision, openCodeRevision uint64
 	s.mu.Lock()
 	if state := s.sourceStates[opts.DataDir]; state != nil {
 		miMoRevision, miMoFaults = state.mimoRuntimeRevision, slices.Clone(state.mimoFaults)
 		revision, faults = state.zcodeRuntimeRevision, slices.Clone(state.zcodeFaults)
 		qoderRevision, qoderFaults = state.qoderRuntimeRevision, slices.Clone(state.qoderFaults)
 		qoderCNRevision, qoderCNFaults = state.qoderCNRuntimeRevision, slices.Clone(state.qoderCNFaults)
+		openCodeRevision, openCodeFaults = state.openCodeRuntimeRevision, slices.Clone(state.openCodeFaults)
 		noticeRevision, round = state.noticeRevision, state.round
 	}
 	s.mu.Unlock()
@@ -181,6 +192,9 @@ func (s *Service) readSourceStatuses(ctx context.Context, opts SummaryOptions, c
 		case model.QoderCN:
 			rows[i].QoderRuntimeRevision = qoderCNRevision
 			current = qoderCNFaults
+		case model.OpenCode:
+			rows[i].OpenCodeRuntimeRevision = openCodeRevision
+			current = openCodeFaults
 		default:
 			continue
 		}

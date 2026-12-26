@@ -1556,6 +1556,67 @@ func (q *Queries) ListNativeOriginKeysAfter(ctx context.Context, arg ListNativeO
 	return items, nil
 }
 
+const listOpenCodeCompression = `-- name: ListOpenCodeCompression :many
+SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage, speed_tier, reasoning_effort, effort_from_ccs FROM usage_events WHERE app='opencode'
+AND (record_id GLOB 'c:*' OR record_id GLOB 'z:*')
+`
+
+func (q *Queries) ListOpenCodeCompression(ctx context.Context) ([]UsageEvent, error) {
+	rows, err := q.db.QueryContext(ctx, listOpenCodeCompression)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []UsageEvent{}
+	for rows.Next() {
+		var i UsageEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.EventKey,
+			&i.App,
+			&i.TsSeconds,
+			&i.TsNanos,
+			&i.ModelRaw,
+			&i.ModelIdentity,
+			&i.IdentityRevision,
+			&i.SessionID,
+			&i.RecordID,
+			&i.ProjectKey,
+			&i.SessionInitialCwd,
+			&i.EventCwd,
+			&i.InputTokens,
+			&i.OutputTokens,
+			&i.CacheWriteTokens,
+			&i.CacheReadTokens,
+			&i.OriginRank,
+			&i.ObservedAtUtc,
+			&i.ObservedAtSeconds,
+			&i.ObservedAtNanos,
+			&i.ParserRevision,
+			&i.CacheWrite5m,
+			&i.CacheWrite1h,
+			&i.ModelMissing,
+			&i.CwdEvidence,
+			&i.SourceUpdatedMs,
+			&i.ObservedRequests,
+			&i.RequestUsage,
+			&i.SpeedTier,
+			&i.ReasoningEffort,
+			&i.EffortFromCcs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStatsRollups = `-- name: ListStatsRollups :many
 SELECT c.logical_source, c.day, c.source_tz, c.app, c.provider_id, c.model, c.request_model,
   c.pricing_model, c.request_count, c.input_tokens, c.output_tokens, c.cache_write_tokens,

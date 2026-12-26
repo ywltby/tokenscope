@@ -52,6 +52,7 @@ func TestProductionRootAnchorsAreFixedWithoutEnumeratingHome(t *testing.T) {
 		model.MiMo:                          {filepath.Join(home, ".local", "share", "mimocode", "mimocode.db")},
 		model.Qoder:                         {filepath.Join(home, ".qoder", "projects")},
 		model.QoderCN:                       {filepath.Join(home, ".qoder-cn", "projects")},
+		model.OpenCode:                      {filepath.Join(home, ".local", "share", "opencode", "opencode.db")},
 	}
 	wantCount := 0
 	for _, paths := range expect {

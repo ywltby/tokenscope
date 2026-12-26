@@ -622,6 +622,9 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 		return err
 	}
 	if revision == 11 {
+		if err := seedPrivacyOpenCode(c); err != nil {
+			return err
+		}
 		if err := seedPrivacyQoder(c); err != nil {
 			return err
 		}
@@ -758,7 +761,7 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 		return err
 	}
 	if revision == 11 {
-		if err := privacyCheckQoder(s); err != nil {
+		if err := checkRevision12Sources(s); err != nil {
 			return err
 		}
 	}
@@ -821,6 +824,11 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	}
 	var qoderBefore []privacyProjectionRow
 	if revision == 11 {
+		if !slices.ContainsFunc(rows, func(e privacyTraceEntry) bool {
+			return e.Event == "source_file_read" && e.Agent == "opencode" && strings.EqualFold(e.Path, privacyOpenCodePath(c))
+		}) {
+			return errors.New("missing isolated OpenCode read after consent")
+		}
 		if err := verifyPrivacyQoderTrace(c, rows); err != nil {
 			return err
 		}
@@ -884,7 +892,7 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	if shape != "junction" {
 		var verifyRestart func(*Session) error
 		if revision == 11 {
-			verifyRestart = privacyCheckQoder
+			verifyRestart = checkRevision12Sources
 		}
 		if revision == 9 {
 			verifyRestart = func(next *Session) error { return privacyCheckMiMo(next, "privacy-mimo-workspace-restart") }

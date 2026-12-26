@@ -5,6 +5,8 @@
 
 ## 已修复 · 待发布
 
+- **2026-12-27 OpenCode 原生用量（v0.19.0）。** 支持本地 SQLite 历史、逐次用量、原始模型 ID 和思考等级悬浮提示。只统计可核实的请求，会话合计不重复累加。见[实施与验收记录](archive/implemented/2026-12-27-opencode-usage.md)。
+
 - **2026-12-26 Claude Code、DeepSeek Harness 和 CCS 请求设置（v0.19.0）。** 请求模型悬浮提示支持 Claude Code 的速度档位、思考等级和 DeepSeek Harness 的思考等级。原生会话自动重扫，CCS 手动重导可补充 Claude Code 等级。见[实施与验收记录](archive/implemented/2026-12-26-claude-dsh-ccs-request-settings.md)。
 
 - **2026-12-26 Codex 请求设置与历史补全（v0.19.0）。** 在请求明细的模型 ID 上悬停，查看速度档位和思考等级。升级后自动重扫可访问的 Codex 会话，保持原有请求、用量和计价口径。见[实施与验收记录](archive/implemented/2026-12-26-codex-request-settings.md)。

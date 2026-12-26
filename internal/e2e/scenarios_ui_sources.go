@@ -46,8 +46,11 @@ func uiSourcePaths(c *Case) error {
 	if err := seedPrivacyQoder(c); err != nil {
 		return err
 	}
+	if err := seedPrivacyOpenCode(c); err != nil {
+		return err
+	}
 	// Both Qoder fixtures record two requests, even though only one has per-request usage.
-	const seededRequests = 1 + 2 + 2 + 1 + 1 + 2 + 2 // Claude, CodeBuddy, ZCode, DSH, MiMo, Qoder, Qoder CN.
+	const seededRequests = 1 + 2 + 2 + 1 + 1 + 2 + 2 + 1 // Claude, CodeBuddy, ZCode, DSH, MiMo, Qoder, Qoder CN, OpenCode.
 	s, err := c.Start()
 	if err != nil {
 		return err
@@ -79,6 +82,9 @@ func uiSourcePaths(c *Case) error {
 	if err = uiSourceToggle(s, "Qoder CN", false); err != nil {
 		return err
 	}
+	if err = uiSourceToggle(s, "OpenCode", false); err != nil {
+		return err
+	}
 	if err = uiSourceIntervalChoices(s); err != nil {
 		return err
 	}
@@ -102,7 +108,7 @@ func uiSourcePaths(c *Case) error {
 			prefs.Sources.CodeBuddyCLI != nil && !prefs.Sources.CodeBuddyCLI.Enabled &&
 			prefs.Sources.MiMo != nil && !prefs.Sources.MiMo.Enabled &&
 			prefs.Sources.DeepSeekHarness != nil && !prefs.Sources.DeepSeekHarness.Enabled && prefs.Sources.ZCode != nil && !prefs.Sources.ZCode.Enabled &&
-			prefs.Sources.Qoder != nil && !prefs.Sources.Qoder.Enabled && prefs.Sources.QoderCN != nil && !prefs.Sources.QoderCN.Enabled, err
+			prefs.Sources.Qoder != nil && !prefs.Sources.Qoder.Enabled && prefs.Sources.QoderCN != nil && !prefs.Sources.QoderCN.Enabled && prefs.Sources.OpenCode != nil && !prefs.Sources.OpenCode.Enabled, err
 	}); err != nil {
 		return err
 	}
@@ -174,7 +180,7 @@ func uiSourcePaths(c *Case) error {
 	if err = s.Press("Summary"); err != nil {
 		return err
 	}
-	hidden := []string{"Claude Code", "CodeBuddy CLI", "WorkBuddy AI", "DeepSeek Harness", "ZCode", "Xiaomi MiMo", "Qoder", "Qoder CN", uiLegacyIDEName}
+	hidden := []string{"Claude Code", "CodeBuddy CLI", "WorkBuddy AI", "DeepSeek Harness", "ZCode", "Xiaomi MiMo", "Qoder", "Qoder CN", "OpenCode", uiLegacyIDEName}
 	if err = uiWaitHiddenSources(s, 0, hidden...); err != nil {
 		return err
 	}
@@ -218,6 +224,9 @@ func uiSourcePaths(c *Case) error {
 	if err = uiSourceToggle(s, "Qoder CN", true); err != nil {
 		return err
 	}
+	if err = uiSourceToggle(s, "OpenCode", true); err != nil {
+		return err
+	}
 	if err = uiSourceToggle(s, "Claude Code", true); err != nil {
 		return err
 	}
@@ -228,6 +237,9 @@ func uiSourcePaths(c *Case) error {
 		return err
 	}
 	if err = s.Press("Technical details"); err != nil {
+		return err
+	}
+	if err = uiRevealEffectiveSourcePath(s, "effective OpenCode database file", privacyOpenCodePath(c)); err != nil {
 		return err
 	}
 	if err = uiRevealEffectiveSourcePath(s, "effective MiMo database file", privacyMiMoPath(c)); err != nil {
@@ -256,6 +268,12 @@ func uiSourcePaths(c *Case) error {
 	if err = uiWaitRequests(s, seededRequests+3, 14*time.Second); err != nil {
 		return err
 	}
+	if err = checkOpenCode(s); err != nil {
+		return err
+	}
+	if err = businessHoverSettings(s, "fixture-open", "Reasoning effort  high", "opencode-settings"); err != nil {
+		return err
+	}
 	if err = businessAppFilter(s, "DeepSeek Harness"); err != nil {
 		return err
 	}
@@ -275,7 +293,7 @@ func uiSourcePaths(c *Case) error {
 	c.Record("source_cancel_settings_byte_count", len(canceled))
 	c.Record("source_cancel_file_identity_before_and_after", []uint64{originalFile.FileIndex, canceledFile.FileIndex})
 	c.Record("restored_effective_projects_path", expected)
-	c.Prove("source_paths_management_contract", "原生读取间隔置顶，十二个应用各一个总开关。取消不写入设置，确认只恢复 Claude 发现规则。重启后保留旧请求和开关状态，重新启用 CodeBuddy CLI 后采集新增步骤。技术详情显示 MiMo、Qoder 等来源的生效路径。")
+	c.Prove("source_paths_management_contract", "原生读取间隔置顶，十三个应用各一个总开关。取消不写入设置，确认只恢复 Claude 发现规则。重启后保留旧请求和开关状态，重新启用 CodeBuddy CLI 后采集新增步骤。技术详情显示 MiMo、Qoder、OpenCode 等来源的生效路径。")
 	if err := uiClose(s); err != nil {
 		return err
 	}

@@ -104,6 +104,7 @@ type EventRetraction struct {
 }
 
 type WriteSummary struct {
+	OpenCodeConflicts          map[string]uint64
 	MiMoConflicts              map[string]uint64
 	MiMoRepeated, MiMoRetained uint64
 	ImportCorrections
@@ -166,6 +167,9 @@ func validateWrite(w EventWrite) error {
 	}
 	if w.App == model.MiMo {
 		return validateMiMo(w)
+	}
+	if w.App == model.OpenCode {
+		return validateOpenCode(w)
 	}
 	if w.App == model.ZCode {
 		return validateZCodeWrite(w)
@@ -385,6 +389,9 @@ func classifyStoredRow(ctx context.Context, q *sqlcgen.Queries, row Row, w Event
 }
 
 func classifyUsage(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWrite, byCopy bool) (storedWriteDecision, error) {
+	if w.App == model.OpenCode {
+		return classifyOpenCode(row, w), nil
+	}
 	if w.App == model.MiMo {
 		return classifyMiMo(row, w)
 	}

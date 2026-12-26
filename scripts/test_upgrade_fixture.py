@@ -557,11 +557,11 @@ class UpgradeFixtureCase(unittest.TestCase):
             self.assertEqual(rules[old, 5], [*rules[old, 4], *added])
         self.assertEqual(rules[5, 5], [])
 
-    def test_format_9_adds_qoder_and_qoder_cn_and_preserves_existing_switches(self):
+    def test_format_9_adds_qoder_qoder_cn_opencode_and_preserves_existing_switches(self):
         rules = fixture.load_migrations()
         added = [
             {"kind": "default", "path": f"sources.{source}.enabled", "value": True, "allow_missing": True}
-            for source in ("qoder", "qoder_cn")
+            for source in ("qoder", "qoder_cn", "opencode")
         ]
         for old in range(1, 9):
             self.assertEqual(rules[old, 9], [*rules[old, 8], *added])
@@ -569,7 +569,7 @@ class UpgradeFixtureCase(unittest.TestCase):
         old = "[sources.mimo]\nenabled = false\n"
         original = self.original_with_dir(old)
         current = "privacy_policy_accepted = true\n" + old
-        for extra in ("", "[sources.qoder]\nenabled = true\n[sources.qoder_cn]\nenabled = true\n"):
+        for extra in ("", "[sources.qoder]\nenabled = true\n[sources.qoder_cn]\nenabled = true\n[sources.opencode]\nenabled = true\n"):
             self.write_current(current + extra)
             self.assertTrue(fixture.verify_settings(self.data, original, 8, 9)["ok"])
         self.write_current(current + "[sources.qoder]\nenabled = false\n")
@@ -577,6 +577,9 @@ class UpgradeFixtureCase(unittest.TestCase):
             fixture.verify_settings(self.data, original, 8, 9)
         self.write_current(current + "[sources.qoder_cn]\nenabled = false\n")
         with self.assertRaisesRegex(ValueError, "sources.qoder_cn.enabled"):
+            fixture.verify_settings(self.data, original, 8, 9)
+        self.write_current(current + "[sources.opencode]\nenabled = false\n")
+        with self.assertRaisesRegex(ValueError, "sources.opencode.enabled"):
             fixture.verify_settings(self.data, original, 8, 9)
         disabled = "[sources.qoder]\nenabled = false\n[sources.qoder_cn]\nenabled = false\n"
         original = self.original_with_dir(old + disabled)

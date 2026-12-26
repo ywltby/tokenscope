@@ -33,12 +33,12 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 				msg = m.LegacyIDEUnavailable(model.AntigravityIDEName)
 			case report.FaultMissing:
 				msg = m.SourceMissing(app, f.Path)
-				if row.Agent == model.ZCode || row.Agent == model.MiMo {
+				if row.Agent == model.ZCode || row.Agent == model.MiMo || row.Agent == model.OpenCode {
 					msg = m.SourceDatabaseMissing(app, f.Path)
 				}
 			case report.FaultUnreadable:
 				msg = m.SourceUnreadable(app, f.Path)
-				if row.Agent == model.ZCode || row.Agent == model.MiMo {
+				if row.Agent == model.ZCode || row.Agent == model.MiMo || row.Agent == model.OpenCode {
 					msg = m.SourceDatabaseUnreadable(app, f.Path)
 				}
 			case report.FaultNotFile:
@@ -122,6 +122,18 @@ func sourceNotices(m locales.Messages, rows []report.SourceStatus) []components.
 				msg = m.ZcodeLegacySession(format.Count(f.Actual), f.Path)
 			case report.FaultZCodePartial:
 				msg = m.ZcodePartial(f.Path)
+			case report.FaultOpenCodeEnvIgnored:
+				msg = m.OpenCodeEnvIgnored(f.Path)
+			case report.FaultOpenCodeLimit:
+				msg = m.OpenCodeLimit(f.Path)
+			case report.FaultOpenCodeRead:
+				msg = m.OpenCodeRead(f.Path)
+			case report.FaultOpenCodePartial:
+				msg = m.OpenCodePartial(f.Path)
+			case report.FaultOpenCodeCoverage:
+				msg = m.OpenCodeCoverage(f.Path)
+			case report.FaultOpenCodeConflict:
+				msg = m.OpenCodeConflict(f.Path)
 			case report.FaultQoderKeyMissing:
 				msg = m.QoderKeyMissing(app, f.Path)
 			case report.FaultQoderDecryption:
@@ -168,6 +180,8 @@ func withDatabaseFaults(rows []report.SourceStatus, app model.AgentKind, frozen 
 		switch app {
 		case model.MiMo:
 			latest = row.MiMoRuntimeRevision
+		case model.OpenCode:
+			latest = row.OpenCodeRuntimeRevision
 		case model.Qoder, model.QoderCN:
 			latest = row.QoderRuntimeRevision
 		}
@@ -176,7 +190,7 @@ func withDatabaseFaults(rows []report.SourceStatus, app model.AgentKind, frozen 
 		}
 		diagnostics := make([]report.SourceFault, 0, len(row.Diagnostics)+len(frozen))
 		for _, f := range row.Diagnostics {
-			if !f.Kind.IsZCodeRuntime() && !f.Kind.IsMiMoRuntime() && !f.Kind.IsQoderRuntime() {
+			if !f.Kind.IsZCodeRuntime() && !f.Kind.IsMiMoRuntime() && !f.Kind.IsQoderRuntime() && !f.Kind.IsOpenCodeRuntime() {
 				diagnostics = append(diagnostics, f)
 			}
 		}
@@ -230,6 +244,7 @@ func (v *DashboardView) notices(c *ui.Context, p theme.Tokens, m locales.Message
 	rows := withDatabaseFaults(source.Rows, model.MiMo, d.Summary.MiMoDiagnostics, d.Summary.MiMoRuntimeRevision)
 	rows = withDatabaseFaults(rows, model.Qoder, d.Summary.QoderDiagnostics, d.Summary.QoderRuntimeRevision)
 	rows = withDatabaseFaults(rows, model.QoderCN, d.Summary.QoderCNDiagnostics, d.Summary.QoderCNRuntimeRevision)
+	rows = withDatabaseFaults(rows, model.OpenCode, d.Summary.OpenCodeDiagnostics, d.Summary.OpenCodeRuntimeRevision)
 	items := dashboardSourceNotices(m, rows, d.Summary.ZCodeDiagnostics, d.Summary.ZCodeRuntimeRevision)
 	for i := range items {
 		items[i].Actions = []components.NoticeAction{{Label: m.GoSettings(), Run: goSources}}
@@ -282,7 +297,7 @@ func (v *DashboardView) notices(c *ui.Context, p theme.Tokens, m locales.Message
 			warn = m.LegacyIDEUnavailable(model.AntigravityIDEName)
 		}
 		if !slices.ContainsFunc(d.Summary.ZCodeDiagnostics, same) && !slices.ContainsFunc(d.Summary.MiMoDiagnostics, same) &&
-			!slices.ContainsFunc(d.Summary.QoderDiagnostics, same) && !slices.ContainsFunc(d.Summary.QoderCNDiagnostics, same) {
+			!slices.ContainsFunc(d.Summary.QoderDiagnostics, same) && !slices.ContainsFunc(d.Summary.QoderCNDiagnostics, same) && !slices.ContainsFunc(d.Summary.OpenCodeDiagnostics, same) {
 			items = append(items, components.Notice{Text: warn, Severity: components.NoticeWarning})
 		}
 	}

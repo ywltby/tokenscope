@@ -256,6 +256,20 @@
       ]
     },
     {
+      "path": "resources/icons/opencode.svg",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "acceptance"
+        },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
       "path": "resources/icons/qoder-cn.png",
       "kind": "file",
       "consumers": [

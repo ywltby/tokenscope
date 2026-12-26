@@ -60,6 +60,7 @@ type AgentSources struct {
 	MiMo            *SourceConfig
 	Qoder           *SourceConfig
 	QoderCN         *SourceConfig
+	OpenCode        *SourceConfig
 }
 
 var sources = []struct {
@@ -78,6 +79,7 @@ var sources = []struct {
 	{"mimo", model.MiMo},
 	{"qoder", model.Qoder},
 	{"qoder_cn", model.QoderCN},
+	{"opencode", model.OpenCode},
 }
 
 func (s *AgentSources) slot(agent model.AgentKind) **SourceConfig {
@@ -106,6 +108,8 @@ func (s *AgentSources) slot(agent model.AgentKind) **SourceConfig {
 		return &s.Qoder
 	case model.QoderCN:
 		return &s.QoderCN
+	case model.OpenCode:
+		return &s.OpenCode
 	}
 	return nil
 }

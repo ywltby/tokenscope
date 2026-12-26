@@ -97,6 +97,7 @@ func TestUISourceLayoutRejectsOldControlsAndWrongOrder(t *testing.T) {
 		{Label: "Xiaomi MiMo", Role: "switch", Bounds: Rect{Y: 400, Width: 36, Height: 22}},
 		{Label: "Qoder", Role: "switch", Bounds: Rect{Y: 435, Width: 36, Height: 22}},
 		{Label: "Qoder CN", Role: "switch", Bounds: Rect{Y: 470, Width: 36, Height: 22}},
+		{Label: "OpenCode", Role: "switch", Bounds: Rect{Y: 505, Width: 36, Height: 22}},
 	}
 	if err := uiValidateSources(nodes, false); err != nil {
 		t.Fatalf("valid compact source rows: %v", err)

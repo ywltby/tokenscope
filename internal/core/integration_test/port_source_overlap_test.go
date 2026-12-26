@@ -40,6 +40,7 @@ func TestPortSourceOverlapIncludesImplicitDefaultAndArchivedRoots(t *testing.T) 
 		model.MiMo:            {filepath.Join(home, ".local", "share", "mimocode", "mimocode.db")},
 		model.Qoder:           {filepath.Join(home, ".qoder", "projects")},
 		model.QoderCN:         {filepath.Join(home, ".qoder-cn", "projects")},
+		model.OpenCode:        {filepath.Join(home, ".local", "share", "opencode", "opencode.db")},
 	}
 	resolved := discovery.Resolve(d, settings.Settings{})
 	var enabled = make(map[model.AgentKind][]string)

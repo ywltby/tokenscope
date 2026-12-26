@@ -53,7 +53,7 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 			return WriteSummary{}, fmt.Errorf("unsupported retraction source %q", r.App)
 		}
 	}
-	var zcode, mimo []EventWrite
+	var zcode, mimo, openCode []EventWrite
 	for _, w := range writes {
 		if err := validateWrite(w); err != nil {
 			return WriteSummary{}, err
@@ -66,6 +66,8 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 			mimo = append(mimo, w)
 		} else if w.App == model.ZCode {
 			zcode = append(zcode, w)
+		} else if w.App == model.OpenCode {
+			openCode = append(openCode, w)
 		} else {
 			regular = append(regular, w)
 		}
@@ -180,12 +182,19 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err != nil {
 		return WriteSummary{}, err
 	}
+	ocChanged, err := writeOpenCode(ctx, q, openCode, gen, &summary)
+	if err != nil {
+		return WriteSummary{}, err
+	}
 	mimoChanged, err := writeMiMo(ctx, q, mimo, gen, mimoBackup, &summary)
 	if err != nil {
 		return WriteSummary{}, err
 	}
 	for i, f := range files {
 		if f.Key.App == model.MiMo && (summary.MiMoConflicts[f.Key.Path] > 0 || summary.MiMoRetained > 0 || summary.MiMoRepeated > 0) {
+			files[i].Fingerprint = ""
+		}
+		if f.Key.App == model.OpenCode && summary.OpenCodeConflicts[f.Key.Path] > 0 {
 			files[i].Fingerprint = ""
 		}
 		if summary.QoderConflicts[SourceFileKey{App: f.Key.App, Path: f.Key.Path}] > 0 {
@@ -212,7 +221,7 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err := touchCollectedFilesInTx(ctx, q, files, summary.ZCodeConflicts, d.utcNow); err != nil {
 		return WriteSummary{}, err
 	}
-	if mimoChanged || wrote || observed || dshChanged || zcodeChanged || ideGroupsChanged || summary.Deleted != 0 || upgradeMessages || len(claude.members) != 0 {
+	if ocChanged || mimoChanged || wrote || observed || dshChanged || zcodeChanged || ideGroupsChanged || summary.Deleted != 0 || upgradeMessages || len(claude.members) != 0 {
 		if err := bumpGeneration(ctx, q); err != nil {
 			return WriteSummary{}, err
 		}
@@ -593,6 +602,10 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				}
 				changed = true
 			case Conflict:
+				if w.App == model.OpenCode {
+					summary.openCodeConflict(w.SourceFile)
+					continue
+				}
 				if w.App == model.MiMo {
 					summary.miMoConflict(w)
 					continue

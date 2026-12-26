@@ -2800,6 +2800,66 @@ func (msgs Messages) PriceTokenMin(min string) string {
 	return Catalog.Format(msgs.locale, "priceTokenMin", map[string]any{"min": min})
 }
 
+// OpenCodeEnvIgnored says "OpenCode 已忽略无效的路径设置 {name}。"
+// in the language the app shows.
+func OpenCodeEnvIgnored(name string) string { return In(i18n.Locale()).OpenCodeEnvIgnored(name) }
+
+// OpenCodeEnvIgnored says "OpenCode 已忽略无效的路径设置 {name}。"
+// in the language of msgs.
+func (msgs Messages) OpenCodeEnvIgnored(name string) string {
+	return Catalog.Format(msgs.locale, "openCodeEnvIgnored", map[string]any{"name": name})
+}
+
+// OpenCodeLimit says "OpenCode 用量超出本轮暂存上限，已保留历史统计。{path}"
+// in the language the app shows.
+func OpenCodeLimit(path string) string { return In(i18n.Locale()).OpenCodeLimit(path) }
+
+// OpenCodeLimit says "OpenCode 用量超出本轮暂存上限，已保留历史统计。{path}"
+// in the language of msgs.
+func (msgs Messages) OpenCodeLimit(path string) string {
+	return Catalog.Format(msgs.locale, "openCodeLimit", map[string]any{"path": path})
+}
+
+// OpenCodeRead says "无法读取 OpenCode 用量库，已保留历史统计。{path}"
+// in the language the app shows.
+func OpenCodeRead(path string) string { return In(i18n.Locale()).OpenCodeRead(path) }
+
+// OpenCodeRead says "无法读取 OpenCode 用量库，已保留历史统计。{path}"
+// in the language of msgs.
+func (msgs Messages) OpenCodeRead(path string) string {
+	return Catalog.Format(msgs.locale, "openCodeRead", map[string]any{"path": path})
+}
+
+// OpenCodePartial says "已跳过 OpenCode 中格式无效的用量记录。{path}"
+// in the language the app shows.
+func OpenCodePartial(path string) string { return In(i18n.Locale()).OpenCodePartial(path) }
+
+// OpenCodePartial says "已跳过 OpenCode 中格式无效的用量记录。{path}"
+// in the language of msgs.
+func (msgs Messages) OpenCodePartial(path string) string {
+	return Catalog.Format(msgs.locale, "openCodePartial", map[string]any{"path": path})
+}
+
+// OpenCodeCoverage says "OpenCode 部分用量无法核实到具体请求，仅统计可核实的明细。{path}"
+// in the language the app shows.
+func OpenCodeCoverage(path string) string { return In(i18n.Locale()).OpenCodeCoverage(path) }
+
+// OpenCodeCoverage says "OpenCode 部分用量无法核实到具体请求，仅统计可核实的明细。{path}"
+// in the language of msgs.
+func (msgs Messages) OpenCodeCoverage(path string) string {
+	return Catalog.Format(msgs.locale, "openCodeCoverage", map[string]any{"path": path})
+}
+
+// OpenCodeConflict says "OpenCode 用量副本不一致，已保留先前核实的记录。{path}"
+// in the language the app shows.
+func OpenCodeConflict(path string) string { return In(i18n.Locale()).OpenCodeConflict(path) }
+
+// OpenCodeConflict says "OpenCode 用量副本不一致，已保留先前核实的记录。{path}"
+// in the language of msgs.
+func (msgs Messages) OpenCodeConflict(path string) string {
+	return Catalog.Format(msgs.locale, "openCodeConflict", map[string]any{"path": path})
+}
+
 // QoderKeyMissing says "{app} 未能从已安装客户端恢复会话解密密钥。{path}"
 // in the language the app shows.
 func QoderKeyMissing(app string, path string) string {

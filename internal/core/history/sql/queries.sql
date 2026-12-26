@@ -386,6 +386,10 @@ WHERE event_aliases.event_id = sqlc.arg(event_id) AND event_aliases.app = 'claud
       AND other.identity_value = sqlc.arg(new_value) AND other.event_id <> sqlc.arg(event_id)
   );
 
+-- name: ListOpenCodeCompression :many
+SELECT * FROM usage_events WHERE app='opencode'
+AND (record_id GLOB 'c:*' OR record_id GLOB 'z:*');
+
 -- name: RemoveEventOrigins :exec
 DELETE FROM event_origins WHERE event_id = ?;
 

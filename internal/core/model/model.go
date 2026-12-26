@@ -45,6 +45,7 @@ const (
 	MiMo            AgentKind = "mimo"
 	Qoder           AgentKind = "qoder"
 	QoderCN         AgentKind = "qoder-cn"
+	OpenCode        AgentKind = "opencode"
 
 	// DefaultAgentKind is only for callers requesting the historical default.
 	// Invalid stored identifiers must never be interpreted as Claude Code.
@@ -78,7 +79,7 @@ func (a AgentKind) IsUnknownModel(raw string) bool {
 	return true
 }
 
-var agentKinds = [...]AgentKind{ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, AntigravityIDE, CodeBuddyCLI, ZCode, DeepSeekHarness, MiMo, Qoder, QoderCN}
+var agentKinds = [...]AgentKind{ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, AntigravityIDE, CodeBuddyCLI, ZCode, DeepSeekHarness, MiMo, Qoder, QoderCN, OpenCode}
 
 // AgentKinds returns the supported applications in display order.
 func AgentKinds() [len(agentKinds)]AgentKind { return agentKinds }
@@ -185,7 +186,8 @@ type UsageEvent struct {
 	// DSHAttempt distinguishes a provisional attempt from a settled message.
 	DSHAttempt bool
 	// DSHAddOnly prevents partial input from changing existing observations.
-	DSHAddOnly bool
+	DSHAddOnly        bool
+	OpenCodeUpdatedMS int64 `json:",omitempty"`
 	// QoderRevision carries the monotonic state.json revision for session ledger progression.
 	QoderRevision int64
 	// ObservedRequests is the deduplicated transcript count for a cumulative event.
@@ -328,6 +330,8 @@ func (e UsageEvent) NativeIdentity() (scheme, value string, ok bool) {
 		return "", "", false
 	}
 	switch e.Agent {
+	case OpenCode:
+		return "opencode-request", IdentityPair(e.SessionID, e.RecordID), true
 	case MiMo:
 		return "mimo-message", IdentityPair(e.SessionID, e.RecordID), true
 	case ClaudeCode:

@@ -123,6 +123,7 @@ func TestModelTooltipUsesOnlyRecordedSettings(t *testing.T) {
 		{Agent: model.WorkBuddy, RowID: "5", Model: "other", RequestSettings: model.RequestSettings{SpeedTier: "Fast"}},
 		{Agent: model.ClaudeCode, RowID: "6", Model: "raw/claude", RequestSettings: model.RequestSettings{SpeedTier: "Fast", ReasoningEffort: "max"}},
 		{Agent: model.DeepSeekHarness, RowID: "7", Model: "raw/deepseek", RequestSettings: model.RequestSettings{ReasoningEffort: "high"}},
+		{Agent: model.OpenCode, RowID: "8", Model: "raw/OC-v1", RequestSettings: model.RequestSettings{ReasoningEffort: "medium"}},
 	}
 	d.Events.Total = uint64(len(d.Events.Rows))
 	var v DashboardView
@@ -140,6 +141,7 @@ func TestModelTooltipUsesOnlyRecordedSettings(t *testing.T) {
 			{"raw/gpt-5", both}, {"only-tier", m.RequestSpeedTier("Ultrafast")},
 			{"only-effort", m.RequestReasoningEffort("persistent")}, {"older", ""}, {"other", ""},
 			{"raw/claude", m.RequestSpeedTier("Fast") + "\n" + m.RequestReasoningEffort("max")}, {"raw/deepseek", m.RequestReasoningEffort("high")},
+			{"raw/OC-v1", m.RequestReasoningEffort("medium")},
 		} {
 			n, ok := tt.AccessByRole(ui.RoleText, tc.label)
 			if !ok || n.Description != tc.hint {
@@ -152,6 +154,7 @@ func TestModelTooltipUsesOnlyRecordedSettings(t *testing.T) {
 			}
 		}
 		dragCopyTableText(t, tt, m.Detail(), "raw/gpt-5")
+		dragCopyTableText(t, tt, m.Detail(), "raw/OC-v1")
 	}
 }
 

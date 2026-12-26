@@ -18,7 +18,7 @@ import (
 )
 
 var orderedApps = [...]model.AgentKind{
-	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo, model.Qoder, model.QoderCN,
+	model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.ZCode, model.DeepSeekHarness, model.MiMo, model.Qoder, model.QoderCN, model.OpenCode,
 }
 
 type ProbeState uint8
@@ -38,6 +38,7 @@ type RootProbe struct {
 }
 
 type StartupEnv struct {
+	OpenCodeDB                       string
 	MiMoHome, MiMoDB, XDGDataHome    string
 	DSHHome                          string
 	ZCodeDBPath, ZCodeDB             string
@@ -57,7 +58,7 @@ func CaptureStartupEnv() StartupEnv {
 	codebuddy, codebuddySet := os.LookupEnv("CODEBUDDY_CONFIG_DIR")
 	path, pathSet := os.LookupEnv("ZCODE_SESSION_DB_PATH")
 	legacy, legacySet := os.LookupEnv("ZCODE_SESSION_DB")
-	return StartupEnv{MiMoHome: os.Getenv("MIMOCODE_HOME"), MiMoDB: os.Getenv("MIMOCODE_DB"), XDGDataHome: os.Getenv("XDG_DATA_HOME"), DSHHome: os.Getenv("DSH_HOME"), CodexHome: codex, CodexHomeSet: codexSet, ClaudeConfigDir: claude, ClaudeConfigDirSet: claudeSet,
+	return StartupEnv{OpenCodeDB: os.Getenv("OPENCODE_DB"), MiMoHome: os.Getenv("MIMOCODE_HOME"), MiMoDB: os.Getenv("MIMOCODE_DB"), XDGDataHome: os.Getenv("XDG_DATA_HOME"), DSHHome: os.Getenv("DSH_HOME"), CodexHome: codex, CodexHomeSet: codexSet, ClaudeConfigDir: claude, ClaudeConfigDirSet: claudeSet,
 		CodeBuddyConfigDir: codebuddy, CodeBuddyConfigDirSet: codebuddySet,
 		ZCodeDBPath: path, ZCodeDBPathSet: pathSet, ZCodeDB: legacy, ZCodeDBSet: legacySet}
 }
@@ -89,6 +90,7 @@ func ContextForHome(home string, env StartupEnv) Context {
 			model.MiMo:            {filepath.Join(home, ".local", "share", "mimocode", "mimocode.db")},
 			model.Qoder:           {filepath.Join(home, ".qoder", "projects")},
 			model.QoderCN:         {filepath.Join(home, ".qoder-cn", "projects")},
+			model.OpenCode:        {filepath.Join(home, ".local", "share", "opencode", "opencode.db")},
 		},
 	}
 }
@@ -115,6 +117,7 @@ func ContextForAcceptance(root string, env StartupEnv) Context {
 			model.MiMo:            {source("mimocode", "mimocode.db")},
 			model.Qoder:           {source("qoder", "projects")},
 			model.QoderCN:         {source("qoder-cn", "projects")},
+			model.OpenCode:        {source("opencode", "opencode.db")},
 		},
 	}
 }
@@ -224,6 +227,7 @@ func (r ResolvedRoot) SelectedForCollection() bool {
 
 type ResolvedSources struct {
 	MiMoIgnoredEnv            []string
+	OpenCodeIgnoredEnv        []string
 	Roots                     []ResolvedRoot
 	Signature                 string
 	CodeBuddyIgnoredEnv       string
@@ -243,23 +247,26 @@ type sourceCandidate struct {
 }
 
 type resolver struct {
-	miMoIgnoredEnv []string
-	ctx            Context
-	scope          *acceptanceScope
-	isolated       bool
-	zcodeEnabled   bool
-	mimoEnabled    bool
-	dshEnabled     bool
-	candidates     []sourceCandidate
+	miMoIgnoredEnv     []string
+	openCodeIgnoredEnv []string
+	ctx                Context
+	scope              *acceptanceScope
+	isolated           bool
+	zcodeEnabled       bool
+	mimoEnabled        bool
+	openCodeEnabled    bool
+	dshEnabled         bool
+	candidates         []sourceCandidate
 }
 
 func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 	r := resolver{
-		ctx:          ctx,
-		isolated:     ctx.Env.AcceptanceIsolated || ctx.AcceptanceRoot != "",
-		mimoEnabled:  configured.SourceConfig(model.MiMo).Enabled,
-		zcodeEnabled: configured.SourceConfig(model.ZCode).Enabled,
-		dshEnabled:   configured.SourceConfig(model.DeepSeekHarness).Enabled,
+		ctx:             ctx,
+		isolated:        ctx.Env.AcceptanceIsolated || ctx.AcceptanceRoot != "",
+		mimoEnabled:     configured.SourceConfig(model.MiMo).Enabled,
+		openCodeEnabled: configured.SourceConfig(model.OpenCode).Enabled,
+		zcodeEnabled:    configured.SourceConfig(model.ZCode).Enabled,
+		dshEnabled:      configured.SourceConfig(model.DeepSeekHarness).Enabled,
 	}
 	if r.isolated {
 		r.scope, _ = newAcceptanceScope(ctx.AcceptanceRoot)
@@ -285,8 +292,8 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 			r.addLegacy(app, cfg, defaults)
 			continue
 		}
-		if app == model.MiMo {
-			r.addMiMo(cfg, defaults)
+		if app == model.MiMo || app == model.OpenCode {
+			r.addChannelDatabases(app, cfg, defaults)
 			continue
 		}
 		var defaultDiagnostics []string
@@ -336,7 +343,7 @@ func Resolve(ctx Context, configured settings.Settings) ResolvedSources {
 		rows[i].EffectiveEnabled = rows[i].EffectiveEnabled && configured.SourceConfig(rows[i].App).Enabled
 	}
 	markOwnership(rows)
-	result := ResolvedSources{MiMoIgnoredEnv: r.miMoIgnoredEnv, Roots: rows, Signature: signature, CodeBuddyIgnoredEnv: codeBuddyIgnoredEnv, DeepSeekHarnessIgnoredEnv: dshIgnoredEnv}
+	result := ResolvedSources{MiMoIgnoredEnv: r.miMoIgnoredEnv, OpenCodeIgnoredEnv: r.openCodeIgnoredEnv, Roots: rows, Signature: signature, CodeBuddyIgnoredEnv: codeBuddyIgnoredEnv, DeepSeekHarnessIgnoredEnv: dshIgnoredEnv}
 	if !r.isolated && configured.SourceConfig(model.ZCode).AutoDiscover {
 		name, value, set := r.appEnvironment(model.ZCode)
 		if set && !validDBPath(strings.TrimSpace(value)) {
@@ -520,7 +527,7 @@ func (r *resolver) add(app model.AgentKind, origin RootOrigin, mapping string, m
 		if isDatabase(app) {
 			if r.ctx.BlocksDatabasePath(path) {
 				info = RootProbe{State: NoPermission, Detail: "来源必须是独立的本地数据库文件"}
-			} else if !origin.Enabled || app == model.ZCode && !r.zcodeEnabled || app == model.MiMo && !r.mimoEnabled {
+			} else if !origin.Enabled || app == model.ZCode && !r.zcodeEnabled || app == model.MiMo && !r.mimoEnabled || app == model.OpenCode && !r.openCodeEnabled {
 				info = RootProbe{State: Missing}
 			} else if r.ctx.Probe != nil {
 				info = r.ctx.Probe(path)
@@ -528,10 +535,10 @@ func (r *resolver) add(app model.AgentKind, origin RootOrigin, mapping string, m
 				info = ProbeDatabaseFile(path, r.ctx.AcceptanceRoot)
 				// A manual path may be a directory or any named file. Only
 				// descend into a verified directory, never a link.
-				if app == model.MiMo && origin.Kind == ManualOrigin && info.State == NotAFile {
+				if (app == model.MiMo || app == model.OpenCode) && origin.Kind == ManualOrigin && info.State == NotAFile {
 					if _, release, err := openAcceptanceRoot(path); err == nil {
 						defer release()
-						display = filepath.Join(path, "mimocode.db")
+						display = filepath.Join(path, databaseName(app))
 						path = display
 						if !r.ctx.BlocksDatabasePath(path) {
 							info = ProbeDatabaseFile(path, r.ctx.AcceptanceRoot)

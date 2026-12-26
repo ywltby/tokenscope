@@ -10,12 +10,26 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/settings"
 )
 
-func isDatabase(app model.AgentKind) bool { return app == model.ZCode || app == model.MiMo }
+func isDatabase(app model.AgentKind) bool {
+	return app == model.ZCode || app == model.MiMo || app == model.OpenCode
+}
 
 var miMoChannel = regexp.MustCompile(`(?i)^mimocode-[a-z0-9][a-z0-9_-]*\.db$`)
 
-func (r *resolver) addMiMo(cfg settings.SourceConfig, defaults []string) {
-	const app = model.MiMo
+var openCodeChannel = regexp.MustCompile(`(?i)^opencode-[a-z0-9][a-z0-9._-]*\.db$`)
+
+func databaseName(app model.AgentKind) string {
+	if app == model.OpenCode {
+		return "opencode.db"
+	}
+	return "mimocode.db"
+}
+
+func (r *resolver) addChannelDatabases(app model.AgentKind, cfg settings.SourceConfig, defaults []string) {
+	channel, label := miMoChannel, "MiMo"
+	if app == model.OpenCode {
+		channel, label = openCodeChannel, "OpenCode"
+	}
 	add := func(p, env string) {
 		o := RootOrigin{ConfigPath: p, EnvVar: env, Enabled: r.autoEnabled(app, cfg, p)}
 		if env != "" {
@@ -23,7 +37,7 @@ func (r *resolver) addMiMo(cfg settings.SourceConfig, defaults []string) {
 		}
 		r.add(app, o, "", true, nil, true)
 	}
-	// Only inspect fixed MiMo data directories, never the parent of an
+	// Only inspect fixed application data directories, never the parent of an
 	// arbitrary DB override or a manually supplied path.
 	directories := map[string][]string{}
 	addRoot := func(db, env string) {
@@ -45,11 +59,11 @@ func (r *resolver) addMiMo(cfg settings.SourceConfig, defaults []string) {
 			defer release()
 			files, err := os.ReadDir(dir)
 			if err != nil {
-				r.attachToDefaults(app, "无法列出 MiMo 通道库")
+				r.attachToDefaults(app, "无法列出 "+label+" 通道库")
 				return
 			}
 			for _, f := range files {
-				if !f.IsDir() && miMoChannel.MatchString(f.Name()) {
+				if !f.IsDir() && channel.MatchString(f.Name()) {
 					names = append(names, f.Name())
 				}
 			}
@@ -66,7 +80,7 @@ func (r *resolver) addMiMo(cfg settings.SourceConfig, defaults []string) {
 		}
 		addRoot(p, "")
 	}
-	if !r.isolated {
+	if !r.isolated && app == model.MiMo {
 		e := r.ctx.Env
 		for _, c := range []struct{ env, path, child string }{{"MIMOCODE_HOME", e.MiMoHome, "data"}, {"XDG_DATA_HOME", e.XDGDataHome, "mimocode"}} {
 			raw := strings.TrimSpace(c.path)
@@ -95,6 +109,33 @@ func (r *resolver) addMiMo(cfg settings.SourceConfig, defaults []string) {
 					r.miMoIgnoredEnv = append(r.miMoIgnoredEnv, "MIMOCODE_DB")
 				}
 				r.attachToDefaults(app, "MIMOCODE_DB 无法定位到数据根内，已忽略")
+			}
+		}
+	}
+	if !r.isolated && app == model.OpenCode {
+		e := r.ctx.Env
+		if x := strings.TrimSpace(e.XDGDataHome); x != "" {
+			if filepath.IsAbs(x) {
+				base = filepath.Join(x, "opencode")
+				addRoot(filepath.Join(base, databaseName(app)), "XDG_DATA_HOME")
+			} else {
+				if cfg.Enabled && cfg.AutoDiscover {
+					r.openCodeIgnoredEnv = append(r.openCodeIgnoredEnv, "XDG_DATA_HOME")
+				}
+				r.attachToDefaults(app, "XDG_DATA_HOME 需要绝对路径，已忽略")
+			}
+		}
+		if db := strings.TrimSpace(e.OpenCodeDB); db != "" && db != ":memory:" {
+			switch {
+			case filepath.IsAbs(db):
+				add(db, "OPENCODE_DB")
+			case base != "" && filepath.IsLocal(db) && filepath.Clean(db) != ".":
+				add(filepath.Join(base, db), "OPENCODE_DB")
+			default:
+				if cfg.Enabled && cfg.AutoDiscover {
+					r.openCodeIgnoredEnv = append(r.openCodeIgnoredEnv, "OPENCODE_DB")
+				}
+				r.attachToDefaults(app, "OPENCODE_DB 无法定位到数据根内，已忽略")
 			}
 		}
 	}

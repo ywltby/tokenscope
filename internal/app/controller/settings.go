@@ -360,6 +360,8 @@ func (c *SettingsController) SetSourceEnabled(agent model.AgentKind, enabled boo
 				s.Sources.Qoder = &config
 			case model.QoderCN:
 				s.Sources.QoderCN = &config
+			case model.OpenCode:
+				s.Sources.OpenCode = &config
 			}
 		})
 }

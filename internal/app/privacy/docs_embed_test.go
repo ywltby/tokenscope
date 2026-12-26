@@ -41,6 +41,7 @@ func TestEmbeddedRevisionTwelveDocuments(t *testing.T) {
 				"~/.tokenscope/settings.toml", "不修改或删除旧目录", "不读取其他应用",
 				"价格同步代理", "修订 1–11", "旧版 Antigravity IDE", "1.16.5", "安装", "conversations", "默认关闭", "单独授权",
 				"Xiaomi MiMo", "mimocode.db", "MIMOCODE_DB", "工作目录", "Max Mode", "DeepSeek Harness", "DSH_HOME", "CodeBuddy CLI", "主会话", "子代理", "明确同意", "ZCode", "model_usage", "WAL",
+				"OpenCode", "opencode.db", "OPENCODE_DB", "思考等级",
 				"Qoder", "Qoder CN", ".qoder/projects", ".qoder-cn/projects", "state.json", "qoder-worker-runtime",
 			} {
 				if !strings.Contains(doc.text, requirement) {

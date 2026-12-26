@@ -13,7 +13,7 @@ import run_go_tests as runner
 class GoTestRunnerCase(unittest.TestCase):
     def test_protected_temp_is_rejected_before_allocating_a_fixture(self):
         profile = Path(__file__).resolve().parents[1]
-        for directory in (".tokenscope", ".claude", ".codex", ".codebuddy", ".antigravity", ".zcode", ".dsh", ".qoder", ".qoder-cn", ".local/share/mimocode"):
+        for directory in (".tokenscope", ".claude", ".codex", ".codebuddy", ".antigravity", ".zcode", ".dsh", ".qoder", ".qoder-cn", ".local/share/mimocode", ".local/share/opencode"):
             with self.subTest(directory=directory), \
                     patch.dict(os.environ, {"TMPDIR": str(profile / directory / "temp")}), \
                     patch.object(runner, "real_user_profile", return_value=profile), \
@@ -48,7 +48,7 @@ class GoTestRunnerCase(unittest.TestCase):
     def test_mimo_data_roots_are_protected_before_temp_allocation(self):
         profile = Path(__file__).resolve().parents[1]
         custom = profile / "custom-mimo"
-        for key, child in (("MIMOCODE_HOME", "data"), ("XDG_DATA_HOME", "mimocode")):
+        for key, child in (("MIMOCODE_HOME", "data"), ("XDG_DATA_HOME", "mimocode"), ("XDG_DATA_HOME", "opencode")):
             with (self.subTest(key=key),
                   patch.dict(os.environ, {"TMPDIR": str(custom / child / "temp"), key: f" {custom} "}),
                   patch.object(runner, "real_user_profile", return_value=profile),
@@ -60,7 +60,7 @@ class GoTestRunnerCase(unittest.TestCase):
     def test_padded_database_overrides_are_protected_before_using_temp(self):
         profile = Path(__file__).resolve().parents[1]
         db = profile / "custom database.sqlite"
-        for key in ("ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB", "MIMOCODE_DB"):
+        for key in ("ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB", "MIMOCODE_DB", "OPENCODE_DB"):
             with (self.subTest(key=key),
                   patch.dict(os.environ, {"TMPDIR": str(db), key: f" \t{db}\u00a0"}),
                   patch.object(runner, "real_user_profile", return_value=profile)):
@@ -87,10 +87,10 @@ class GoTestRunnerCase(unittest.TestCase):
                                                    environment={"GOFLAGS": "-modfile=wrong", "CGO_ENABLED": "9",
                                                                 "CODEBUDDY_CONFIG_DIR": "foreign", "DSH_HOME": "foreign",
                                                                 "MIMOCODE_HOME": "foreign", "XDG_DATA_HOME": "foreign",
-                                                                "MIMOCODE_DB": "foreign"})
+                                                                "MIMOCODE_DB": "foreign", "OPENCODE_DB": "foreign"})
                     self.assertNotIn("CODEBUDDY_CONFIG_DIR", env)
                     self.assertNotIn("DSH_HOME", env)
-                    for key in ("MIMOCODE_HOME", "MIMOCODE_DB", "XDG_DATA_HOME"):
+                    for key in ("MIMOCODE_HOME", "MIMOCODE_DB", "OPENCODE_DB", "XDG_DATA_HOME"):
                         self.assertNotIn(key, env)
                     self.assertEqual(cmd, ["go", "test", *(["-race", "-p", "1"] if race else []),
                                            "./internal/example"])

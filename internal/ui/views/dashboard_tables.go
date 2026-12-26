@@ -349,7 +349,7 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 					return
 				}
 				text := ui.Text(c, cell(row, col)).FillWidth().FontFeatures("tnum").TextAlign(ui.Center)
-				if col == 2 && row.Rollup == nil && (row.Agent == model.Codex || row.Agent == model.ClaudeCode || row.Agent == model.DeepSeekHarness) {
+				if col == 2 && row.Rollup == nil && (row.Agent == model.Codex || row.Agent == model.ClaudeCode || row.Agent == model.DeepSeekHarness || row.Agent == model.OpenCode) {
 					text.Tooltip(requestSettingsHint(row.RequestSettings, m))
 				}
 				if col >= 4 {

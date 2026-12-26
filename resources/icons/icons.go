@@ -37,6 +37,9 @@ var qoder []byte
 //go:embed qoder-cn.png
 var qoderCN []byte
 
+//go:embed opencode.svg
+var openCode []byte
+
 //go:embed zcode.svg
 var zcode []byte
 
@@ -48,6 +51,7 @@ var (
 	AntigravityIDE  = ui.MustParseSVG(antigravityIDE)
 	CodeBuddy       = ui.MustParseSVG(codebuddy)
 	ZCode           = ui.MustParseSVG(zcode)
+	OpenCode        = ui.MustParseSVG(openCode)
 	DeepSeekHarness = mustBitmap(deepSeekHarness)
 	MiMo            = mustBitmap(mimo)
 	Qoder           = mustBitmap(qoder)

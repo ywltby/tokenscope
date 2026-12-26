@@ -26,7 +26,7 @@ type rejectedFile struct {
 
 func validateBeforeDedupe(app model.AgentKind) bool {
 	switch app {
-	case model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.DeepSeekHarness, model.MiMo, model.Qoder, model.QoderCN:
+	case model.ClaudeCode, model.Codex, model.WorkBuddy, model.WorkBuddyAI, model.AntigravityCLI, model.AntigravityIDE, model.CodeBuddyCLI, model.DeepSeekHarness, model.MiMo, model.Qoder, model.QoderCN, model.OpenCode:
 		return true
 	}
 	return false
@@ -96,7 +96,7 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 	pending := make([]eventAndCopies, len(result.Events), len(result.Events)+len(result.AntigravityObservations))
 	for i, e := range result.Events {
 		pending[i].event = e
-		if e.Agent == model.ZCode || e.Agent == model.MiMo {
+		if e.Agent == model.ZCode || e.Agent == model.MiMo || e.Agent == model.OpenCode {
 			// Discovery supplies database observations in source preference order.
 			pending[i].databaseOrder = i + 1
 		}
@@ -221,7 +221,7 @@ func buildNativeBatchWithModels(input []model.UsageEvent, projection func(model.
 }
 
 func nativeWrite(e model.UsageEvent) history.EventWrite {
-	if e.Agent == model.MiMo || e.Agent == model.ZCode || e.Agent == model.DeepSeekHarness {
+	if e.Agent == model.MiMo || e.Agent == model.ZCode || e.Agent == model.DeepSeekHarness || e.Agent == model.OpenCode {
 		// The adapter already froze the canonical path. Never probe it again
 		// while preparing a row from that immutable snapshot.
 		e.SourcePath = strings.ToLower(e.SourcePath)
@@ -254,6 +254,9 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 	} else if e.Agent == model.AntigravityIDE {
 		w.SourceFile = e.SourcePath
 		w.ModelMissing = e.ModelMissing
+	} else if e.Agent == model.OpenCode {
+		w.SourceFile, w.SourceUpdatedMS, w.ModelMissing = e.SourcePath, e.OpenCodeUpdatedMS, e.ModelMissing
+		w.ModelIdentity = modelid.MiMoIdentity(e.Model, e.ModelMissing)
 	} else if e.Agent == model.ZCode {
 		w.SourceFile = e.SourcePath
 		if e.ZCodeSessionPresent && e.SessionID == "" {
@@ -270,7 +273,7 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 			w.ModelIdentity = modelid.RouteKey(e.Model)
 		}
 	}
-	if (e.Agent == model.MiMo || e.Agent == model.AntigravityCLI || e.Agent == model.AntigravityIDE || e.Agent == model.ZCode || e.Agent == model.DeepSeekHarness || e.Agent == model.Qoder || e.Agent == model.QoderCN) && e.Project == model.UnknownProject {
+	if (e.Agent == model.OpenCode || e.Agent == model.MiMo || e.Agent == model.AntigravityCLI || e.Agent == model.AntigravityIDE || e.Agent == model.ZCode || e.Agent == model.DeepSeekHarness || e.Agent == model.Qoder || e.Agent == model.QoderCN) && e.Project == model.UnknownProject {
 		w.ProjectKey = nil
 	}
 	strong := addNativeIdentity(&w, e)

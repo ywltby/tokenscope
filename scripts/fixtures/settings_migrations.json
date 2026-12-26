@@ -893,6 +893,12 @@
           "path": "sources.qoder_cn.enabled",
           "value": true,
           "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.opencode.enabled",
+          "value": true,
+          "allow_missing": true
         }
       ]
     },
@@ -957,6 +963,12 @@
           "path": "sources.qoder_cn.enabled",
           "value": true,
           "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.opencode.enabled",
+          "value": true,
+          "allow_missing": true
         }
       ]
     },
@@ -1009,6 +1021,12 @@
           "path": "sources.qoder_cn.enabled",
           "value": true,
           "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.opencode.enabled",
+          "value": true,
+          "allow_missing": true
         }
       ]
     },
@@ -1055,6 +1073,12 @@
           "path": "sources.qoder_cn.enabled",
           "value": true,
           "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.opencode.enabled",
+          "value": true,
+          "allow_missing": true
         }
       ]
     },
@@ -1089,6 +1113,12 @@
           "path": "sources.qoder_cn.enabled",
           "value": true,
           "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.opencode.enabled",
+          "value": true,
+          "allow_missing": true
         }
       ]
     },
@@ -1117,6 +1147,12 @@
           "path": "sources.qoder_cn.enabled",
           "value": true,
           "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.opencode.enabled",
+          "value": true,
+          "allow_missing": true
         }
       ]
     },
@@ -1139,6 +1175,12 @@
           "path": "sources.qoder_cn.enabled",
           "value": true,
           "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.opencode.enabled",
+          "value": true,
+          "allow_missing": true
         }
       ]
     },
@@ -1153,6 +1195,12 @@
         {
           "kind": "default",
           "path": "sources.qoder_cn.enabled",
+          "value": true,
+          "allow_missing": true
+        },
+        {
+          "kind": "default",
+          "path": "sources.opencode.enabled",
           "value": true,
           "allow_missing": true
         }

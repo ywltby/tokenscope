@@ -38,6 +38,8 @@ func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
 		filepath.Join(synthetic, ".codebuddy", "projects"),
 		filepath.Join(profile, ".zcode"), filepath.Join(synthetic, ".dsh"), filepath.Join(synthetic, "dsh-custom"),
 		filepath.Join(profile, ".local", "share", "mimocode"),
+		filepath.Join(profile, ".local", "share", "opencode"),
+		filepath.Join(synthetic, "xdg", "opencode"),
 		filepath.Join(synthetic, "mimo-custom", "data", "mimocode.db"),
 		filepath.Join(synthetic, "xdg", "mimocode"),
 		customDB,
@@ -62,7 +64,7 @@ func TestValidateProtectedRootEvenWithOverriddenProfile(t *testing.T) {
 
 func TestPaddedDatabaseOverridesAreProtectedBeforeAcceptingRoots(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
-	for _, key := range []string{"ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB", "MIMOCODE_DB"} {
+	for _, key := range []string{"ZCODE_SESSION_DB_PATH", "ZCODE_SESSION_DB", "MIMOCODE_DB", "OPENCODE_DB"} {
 		t.Run(key, func(t *testing.T) {
 			db := filepath.Join(root, "custom database.sqlite")
 			t.Setenv(key, " \t"+db+"\u00a0")

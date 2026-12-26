@@ -29,11 +29,11 @@ func (p *Pricing) UsageModelKey(agent model.AgentKind, raw string, missing bool)
 	if (agent == model.Qoder || agent == model.QoderCN) && (!missing || agent.HasModelLabel(raw, missing)) {
 		return modelid.RouteKey(raw)
 	}
-	if (agent == model.MiMo || agent == model.Qoder || agent == model.QoderCN) && missing {
+	if (agent == model.MiMo || agent == model.OpenCode || agent == model.Qoder || agent == model.QoderCN) && missing {
 		return modelid.MissingKey
 	}
 	key := p.StatsModelKey(raw)
-	if agent == model.MiMo {
+	if agent == model.MiMo || agent == model.OpenCode {
 		switch key {
 		case "":
 			return modelid.MiMoLiteralKey(raw)
