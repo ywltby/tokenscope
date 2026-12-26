@@ -106,6 +106,34 @@ func TestQoderRequestCountEnrichmentAndStorage(t *testing.T) {
 	}
 }
 
+func TestQoderReplayFillsRequestUsageWithoutChangingKnownFacts(t *testing.T) {
+	db, ctx := openFixtureHistory(t)
+	row := qoderWrite(model.QoderCN, "s", "seg", "p", "C:/repo", time.Unix(99, 0).UTC(), 1, 10, 5, 0, 0)
+	row.ObservedRequests = 2
+	row.ModelRaw, row.ModelIdentity = "Auto", "old"
+	write := func(w EventWrite, update, conflict int) {
+		t.Helper()
+		sum, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{w}, nil, nil)
+		if err != nil || int(sum.Updated) != update || int(sum.Conflicts) != conflict {
+			t.Fatal(sum, err)
+		}
+	}
+	write(row, 0, 0)
+	row.ModelRaw, row.ModelIdentity = "auto", "raw"
+	row.RequestUsage = `[{"model":"auto"},{"model":"auto"}]`
+	write(row, 1, 0)
+	row.RequestUsage = `[{"model":"auto","input":7,"output":4,"known":true},{"model":"auto","input":3,"output":1,"known":true}]`
+	write(row, 1, 0)
+	write(row, 0, 0)
+	bad := row
+	bad.RequestUsage = `[{"model":"auto","input":8,"output":4,"known":true},{"model":"auto","input":2,"output":1,"known":true}]`
+	write(bad, 0, 1)
+	bad.ObservedRequests++
+	bad.RequestUsage = `[{"model":"dfmodel"},{"model":"auto"},{"model":"auto"}]`
+	write(bad, 0, 1)
+	write(row, 0, 0)
+}
+
 func TestQoderSessionGrowthStaleConflictAndAppIsolation(t *testing.T) {
 	db, ctx := openFixtureHistory(t)
 	blockCorrectionBackup(t, db) // Normal session progress must update in place without backup.

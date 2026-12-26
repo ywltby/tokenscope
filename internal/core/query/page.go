@@ -119,29 +119,32 @@ type ModelFilterMigration struct {
 }
 
 type EventRow struct {
-	TS                string              `json:"ts"`
-	RecordID          string              `json:"record_id"`
-	Cursor            string              `json:"cursor"`
-	RowID             string              `json:"row_id"`
-	Agent             model.AgentKind     `json:"agent"`
-	Model             string              `json:"model"`
-	ModelMissing      bool                `json:"model_missing,omitempty"`
-	ObservedRequests  int64               `json:"observed_requests,omitempty"`
-	CWDEvidence       string              `json:"cwd_evidence,omitempty"`
-	SessionID         string              `json:"session_id"`
-	Project           string              `json:"project"`
-	SessionInitialCWD *string             `json:"session_initial_cwd"`
-	EventCWD          *string             `json:"event_cwd"`
-	Input             bigint.BigUint      `json:"input"`
-	Output            bigint.BigUint      `json:"output"`
-	CacheWrite        bigint.BigUint      `json:"cache_write"`
-	CacheRead         bigint.BigUint      `json:"cache_read"`
-	CacheWrite5m      *bigint.BigUint     `json:"cache_write_5m,omitempty"`
-	CacheWrite1h      *bigint.BigUint     `json:"cache_write_1h,omitempty"`
-	CostUSD           *decimal.Decimal    `json:"cost_usd"`
-	CostBreakdown     *EventCostBreakdown `json:"cost_breakdown"`
-	Rollup            *RollupRowMeta      `json:"rollup,omitempty"`
-	CoveredByRollup   *string             `json:"covered_by_rollup,omitempty"`
+	TS                string                 `json:"ts"`
+	RecordID          string                 `json:"record_id"`
+	Cursor            string                 `json:"cursor"`
+	RowID             string                 `json:"row_id"`
+	Agent             model.AgentKind        `json:"agent"`
+	Model             string                 `json:"model"`
+	ModelMissing      bool                   `json:"model_missing,omitempty"`
+	ObservedRequests  int64                  `json:"observed_requests,omitempty"`
+	RequestUsage      []model.SessionRequest `json:"request_usage,omitempty"`
+	SessionTotal      *model.TokenCounts     `json:"session_total,omitempty"`
+	PartialUsage      bool                   `json:"partial_usage,omitempty"`
+	CWDEvidence       string                 `json:"cwd_evidence,omitempty"`
+	SessionID         string                 `json:"session_id"`
+	Project           string                 `json:"project"`
+	SessionInitialCWD *string                `json:"session_initial_cwd"`
+	EventCWD          *string                `json:"event_cwd"`
+	Input             bigint.BigUint         `json:"input"`
+	Output            bigint.BigUint         `json:"output"`
+	CacheWrite        bigint.BigUint         `json:"cache_write"`
+	CacheRead         bigint.BigUint         `json:"cache_read"`
+	CacheWrite5m      *bigint.BigUint        `json:"cache_write_5m,omitempty"`
+	CacheWrite1h      *bigint.BigUint        `json:"cache_write_1h,omitempty"`
+	CostUSD           *decimal.Decimal       `json:"cost_usd"`
+	CostBreakdown     *EventCostBreakdown    `json:"cost_breakdown"`
+	Rollup            *RollupRowMeta         `json:"rollup,omitempty"`
+	CoveredByRollup   *string                `json:"covered_by_rollup,omitempty"`
 }
 
 type EventCostBreakdown struct {
@@ -373,10 +376,32 @@ func (s *Snapshot) events(ctx context.Context, filter EventFilter) (EventList, e
 		limit = min(1000, *filter.Limit)
 	}
 	out.Rows = make([]EventRow, 0, min(limit, len(s.rows)+len(s.drill)))
+	matchingPart := func(e model.UsageEvent) *model.ModelUsage {
+		if modelKey != nil && e.SessionUsage != nil && len(e.SessionUsage.Models) > 1 {
+			for i, part := range e.SessionUsage.Models {
+				if s.Pricing().UsageModelKey(e.Agent, part.Model, true) == *modelKey {
+					return &e.SessionUsage.Models[i]
+				}
+			}
+		}
+		return nil
+	}
 	addEvent := func(i int, item history.QueryEvent) error {
 		row, err := s.eventRow(&s.rows[i], item.Event, drill)
 		if err != nil {
 			return err
+		}
+		if part := matchingPart(item.Event); part != nil {
+			total := item.Event.TokenCounts()
+			row.SessionTotal = &total
+			row.Model, row.ObservedRequests, row.PartialUsage = part.Model, part.Requests, part.Partial
+			row.setTokens(part.Tokens.ToBig())
+			row.RequestUsage = make([]model.SessionRequest, 0, part.Requests)
+			for _, detail := range item.Event.SessionUsage.Rows {
+				if detail.Model == part.Model {
+					row.RequestUsage = append(row.RequestUsage, detail)
+				}
+			}
 		}
 		out.Rows = append(out.Rows, row)
 		return nil
@@ -411,7 +436,7 @@ func (s *Snapshot) events(ctx context.Context, filter EventFilter) (EventList, e
 		err = s.forEachEvent(ctx, 0, len(s.rows), func(i int, item history.QueryEvent) error {
 			e := item.Event
 			if filter.Day != nil && civilDate(e.TS.In(s.Timezone())) != *filter.Day ||
-				modelKey != nil && s.Pricing().UsageModelKey(e.Agent, e.Model, e.ModelMissing) != *modelKey ||
+				modelKey != nil && matchingPart(e) == nil && s.Pricing().UsageModelKey(e.Agent, e.Model, e.ModelMissing) != *modelKey ||
 				filter.Project != nil && e.Project != *filter.Project {
 				return nil
 			}
@@ -466,6 +491,9 @@ func (s *Snapshot) eventRow(idx *rowIndex, e model.UsageEvent, drill string) (Ev
 		Cursor: cursor, RowID: "event:" + strconv.FormatInt(idx.ID, 10),
 		Agent: e.Agent, Model: e.Model, SessionID: e.SessionID, Project: e.Project,
 		SessionInitialCWD: e.SessionInitialCWD, EventCWD: e.EventCWD, ModelMissing: e.ModelMissing, ObservedRequests: e.ObservedRequests, CWDEvidence: e.CWDEvidence}
+	if e.SessionUsage != nil {
+		r.RequestUsage = e.SessionUsage.Rows
+	}
 	r.setTokens(e.TokenCounts().ToBig())
 	if e.ModelMissing {
 		return r, nil

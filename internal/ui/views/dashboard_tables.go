@@ -2,6 +2,7 @@ package views
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/ywltby/tokenscope/internal/app/controller"
@@ -10,7 +11,6 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/bigint"
 	"github.com/ywltby/tokenscope/internal/core/decimal"
 	"github.com/ywltby/tokenscope/internal/core/model"
-	"github.com/ywltby/tokenscope/internal/core/modelid"
 	"github.com/ywltby/tokenscope/internal/core/pricing"
 	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/ui/components"
@@ -22,6 +22,16 @@ import (
 // and charts continue to use the original mutually exclusive buckets.
 func totalInput(input, write, read bigint.BigUint) bigint.BigUint {
 	return input.Add(write).Add(read)
+}
+
+func usageCell(value bigint.BigUint, partial bool) string {
+	if partial {
+		if value.IsZero() {
+			return "—"
+		}
+		return "≥" + format.TokenCount(value)
+	}
+	return format.TokenCount(value)
 }
 
 func decimalText(v *decimal.Decimal) string {
@@ -136,13 +146,13 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 		case groupNameColumn:
 			return displayGroupLabel(g, by, m)
 		case groupInputColumn:
-			return format.TokenCount(totalInput(g.Tokens.Input, g.Tokens.CacheWrite, g.Tokens.CacheRead))
+			return usageCell(totalInput(g.Tokens.Input, g.Tokens.CacheWrite, g.Tokens.CacheRead), g.PartialUsage)
 		case groupOutputColumn:
-			return format.TokenCount(g.Tokens.Output)
+			return usageCell(g.Tokens.Output, g.PartialUsage)
 		case groupWriteColumn:
-			return format.TokenCount(g.Tokens.CacheWrite)
+			return usageCell(g.Tokens.CacheWrite, g.PartialUsage)
 		case groupReadColumn:
-			return format.TokenCount(g.Tokens.CacheRead)
+			return usageCell(g.Tokens.CacheRead, g.PartialUsage)
 		case groupRequestsColumn:
 			return format.Count(g.Requests)
 		default:
@@ -185,6 +195,12 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			}
 		})
 	}}, func() {
+		for _, g := range groups {
+			if g.PartialUsage {
+				ui.Text(c, m.UnassignedUsage()).FillWidth().TextColor(p.TextSecondary)
+				break
+			}
+		}
 		components.ScrollTable(c.Key("groups"), &v.groupTable, components.ScrollTableOptions{
 			Key: fmt.Sprintf("groups/%d", v.groupSelection), Label: m.Aggregation(), Revision: d.Query.QueryID, Columns: columns, Rows: len(groups),
 			Dark: dark, MaxHeight: min(420, height*.58), ShowChevron: by != aggregate.ByModel, OnSelect: selectGroup,
@@ -244,6 +260,9 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 				return row.TS + "\n" + m.Covered()
 			}
 			if row.Agent == model.Qoder || row.Agent == model.QoderCN {
+				if row.SessionTotal != nil {
+					return row.TS + "\n" + m.ModelRequests(format.Count(uint64(row.ObservedRequests)))
+				}
 				if row.ObservedRequests == 1 {
 					return row.TS + "\n" + m.SessionSingle()
 				}
@@ -260,12 +279,6 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			return appName(row.Agent)
 		case 2:
 			if row.Agent.HasModelLabel(row.Model, row.ModelMissing) {
-				if row.Model == model.MixedModels {
-					return m.MixedModels()
-				}
-				if label := modelid.RouteLabel(row.Model); label != row.Model {
-					return label + "\n" + row.Model
-				}
 				return row.Model
 			}
 			if row.ModelMissing {
@@ -281,13 +294,13 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			}
 			return row.Project
 		case 4:
-			return format.TokenCount(totalInput(row.Input, row.CacheWrite, row.CacheRead))
+			return usageCell(totalInput(row.Input, row.CacheWrite, row.CacheRead), row.PartialUsage)
 		case 5:
-			return format.TokenCount(row.Output)
+			return usageCell(row.Output, row.PartialUsage)
 		case 6:
-			return format.TokenCount(row.CacheWrite)
+			return usageCell(row.CacheWrite, row.PartialUsage)
 		case 7:
-			return format.TokenCount(row.CacheRead)
+			return usageCell(row.CacheRead, row.PartialUsage)
 		default:
 			return format.Money(eventCost(row, m, lang).Amount, format.Request, displayLocale(lang))
 		}
@@ -332,6 +345,19 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			CellText: func(row, col int) string { return cell(rows[row], col) },
 			Cell: func(i, col int) {
 				row := rows[i]
+				if col == 0 && len(row.RequestUsage) > 0 {
+					helpPopover(c.Key("requests/"+row.RowID), p, cell(row, col), m.RequestUsage(), 13, true, func() {
+						if row.SessionTotal != nil {
+							ui.Text(c, m.FullSessionUsage()+" · "+usageText(m, *row.SessionTotal)).FillWidth().Selectable()
+						}
+						ui.Text(c, m.RequestUsage()).FontWeight(600)
+						for offset := 0; offset < len(row.RequestUsage); offset += 32 {
+							chunk := row.RequestUsage[offset:min(len(row.RequestUsage), offset+32)]
+							ui.Text(c, requestUsageText(m, chunk, offset)).FillWidth().FontSize(13).FontFeatures("tnum").Selectable()
+						}
+					})
+					return
+				}
 				if col == 3 && row.Agent == model.MiMo && row.Rollup == nil {
 					detail := miMoWorkspace(row, m)
 					helpPopover(c.Key("workspace/"+row.RowID), p, cell(row, col), detail, 13, true, func() {
@@ -352,6 +378,33 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			},
 		})
 	})
+}
+
+func usageText(m locales.Messages, counts model.TokenCounts) string {
+	return fmt.Sprintf("%s %s · %s %s · %s %s · %s %s", m.Input(), format.Count(counts.PromptTokens()), m.Output(), format.Count(counts.Output), m.CacheWrite(), format.Count(counts.CacheWrite), m.CacheRead(), format.Count(counts.CacheRead))
+}
+
+func requestUsageText(m locales.Messages, rows []model.SessionRequest, offset int) string {
+	var text strings.Builder
+	for i, r := range rows {
+		if i > 0 {
+			text.WriteByte('\n')
+		}
+		id := r.Model
+		if id == "" {
+			id = m.UnknownModel()
+		}
+		fmt.Fprintf(&text, "%d · %s · ", offset+i+1, id)
+		switch {
+		case r.Known:
+			text.WriteString(usageText(m, r.Counts()))
+		case r.Prompt > 0:
+			fmt.Fprintf(&text, "%s %s · %s —", m.Input(), format.Count(r.Prompt), m.Output())
+		default:
+			text.WriteString(m.UsageUnavailable())
+		}
+	}
+	return text.String()
 }
 
 func miMoWorkspace(row query.EventRow, m locales.Messages) string {

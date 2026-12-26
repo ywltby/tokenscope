@@ -56,7 +56,7 @@ func TestQoderTranscriptCountsAndModels(t *testing.T) {
 			t.Fatalf("want %d requests and 230 tokens, got %+v", want, rep.Totals)
 		}
 		g := rep.DataGroups()[0]
-		if g.Label == nil || *g.Label != "Auto" || g.Key == modelid.MissingKey || g.Requests != want || !g.UnknownPricing {
+		if g.Label == nil || *g.Label != "auto" || g.Key == modelid.MissingKey || g.Requests != want || !g.UnknownPricing {
 			t.Fatalf("unexpected group %+v", g)
 		}
 		page, err := svc.QueryEvents(ctx, rep.QueryID, query.EventFilter{Model: &g.Key})
@@ -66,7 +66,7 @@ func TestQoderTranscriptCountsAndModels(t *testing.T) {
 		var count int64
 		for _, r := range page.Rows {
 			count += r.ObservedRequests
-			if r.Model != "Auto" || r.CostUSD != nil || r.CostBreakdown != nil {
+			if r.Model != "auto" || r.CostUSD != nil || r.CostBreakdown != nil {
 				t.Fatalf("route lost or priced: %+v", r)
 			}
 		}
@@ -84,4 +84,48 @@ func TestQoderTranscriptCountsAndModels(t *testing.T) {
 	opts.Timezone = &zone
 	opts.Range = timeutil.QueryRangeOptions{From: &day, To: &day}
 	check(5)
+}
+
+func TestQoderRawModelsKeepSessionUsage(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	key := testQoderKey(41)
+	ring, err := qoder.NewStaticKeyRing(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := qoder.WithKeyRing(t.Context(), ring)
+	projects := filepath.Join(root, "qoder-cn", "projects")
+	opts := SummaryOptions{DataDir: filepath.Join(root, "data"), Settings: qoderSettings(true), By: aggregate.ByModel, RequireNewRound: true, SourcePlans: []SourcePlan{{Agent: model.QoderCN, Root: projects}}}
+	writeQoderStateFixture(t, projects, "p", "s", key, "C:/repo", []string{"C:/repo"}, "", 1, "2026-12-25T08:00:00Z", 100, 5, 40, 10)
+	path := filepath.Join(projects, "p", "s.jsonl")
+	const raw = `{"type":"assistant","sessionId":"s","message":{"id":"a","model":"dfmodel","usage":{"input_tokens":60,"cache_read_input_tokens":30,"cache_creation_input_tokens":5,"output_tokens":4}}}
+{"type":"assistant","sessionId":"s","message":{"id":"b","model":"auto","usage":{"input_tokens":40,"cache_read_input_tokens":10,"cache_creation_input_tokens":0,"output_tokens":6}}}
+`
+	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		svc := NewService(ServiceConfig{})
+		defer svc.Close()
+		rep, err := svc.Summary(ctx, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer svc.Release(rep.QueryID)
+		if rep.Totals.Tokens.Total().String() != "115" || rep.Totals.Requests != 2 || len(rep.DataGroups()) != 2 {
+			t.Fatalf("want 2 IDs and 115 tokens: %+v", rep.DataGroups())
+		}
+		for _, g := range rep.DataGroups() {
+			if g.Label == nil || g.Requests != 1 || g.Tokens.Total().String() != map[string]string{"dfmodel": "69", "auto": "46"}[*g.Label] {
+				t.Fatalf("unexpected per-ID usage %+v", g)
+			}
+			page, err := svc.QueryEvents(ctx, rep.QueryID, query.EventFilter{Model: &g.Key})
+			if err != nil || page.Total != 1 || len(page.Rows) != 1 || page.Rows[0].Model != *g.Label || page.Rows[0].ObservedRequests != 1 || page.Rows[0].Output.String() != g.Tokens.Output.String() ||
+				len(page.Rows[0].RequestUsage) != 1 || page.Rows[0].SessionTotal == nil || page.Rows[0].SessionTotal.Total().String() != "115" {
+				t.Fatalf("bad model drill: %+v %v", page, err)
+			}
+		}
+	}
+	check()
+	check()
 }

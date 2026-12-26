@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 11
+	SchemaVersion    = 12
 	ParserRevision   = 3
 	IdentityRevision = 1
 )
@@ -87,6 +87,14 @@ WHERE key IN ('generation','parser_revision','identity_revision','created_utc','
 			}
 		case 5:
 			err = ensureEventColumns(ctx, tx, "cache_write_5m TEXT", "cache_write_1h TEXT")
+		case 12:
+			err = ensureEventColumns(ctx, tx, "request_usage TEXT NOT NULL DEFAULT ''")
+			if err == nil {
+				// The previous synthetic label carried no request ID. A replay
+				// of the transcript can supply the original IDs after migration.
+				_, err = tx.ExecContext(ctx, `UPDATE usage_events SET model_raw='unknown', model_identity='unknown'
+					WHERE app IN ('qoder','qoder-cn') AND model_missing=1 AND model_raw='<mixed>'`)
+			}
 		case 11:
 			err = ensureEventColumns(ctx, tx, "observed_requests INTEGER NOT NULL DEFAULT 0 CHECK (observed_requests >= 0)")
 		case 9:
@@ -230,7 +238,7 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, maxEventIDKey, strconv.For
 	return err
 }
 
-var schemaMigrations = [...]string{schemaV1, schemaV2, schemaV3, schemaV4, "", schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, ""}
+var schemaMigrations = [...]string{schemaV1, schemaV2, schemaV3, schemaV4, "", schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, "", ""}
 
 // The migration SQL follows the v0.11.0 Rust history.rs (566b266). Do
 // not collapse the data migrations into the final sqlc reference DDL.

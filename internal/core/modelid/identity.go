@@ -77,20 +77,6 @@ func MiMoLiteralKey(raw string) string {
 
 const routePrefix = "qoder:route-label:"
 
-// RouteLabel is the selector name, never a claim about the backend version.
-// Keep the raw key in history, filters and details. See stats-semantics §2.10.
-func RouteLabel(raw string) string {
-	switch raw {
-	case "dfmodel":
-		return "DeepSeek-Flash"
-	case "qfmodel":
-		return "Qwen3.8-Flash"
-	case "gfmodel":
-		return "GLM-5.3-Flash"
-	}
-	return raw
-}
-
 func IsRouteKey(key string) bool { return strings.HasPrefix(key, routePrefix) }
 
 func RouteKey(label string) string {

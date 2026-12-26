@@ -12,7 +12,7 @@ import (
 
 func TestTranscriptAnchorAndStreaming(t *testing.T) {
 	const lines = `{"sessionId":"session","type":"assistant","message":{"id":"a","model":"auto"}}
-{"sessionId":"session","type":"assistant","requestTokenAnchor":{"requestId":"req1"},"message":{"id":"a","model":"Auto"}}
+{"sessionId":"session","type":"assistant","requestTokenAnchor":{"requestId":"req1"},"message":{"id":"a","model":"auto"}}
 {"sessionId":"session","type":"assistant","requestTokenAnchor":{"requestId":"req1"},"message":{"id":"b","model":"auto"}}
 {"sessionId":"session","type":"assistant","requestId":"req2","message":{"model":"auto"}}
 {"sessionId":"session","type":"assistant","message":{"id":"c","model":"claude-sonnet-4-5","usage":{"request_id":"req3"}}}
@@ -25,10 +25,10 @@ func TestTranscriptAnchorAndStreaming(t *testing.T) {
 		count int64
 		label string
 	}{
-		{"req1", 1, "Auto"}, {"req2", 2, "Auto"}, {"", 3, model.MixedModels}, {"req3", 3, model.MixedModels},
+		{"req1", 1, "auto"}, {"req2", 2, "auto"}, {"", 3, "claude-sonnet-4-5"}, {"req3", 3, "claude-sonnet-4-5"},
 	} {
 		got, err := ReadTranscript(t.Context(), strings.NewReader(lines), "session", tc.last)
-		if err != nil || got.Requests != tc.count || got.Model != tc.label {
+		if err != nil || int64(len(got.Rows)) != tc.count || got.Rows[len(got.Rows)-1].Model != tc.label {
 			t.Errorf("last %s: %+v err=%v", tc.last, got, err)
 		}
 	}
@@ -40,32 +40,46 @@ func TestTranscriptAnchorAndStreaming(t *testing.T) {
 }
 
 func TestSessionSelectionEvidence(t *testing.T) {
-	// A single visible Auto selection can route to several internal codes.
-	for _, tc := range []struct{ credits, want string }{
-		{`{"byModel":{"qmodel_latest":{},"hmodel":{}}}`, "Auto"},
-		{`{"byModel":{"vendor/model-a":{},"vendor/model-b":{}}}`, model.MixedModels},
-	} {
-		if got, missing := sessionModel(json.RawMessage(tc.credits), "Auto"); got != tc.want || !missing {
-			t.Errorf("route evidence %s: %s, %v", tc.credits, got, missing)
+	for _, raw := range []string{"auto", "Auto", "dfmodel", "QfModel", "org/Model-V1.2", "GFModel", "qmodel_latest_preview"} {
+		usage, _ := model.NewSessionUsage([]model.SessionRequest{{Model: raw}}, model.TokenCounts{Input: 1})
+		got, missing := sessionModel(json.RawMessage(`{"byModel":{"backend-other":{}}}`), usage)
+		if got != raw || missing != (raw != "org/Model-V1.2") {
+			t.Errorf("got %q (unpriced %v) for %q", got, missing, raw)
 		}
 	}
-	const concrete = "channel/vendor-v1"
-	for _, tc := range []struct {
-		ledger, observed, want string
-		unpriced               bool
-	}{
-		{"auto", "", "Auto", true}, {"fast", "", "Fast", true}, {"unknown", "", model.UnknownModel, true},
-		{"dfmodel", "Auto", "Auto", true}, {"qfmodel", concrete, concrete, false},
-		{concrete, "Auto", concrete, false}, {concrete, "other-v2", model.MixedModels, true},
-		{concrete, model.MixedModels, model.MixedModels, true},
-		{"qmodel_latest", "", "qmodel_latest", true}, {"dmodel", "", "dmodel", true},
-		{"qmodel_38max", "", "qmodel_38max", true}, {"gmodel_latest", "", "gmodel_latest", true},
-		{"qfmodel", model.MixedModels, model.MixedModels, true},
-	} {
-		credits, _ := json.Marshal(map[string]any{"byModel": map[string]any{tc.ledger: 1}})
-		got, unpriced := sessionModel(credits, tc.observed)
-		if got != tc.want || unpriced != tc.unpriced {
-			t.Errorf("%+v: got %q (unpriced %v)", tc, got, unpriced)
+}
+
+func TestTranscriptLatestAndMalformedUsage(t *testing.T) {
+	const raw = `{"sessionId":"s","type":"assistant","message":{"id":"a","model":"dfmodel","usage":{"request_id":"r1","input_tokens":-1}}}
+{"sessionId":"s","type":"assistant","message":{"id":"b","model":"auto","usage":{"request_id":"r2","input_tokens":0}}}
+{"sessionId":"s","type":"assistant","message":{"id":"c","model":"other"}}`
+	data, err := ReadTranscript(t.Context(), strings.NewReader(raw), "s", "r2")
+	if err != nil || len(data.Rows) != 2 || data.Rows[0].Model != "dfmodel" {
+		t.Fatalf("bad optional counters hid request or changed cutoff: %+v %v", data, err)
+	}
+	total := model.TokenCounts{Input: 60, CacheRead: 40, CacheWrite: 5, Output: 10}
+	usage := data.usage(total, TokenUsage{InputTokens: 40, CacheReadInputTokens: 10, OutputTokens: 6})
+	if usage.Rows[0].Known || !usage.Rows[1].Known || usage.Rows[1].Model != "auto" ||
+		usage.Rows[1].Counts().Total().String() != "46" || usage.Remainder.Total().String() != "69" {
+		t.Fatal(usage)
+	}
+	if got := data.usage(total, TokenUsage{InputTokens: 110}); got.Rows[1].Known || got.Remainder != total {
+		t.Fatal(got)
+	}
+}
+
+func TestTranscriptInputRequiresLedgerAgreement(t *testing.T) {
+	const log = `{"type":"runtime-config","contextWindow":1000000}
+{"sessionId":"s","type":"assistant","message":{"id":"a","model":"qfmodel","usage":{"context_usage_ratio":0.123456}}}
+{"sessionId":"s","type":"assistant","message":{"id":"b","model":"qfmodel","usage":{"context_usage_ratio":0.001}}}`
+	data, err := ReadTranscript(t.Context(), strings.NewReader(log), "s", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []uint64{124456, 124457} {
+		usage := data.usage(model.TokenCounts{Input: input - 100, CacheRead: 100, Output: 60}, TokenUsage{})
+		if (input == 124456) != (usage.Rows[0].Prompt == 123456 && usage.Rows[1].Prompt == 1000) || usage.Rows[0].Known {
+			t.Fatal(usage.Rows)
 		}
 	}
 }

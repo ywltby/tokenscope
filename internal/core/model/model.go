@@ -53,10 +53,6 @@ const (
 
 func (a AgentKind) String() string { return string(a) }
 
-// MixedModels denotes an unsplittable session with more than one selection.
-// Only meaningful with ModelMissing, never a price lookup key.
-const MixedModels = "<mixed>"
-
 // HasModelLabel distinguishes a recorded routing label from a missing ID.
 func (a AgentKind) HasModelLabel(raw string, missing bool) bool {
 	return (a == Qoder || a == QoderCN) && missing && raw != "" && !a.IsUnknownModel(raw)
@@ -194,6 +190,7 @@ type UsageEvent struct {
 	// ObservedRequests is the deduplicated transcript count for a cumulative event.
 	// Zero means there was no request evidence, so a nonzero event counts once.
 	ObservedRequests int64
+	SessionUsage     *SessionUsage `json:"-"`
 }
 
 // MiMoWorkspaceContext is transient input for repairing pruned rows during

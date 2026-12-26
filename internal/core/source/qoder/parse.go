@@ -3,6 +3,7 @@ package qoder
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -11,7 +12,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source/projectpath"
 )
 
-const ParseRevision = "qoder-state-v3"
+const ParseRevision = "qoder-state-v4"
 
 // AgentKind returns the core model identifier corresponding to App.
 func (a App) AgentKind() (model.AgentKind, error) {
@@ -83,13 +84,15 @@ func ParseSession(s Session) (model.UsageEvent, bool, error) {
 		}
 	}
 
-	rawModel, modelMissing := sessionModel(s.Usage.Credits, s.Transcript.Model)
+	details := s.Transcript.usage(counts, s.Usage.Latest)
+	rawModel, modelMissing := sessionModel(s.Usage.Credits, details)
 	return model.UsageEvent{
 		TS:                ts,
 		Agent:             agent,
 		Model:             rawModel,
 		ModelMissing:      modelMissing,
-		ObservedRequests:  s.Transcript.Requests,
+		ObservedRequests:  int64(len(s.Transcript.Rows)),
+		SessionUsage:      details,
 		SessionID:         sessionID,
 		RecordID:          segmentKey,
 		Project:           project,
@@ -104,29 +107,11 @@ func ParseSession(s Session) (model.UsageEvent, bool, error) {
 	}, true, nil
 }
 
-// ModelMissing means there is no single priceable model. Keep the source
-// selection for display without using a routing mode as a pricing identity.
+// Preserve case and punctuation. Only the renderer adds line breaks.
 func modelLabel(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if strings.ContainsAny(raw, "<>") || strings.ContainsFunc(raw, unicode.IsControl) {
 		return ""
-	}
-	switch strings.ToLower(raw) {
-	case "", "unknown", "none", "default", "null":
-		return ""
-	case "auto":
-		return "Auto"
-	case "fast":
-		return "Fast"
-	case "ultimate":
-		return "Ultimate"
-	case "performance":
-		return "Performance"
-	case "efficient":
-		return "Efficient"
-	}
-	if isInternalCode(raw) {
-		return strings.ToLower(raw)
 	}
 	return raw
 }
@@ -142,54 +127,39 @@ func isInternalCode(raw string) bool {
 }
 
 func isRoute(label string) bool {
-	switch label {
-	case "Auto", "Fast", "Ultimate", "Performance", "Efficient", model.MixedModels:
+	switch strings.ToLower(label) {
+	case "auto", "fast", "ultimate", "performance", "efficient", "unknown", "none", "default", "null":
 		return true
 	}
 	return isInternalCode(label)
 }
 
-func sessionModel(credits json.RawMessage, observed string) (string, bool) {
-	if observed == model.MixedModels {
-		return model.MixedModels, true
+func sessionModel(credits json.RawMessage, details *model.SessionUsage) (string, bool) {
+	// Assistant IDs take precedence over billing-side routing keys.
+	var ids []string
+	if details != nil {
+		for _, part := range details.Models {
+			if part.Model != "" {
+				ids = append(ids, part.Model)
+			}
+		}
+		if len(ids) > 0 {
+			return strings.Join(ids, "\n"), len(details.Models) > 1 || isRoute(ids[0])
+		}
 	}
 	var payload struct {
 		ByModel map[string]json.RawMessage `json:"byModel"`
 	}
-	var ledger string
-	onlyCodes := true
 	if json.Unmarshal(credits, &payload) == nil {
 		for raw := range payload.ByModel {
-			candidate := modelLabel(raw)
-			if candidate == "" {
-				continue
-			}
-			onlyCodes = onlyCodes && isInternalCode(candidate)
-			if ledger == "" {
-				ledger = candidate
-			} else if ledger != candidate {
-				ledger = model.MixedModels
+			if id := modelLabel(raw); id != "" && !slices.Contains(ids, id) {
+				ids = append(ids, id)
 			}
 		}
 	}
-	// A visible mode can fan out to different internal routes. It does
-	// not identify a particular backend or justify a price.
-	if onlyCodes && isRoute(observed) && !isInternalCode(observed) {
-		return observed, true
-	}
-	switch {
-	case ledger == model.MixedModels:
-		return ledger, true
-	case ledger != "" && !isRoute(ledger):
-		if observed != "" && !isRoute(observed) && observed != ledger {
-			return model.MixedModels, true
-		}
-		return ledger, false
-	case observed != "":
-		return observed, isRoute(observed)
-	case ledger != "":
-		return ledger, true
-	default:
+	if len(ids) == 0 {
 		return model.UnknownModel, true
 	}
+	slices.Sort(ids)
+	return strings.Join(ids, "\n"), len(ids) > 1 || isRoute(ids[0])
 }

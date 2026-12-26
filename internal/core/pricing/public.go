@@ -26,7 +26,7 @@ func (p *Pricing) FallbackModelLabel(raw string) string {
 }
 
 func (p *Pricing) UsageModelKey(agent model.AgentKind, raw string, missing bool) string {
-	if agent.HasModelLabel(raw, missing) {
+	if (agent == model.Qoder || agent == model.QoderCN) && (!missing || agent.HasModelLabel(raw, missing)) {
 		return modelid.RouteKey(raw)
 	}
 	if (agent == model.MiMo || agent == model.Qoder || agent == model.QoderCN) && missing {

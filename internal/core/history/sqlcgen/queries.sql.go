@@ -98,13 +98,13 @@ const addEvent = `-- name: AddEvent :exec
 INSERT INTO usage_events (id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision,
   session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens,
   cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds,
-  observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests)
+  observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage)
 VALUES (?1, ?2, ?3, ?4, ?5,
   ?6, ?7, ?8, ?9,
   ?10, ?11, ?12, ?13,
   ?14, ?15, ?16, ?17,
   ?18, ?19, ?20, ?21,
-  ?22, ?23, ?24, ?25, ?26, ?27, ?28)
+  ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
 `
 
 type AddEventParams struct {
@@ -136,6 +136,7 @@ type AddEventParams struct {
 	CwdEvidence       string
 	SourceUpdatedMs   int64
 	ObservedRequests  int64
+	RequestUsage      string
 }
 
 func (q *Queries) AddEvent(ctx context.Context, arg AddEventParams) error {
@@ -168,6 +169,7 @@ func (q *Queries) AddEvent(ctx context.Context, arg AddEventParams) error {
 		arg.CwdEvidence,
 		arg.SourceUpdatedMs,
 		arg.ObservedRequests,
+		arg.RequestUsage,
 	)
 	return err
 }
@@ -686,7 +688,7 @@ func (q *Queries) DistinctQueryModelIdentities(ctx context.Context, arg Distinct
 }
 
 const fetchQueryEvents = `-- name: FetchQueryEvents :many
-SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests FROM usage_events WHERE id IN (/*SLICE:ids*/?) LIMIT 256
+SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage FROM usage_events WHERE id IN (/*SLICE:ids*/?) LIMIT 256
 `
 
 func (q *Queries) FetchQueryEvents(ctx context.Context, ids []int64) ([]UsageEvent, error) {
@@ -737,6 +739,7 @@ func (q *Queries) FetchQueryEvents(ctx context.Context, ids []int64) ([]UsageEve
 			&i.CwdEvidence,
 			&i.SourceUpdatedMs,
 			&i.ObservedRequests,
+			&i.RequestUsage,
 		); err != nil {
 			return nil, err
 		}
@@ -752,7 +755,7 @@ func (q *Queries) FetchQueryEvents(ctx context.Context, ids []int64) ([]UsageEve
 }
 
 const fetchQuerySummary = `-- name: FetchQuerySummary :many
-SELECT id, app, ts_seconds, ts_nanos, model_raw, model_missing, observed_requests, project_key, input_tokens, output_tokens,
+SELECT id, app, ts_seconds, ts_nanos, model_raw, model_missing, observed_requests, request_usage, project_key, input_tokens, output_tokens,
   cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
 FROM usage_events WHERE id IN (/*SLICE:ids*/?) LIMIT 256
 `
@@ -765,6 +768,7 @@ type FetchQuerySummaryRow struct {
 	ModelRaw         string
 	ModelMissing     int64
 	ObservedRequests int64
+	RequestUsage     string
 	ProjectKey       *string
 	InputTokens      string
 	OutputTokens     string
@@ -801,6 +805,7 @@ func (q *Queries) FetchQuerySummary(ctx context.Context, ids []int64) ([]FetchQu
 			&i.ModelRaw,
 			&i.ModelMissing,
 			&i.ObservedRequests,
+			&i.RequestUsage,
 			&i.ProjectKey,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -1022,7 +1027,7 @@ func (q *Queries) FinishImportRun(ctx context.Context, arg FinishImportRunParams
 }
 
 const getEvent = `-- name: GetEvent :one
-SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests FROM usage_events WHERE id = ?
+SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage FROM usage_events WHERE id = ?
 `
 
 func (q *Queries) GetEvent(ctx context.Context, id int64) (UsageEvent, error) {
@@ -1057,6 +1062,7 @@ func (q *Queries) GetEvent(ctx context.Context, id int64) (UsageEvent, error) {
 		&i.CwdEvidence,
 		&i.SourceUpdatedMs,
 		&i.ObservedRequests,
+		&i.RequestUsage,
 	)
 	return i, err
 }
@@ -2610,7 +2616,7 @@ func (q *Queries) ScanCoverageEvents(ctx context.Context, arg ScanCoverageEvents
 }
 
 const scanDashboard = `-- name: ScanDashboard :many
-SELECT id, app, ts_seconds, ts_nanos, record_id, model_raw, model_missing, observed_requests, project_key,
+SELECT id, app, ts_seconds, ts_nanos, record_id, model_raw, model_missing, observed_requests, request_usage, project_key,
   input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
 FROM usage_events
 WHERE app IN (SELECT value FROM json_each(CAST(?1 AS TEXT)))
@@ -2636,6 +2642,7 @@ type ScanDashboardRow struct {
 	ModelRaw         string
 	ModelMissing     int64
 	ObservedRequests int64
+	RequestUsage     string
 	ProjectKey       *string
 	InputTokens      string
 	OutputTokens     string
@@ -2668,6 +2675,7 @@ func (q *Queries) ScanDashboard(ctx context.Context, arg ScanDashboardParams) ([
 			&i.ModelRaw,
 			&i.ModelMissing,
 			&i.ObservedRequests,
+			&i.RequestUsage,
 			&i.ProjectKey,
 			&i.InputTokens,
 			&i.OutputTokens,
@@ -2690,7 +2698,7 @@ func (q *Queries) ScanDashboard(ctx context.Context, arg ScanDashboardParams) ([
 }
 
 const scanEventsPage = `-- name: ScanEventsPage :many
-SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests FROM usage_events
+SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage FROM usage_events
 WHERE app IN (SELECT value FROM json_each(CAST(?1 AS TEXT)))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND ts_seconds >= ?2 AND ts_seconds <= ?3
@@ -2755,6 +2763,7 @@ func (q *Queries) ScanEventsPage(ctx context.Context, arg ScanEventsPageParams) 
 			&i.CwdEvidence,
 			&i.SourceUpdatedMs,
 			&i.ObservedRequests,
+			&i.RequestUsage,
 		); err != nil {
 			return nil, err
 		}
@@ -3071,20 +3080,21 @@ func (q *Queries) UpdateCodexModelOnly(ctx context.Context, arg UpdateCodexModel
 }
 
 const updateEvent = `-- name: UpdateEvent :exec
-UPDATE usage_events SET observed_requests=?1, model_missing=?2, cwd_evidence=?3,
-  source_updated_ms=?4, event_key=?5, ts_seconds=?6, ts_nanos=?7,
-  model_raw=?8, model_identity=?9,
-  identity_revision=?10, session_id=?11,
-  record_id=?12, project_key=?13, session_initial_cwd=?14,
-  event_cwd=?15, input_tokens=?16, output_tokens=?17,
-  cache_write_tokens=?18, cache_read_tokens=?19,
-  cache_write_5m=?20, cache_write_1h=?21,
-  origin_rank=?22, observed_at_utc=?23, observed_at_seconds=?24,
-  observed_at_nanos=?25, parser_revision=?26
-WHERE id=?27
+UPDATE usage_events SET request_usage=?1, observed_requests=?2, model_missing=?3, cwd_evidence=?4,
+  source_updated_ms=?5, event_key=?6, ts_seconds=?7, ts_nanos=?8,
+  model_raw=?9, model_identity=?10,
+  identity_revision=?11, session_id=?12,
+  record_id=?13, project_key=?14, session_initial_cwd=?15,
+  event_cwd=?16, input_tokens=?17, output_tokens=?18,
+  cache_write_tokens=?19, cache_read_tokens=?20,
+  cache_write_5m=?21, cache_write_1h=?22,
+  origin_rank=?23, observed_at_utc=?24, observed_at_seconds=?25,
+  observed_at_nanos=?26, parser_revision=?27
+WHERE id=?28
 `
 
 type UpdateEventParams struct {
+	RequestUsage      string
 	ObservedRequests  int64
 	ModelMissing      int64
 	CwdEvidence       string
@@ -3116,6 +3126,7 @@ type UpdateEventParams struct {
 
 func (q *Queries) UpdateEvent(ctx context.Context, arg UpdateEventParams) error {
 	_, err := q.db.ExecContext(ctx, updateEvent,
+		arg.RequestUsage,
 		arg.ObservedRequests,
 		arg.ModelMissing,
 		arg.CwdEvidence,

@@ -52,6 +52,7 @@ type Group struct {
 	// The compatibility footer can have the same key as a real model or
 	// project. This in-process marker never appears in exported JSON.
 	isTotal                  bool
+	PartialUsage             bool                 `json:"partial_usage,omitempty"`
 	Key                      string               `json:"key"`
 	Label                    *string              `json:"label,omitempty"`
 	Requests                 uint64               `json:"requests"`
@@ -151,6 +152,8 @@ type Event struct {
 	Tokens           model.TokenCounts
 	ModelMissing     bool
 	ObservedRequests int64
+	SessionUsage     *model.SessionUsage
+	PartialUsage     bool
 }
 
 type groupState struct {
@@ -173,12 +176,13 @@ type coveredZone struct {
 // State consumes details before the chosen day-level rollups, in the
 // report's frozen visitation order. Do not mutate pricing during aggregation.
 type State struct {
-	by      GroupBy
-	tz      *time.Location
-	pricing *pricing.Pricing
-	groups  map[string]groupState
-	agents  []string
-	covered []coveredZone
+	by          GroupBy
+	tz          *time.Location
+	pricing     *pricing.Pricing
+	groups      map[string]groupState
+	unallocated model.BigTokenCounts
+	agents      []string
+	covered     []coveredZone
 }
 
 func NewState(by GroupBy, tz *time.Location, p *pricing.Pricing) *State {
@@ -269,7 +273,7 @@ type PricedEvent struct {
 }
 
 func (s *State) PriceEvent(e model.UsageEvent) PricedEvent {
-	return s.price(Event{TS: e.TS, Agent: e.Agent, Model: e.Model, Project: e.Project, Tokens: e.TokenCounts(), ModelMissing: e.ModelMissing, ObservedRequests: e.ObservedRequests})
+	return s.price(Event{TS: e.TS, Agent: e.Agent, Model: e.Model, Project: e.Project, Tokens: e.TokenCounts(), ModelMissing: e.ModelMissing, ObservedRequests: e.ObservedRequests, SessionUsage: e.SessionUsage})
 }
 
 func (s *State) price(e Event) PricedEvent {
@@ -290,6 +294,18 @@ func (s *State) PushPriced(e PricedEvent) error {
 		return fmt.Errorf("未知聚合维度 %q", s.by)
 	}
 	if e.covered {
+		return nil
+	}
+	// Only the model dimension needs a split. Count each request once,
+	// preserving any unassignable remainder exclusively in the grand total.
+	if detail := e.SessionUsage; s.by == ByModel && detail != nil && len(detail.Models) > 1 {
+		for _, part := range detail.Models {
+			item := Event{Agent: e.Agent, TS: e.TS, Project: e.Project, Model: part.Model, ModelMissing: true, ObservedRequests: part.Requests, Tokens: part.Tokens, PartialUsage: part.Partial}
+			if err := s.PushPriced(PricedEvent{Event: item}); err != nil {
+				return err
+			}
+		}
+		s.unallocated = s.unallocated.AddCounts(detail.Remainder)
 		return nil
 	}
 	var key string
@@ -326,6 +342,7 @@ func (s *State) PushPriced(e PricedEvent) error {
 		g.CachePriceZeroEstimated = g.CachePriceZeroEstimated || e.zero
 	}
 	g.Key, g.Requests = key, requests
+	g.PartialUsage = g.PartialUsage || e.PartialUsage
 	g.Tokens = g.Tokens.AddCounts(e.Tokens)
 	g.CostDetail = mergeDetail(g.CostDetail, "detail")
 	acc.unknownModel = acc.unknownModel || (e.ModelMissing && !e.Agent.HasModelLabel(e.Model, e.ModelMissing)) || e.Agent.IsUnknownModel(e.Model)
@@ -437,9 +454,6 @@ func dateKey(t time.Time) string {
 // ModelLabel resolves group labels from trusted model-name evidence and keeps
 // the stable representative's original leaf as the final display fallback.
 func ModelLabel(key, representative string, p *pricing.Pricing) string {
-	if modelid.IsRouteKey(key) {
-		return modelid.RouteLabel(representative)
-	}
 	if modelid.IsTaggedKey(key) {
 		return representative
 	}
@@ -518,6 +532,13 @@ func (s *State) Finish() (Aggregated, error) {
 		g.omitDetailDefaults()
 		rows = append(rows, g)
 	}
+	totals.PartialUsage = false
+	if !bigTokensZero(s.unallocated) {
+		totals.Tokens = totals.Tokens.Add(s.unallocated)
+		totals.UnknownTokens = totals.UnknownTokens.Add(s.unallocated)
+		totals.UnknownReason = mergeDetail(totals.UnknownReason, "detail")
+		totals.UnknownPricing = true
+	}
 	totals.omitDetailDefaults()
 	if err := finalizeCost(&totals); err != nil {
 		return Aggregated{}, err
@@ -543,6 +564,7 @@ func addGroup(total *Group, g Group) error {
 	total.Requests, total.CostUSD, total.SourceCostUSD = requests, cost, source
 	total.Tokens = total.Tokens.Add(g.Tokens)
 	total.UnknownTokens = total.UnknownTokens.Add(g.UnknownTokens)
+	total.PartialUsage = total.PartialUsage || g.PartialUsage
 	total.UnknownPricing = total.UnknownPricing || g.UnknownPricing
 	total.HasEstimatedCost = total.HasEstimatedCost || g.HasEstimatedCost
 	total.CacheWriteSplitEstimated = total.CacheWriteSplitEstimated || g.CacheWriteSplitEstimated

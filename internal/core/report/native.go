@@ -264,6 +264,7 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 		w.ModelMissing = e.ModelMissing
 		w.SourceUpdatedMS = e.QoderRevision
 		w.ObservedRequests = e.ObservedRequests
+		w.RequestUsage = e.SessionUsage.Encode()
 		if e.Agent.HasModelLabel(e.Model, e.ModelMissing) {
 			w.ModelIdentity = modelid.RouteKey(e.Model)
 		}

@@ -192,6 +192,9 @@ func (s *ReadSnapshot) StreamDashboard(ctx context.Context, apps QueryApps, visi
 			}
 			item.Event.ModelMissing = r.ModelMissing != 0
 			item.Event.ObservedRequests = r.ObservedRequests
+			if err = item.Event.LoadSessionUsage(r.RequestUsage); err != nil {
+				return err
+			}
 			item.Event.RecordID = queryText(r.RecordID, "")
 			batch[i] = item
 		}
@@ -217,6 +220,9 @@ func (s *ReadSnapshot) FetchQueryEvents(ctx context.Context, ids []int64) ([]Que
 		}
 		item.Event.ModelMissing = r.ModelMissing != 0
 		item.Event.ObservedRequests = r.ObservedRequests
+		if err = item.Event.LoadSessionUsage(r.RequestUsage); err != nil {
+			return QueryEvent{}, err
+		}
 		item.Event.CWDEvidence = r.CwdEvidence
 		item.Event.RecordID = queryText(r.RecordID, "")
 		item.Event.SessionID = queryText(r.SessionID, "")
@@ -232,6 +238,9 @@ func (s *ReadSnapshot) FetchQuerySummary(ctx context.Context, ids []int64) ([]Qu
 			r.InputTokens, r.OutputTokens, r.CacheWriteTokens, r.CacheReadTokens, r.CacheWrite5m, r.CacheWrite1h)
 		item.Event.ModelMissing = r.ModelMissing != 0
 		item.Event.ObservedRequests = r.ObservedRequests
+		if err == nil {
+			err = item.Event.LoadSessionUsage(r.RequestUsage)
+		}
 		return item, err
 	})
 }

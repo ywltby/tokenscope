@@ -75,10 +75,11 @@ func seedQoderApp(c *Case, dir, installDir string, key []byte, useTranscriptCWD 
 	}{sessionID, hex.EncodeToString(sum[:]), "s0"})
 	updatedAt := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339)
 	plain, _ := json.Marshal(map[string]any{
-		"updatedAt": updatedAt,
+		"updatedAt":       updatedAt,
+		"latestRequestId": "second",
 		"latest": map[string]any{
-			"input_tokens": input, "cache_creation_input_tokens": write,
-			"cache_read_input_tokens": read, "output_tokens": output,
+			"input_tokens": 40, "cache_creation_input_tokens": 2,
+			"cache_read_input_tokens": 10, "output_tokens": 6,
 		},
 		"total": map[string]any{
 			"input_tokens": input, "cache_creation_input_tokens": write,
@@ -135,7 +136,7 @@ func privacyCheckQoder(s *Session) error {
 		label, selection, project, totalIn, out, write, read string
 	}{
 		{"Qoder", "claude-sonnet-4-5", "C:/acceptance/workspace/tokenscope", "160", "30", "10", "50"},
-		{"Qoder CN", "Auto", "C:/acceptance/workspace/tokenscope", "85", "15", "5", "20"},
+		{"Qoder CN", "auto", "C:/acceptance/workspace/tokenscope", "85", "15", "5", "20"},
 	} {
 		if err := businessAppFilter(s, tc.label); err != nil {
 			return err
@@ -161,6 +162,29 @@ func privacyCheckQoder(s *Session) error {
 		if err := s.Capture(shot); err != nil {
 			return err
 		}
+		const title = "Usage by request"
+		btn, err := uiWaitNode(s, tc.label+" request usage", func(n Node) bool {
+			return strings.Contains(n.Label, "Session total · 2 requests") && n.Supports("press") && strings.Contains(n.Description, title)
+		})
+		if err != nil {
+			return err
+		}
+		if err := s.Client.Act(s.Case.Ctx, s.Window, btn.ID, "press", nil); err != nil {
+			return err
+		}
+		want := "1 · " + tc.selection + " · Usage unknown\n2 · " + tc.selection + " · Input 42 · Output 6 · Cache write 2 · Cache hit 10"
+		if _, err := businessWaitPopover(s, title, []string{want}); err != nil {
+			return err
+		}
+		if err := s.Capture("requests-" + shot); err != nil {
+			return err
+		}
+		if err := s.Key("Escape"); err != nil {
+			return err
+		}
+		if err := s.WaitGone(title); err != nil {
+			return err
+		}
 	}
 	return businessAppFilter(s, "All apps")
 }
@@ -177,7 +201,7 @@ func privacyQoderFacts(c *Case) ([]privacyProjectionRow, error) {
 	if len(qRows) != 1 || qRows[0].Input != "100" || qRows[0].Output != "30" || qRows[0].Write != "10" || qRows[0].Read != "50" || qRows[0].Model != "claude-sonnet-4-5" {
 		return nil, fmt.Errorf("unexpected persisted Qoder facts: %+v", qRows)
 	}
-	if len(cnRows) != 1 || cnRows[0].Input != "60" || cnRows[0].Output != "15" || cnRows[0].Write != "5" || cnRows[0].Read != "20" || cnRows[0].Model != "Auto" {
+	if len(cnRows) != 1 || cnRows[0].Input != "60" || cnRows[0].Output != "15" || cnRows[0].Write != "5" || cnRows[0].Read != "20" || cnRows[0].Model != "auto" {
 		return nil, fmt.Errorf("unexpected persisted Qoder CN facts: %+v", cnRows)
 	}
 	return append(qRows, cnRows...), nil

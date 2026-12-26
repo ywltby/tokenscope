@@ -400,7 +400,7 @@ func TestParseAndErrorTolerance(t *testing.T) {
 	if ev.Agent != model.QoderCN || ev.InputTokens != 0 || ev.CacheReadTokens != 50 || ev.CacheWriteTokens != 5 || ev.OutputTokens != 10 {
 		t.Fatalf("CN floor normalization / agent mismatch: %+v", ev)
 	}
-	if !ev.ModelMissing || ev.Model != model.MixedModels {
+	if !ev.ModelMissing || ev.Model != "dfmodel\nqfmodel" {
 		t.Fatalf("multi-alias credits must be ModelMissing: %+v", ev)
 	}
 	if !ev.TS.Equal(time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)) {
@@ -430,7 +430,7 @@ func TestParseAndErrorTolerance(t *testing.T) {
 		if want == "" {
 			want = model.UnknownModel
 		}
-		if raw, missing := sessionModel(json.RawMessage(fmt.Sprintf(`{"byModel":{%q:{}}}`, alias)), ""); !missing || raw != want {
+		if raw, missing := sessionModel(json.RawMessage(fmt.Sprintf(`{"byModel":{%q:{}}}`, alias)), nil); !missing || raw != want {
 			t.Errorf("alias %q -> (%q, %t), want %s unpriced", alias, raw, missing, want)
 		}
 	}

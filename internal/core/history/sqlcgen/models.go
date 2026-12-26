@@ -211,4 +211,5 @@ type UsageEvent struct {
 	CwdEvidence       string
 	SourceUpdatedMs   int64
 	ObservedRequests  int64
+	RequestUsage      string
 }

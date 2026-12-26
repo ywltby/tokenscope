@@ -416,9 +416,6 @@ func groupLabel(g aggregate.Group, by aggregate.GroupBy) string {
 // Persist the source label and localize only the placeholder at render time.
 // A real model named "unknown" has its own key, rates and drill-down.
 func displayModelLabel(key, label string, m locales.Messages) string {
-	if key == modelid.RouteKey(model.MixedModels) {
-		return m.MixedModels()
-	}
 	if key == modelid.MissingKey || key == model.CodexUnknownModel && label == model.UnknownModel {
 		return m.UnknownModel()
 	}
