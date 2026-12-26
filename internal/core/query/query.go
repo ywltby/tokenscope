@@ -132,6 +132,9 @@ func (s *Snapshot) ForEachSummary(ctx context.Context, visit func(model.UsageEve
 	if err := s.forSummaryRange(ctx, 0, len(s.rows), visit, &index); err != nil {
 		return err
 	}
+	if err := s.visitCountOnly(ctx, visit); err != nil {
+		return err
+	}
 	s.publishDetailIndex(index)
 	return nil
 }

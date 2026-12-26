@@ -30,7 +30,7 @@ func TestQoderTranscriptCountsAndModels(t *testing.T) {
 		writeQoderStateFixture(t, projects, "p", "s", key, "C:/repo", []string{"C:/repo"}, "", 1, "2026-12-25T08:00:00Z", 100, 5, 40, 10)
 		paths = append(paths, filepath.Join(projects, "p", "s.jsonl"))
 	}
-	const transcript = `{"sessionId":"s","type":"assistant","message":{"model":"auto","id":"m1"},"requestTokenAnchor":{"requestId":"r1"}}
+	const transcript = `{"sessionId":"s","type":"assistant","timestamp":"2026-12-24T15:59:59Z","message":{"model":"auto","id":"m1"},"requestTokenAnchor":{"requestId":"r1"}}
 {"sessionId":"s","type":"assistant","message":{"model":"auto","id":"m1","usage":{"request_id":"r1","input_tokens":0}}}
 {"sessionId":"s","type":"assistant","message":{"model":"auto","id":"m2"},"requestTokenAnchor":{"requestId":"r2"}}
 {"sessionId":"s","type":"assistant","isApiErrorMessage":true,"message":{"model":"irrelevant","id":"m3"}}
@@ -43,7 +43,7 @@ func TestQoderTranscriptCountsAndModels(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check := func(want uint64) {
+	check := func(want uint64, tokens string) {
 		t.Helper()
 		svc := NewService(ServiceConfig{})
 		defer svc.Close()
@@ -52,38 +52,34 @@ func TestQoderTranscriptCountsAndModels(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer svc.Release(rep.QueryID)
-		if rep.Totals.Requests != want || rep.Totals.Tokens.Total().String() != "230" || len(rep.DataGroups()) != 1 || len(rep.QoderDiagnostics)+len(rep.QoderCNDiagnostics) != 0 {
-			t.Fatalf("want %d requests and 230 tokens, got %+v", want, rep.Totals)
+		if rep.Totals.Requests != want || rep.Totals.Tokens.Total().String() != tokens || len(rep.DataGroups()) != 1 || len(rep.QoderDiagnostics)+len(rep.QoderCNDiagnostics) != 0 {
+			t.Fatalf("want %d requests and %s tokens, got %+v", want, tokens, rep.Totals)
 		}
 		g := rep.DataGroups()[0]
 		if g.Label == nil || *g.Label != "auto" || g.Key == modelid.MissingKey || g.Requests != want || !g.UnknownPricing {
 			t.Fatalf("unexpected group %+v", g)
 		}
-		page, err := svc.QueryEvents(ctx, rep.QueryID, query.EventFilter{Model: &g.Key})
-		if err != nil || page.Total != want || uint64(len(page.Rows)) != want {
-			t.Fatalf("detail=%+v err=%v", page, err)
-		}
-		var count int64
-		for _, r := range page.Rows {
-			count += r.ObservedRequests
-			if r.ObservedRequests != 1 || r.Model != "auto" || r.CostUSD != nil || r.CostBreakdown != nil || !r.PartialUsage || !r.Output.IsZero() {
-				t.Fatalf("route lost or priced: %+v", r)
+		for _, filter := range []query.EventFilter{{}, {Model: &g.Key}} {
+			page, err := svc.QueryEvents(ctx, rep.QueryID, filter)
+			if err != nil || page.Total != 0 || len(page.Rows) != 0 {
+				t.Fatalf("requests without usage in details: total=%d rows=%d err=%v", page.Total, len(page.Rows), err)
 			}
 		}
-		if uint64(count) != want {
-			t.Fatalf("request rows sum to %d, want %d", count, want)
-		}
 	}
-	check(4)
-	check(4)
+	check(4, "230")
+	check(4, "230")
 	if err := os.WriteFile(paths[0], []byte(transcript+`{"sessionId":"s","type":"assistant","message":{"model":"auto","id":"m6"}}`+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	check(5)
-	zone, day := "UTC", "2026-12-25"
+	check(5, "230")
+	// The hidden requests still count on their own day. Only the ledger
+	// update day receives the unsplit token balance.
+	zone, day := "Asia/Shanghai", "2026-12-24"
 	opts.Timezone = &zone
 	opts.Range = timeutil.QueryRangeOptions{From: &day, To: &day}
-	check(5)
+	check(2, "0")
+	day = "2026-12-25"
+	check(3, "230")
 }
 
 func TestQoderRawModelsKeepSessionUsage(t *testing.T) {

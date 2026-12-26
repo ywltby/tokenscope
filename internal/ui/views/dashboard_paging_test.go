@@ -47,16 +47,15 @@ func TestDashboardQoderModelLabels(t *testing.T) {
 	}
 }
 
-func TestQoderRequestUsageShowsKnownAndUnavailableValues(t *testing.T) {
+func TestQoderRequestUsageShowsFullAndInputOnlyRows(t *testing.T) {
 	const table = "Request details"
 	var d controller.Dashboard
 	d.Query.QueryID = "requests"
 	d.Events.Rows = []query.EventRow{
-		{Agent: model.QoderCN, RowID: "3", TS: "2026-12-26 03:00:00", Model: "auto", PartialUsage: true},
 		{Agent: model.QoderCN, RowID: "2", TS: "2026-12-26 02:00:00", Model: "qfmodel", PartialUsage: true, Prompt: 900},
 		{Agent: model.Qoder, RowID: "1", TS: "2026-12-26 01:00:00", Model: "dfmodel", Input: bigint.FromUint64(30), Output: bigint.FromUint64(4), CacheRead: bigint.FromUint64(30), CacheWrite: bigint.FromUint64(5)},
 	}
-	d.Events.Total = 3
+	d.Events.Total = 2
 	var v DashboardView
 	tt := newViewTester(func(c *ui.Context) {
 		v.details(c, theme.Palette(false), locales.In("en"), "en", false, d, &Business{}, 620)
@@ -64,8 +63,8 @@ func TestQoderRequestUsageShowsKnownAndUnavailableValues(t *testing.T) {
 	tt.SetLocale("en")
 	tt.Frame()
 	for col, want := range map[int][]string{
-		1: {"2026-12-26 03:00:00", "2026-12-26 02:00:00", "2026-12-26 01:00:00"},
-		3: {"auto", "qfmodel", "dfmodel"}, 5: {"—", "900", "65"}, 6: {"—", "—", "4"}, 7: {"—", "—", "5"}, 8: {"—", "—", "30"},
+		1: {"2026-12-26 02:00:00", "2026-12-26 01:00:00"},
+		3: {"qfmodel", "dfmodel"}, 5: {"900", "65"}, 6: {"—", "4"}, 7: {"—", "5"}, 8: {"—", "30"},
 	} {
 		if got := dashboardColumn(t, tt, table, col); !slices.Equal(got, want) {
 			t.Errorf("column %d = %v, want %v", col, got, want)

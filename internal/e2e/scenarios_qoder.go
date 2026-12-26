@@ -155,19 +155,23 @@ func privacyCheckQoder(s *Session) error {
 		if err != nil {
 			return err
 		}
-		var previous time.Time
-		for _, counts := range [][]string{{"42", "6", "2", "10"}, {"—", "—", "—", "—"}} {
-			row, err := businessFindRow(s, "Request details", tc.label+" request row", func(r businessTableRow) bool {
-				return len(r.Text) >= 8 && r.Text[1] == tc.label && r.Text[2] == tc.selection && r.Text[3] == tc.project && slices.Equal(r.Text[4:8], counts)
-			})
-			if err != nil {
-				return fmt.Errorf("%s check: %w", tc.label, err)
-			}
-			stamp, err := time.Parse(time.DateTime, row.Text[0])
-			if err != nil || (!previous.IsZero() && !stamp.Before(previous)) {
-				return fmt.Errorf("%s invalid request time: %q", tc.label, row.Text[0])
-			}
-			previous = stamp
+		row, err := businessFindRow(s, "Request details", tc.label+" request row", func(r businessTableRow) bool {
+			return len(r.Text) >= 8 && r.Text[1] == tc.label && r.Text[2] == tc.selection && r.Text[3] == tc.project &&
+				slices.Equal(r.Text[4:8], []string{"42", "6", "2", "10"})
+		})
+		if err != nil {
+			return fmt.Errorf("%s check: %w", tc.label, err)
+		}
+		if _, err := time.Parse(time.DateTime, row.Text[0]); err != nil {
+			return fmt.Errorf("%s invalid request time: %q", tc.label, row.Text[0])
+		}
+		nodes, err := s.Tree()
+		if err != nil {
+			return err
+		}
+		// ScrollTable exposes one header row in addition to the data rows.
+		if _, rows := businessTable(nodes, "Request details"); len(rows) != 2 {
+			return fmt.Errorf("%s: got %d table rows, want header and one request with usage", tc.label, len(rows))
 		}
 		shot := fmt.Sprintf("%s-requests-%d.png", strings.ReplaceAll(strings.ToLower(tc.label), " ", "-"), len(s.Case.sessions))
 		if err := s.Capture(shot); err != nil {

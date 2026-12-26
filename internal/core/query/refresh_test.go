@@ -85,11 +85,16 @@ func TestQoderRequestPagesAcrossTiesAndRefresh(t *testing.T) {
 	previous := begin()
 	const n = 2*pageBatch + 3
 	rows := make([]model.SessionRequest, n)
-	for i := range rows {
+	visible := 1 // The final request has a complete breakdown.
+	for i := range rows[:n-1] {
 		rows[i] = model.SessionRequest{TS: ts, Model: "auto"}
+		if i%5 != 0 {
+			rows[i].Prompt = 1
+			visible++
+		}
 	}
 	rows[n-1] = model.SessionRequest{TS: ts, Model: "dfmodel", Known: true, Input: 10, Output: 2}
-	total := model.TokenCounts{Input: 90, CacheRead: 40, Output: 12}
+	total := model.TokenCounts{Input: 600, CacheRead: 40, Output: 12}
 	usage, err := model.NewSessionUsage(rows, total)
 	if err != nil {
 		t.Fatal(err)
@@ -117,6 +122,10 @@ func TestQoderRequestPagesAcrossTiesAndRefresh(t *testing.T) {
 				t.Fatalf("page at %d: total=%d rows=%d err=%v", len(seen), page.Total, len(page.Rows), err)
 			}
 			for _, r := range page.Rows {
+				if r.Agent == model.QoderCN && r.Model == "auto" && (!r.PartialUsage || r.Prompt != 1 ||
+					r.ObservedRequests != 1 || !r.Output.IsZero() || r.CostUSD != nil || r.CostBreakdown != nil) {
+					t.Fatalf("wrong input-only row: %+v", r)
+				}
 				if seen[r.RowID] || r.Cursor == "" || filter.Model != nil && r.Model != "auto" {
 					t.Fatalf("duplicate or incorrectly filtered row: %+v", r)
 				}
@@ -125,15 +134,28 @@ func TestQoderRequestPagesAcrossTiesAndRefresh(t *testing.T) {
 			filter.Before = &page.Rows[len(page.Rows)-1].Cursor
 		}
 	}
-	check(id, EventFilter{}, n+1)
+	check(id, EventFilter{}, visible+1)
+	var observed int64
+	err = m.sessions[id].ForEachSummary(ctx, func(e model.UsageEvent) error {
+		if e.Agent == model.QoderCN {
+			observed += e.ObservedRequests
+		}
+		return nil
+	})
+	if err != nil || observed != n {
+		t.Fatalf("summary stream counted %d requests, want %d: %v", observed, n, err)
+	}
 	result, err := m.sessions[id].Aggregate(ctx)
-	if err != nil || result.Totals.Requests != n+1 || result.Totals.Tokens.Total().String() != "1000142" {
+	if err != nil || result.Totals.Requests != n+1 || result.Totals.Tokens.Total().String() != "1000652" {
 		t.Fatal(result.Totals, err)
 	}
 	var filtered bool
 	for _, g := range result.DataGroups() {
 		if g.Label != nil && *g.Label == "auto" {
-			check(id, EventFilter{Model: &g.Key}, n-1)
+			if g.Requests != n-1 {
+				t.Fatalf("auto requests = %d, want %d", g.Requests, n-1)
+			}
+			check(id, EventFilter{Model: &g.Key}, visible-1)
 			filtered = true
 		}
 	}
@@ -141,8 +163,8 @@ func TestQoderRequestPagesAcrossTiesAndRefresh(t *testing.T) {
 		t.Fatal("missing auto group")
 	}
 	queryTestWrite(t, db, "ordinary2", "newer", ts.Add(time.Second))
-	check(begin(), EventFilter{}, n+2)
-	check(id, EventFilter{}, n+1)
+	check(begin(), EventFilter{}, visible+2)
+	check(id, EventFilter{}, visible+1)
 }
 
 func TestRefreshKeepsFreshSessionWithoutRebuildingIdenticalRows(t *testing.T) {

@@ -281,6 +281,9 @@ func (s *Snapshot) Aggregate(ctx context.Context) (aggregate.Aggregated, error) 
 		}
 		i += part.count
 	}
+	if err := s.visitCountOnly(ctx, state.PushEvent); err != nil {
+		return aggregate.Aggregated{}, err
+	}
 	result, err := s.finishAggregate(state)
 	if err != nil {
 		return aggregate.Aggregated{}, err

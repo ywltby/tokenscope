@@ -132,7 +132,7 @@
   "model": "Model",
   "unknownModel": "Unspecified model",
   "unassignedUsage": "Totals include session usage that could not be attributed to individual models. Model rows show only verified counts.",
-  "sessionSemantics": "Qoder and Qoder CN show one row per distinct main-session request. A dash means a counter is unavailable. Usage available only as a session balance is included in totals at the ledger update time. A nonzero session without request IDs counts as at least one request in totals.",
+  "sessionSemantics": "Qoder and Qoder CN details show only requests with verified usage. Totals include all distinct requests and full session usage.",
   "mimoInitial": "Initial directory · {path}",
   "mimoDirect": "Request working directory · {path}",
   "mimoPrevious": "Last known working directory · {path}",

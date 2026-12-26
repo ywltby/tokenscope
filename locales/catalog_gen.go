@@ -1382,11 +1382,11 @@ func (msgs Messages) UnassignedUsage() string {
 	return Catalog.Format(msgs.locale, "unassignedUsage", nil)
 }
 
-// SessionSemantics says "Qoder 与 Qoder CN …"
+// SessionSemantics says "Qoder 与 Qoder CN 的明细仅显示有可核实用量的请求。汇总包含全部去重请求和会话用量。"
 // in the language the app shows.
 func SessionSemantics() string { return In(i18n.Locale()).SessionSemantics() }
 
-// SessionSemantics says "Qoder 与 Qoder CN …"
+// SessionSemantics says "Qoder 与 Qoder CN 的明细仅显示有可核实用量的请求。汇总包含全部去重请求和会话用量。"
 // in the language of msgs.
 func (msgs Messages) SessionSemantics() string {
 	return Catalog.Format(msgs.locale, "sessionSemantics", nil)

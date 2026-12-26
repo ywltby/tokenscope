@@ -132,7 +132,7 @@
   "model": "模型",
   "unknownModel": "未指定模型",
   "unassignedUsage": "部分会话只能核实累计用量。合计包含这些用量，模型行只列可归属的部分。",
-  "sessionSemantics": "Qoder 与 Qoder CN 按主会话的请求去重。明细每次请求一行，缺少逐次计数的字段显示「—」。只能核实累计的用量按账本更新时间计入汇总。没有请求标识的非零会话在汇总中按至少一次计。",
+  "sessionSemantics": "Qoder 与 Qoder CN 的明细仅显示有可核实用量的请求。汇总包含全部去重请求和会话用量。",
   "mimoInitial": "初始目录 · {path}",
   "mimoDirect": "请求工作目录 · {path}",
   "mimoPrevious": "沿用上次工作目录 · {path}",

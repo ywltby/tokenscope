@@ -24,6 +24,7 @@ type sessionBalance struct {
 
 type requestIndex struct {
 	rows              []requestRef
+	countOnly         []requestRef
 	balances          []sessionBalance
 	withoutTranscript []aggregate.Event
 	charge            retained
@@ -65,6 +66,7 @@ func (s *Snapshot) indexRequests(ctx context.Context) error {
 	}
 	q := s.requests
 	q.charge.slice(cap(q.rows), unsafe.Sizeof(requestRef{}))
+	q.charge.slice(cap(q.countOnly), unsafe.Sizeof(requestRef{}))
 	q.charge.slice(cap(q.balances), unsafe.Sizeof(sessionBalance{}))
 	q.charge.slice(cap(q.withoutTranscript), unsafe.Sizeof(aggregate.Event{}))
 	return ctx.Err()
@@ -90,7 +92,7 @@ func (s *Snapshot) indexSession(item history.QueryEvent) {
 		q.balances = append(q.balances, sessionBalance{rest, len(usage.Models) > 1})
 		q.charge.add(len(e.Model), len(e.Project))
 	}
-	before := len(q.rows)
+	retainedSession := false
 	for pos, r := range usage.Rows {
 		ts := r.TS
 		if ts.IsZero() {
@@ -99,12 +101,20 @@ func (s *Snapshot) indexSession(item history.QueryEvent) {
 		if s.Range().Kind() != "" && !s.Range().Match(ts) {
 			continue
 		}
-		q.rows = append(q.rows, requestRef{&item, pos})
+		retainedSession = true
+		ref := requestRef{&item, pos}
+		// Keep the request's date and model for aggregation, but never let
+		// an empty row consume a page slot or enter a drill-down index.
+		if r.Prompt == 0 && (!r.Known || r.Counts() == (model.TokenCounts{})) {
+			q.countOnly = append(q.countOnly, ref)
+			continue
+		}
+		q.rows = append(q.rows, ref)
 		// SQLite history keys are positive. Negative slots are private to
 		// this query and never cross the storage or cursor boundary.
 		s.rows = append(s.rows, rowIndex{QueryRow: history.QueryRow{ID: -int64(len(q.rows)), TS: ts, RecordID: e.RecordID}})
 	}
-	if len(q.rows) == before {
+	if !retainedSession {
 		return
 	}
 	q.charge.add(int(unsafe.Sizeof(item)), int(unsafe.Sizeof(*usage)), len(e.Model), len(e.Project), len(e.SessionID), len(e.RecordID))
@@ -118,6 +128,21 @@ func (s *Snapshot) indexSession(item history.QueryEvent) {
 	for _, r := range usage.Rows {
 		q.charge.add(len(r.Model))
 	}
+}
+
+func (s *Snapshot) visitCountOnly(ctx context.Context, visit func(model.UsageEvent) error) error {
+	if s.requests == nil {
+		return nil
+	}
+	for _, ref := range s.requests.countOnly {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := visit(ref.event().Event); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (ref requestRef) event() history.QueryEvent {
