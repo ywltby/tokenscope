@@ -273,7 +273,7 @@ type PricedEvent struct {
 }
 
 func (s *State) PriceEvent(e model.UsageEvent) PricedEvent {
-	return s.price(Event{TS: e.TS, Agent: e.Agent, Model: e.Model, Project: e.Project, Tokens: e.TokenCounts(), ModelMissing: e.ModelMissing, ObservedRequests: e.ObservedRequests, SessionUsage: e.SessionUsage})
+	return s.price(Event{TS: e.TS, Agent: e.Agent, Model: e.Model, Project: e.Project, Tokens: e.TokenCounts(), ModelMissing: e.ModelMissing, ObservedRequests: e.ObservedRequests, SessionUsage: e.SessionUsage, PartialUsage: e.PartialUsage})
 }
 
 func (s *State) price(e Event) PricedEvent {
@@ -290,6 +290,20 @@ func (s *State) price(e Event) PricedEvent {
 func (s *State) Push(e Event) error { return s.PushPriced(s.price(e)) }
 
 func (s *State) PushPriced(e PricedEvent) error {
+	return s.pushPriced(e, uint64(max(1, e.ObservedRequests)))
+}
+
+// AddSessionBalance includes only the ledger remainder. Each observed
+// request has already contributed its own count on its own date.
+func (s *State) AddSessionBalance(e Event, unassigned bool) error {
+	if s.by == ByModel && unassigned {
+		s.unallocated = s.unallocated.AddCounts(e.Tokens)
+		return nil
+	}
+	return s.pushPriced(s.price(e), 0)
+}
+
+func (s *State) pushPriced(e PricedEvent, count uint64) error {
 	if !s.by.valid() {
 		return fmt.Errorf("未知聚合维度 %q", s.by)
 	}
@@ -321,7 +335,7 @@ func (s *State) PushPriced(e PricedEvent) error {
 	}
 	acc := s.groups[key]
 	g := &acc.group
-	requests, err := model.CheckedAddU64(g.Requests, uint64(max(1, e.ObservedRequests)))
+	requests, err := model.CheckedAddU64(g.Requests, count)
 	if err != nil {
 		return fmt.Errorf("分组 %s 的请求数累计超出可表示范围", key)
 	}
@@ -342,7 +356,7 @@ func (s *State) PushPriced(e PricedEvent) error {
 		g.CachePriceZeroEstimated = g.CachePriceZeroEstimated || e.zero
 	}
 	g.Key, g.Requests = key, requests
-	g.PartialUsage = g.PartialUsage || e.PartialUsage
+	g.PartialUsage = g.PartialUsage || s.by == ByModel && e.PartialUsage
 	g.Tokens = g.Tokens.AddCounts(e.Tokens)
 	g.CostDetail = mergeDetail(g.CostDetail, "detail")
 	acc.unknownModel = acc.unknownModel || (e.ModelMissing && !e.Agent.HasModelLabel(e.Model, e.ModelMissing)) || e.Agent.IsUnknownModel(e.Model)

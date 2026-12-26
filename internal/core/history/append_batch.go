@@ -81,6 +81,10 @@ func (s *ReadSnapshot) AddedRows(ctx context.Context, previous *ReadSnapshot, fr
 			if !apps.Includes(model.AgentKind(r.App)) || (r.App != model.ClaudeCode.String() && r.OriginRank < 1) {
 				continue
 			}
+			if isQoderApp(model.AgentKind(r.App)) {
+				// An appended ledger must expand to request rows before merging.
+				return nil, false, nil
+			}
 			out = append(out, QueryRow{ID: r.ID, TS: time.Unix(r.TsSeconds, r.TsNanos).UTC(), RecordID: queryText(r.RecordID, "")})
 		}
 	}

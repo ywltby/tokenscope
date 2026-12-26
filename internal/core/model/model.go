@@ -191,6 +191,7 @@ type UsageEvent struct {
 	// Zero means there was no request evidence, so a nonzero event counts once.
 	ObservedRequests int64
 	SessionUsage     *SessionUsage `json:"-"`
+	PartialUsage     bool          `json:"-"`
 }
 
 // MiMoWorkspaceContext is transient input for repairing pruned rows during

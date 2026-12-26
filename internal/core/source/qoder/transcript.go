@@ -22,12 +22,13 @@ type TranscriptEvidence struct {
 }
 
 type assistantRecord struct {
-	Type      string `json:"type"`
-	Window    uint64 `json:"contextWindow"`
-	SessionID string `json:"sessionId"`
-	Sidechain bool   `json:"isSidechain"`
-	APIError  bool   `json:"isApiErrorMessage"`
-	RequestID string `json:"requestId"`
+	Type      string          `json:"type"`
+	Timestamp json.RawMessage `json:"timestamp"`
+	Window    uint64          `json:"contextWindow"`
+	SessionID string          `json:"sessionId"`
+	Sidechain bool            `json:"isSidechain"`
+	APIError  bool            `json:"isApiErrorMessage"`
+	RequestID string          `json:"requestId"`
 	Anchor    struct {
 		RequestID string `json:"requestId"`
 	} `json:"requestTokenAnchor"`
@@ -102,7 +103,13 @@ func ReadTranscript(ctx context.Context, r io.Reader, sessionID, latest string) 
 			} else if entry != prior {
 				prior.merged = true
 				if entry.detail.Model == "" {
-					entry.detail = prior.detail
+					entry.detail.Model = prior.detail.Model
+				}
+				if prior.detail.Prompt != 0 && entry.detail.Prompt == 0 {
+					entry.detail.Prompt = prior.detail.Prompt
+				}
+				if entry.detail.TS.IsZero() || !prior.detail.TS.IsZero() && prior.detail.TS.Before(entry.detail.TS) {
+					entry.detail.TS = prior.detail.TS
 				}
 				if entry.usage == (TokenUsage{}) {
 					entry.usage = prior.usage
@@ -119,6 +126,12 @@ func ReadTranscript(ctx context.Context, r io.Reader, sessionID, latest string) 
 		}
 		if mid != "" {
 			messages[mid] = entry
+		}
+		var stamp string
+		if json.Unmarshal(row.Timestamp, &stamp) == nil {
+			if ts, err := parseOptionalTime(stamp); err == nil && !ts.IsZero() && (entry.detail.TS.IsZero() || ts.Before(entry.detail.TS)) {
+				entry.detail.TS = ts
+			}
 		}
 		if raw := modelLabel(row.Message.Model); raw != "" {
 			entry.detail.Model = raw
@@ -197,7 +210,7 @@ func (e TranscriptEvidence) usage(total model.TokenCounts, latest TokenUsage) *m
 	inputs = inputs && total.CacheWrite == 0 && prompt == total.PromptTokens()
 	for i := range rows {
 		if !full {
-			rows[i] = model.SessionRequest{Model: rows[i].Model, Prompt: rows[i].Prompt}
+			rows[i] = model.SessionRequest{TS: rows[i].TS, Model: rows[i].Model, Prompt: rows[i].Prompt}
 		}
 		if !inputs || full {
 			rows[i].Prompt = 0

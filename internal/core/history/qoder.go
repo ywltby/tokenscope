@@ -51,6 +51,9 @@ func extendsRequestUsage(row Row, w EventWrite) bool {
 	}
 	for i, r := range old {
 		n := next[i]
+		if !r.TS.IsZero() && !r.TS.Equal(n.TS) {
+			return false
+		}
 		if r.Model != "" && r.Model != n.Model || r.Known && (!n.Known || r.Counts() != n.Counts()) {
 			return false
 		}

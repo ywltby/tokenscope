@@ -12,8 +12,7 @@ type Segment struct {
 	Label string
 	// Icon replaces the visible label. The label remains available to
 	// assistive technology and as a pointer tooltip.
-	Icon       func(*ui.Context, ui.Color)
-	IconSuffix string
+	Icon func(*ui.Context, ui.Color)
 }
 
 type SegmentedOptions struct {
@@ -59,10 +58,6 @@ func Segmented(c *ui.Context, p theme.Tokens, options SegmentedOptions) ui.Eleme
 			regular, _ := c.MeasureText(0, ui.Span{Text: item.Label, Size: 13, Weight: 400})
 			selected, _ := c.MeasureText(0, ui.Span{Text: item.Label, Size: 13, Weight: 600})
 			itemWidth = max(itemWidth, float32(math.Ceil(float64(max(regular, selected))))+16)
-		}
-		if item.Icon != nil && item.IconSuffix != "" {
-			suffix, _ := c.MeasureText(0, ui.Span{Text: item.IconSuffix, Size: 12, Weight: 600})
-			itemWidth += float32(math.Ceil(float64(suffix))) + 4
 		}
 		rects[i] = segmentRect{offset: width, width: itemWidth}
 		width += itemWidth
@@ -112,11 +107,6 @@ func Segmented(c *ui.Context, p theme.Tokens, options SegmentedOptions) ui.Eleme
 			button.Children(func() {
 				if item.Icon == nil {
 					ui.Text(c, item.Label).FontSize(13).FontWeight(weight).TextColor(color).SingleLine()
-				} else if item.IconSuffix != "" {
-					ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-						item.Icon(c, color)
-						ui.Text(c, item.IconSuffix).FontSize(12).FontWeight(600).TextColor(color).SingleLine().AccessHidden(true)
-					})
 				} else {
 					item.Icon(c, color)
 				}

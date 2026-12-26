@@ -28,6 +28,11 @@ func (s *Snapshot) prepareRows(ctx context.Context, previous string) error {
 		if err != nil || !ok {
 			return err
 		}
+		// A moving range needs a fresh request selection. Unbounded queries
+		// can reuse the frozen response slots alongside ordinary appends.
+		if old.requests != nil && (p.Range.Kind() != timeutil.RangeUnbounded || prior.Range.Kind() != timeutil.RangeUnbounded) {
+			return nil
+		}
 		if err := s.resolveRollups(old); err != nil {
 			return err
 		}
@@ -38,6 +43,7 @@ func (s *Snapshot) prepareRows(ctx context.Context, previous string) error {
 			return s.startRows(ctx)
 		}
 		if p.Range.Kind() == timeutil.RangeUnbounded && prior.Range.Kind() == timeutil.RangeUnbounded {
+			s.requests = old.requests
 			s.rows = mergeRows(old.rows, added)
 			if len(added) > 0 {
 				s.numberTies()
@@ -294,6 +300,18 @@ func (s *Snapshot) Aggregate(ctx context.Context) (aggregate.Aggregated, error) 
 }
 
 func (s *Snapshot) finishAggregate(state *aggregate.State) (aggregate.Aggregated, error) {
+	if s.requests != nil {
+		for _, e := range s.requests.withoutTranscript {
+			if err := state.Push(e); err != nil {
+				return aggregate.Aggregated{}, err
+			}
+		}
+		for _, b := range s.requests.balances {
+			if err := state.AddSessionBalance(b.event, b.unassigned); err != nil {
+				return aggregate.Aggregated{}, err
+			}
+		}
+	}
 	for _, row := range s.RollupSelection().Contributions {
 		if err := state.PushRollup(row); err != nil {
 			return aggregate.Aggregated{}, err

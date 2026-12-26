@@ -53,22 +53,13 @@ func indexFor(by aggregate.GroupBy, n int) detailBuilder {
 }
 
 func (b *detailBuilder) add(s *Snapshot, e model.UsageEvent, position int) {
-	b.addFor(s, s.prepared.By, aggregate.Event{TS: e.TS, Agent: e.Agent, Model: e.Model, Project: e.Project, ModelMissing: e.ModelMissing, SessionUsage: e.SessionUsage}, position)
+	b.addFor(s, s.prepared.By, aggregate.Event{TS: e.TS, Agent: e.Agent, Model: e.Model, Project: e.Project, ModelMissing: e.ModelMissing}, position)
 }
 
 func (b *detailBuilder) addFor(s *Snapshot, by aggregate.GroupBy, e aggregate.Event, position int) {
 	var key string
 	switch by {
 	case aggregate.ByModel:
-		if e.SessionUsage != nil && len(e.SessionUsage.Models) > 1 {
-			for _, part := range e.SessionUsage.Models {
-				b.addKey(s.Pricing().UsageModelKey(e.Agent, part.Model, true), position)
-				if b.positions == nil {
-					break
-				}
-			}
-			return
-		}
 		key = s.Pricing().UsageModelKey(e.Agent, e.Model, e.ModelMissing)
 	case aggregate.ByProject:
 		key = e.Project
@@ -147,7 +138,7 @@ func (s *Snapshot) indexedEvents(ctx context.Context, positions []int, after, li
 		for i, pos := range batch {
 			ids[i] = s.rows[pos].ID
 		}
-		rows, err := s.prepared.Read.FetchQueryEvents(ctx, ids)
+		rows, err := s.readEvents(ctx, ids, s.prepared.Read.FetchQueryEvents)
 		if err != nil {
 			return err
 		}

@@ -39,6 +39,21 @@ func TestTranscriptAnchorAndStreaming(t *testing.T) {
 	}
 }
 
+func TestTranscriptTimeIsEarliestValidResponse(t *testing.T) {
+	const lines = `{"sessionId":"s","type":"assistant","timestamp":"2026-12-11T17:00:01.123+08:00","message":{"id":"a","model":"auto"}}
+{"sessionId":"s","type":"assistant","timestamp":"2026-12-11T09:00:00Z","message":{"id":"a","model":"auto"},"requestId":"r1"}
+{"sessionId":"s","type":"assistant","timestamp":"2026-12-11T09:00:03Z","message":{"id":"b","model":"auto"},"requestId":"r1"}
+{"sessionId":"s","type":"assistant","timestamp":"invalid","message":{"id":"c","model":"dfmodel"}}`
+	got, err := ReadTranscript(t.Context(), strings.NewReader(lines), "s", "")
+	if err != nil || len(got.Rows) != 2 {
+		t.Fatal(got, err)
+	}
+	detail := got.usage(model.TokenCounts{Input: 100}, TokenUsage{})
+	if detail.Rows[0].TS.Format("2006-01-02T15:04:05Z07:00") != "2026-12-11T09:00:00Z" || !detail.Rows[1].TS.IsZero() {
+		t.Fatal(detail.Rows)
+	}
+}
+
 func TestSessionSelectionEvidence(t *testing.T) {
 	for _, raw := range []string{"auto", "Auto", "dfmodel", "QfModel", "org/Model-V1.2", "GFModel", "qmodel_latest_preview"} {
 		usage, _ := model.NewSessionUsage([]model.SessionRequest{{Model: raw}}, model.TokenCounts{Input: 1})

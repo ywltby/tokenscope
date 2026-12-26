@@ -289,9 +289,6 @@ func (v *DashboardView) filters(c *ui.Context, p theme.Tokens, m locales.Message
 				ui.Image(c, symbol).Size(18, 18).AccessHidden(true)
 			}
 		}}
-		if id == model.QoderCN {
-			appItems[i].IconSuffix = "CN"
-		}
 		if v.spec.Options.Agent != nil && *v.spec.Options.Agent == id {
 			selectedApp = i
 		}

@@ -1372,46 +1372,6 @@ func (msgs Messages) UnknownModel() string {
 	return Catalog.Format(msgs.locale, "unknownModel", nil)
 }
 
-// RequestUsage says "逐次请求用量"
-// in the language the app shows.
-func RequestUsage() string { return In(i18n.Locale()).RequestUsage() }
-
-// RequestUsage says "逐次请求用量"
-// in the language of msgs.
-func (msgs Messages) RequestUsage() string {
-	return Catalog.Format(msgs.locale, "requestUsage", nil)
-}
-
-// ModelRequests says "该模型 · {count} 次请求"
-// in the language the app shows.
-func ModelRequests(count string) string { return In(i18n.Locale()).ModelRequests(count) }
-
-// ModelRequests says "该模型 · {count} 次请求"
-// in the language of msgs.
-func (msgs Messages) ModelRequests(count string) string {
-	return Catalog.Format(msgs.locale, "modelRequests", map[string]any{"count": count})
-}
-
-// FullSessionUsage says "整段会话累计"
-// in the language the app shows.
-func FullSessionUsage() string { return In(i18n.Locale()).FullSessionUsage() }
-
-// FullSessionUsage says "整段会话累计"
-// in the language of msgs.
-func (msgs Messages) FullSessionUsage() string {
-	return Catalog.Format(msgs.locale, "fullSessionUsage", nil)
-}
-
-// UsageUnavailable says "用量未知"
-// in the language the app shows.
-func UsageUnavailable() string { return In(i18n.Locale()).UsageUnavailable() }
-
-// UsageUnavailable says "用量未知"
-// in the language of msgs.
-func (msgs Messages) UsageUnavailable() string {
-	return Catalog.Format(msgs.locale, "usageUnavailable", nil)
-}
-
 // UnassignedUsage says "部分会话只能核实累计用量。合计包含这些用量，模型行只列可归属的部分。"
 // in the language the app shows.
 func UnassignedUsage() string { return In(i18n.Locale()).UnassignedUsage() }
@@ -1422,41 +1382,11 @@ func (msgs Messages) UnassignedUsage() string {
 	return Catalog.Format(msgs.locale, "unassignedUsage", nil)
 }
 
-// SessionRequests says "会话累计 · {count} 次请求"
-// in the language the app shows.
-func SessionRequests(count string) string { return In(i18n.Locale()).SessionRequests(count) }
-
-// SessionRequests says "会话累计 · {count} 次请求"
-// in the language of msgs.
-func (msgs Messages) SessionRequests(count string) string {
-	return Catalog.Format(msgs.locale, "sessionRequests", map[string]any{"count": count})
-}
-
-// SessionSingle says "会话累计 · 1 次请求"
-// in the language the app shows.
-func SessionSingle() string { return In(i18n.Locale()).SessionSingle() }
-
-// SessionSingle says "会话累计 · 1 次请求"
-// in the language of msgs.
-func (msgs Messages) SessionSingle() string {
-	return Catalog.Format(msgs.locale, "sessionSingle", nil)
-}
-
-// SessionMinimum says "会话累计 · 至少 1 次请求"
-// in the language the app shows.
-func SessionMinimum() string { return In(i18n.Locale()).SessionMinimum() }
-
-// SessionMinimum says "会话累计 · 至少 1 次请求"
-// in the language of msgs.
-func (msgs Messages) SessionMinimum() string {
-	return Catalog.Format(msgs.locale, "sessionMinimum", nil)
-}
-
-// SessionSemantics says "Qoder 与 Qoder CN 按主会话请求去重，缺少标识时按至少 1 …"
+// SessionSemantics says "Qoder 与 Qoder CN …"
 // in the language the app shows.
 func SessionSemantics() string { return In(i18n.Locale()).SessionSemantics() }
 
-// SessionSemantics says "Qoder 与 Qoder CN 按主会话请求去重，缺少标识时按至少 1 …"
+// SessionSemantics says "Qoder 与 Qoder CN …"
 // in the language of msgs.
 func (msgs Messages) SessionSemantics() string {
 	return Catalog.Format(msgs.locale, "sessionSemantics", nil)

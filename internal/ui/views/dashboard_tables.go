@@ -2,7 +2,6 @@ package views
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/ywltby/tokenscope/internal/app/controller"
@@ -259,18 +258,6 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			if row.CoveredByRollup != nil {
 				return row.TS + "\n" + m.Covered()
 			}
-			if row.Agent == model.Qoder || row.Agent == model.QoderCN {
-				if row.SessionTotal != nil {
-					return row.TS + "\n" + m.ModelRequests(format.Count(uint64(row.ObservedRequests)))
-				}
-				if row.ObservedRequests == 1 {
-					return row.TS + "\n" + m.SessionSingle()
-				}
-				if row.ObservedRequests == 0 {
-					return row.TS + "\n" + m.SessionMinimum()
-				}
-				return row.TS + "\n" + m.SessionRequests(format.Count(uint64(row.ObservedRequests)))
-			}
 			return row.TS
 		case 1:
 			if row.Rollup != nil {
@@ -294,6 +281,9 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			}
 			return row.Project
 		case 4:
+			if row.Prompt > 0 {
+				return format.Count(row.Prompt)
+			}
 			return usageCell(totalInput(row.Input, row.CacheWrite, row.CacheRead), row.PartialUsage)
 		case 5:
 			return usageCell(row.Output, row.PartialUsage)
@@ -345,19 +335,6 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			CellText: func(row, col int) string { return cell(rows[row], col) },
 			Cell: func(i, col int) {
 				row := rows[i]
-				if col == 0 && len(row.RequestUsage) > 0 {
-					helpPopover(c.Key("requests/"+row.RowID), p, cell(row, col), m.RequestUsage(), 13, true, func() {
-						if row.SessionTotal != nil {
-							ui.Text(c, m.FullSessionUsage()+" · "+usageText(m, *row.SessionTotal)).FillWidth().Selectable()
-						}
-						ui.Text(c, m.RequestUsage()).FontWeight(600)
-						for offset := 0; offset < len(row.RequestUsage); offset += 32 {
-							chunk := row.RequestUsage[offset:min(len(row.RequestUsage), offset+32)]
-							ui.Text(c, requestUsageText(m, chunk, offset)).FillWidth().FontSize(13).FontFeatures("tnum").Selectable()
-						}
-					})
-					return
-				}
 				if col == 3 && row.Agent == model.MiMo && row.Rollup == nil {
 					detail := miMoWorkspace(row, m)
 					helpPopover(c.Key("workspace/"+row.RowID), p, cell(row, col), detail, 13, true, func() {
@@ -378,33 +355,6 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			},
 		})
 	})
-}
-
-func usageText(m locales.Messages, counts model.TokenCounts) string {
-	return fmt.Sprintf("%s %s · %s %s · %s %s · %s %s", m.Input(), format.Count(counts.PromptTokens()), m.Output(), format.Count(counts.Output), m.CacheWrite(), format.Count(counts.CacheWrite), m.CacheRead(), format.Count(counts.CacheRead))
-}
-
-func requestUsageText(m locales.Messages, rows []model.SessionRequest, offset int) string {
-	var text strings.Builder
-	for i, r := range rows {
-		if i > 0 {
-			text.WriteByte('\n')
-		}
-		id := r.Model
-		if id == "" {
-			id = m.UnknownModel()
-		}
-		fmt.Fprintf(&text, "%d · %s · ", offset+i+1, id)
-		switch {
-		case r.Known:
-			text.WriteString(usageText(m, r.Counts()))
-		case r.Prompt > 0:
-			fmt.Fprintf(&text, "%s %s · %s —", m.Input(), format.Count(r.Prompt), m.Output())
-		default:
-			text.WriteString(m.UsageUnavailable())
-		}
-	}
-	return text.String()
 }
 
 func miMoWorkspace(row query.EventRow, m locales.Messages) string {

@@ -65,6 +65,86 @@ func TestDisabledAppsStayExcludedAcrossIncrementalRefreshAndDrill(t *testing.T) 
 	check(false, 3)
 }
 
+func TestQoderRequestPagesAcrossTiesAndRefresh(t *testing.T) {
+	ctx, db := t.Context(), queryTestDB(t)
+	ts := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	queryTestWrite(t, db, "ordinary", "older", ts.Add(-time.Second))
+	m := NewManager(Config{})
+	defer m.Close()
+	begin := func() string {
+		h, err := m.Begin(ctx, func(ctx context.Context) (Prepared, error) {
+			p, err := queryTestPrepare(db, "test", 1, 0)(ctx)
+			p.By, p.PrefetchSummary, p.CacheDashboard = aggregate.ByModel, true, true
+			return p, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.QueryID
+	}
+	previous := begin()
+	const n = 2*pageBatch + 3
+	rows := make([]model.SessionRequest, n)
+	for i := range rows {
+		rows[i] = model.SessionRequest{TS: ts, Model: "auto"}
+	}
+	rows[n-1] = model.SessionRequest{TS: ts, Model: "dfmodel", Known: true, Input: 10, Output: 2}
+	total := model.TokenCounts{Input: 90, CacheRead: 40, Output: 12}
+	usage, err := model.NewSessionUsage(rows, total)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := model.UsageEvent{Agent: model.QoderCN, SessionID: "sample", RecordID: "s0", SourcePath: "fixture"}
+	scheme, identity, _ := e.NativeIdentity()
+	_, err = db.WriteCollected(ctx, []history.EventWrite{{
+		App: e.Agent, EventKey: e.NativeSourceKey(), TS: ts, ObservedAt: ts, ModelRaw: "auto\ndfmodel", ModelIdentity: "raw", ModelMissing: true,
+		SessionID: &e.SessionID, RecordID: &e.RecordID, Tokens: total, ObservedRequests: n, RequestUsage: usage.Encode(), Precedence: history.NativeLog,
+		Aliases: []history.EventAlias{{App: e.Agent, Scheme: scheme, Value: identity}},
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := begin()
+	m.Release(previous)
+	check := func(id string, filter EventFilter, want int) {
+		t.Helper()
+		size := 173
+		filter.Limit = &size
+		seen := map[string]bool{}
+		for len(seen) < want {
+			page, err := m.Events(ctx, id, filter)
+			if err != nil || int(page.Total) != want || len(page.Rows) != min(size, want-len(seen)) {
+				t.Fatalf("page at %d: total=%d rows=%d err=%v", len(seen), page.Total, len(page.Rows), err)
+			}
+			for _, r := range page.Rows {
+				if seen[r.RowID] || r.Cursor == "" || filter.Model != nil && r.Model != "auto" {
+					t.Fatalf("duplicate or incorrectly filtered row: %+v", r)
+				}
+				seen[r.RowID] = true
+			}
+			filter.Before = &page.Rows[len(page.Rows)-1].Cursor
+		}
+	}
+	check(id, EventFilter{}, n+1)
+	result, err := m.sessions[id].Aggregate(ctx)
+	if err != nil || result.Totals.Requests != n+1 || result.Totals.Tokens.Total().String() != "1000142" {
+		t.Fatal(result.Totals, err)
+	}
+	var filtered bool
+	for _, g := range result.DataGroups() {
+		if g.Label != nil && *g.Label == "auto" {
+			check(id, EventFilter{Model: &g.Key}, n-1)
+			filtered = true
+		}
+	}
+	if !filtered {
+		t.Fatal("missing auto group")
+	}
+	queryTestWrite(t, db, "ordinary2", "newer", ts.Add(time.Second))
+	check(begin(), EventFilter{}, n+2)
+	check(id, EventFilter{}, n+1)
+}
+
 func TestRefreshKeepsFreshSessionWithoutRebuildingIdenticalRows(t *testing.T) {
 	ctx := t.Context()
 	db := queryTestDB(t)

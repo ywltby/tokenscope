@@ -56,9 +56,14 @@ func seedQoderApp(c *Case, dir, installDir string, key []byte, useTranscriptCWD 
 	if dir == "qoder" {
 		selection = "claude-sonnet-4-5"
 	}
+	updated := time.Now().UTC().Add(-2 * time.Minute)
 	var lines strings.Builder
 	for _, id := range []string{"first", "first", "second"} {
-		line, _ := json.Marshal(map[string]any{"cwd": projectRoot, "type": "assistant", "sessionId": sessionID,
+		ts := updated
+		if id == "first" {
+			ts = ts.Add(-time.Second)
+		}
+		line, _ := json.Marshal(map[string]any{"cwd": projectRoot, "type": "assistant", "timestamp": ts.Format(time.RFC3339), "sessionId": sessionID,
 			"message": map[string]any{"model": selection, "id": id}, "requestTokenAnchor": map[string]string{"requestId": id}})
 		lines.Write(line)
 		lines.WriteByte('\n')
@@ -73,7 +78,7 @@ func seedQoderApp(c *Case, dir, installDir string, key []byte, useTranscriptCWD 
 		ProjectHash string `json:"projectHash"`
 		SegmentKey  string `json:"segmentKey,omitempty"`
 	}{sessionID, hex.EncodeToString(sum[:]), "s0"})
-	updatedAt := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339)
+	updatedAt := updated.Format(time.RFC3339)
 	plain, _ := json.Marshal(map[string]any{
 		"updatedAt":       updatedAt,
 		"latestRequestId": "second",
@@ -144,45 +149,28 @@ func privacyCheckQoder(s *Session) error {
 		if err := uiWaitRequests(s, 2, 12*time.Second); err != nil {
 			return err
 		}
-		_, err := businessFindRow(s, "Request details", tc.label+" session row", func(r businessTableRow) bool {
-			if !slices.Contains(r.Text, tc.project) || !slices.Contains(r.Text, tc.selection) || !strings.Contains(strings.Join(r.Text, " "), "Session total · 2 requests") {
-				return false
-			}
-			for i := 0; i+4 <= len(r.Text); i++ {
-				if slices.Equal(r.Text[i:i+4], []string{tc.totalIn, tc.out, tc.write, tc.read}) {
-					return true
-				}
-			}
-			return false
+		_, err := businessFindRow(s, "Aggregation", tc.label+" totals", func(r businessTableRow) bool {
+			return len(r.Text) >= 6 && slices.Equal(r.Text[1:6], []string{tc.totalIn, tc.out, tc.write, tc.read, "2"})
 		})
 		if err != nil {
-			return fmt.Errorf("%s check: %w", tc.label, err)
+			return err
 		}
-		shot := fmt.Sprintf("%s-session-%d.png", strings.ReplaceAll(strings.ToLower(tc.label), " ", "-"), len(s.Case.sessions))
+		var previous time.Time
+		for _, counts := range [][]string{{"42", "6", "2", "10"}, {"—", "—", "—", "—"}} {
+			row, err := businessFindRow(s, "Request details", tc.label+" request row", func(r businessTableRow) bool {
+				return len(r.Text) >= 8 && r.Text[1] == tc.label && r.Text[2] == tc.selection && r.Text[3] == tc.project && slices.Equal(r.Text[4:8], counts)
+			})
+			if err != nil {
+				return fmt.Errorf("%s check: %w", tc.label, err)
+			}
+			stamp, err := time.Parse(time.DateTime, row.Text[0])
+			if err != nil || (!previous.IsZero() && !stamp.Before(previous)) {
+				return fmt.Errorf("%s invalid request time: %q", tc.label, row.Text[0])
+			}
+			previous = stamp
+		}
+		shot := fmt.Sprintf("%s-requests-%d.png", strings.ReplaceAll(strings.ToLower(tc.label), " ", "-"), len(s.Case.sessions))
 		if err := s.Capture(shot); err != nil {
-			return err
-		}
-		const title = "Usage by request"
-		btn, err := uiWaitNode(s, tc.label+" request usage", func(n Node) bool {
-			return strings.Contains(n.Label, "Session total · 2 requests") && n.Supports("press") && strings.Contains(n.Description, title)
-		})
-		if err != nil {
-			return err
-		}
-		if err := s.Client.Act(s.Case.Ctx, s.Window, btn.ID, "press", nil); err != nil {
-			return err
-		}
-		want := "1 · " + tc.selection + " · Usage unknown\n2 · " + tc.selection + " · Input 42 · Output 6 · Cache write 2 · Cache hit 10"
-		if _, err := businessWaitPopover(s, title, []string{want}); err != nil {
-			return err
-		}
-		if err := s.Capture("requests-" + shot); err != nil {
-			return err
-		}
-		if err := s.Key("Escape"); err != nil {
-			return err
-		}
-		if err := s.WaitGone(title); err != nil {
 			return err
 		}
 	}

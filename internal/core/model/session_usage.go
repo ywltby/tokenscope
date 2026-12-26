@@ -3,18 +3,20 @@ package model
 import (
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 // SessionRequest preserves the reported ID and the usage supported by this
 // particular response. An absent counter is unknown, not a measured zero.
 type SessionRequest struct {
-	Model  string `json:"model"`
-	Input  uint64 `json:"input,omitempty"`
-	Output uint64 `json:"output,omitempty"`
-	Write  uint64 `json:"write,omitempty"`
-	Read   uint64 `json:"read,omitempty"`
-	Known  bool   `json:"known,omitempty"`
-	Prompt uint64 `json:"prompt,omitempty"`
+	TS     time.Time `json:"ts,omitzero"`
+	Model  string    `json:"model"`
+	Input  uint64    `json:"input,omitempty"`
+	Output uint64    `json:"output,omitempty"`
+	Write  uint64    `json:"write,omitempty"`
+	Read   uint64    `json:"read,omitempty"`
+	Known  bool      `json:"known,omitempty"`
+	Prompt uint64    `json:"prompt,omitempty"`
 }
 
 func (r SessionRequest) Counts() TokenCounts {
@@ -72,7 +74,6 @@ func NewSessionUsage(rows []SessionRequest, total TokenCounts) (*SessionUsage, e
 	if len(usage.Models) == 1 {
 		usage.Models[0].Tokens = total
 		usage.Models[0].Partial = false
-		usage.Remainder = TokenCounts{}
 	}
 	return usage, nil
 }

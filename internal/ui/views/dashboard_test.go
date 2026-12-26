@@ -19,6 +19,8 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
+	"github.com/ywltby/tokenscope/internal/ui/theme"
+	"github.com/ywltby/tokenscope/locales"
 )
 
 type usageFixture struct {
@@ -131,8 +133,8 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 		}
 		for _, app := range []string{"Claude Code", "Codex", "WorkBuddy", "WorkBuddy AI", "Antigravity CLI", "Antigravity IDE 1.16.5", "CodeBuddy CLI", "ZCode", "DeepSeek Harness", "Xiaomi MiMo", "Qoder", "Qoder CN"} {
 			n, ok := tt.AccessByRole(ui.RoleRadio, app)
-			if !ok || n.Description != app || n.Bounds.Y != first.Bounds.Y || n.Bounds.H != 32 || n.Bounds.W < 32 || n.Bounds.X+n.Bounds.W > float32(tc.w) {
-				t.Fatalf("icon %q outside row: %+v", app, n)
+			if !ok || n.Description != app || n.Bounds.Y != first.Bounds.Y || n.Bounds.H != 32 || n.Bounds.W != 32 || n.Bounds.X+n.Bounds.W > float32(tc.w) {
+				t.Fatalf("expected a 32×32 icon with tooltip %q in the filter row: %+v", app, n)
 			}
 			if label, ok := tt.AccessByRole(ui.RoleText, app); ok && label.Bounds.Y >= first.Bounds.Y && label.Bounds.Y < first.Bounds.Y+first.Bounds.H {
 				t.Fatalf("app name %s is visibly rendered", app)
@@ -152,6 +154,37 @@ func TestDashboardStructureAndCostAcrossViewports(t *testing.T) {
 	}
 }
 
+func TestQoderDetailTimeMatchesOtherApps(t *testing.T) {
+	const timestamp = "2026-12-26 12:34:56"
+	for _, lang := range []string{"zh-Hans", "en"} {
+		m := locales.In(lang)
+		var d controller.Dashboard
+		d.Query.QueryID = "time"
+		d.Events.Total = 1
+		d.Events.Rows = []query.EventRow{{RowID: "test", TS: timestamp, Agent: model.Codex, Model: "auto", Project: "demo"}}
+		var v DashboardView
+		tt := newViewTester(func(c *ui.Context) {
+			v.details(c, theme.Palette(false), m, lang, false, d, &Business{}, 620)
+		}, 1280, 620)
+		tt.SetLocale(lang)
+		tt.Frame()
+		standard := tableTextBounds(t, tt, m.Detail(), timestamp)
+		for _, agent := range []model.AgentKind{model.Qoder, model.QoderCN} {
+			row := &d.Events.Rows[0]
+			row.Agent, row.ObservedRequests = agent, 1
+			tt.Frame()
+			r := tableTextBounds(t, tt, m.Detail(), timestamp)
+			if r != standard {
+				t.Fatalf("%s timestamp bounds %v, want %v", agent, r, standard)
+			}
+			if _, ok := tt.AccessByRole(ui.RoleButton, timestamp); ok {
+				t.Fatal("a request timestamp must be plain text")
+			}
+			dragCopyTableText(t, tt, m.Detail(), timestamp)
+		}
+	}
+}
+
 func TestDashboardDesktopIconsKeepTheirOwnColors(t *testing.T) {
 	b, _ := testUsage(t)
 	near := func(a, b uint8) bool { return math.Abs(float64(a)-float64(b)) <= 18 }
@@ -160,10 +193,6 @@ func TestDashboardDesktopIconsKeepTheirOwnColors(t *testing.T) {
 		tt.SetLocale("en")
 		tt.Frame()
 		img := tt.Image()
-		cn, ok := tt.AccessByRole(ui.RoleRadio, "Qoder CN")
-		if !ok || cn.Bounds.W < 52 {
-			t.Errorf("Qoder CN needs space for a visible CN label")
-		}
 		for _, tc := range []struct {
 			app    string
 			dx, dy int
@@ -187,9 +216,6 @@ func TestDashboardDesktopIconsKeepTheirOwnColors(t *testing.T) {
 				t.Fatalf("%s filter not visible", tc.app)
 			}
 			center := n.Bounds.X + n.Bounds.W/2
-			if tc.app == "Qoder CN" {
-				center = n.Bounds.X + 16
-			}
 			x, y := int(center)+tc.dx, int(n.Bounds.Y+n.Bounds.H/2)+tc.dy
 			got := img.RGBAAt(x, y)
 			if !near(got.R, tc.want.R) || !near(got.G, tc.want.G) || !near(got.B, tc.want.B) {

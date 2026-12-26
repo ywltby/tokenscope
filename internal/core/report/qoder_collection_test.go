@@ -276,7 +276,8 @@ func TestQoderCollectionGrowthCacheHitAndDiagnostics(t *testing.T) {
 		t.Fatalf("expected unpriced route key, got %+v", rep.DataGroups())
 	}
 	page, err := svc.QueryEvents(ctx, rep.QueryID, query.EventFilter{})
-	if err != nil || page.Total != 2 {
+	// Neither ledger has request evidence. No cumulative pseudo-requests.
+	if err != nil || page.Total != 0 || len(page.Rows) != 0 {
 		t.Fatalf("events=%+v err=%v", page, err)
 	}
 

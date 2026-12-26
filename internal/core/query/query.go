@@ -102,6 +102,7 @@ type Snapshot struct {
 	generation   uint64
 	resume       *dashboardResume
 	rows         []rowIndex
+	requests     *requestIndex
 	drill        []drillRow
 	details      detailIndex
 	partsMu      sync.Mutex
@@ -137,7 +138,7 @@ func (s *Snapshot) ForEachSummary(ctx context.Context, visit func(model.UsageEve
 
 func (s *Snapshot) forSummaryRange(ctx context.Context, first, end int, visit func(model.UsageEvent) error, index *detailBuilder) error {
 	for start := first; start < end; start += pageBatch {
-		rows, err := s.prepared.Read.FetchQuerySummary(ctx, s.eventIDs(start, min(start+pageBatch, end)))
+		rows, err := s.readEvents(ctx, s.eventIDs(start, min(start+pageBatch, end)), s.prepared.Read.FetchQuerySummary)
 		if err != nil {
 			return err
 		}
@@ -539,6 +540,10 @@ func expired(message string) error { return fmt.Errorf("%w: %s", ErrQueryExpired
 func (s *Snapshot) buildRows(ctx context.Context) error {
 	p := s.prepared
 	window := history.RowWindow{App: p.Agent, DisabledApps: p.DisabledApps}
+	if s.requests != nil {
+		window.DisabledApps.Set(model.Qoder, true)
+		window.DisabledApps.Set(model.QoderCN, true)
+	}
 	if p.Range.Kind() != "" && p.Range.Kind() != timeutil.RangeUnbounded {
 		end := p.AsOf.Add(time.Nanosecond)
 		window.End = &end
@@ -704,6 +709,13 @@ func (s *Snapshot) retainedBytes() (int, error) {
 		r.add(len(warning))
 	}
 	r.slice(cap(s.rows), unsafe.Sizeof(rowIndex{}))
+	if s.requests != nil {
+		n, err := s.requests.charge.result()
+		if err != nil {
+			return 0, err
+		}
+		r.add(n, int(unsafe.Sizeof(*s.requests)))
+	}
 	if s.resume != nil {
 		// Reserve the eventual index at admission. Promotion must not fail
 		// because other optional caches consumed the remaining budget.

@@ -29,7 +29,7 @@ type savedDashboard struct {
 func (s *Snapshot) canResume() bool {
 	// Unnamed POSIX rules all resolve to "local", even if their offsets
 	// and transitions differ between two application runs.
-	return s.prepared.CacheDashboard && s.PricingRevision() != "" && s.Range().Kind() == timeutil.RangeUnbounded &&
+	return s.requests == nil && s.prepared.CacheDashboard && s.PricingRevision() != "" && s.Range().Kind() == timeutil.RangeUnbounded &&
 		s.TZLabel() != "" && s.TZLabel() != "local"
 }
 

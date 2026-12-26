@@ -2,13 +2,16 @@ package views
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/ywltby/tokenscope/internal/app/controller"
 	"github.com/ywltby/tokenscope/internal/core/aggregate"
+	"github.com/ywltby/tokenscope/internal/core/bigint"
 	"github.com/ywltby/tokenscope/internal/core/model"
+	"github.com/ywltby/tokenscope/internal/core/query"
 	"github.com/ywltby/tokenscope/internal/core/report"
 	"github.com/ywltby/tokenscope/internal/ui/theme"
 	"github.com/ywltby/tokenscope/locales"
@@ -45,22 +48,27 @@ func TestDashboardQoderModelLabels(t *testing.T) {
 }
 
 func TestQoderRequestUsageShowsKnownAndUnavailableValues(t *testing.T) {
-	rows := []model.SessionRequest{
-		{Model: "dfmodel", Input: 30, Output: 4, Read: 30, Write: 5, Known: true},
-		{Model: "qfmodel", Prompt: 900},
-		{Model: "auto"},
+	const table = "Request details"
+	var d controller.Dashboard
+	d.Query.QueryID = "requests"
+	d.Events.Rows = []query.EventRow{
+		{Agent: model.QoderCN, RowID: "3", TS: "2026-12-26 03:00:00", Model: "auto", PartialUsage: true},
+		{Agent: model.QoderCN, RowID: "2", TS: "2026-12-26 02:00:00", Model: "qfmodel", PartialUsage: true, Prompt: 900},
+		{Agent: model.Qoder, RowID: "1", TS: "2026-12-26 01:00:00", Model: "dfmodel", Input: bigint.FromUint64(30), Output: bigint.FromUint64(4), CacheRead: bigint.FromUint64(30), CacheWrite: bigint.FromUint64(5)},
 	}
-	for _, lang := range []string{"zh-Hans", "en"} {
-		m := locales.In(lang)
-		got := requestUsageText(m, rows, 32)
-		want := "33 · dfmodel · " + m.Input() + " 65 · " + m.Output() + " 4 · " + m.CacheWrite() + " 5 · " + m.CacheRead() + " 30\n" +
-			"34 · qfmodel · " + m.Input() + " 900 · " + m.Output() + " —\n35 · auto · " + m.UsageUnavailable()
-		if got != want {
-			t.Fatal(got)
-		}
-		c := rows[0].Counts().ToBig()
-		if usageCell(c.Input, true) != "≥30" || usageCell(rows[2].Counts().ToBig().Input, true) != "—" {
-			t.Fatal("missing model usage displayed as a measured value")
+	d.Events.Total = 3
+	var v DashboardView
+	tt := newViewTester(func(c *ui.Context) {
+		v.details(c, theme.Palette(false), locales.In("en"), "en", false, d, &Business{}, 620)
+	}, 1280, 620)
+	tt.SetLocale("en")
+	tt.Frame()
+	for col, want := range map[int][]string{
+		1: {"2026-12-26 03:00:00", "2026-12-26 02:00:00", "2026-12-26 01:00:00"},
+		3: {"auto", "qfmodel", "dfmodel"}, 5: {"—", "900", "65"}, 6: {"—", "—", "4"}, 7: {"—", "—", "5"}, 8: {"—", "—", "30"},
+	} {
+		if got := dashboardColumn(t, tt, table, col); !slices.Equal(got, want) {
+			t.Errorf("column %d = %v, want %v", col, got, want)
 		}
 	}
 }
