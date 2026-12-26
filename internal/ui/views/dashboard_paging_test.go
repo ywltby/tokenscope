@@ -47,6 +47,46 @@ func TestDashboardQoderModelLabels(t *testing.T) {
 	}
 }
 
+func TestPartialModelUsageTooltips(t *testing.T) {
+	var d controller.Dashboard
+	d.Query.QueryID = "partial"
+	d.Summary.By = aggregate.ByModel
+	d.Summary.Groups = []aggregate.Group{
+		{Key: "qfmodel", PartialUsage: true, Requests: 17, Tokens: model.TokenCounts{Input: 90, Output: 5, CacheRead: 10}.ToBig()},
+		{Key: "auto", Requests: 2, Tokens: model.TokenCounts{Input: 42}.ToBig()},
+	}
+	d.Summary.Totals = aggregate.Group{Requests: 19, Tokens: model.TokenCounts{Input: 150, Output: 9, CacheRead: 10}.ToBig()}
+	var v DashboardView
+	tt := newViewTester(func(c *ui.Context) {
+		lang := c.Locale()
+		v.aggregation(c, theme.Palette(false), locales.In(lang), lang, false, d, &Business{}, 620)
+	}, 980, 620)
+	for _, lang := range []string{"zh-Hans", "en"} {
+		tt.SetLocale(lang)
+		tt.Frame()
+		m := locales.In(lang)
+		absent(t, tt, m.UsageLowerBound())
+		absent(t, tt, m.UnassignedUsage())
+		for _, tc := range []struct{ value, hint string }{
+			{"≥100", m.UsageLowerBound()}, {"≥5", m.UsageLowerBound()}, {"≥10", m.UsageLowerBound()},
+			{"—", m.UnassignedUsage()}, {"17", ""}, {"42", ""}, {"160", ""},
+		} {
+			n, ok := tt.AccessByRole(ui.RoleText, tc.value)
+			if !ok || n.Description != tc.hint {
+				t.Fatalf("%s %s description = %q, want %q", lang, tc.value, n.Description, tc.hint)
+			}
+			tt.Move(n.Bounds.X+n.Bounds.W/2, n.Bounds.Y+n.Bounds.H/2)
+			tt.Advance(time.Second)
+			for _, hint := range []string{m.UsageLowerBound(), m.UnassignedUsage()} {
+				if tt.HasText(hint) != (hint == tc.hint) {
+					t.Fatalf("%s hovering %s: %v", lang, tc.value, tt.Texts())
+				}
+			}
+		}
+		dragCopyTableText(t, tt, m.Aggregation(), "≥100")
+	}
+}
+
 func TestQoderRequestUsageShowsFullAndInputOnlyRows(t *testing.T) {
 	const table = "Request details"
 	var d controller.Dashboard

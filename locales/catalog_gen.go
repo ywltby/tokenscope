@@ -1372,11 +1372,21 @@ func (msgs Messages) UnknownModel() string {
 	return Catalog.Format(msgs.locale, "unknownModel", nil)
 }
 
-// UnassignedUsage says "部分会话只能核实累计用量。合计包含这些用量，模型行只列可归属的部分。"
+// UsageLowerBound says "「≥」表示该模型至少用了这么多 Token…"
+// in the language the app shows.
+func UsageLowerBound() string { return In(i18n.Locale()).UsageLowerBound() }
+
+// UsageLowerBound says "「≥」表示该模型至少用了这么多 Token…"
+// in the language of msgs.
+func (msgs Messages) UsageLowerBound() string {
+	return Catalog.Format(msgs.locale, "usageLowerBound", nil)
+}
+
+// UnassignedUsage says "「—」表示无法单独核实该模型的这项用量。会话总用量已计入合计。"
 // in the language the app shows.
 func UnassignedUsage() string { return In(i18n.Locale()).UnassignedUsage() }
 
-// UnassignedUsage says "部分会话只能核实累计用量。合计包含这些用量，模型行只列可归属的部分。"
+// UnassignedUsage says "「—」表示无法单独核实该模型的这项用量。会话总用量已计入合计。"
 // in the language of msgs.
 func (msgs Messages) UnassignedUsage() string {
 	return Catalog.Format(msgs.locale, "unassignedUsage", nil)

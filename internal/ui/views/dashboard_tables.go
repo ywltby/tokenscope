@@ -172,9 +172,17 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			components.CostPopover(c.Key(costKey), p, cost)
 			return false
 		}
-		text := ui.Text(c, cell(g, col)).FillWidth().FontFeatures("tnum").TextAlign(ui.Center)
+		value := cell(g, col)
+		text := ui.Text(c, value).FillWidth().FontFeatures("tnum").TextAlign(ui.Center)
 		if col == groupNameColumn {
 			return components.SelectableLabelClicked(text)
+		}
+		if !footer && g.PartialUsage && col >= groupInputColumn && col <= groupReadColumn {
+			if value == "—" {
+				text.Tooltip(m.UnassignedUsage())
+			} else {
+				text.Tooltip(m.UsageLowerBound())
+			}
 		}
 		return components.SelectableNumberClicked(text) && !footer
 	}
@@ -194,12 +202,6 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			}
 		})
 	}}, func() {
-		for _, g := range groups {
-			if g.PartialUsage {
-				ui.Text(c, m.UnassignedUsage()).FillWidth().TextColor(p.TextSecondary)
-				break
-			}
-		}
 		components.ScrollTable(c.Key("groups"), &v.groupTable, components.ScrollTableOptions{
 			Key: fmt.Sprintf("groups/%d", v.groupSelection), Label: m.Aggregation(), Revision: d.Query.QueryID, Columns: columns, Rows: len(groups),
 			Dark: dark, MaxHeight: min(420, height*.58), ShowChevron: by != aggregate.ByModel, OnSelect: selectGroup,
