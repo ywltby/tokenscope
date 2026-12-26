@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,6 +108,130 @@ func qoderSettings(enabled bool) settings.Settings {
 		Qoder:   &settings.SourceConfig{Enabled: enabled, AutoDiscover: true},
 		QoderCN: &settings.SourceConfig{Enabled: enabled, AutoDiscover: true},
 	}}
+}
+
+func TestQoderCacheTracksOnlyRequiredInputs(t *testing.T) {
+	for _, app := range []model.AgentKind{model.Qoder, model.QoderCN} {
+		t.Run(app.String(), func(t *testing.T) {
+			root := testutil.RecycledTempDir(t)
+			projects := filepath.Join(root, "projects")
+			key := testQoderKey(21)
+			ring, err := qoder.NewStaticKeyRing(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc := NewService(ServiceConfig{})
+			defer svc.Close()
+			opts := SummaryOptions{
+				DataDir: filepath.Join(root, "data"), Settings: qoderSettings(true), By: aggregate.ByAgent,
+				SourcePlans: []SourcePlan{{Agent: app, Root: projects}}, RequireNewRound: true,
+			}
+			const repo = `C:\repo`
+			const updated = "2026-12-25T08:00:00Z"
+			start := time.Date(2026, 12, 25, 8, 0, 0, 100000, time.UTC)
+			stamp := func(path string, ts time.Time) {
+				t.Helper()
+				if err := os.Chtimes(path, ts, ts); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write := func(rev int64, input uint64) string {
+				t.Helper()
+				return writeQoderStateFixture(t, projects, "p", "direct", key, repo, []string{repo}, "", rev, updated, input, 0, 0, 0)
+			}
+			check := func(keys *qoder.KeyRing, want string, fault SourceFaultKind) {
+				t.Helper()
+				rep, err := svc.Summary(qoder.WithKeyRing(t.Context(), keys), opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer svc.Release(rep.QueryID)
+				faults := append(rep.QoderDiagnostics, rep.QoderCNDiagnostics...)
+				if rep.Totals.Requests != 2 || rep.Totals.Tokens.Total().String() != want ||
+					(fault == "" && len(faults) != 0) || (fault != "" && (len(faults) != 1 || faults[0].Kind != fault)) {
+					t.Errorf("want %s tokens and fault %q, got %s tokens, %d requests, %+v", want, fault, rep.Totals.Tokens.Total(), rep.Totals.Requests, faults)
+				}
+			}
+			stamp(write(1, 100), start)
+			writeQoderStateFixture(t, projects, "p", "fallback", key, repo, nil, repo, 1, updated, 20, 0, 0, 0)
+			companion := filepath.Join(projects, "p", "fallback.jsonl")
+			stamp(companion, start)
+			check(ring, "120", "")
+
+			// Keep the sizes and whole milliseconds identical for both rewrites.
+			next := start.Add(300 * time.Microsecond)
+			stamp(write(2, 200), next)
+			check(ring, "220", "")
+			// No usable credentials on this round. An unrelated transcript must not force a read.
+			if err := os.WriteFile(filepath.Join(projects, "p", "direct.jsonl"), []byte("{}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			check(nil, "220", "")
+			if err := os.WriteFile(companion, []byte("{\"cwd\":\"C:\\\\else\"}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stamp(companion, next)
+			check(ring, "220", FaultQoderDecryption)
+			check(ring, "220", FaultQoderDecryption)
+		})
+	}
+}
+
+func TestQoderBadRecordsAndFaultIsolation(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	key := testQoderKey(31)
+	ring, err := qoder.NewStaticKeyRing(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := qoder.WithKeyRing(t.Context(), ring)
+	opts := SummaryOptions{DataDir: filepath.Join(root, "data"), Settings: qoderSettings(true), RequireNewRound: true}
+	for _, app := range []model.AgentKind{model.Qoder, model.QoderCN} {
+		projects := filepath.Join(root, app.String(), "projects")
+		opts.SourcePlans = append(opts.SourcePlans, SourcePlan{Agent: app, Root: projects})
+		write := func(id string, input, output uint64) string {
+			t.Helper()
+			return writeQoderStateFixture(t, projects, "p", id, key, `C:\repo`, []string{`C:\repo`}, "", 1,
+				"2026-12-25T08:00:00Z", input, 0, 0, output)
+		}
+		write("valid", 10, 1)
+		write("zero", 0, 0)
+		write("overflow", math.MaxUint64, 1)
+		if err := os.WriteFile(write("invalid", 1, 0), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := NewService(ServiceConfig{})
+	defer svc.Close()
+	for _, plan := range opts.SourcePlans {
+		filtered := opts
+		filtered.Agent = &plan.Agent
+		snap, err := svc.CollectSnapshot(ctx, filtered)
+		if err != nil || len(snap.Sources) != 1 || !snap.RetryRequired {
+			t.Fatalf("scan=%+v err=%v", snap, err)
+		}
+		stats := snap.Sources[0].Stats
+		if stats.LinesSeen != 4 || stats.BadLines != 2 || stats.IOErrors != 0 || stats.SkippedZeroUsage != 1 || stats.Events != 1 {
+			t.Errorf("%s stats=%+v", plan.Agent, stats)
+		}
+	}
+	rows, err := svc.SourceStatuses(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if !isQoderAgent(row.Agent) {
+			continue
+		}
+		if len(row.Diagnostics) != 2 || row.QoderRuntimeRevision == 0 {
+			t.Fatalf("lost diagnostics on filtered scan: %+v", row)
+		}
+		for _, fault := range row.Diagnostics {
+			if fault.Kind != FaultQoderMalformed || !strings.Contains(fault.Path, filepath.Join(row.Agent.String(), "projects")) {
+				t.Fatalf("wrong diagnostic for %s: %+v", row.Agent, fault)
+			}
+		}
+	}
 }
 
 func TestQoderCollectionGrowthCacheHitAndDiagnostics(t *testing.T) {
@@ -235,14 +360,17 @@ func TestQoderConflictingCopyPreservesAcceptedUsage(t *testing.T) {
 	}
 
 	conflictCopy := writeQoderStateFixture(t, qProjects, "-repo-copy", "sess-1", key, `C:\work\repo`, []string{`C:\work\repo`}, "", 2, "2026-12-25T10:00:00Z", 50, 0, 0, 5)
-	conflicted, err := svc.Summary(ctx, opts)
-	if err != nil || conflicted.Totals.Requests != 1 || conflicted.Totals.Tokens.Total().String() != "550" {
-		t.Fatalf("conflict altered accepted totals: %+v err=%v", conflicted.Totals, err)
-	}
 	wantPath := strings.ToLower(filepath.Clean(conflictCopy))
-	if !slices.ContainsFunc(conflicted.QoderDiagnostics, func(f SourceFault) bool {
-		return f.Kind == FaultQoderConflict && strings.EqualFold(f.Path, wantPath)
-	}) {
-		t.Fatalf("missing FaultQoderConflict for %s: %+v", wantPath, conflicted.QoderDiagnostics)
+	opts.RequireNewRound = true
+	for i := range 2 {
+		conflicted, err := svc.Summary(ctx, opts)
+		if err != nil || conflicted.Totals.Requests != 1 || conflicted.Totals.Tokens.Total().String() != "550" {
+			t.Fatalf("conflict altered accepted totals: %+v err=%v", conflicted.Totals, err)
+		}
+		if !slices.ContainsFunc(conflicted.QoderDiagnostics, func(f SourceFault) bool {
+			return f.Kind == FaultQoderConflict && strings.EqualFold(f.Path, wantPath)
+		}) {
+			t.Fatalf("round %d: missing FaultQoderConflict for %s: %+v", i, wantPath, conflicted.QoderDiagnostics)
+		}
 	}
 }

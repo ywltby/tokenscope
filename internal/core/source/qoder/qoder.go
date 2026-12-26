@@ -79,5 +79,8 @@ func DefaultInstallRoots(app App) ([]string, error) {
 	if err := app.validate(); err != nil {
 		return nil, err
 	}
+	if !localInstallAllowed {
+		return nil, nil
+	}
 	return defaultInstallRoots(app), nil
 }

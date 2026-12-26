@@ -7,12 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/ywltby/tokenscope/internal/core/fsutil"
 	"github.com/ywltby/tokenscope/internal/core/model"
 	"github.com/ywltby/tokenscope/internal/core/source"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
@@ -119,9 +120,8 @@ type ledgerPayload struct {
 }
 
 // DecryptSessionState decrypts the usage segment of one state.json. When
-// projectRoot is empty, the sibling transcript's workspace directories and cwd
-// fields are tried until GCM authentication succeeds. A nil keys respects the
-// context's key ring or isolation scope.
+// projectRoot is empty, use the state workspace or, only when missing,
+// directory metadata from the sibling transcript.
 func DecryptSessionState(ctx context.Context, app App, statePath, projectRoot string, keys *KeyRing) (Session, error) {
 	return DecryptSessionFile(ctx, app, statePath, projectRoot, acceptanceRootFromContext(ctx), keys)
 }
@@ -132,18 +132,33 @@ func DecryptSessionFile(ctx context.Context, app App, statePath, projectRoot, ac
 	if err := app.validate(); err != nil {
 		return Session{}, err
 	}
-	if keys == nil {
-		scope := LocalInstallation
-		if strings.TrimSpace(acceptanceRoot) != "" {
-			scope = AcceptanceFixture
-		}
-		var err error
-		keys, err = PrepareKeyRing(ctx, app, scope, acceptanceRoot)
-		if err != nil {
-			return Session{}, err
-		}
+	projectsRoot := filepath.Dir(filepath.Dir(filepath.Dir(statePath)))
+	a := Adapter{app: app, acceptanceRoot: acceptanceRoot, keys: keys}
+	return a.readFile(ctx, projectsRoot, statePath, projectRoot)
+}
+
+func (a *Adapter) readFile(ctx context.Context, projectsRoot, statePath, projectRoot string) (Session, error) {
+	in, err := openSession(statePath, projectsRoot, a.acceptanceRoot)
+	if err != nil {
+		return Session{}, err
 	}
-	doc, err := loadStateDocument(statePath, acceptanceRoot)
+	defer in.close()
+	return a.read(ctx, in, projectRoot)
+}
+
+func (a *Adapter) read(ctx context.Context, in *sessionInput, projectRoot string) (Session, error) {
+	session, err := a.readSession(ctx, in, projectRoot)
+	if err != nil {
+		return Session{}, err
+	}
+	if err := in.verify(); err != nil {
+		return Session{}, err
+	}
+	return session, nil
+}
+
+func (a *Adapter) readSession(ctx context.Context, in *sessionInput, projectRoot string) (Session, error) {
+	doc, err := loadStateDocument(in.state.file)
 	if err != nil {
 		return Session{}, err
 	}
@@ -156,16 +171,16 @@ func DecryptSessionFile(ctx context.Context, app App, statePath, projectRoot, ac
 		return Session{}, fmt.Errorf("%w: updatedAt: %w", ErrMalformedState, err)
 	}
 	base := Session{
-		App:            app,
-		StatePath:      statePath,
-		TranscriptPath: transcriptPath(statePath),
+		App:            a.app,
+		StatePath:      in.path,
+		TranscriptPath: transcriptPath(in.path),
 		SessionID:      doc.SessionID,
 		Revision:       doc.Revision,
 		CreatedAt:      createdAt,
 		UpdatedAt:      updatedAt,
 	}
 	if strings.TrimSpace(projectRoot) != "" {
-		return decryptDocument(ctx, base, doc, projectRoot, keys)
+		return a.decryptDocument(ctx, base, doc, projectRoot)
 	}
 
 	var lastErr error
@@ -183,7 +198,7 @@ func DecryptSessionFile(ctx context.Context, app App, statePath, projectRoot, ac
 			return Session{}, false, nil
 		}
 		tried[normalized] = true
-		session, err := decryptDocument(ctx, base, doc, raw, keys)
+		session, err := a.decryptDocument(ctx, base, doc, raw)
 		if err == nil {
 			return session, true, nil
 		}
@@ -198,17 +213,22 @@ func DecryptSessionFile(ctx context.Context, app App, statePath, projectRoot, ac
 			return session, err
 		}
 	}
+	// An authentication failure is not a missing workspace. Do not open
+	// the transcript to override any directory supplied by the state.
+	if len(doc.WorkspaceDirectories) != 0 {
+		if lastErr == nil {
+			lastErr = ErrProjectRootUnavailable
+		}
+		return Session{}, lastErr
+	}
 
 	stop := errors.New("project root found")
 	var found Session
-	transcript := base.TranscriptPath
-	info, statErr := fsutil.InspectNoFollow(transcript)
-	if statErr == nil && !info.Reparse && !info.IsDir && (acceptanceRoot == "" || info.Links <= 1) {
-		file, err := source.OpenInput(transcript, acceptanceRoot)
-		if err != nil {
-			return Session{}, err
-		}
-		defer file.Close()
+	file, err := in.openTranscript()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return Session{}, err
+	}
+	if err == nil {
 		scanErr := source.ForEachLine(file, func(line string, _ uint64) error {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -264,27 +284,17 @@ func ReadAppUsage(ctx context.Context, app App, projectsRoot string, keys *KeyRi
 			return Collection{}, err
 		}
 	}
-	if keys == nil {
-		scope := LocalInstallation
-		if strings.TrimSpace(acceptanceRoot) != "" {
-			scope = AcceptanceFixture
-		}
-		var err error
-		keys, err = PrepareKeyRing(ctx, app, scope, acceptanceRoot)
-		if err != nil {
-			return Collection{}, err
-		}
-	}
 	discovered, err := Discover(app, projectsRoot, discovery.NewDirVisitLedger(false), acceptanceRoot)
 	if err != nil {
 		return Collection{}, err
 	}
+	a := Adapter{app: app, acceptanceRoot: acceptanceRoot, keys: keys}
 	var result Collection
 	for _, statePath := range discovered.Files {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		session, decErr := DecryptSessionFile(ctx, app, statePath, "", acceptanceRoot, keys)
+		session, decErr := a.readFile(ctx, projectsRoot, statePath, "")
 		if decErr != nil {
 			result.Failures = append(result.Failures, SessionFailure{StatePath: statePath, Err: decErr})
 			continue
@@ -294,10 +304,13 @@ func ReadAppUsage(ctx context.Context, app App, projectsRoot string, keys *KeyRi
 	return result, nil
 }
 
-func loadStateDocument(path, acceptanceRoot string) (*stateDocument, error) {
-	data, err := readBoundedFile(path, acceptanceRoot, maxStateBytes)
+func loadStateDocument(file io.Reader) (*stateDocument, error) {
+	data, err := io.ReadAll(io.LimitReader(file, maxStateBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(data) > maxStateBytes {
+		return nil, fmt.Errorf("%w: 文件超过 %d 字节上限", ErrMalformedState, maxStateBytes)
 	}
 	var doc stateDocument
 	if err := json.Unmarshal(data, &doc); err != nil {
@@ -309,12 +322,18 @@ func loadStateDocument(path, acceptanceRoot string) (*stateDocument, error) {
 	return &doc, nil
 }
 
-func decryptDocument(ctx context.Context, base Session, doc *stateDocument, projectRoot string, keys *KeyRing) (Session, error) {
+func (a *Adapter) decryptDocument(ctx context.Context, base Session, doc *stateDocument, projectRoot string) (Session, error) {
 	projectHash, err := ProjectHash(projectRoot)
 	if err != nil {
 		return Session{}, err
 	}
-	segmentKey, ledger, err := decryptUsageSegment(ctx, doc, projectHash, keys)
+	if a.keys == nil {
+		a.keys, err = sessionKeys(ctx, a.app, a.acceptanceRoot)
+		if err != nil {
+			return Session{}, err
+		}
+	}
+	segmentKey, ledger, err := decryptUsageSegment(ctx, doc, projectHash, a.keys)
 	if err != nil {
 		return Session{}, err
 	}
@@ -340,22 +359,22 @@ func decryptUsageSegment(ctx context.Context, doc *stateDocument, projectHash st
 		}
 		item, err := decodeStateItem(doc.Items[name])
 		if err != nil {
-			itemErrs = append(itemErrs, fmt.Errorf("段 %s: %w", name, err))
+			itemErrs = append(itemErrs, fmt.Errorf("%w: 段 %s: %w", ErrMalformedState, name, err))
 			continue
 		}
 		nonce, err := decodeBase64(*item.N)
 		if err != nil {
-			itemErrs = append(itemErrs, fmt.Errorf("段 %s nonce: %w", name, err))
+			itemErrs = append(itemErrs, fmt.Errorf("%w: 段 %s nonce: %w", ErrMalformedState, name, err))
 			continue
 		}
 		payload, err := decodeBase64(*item.P)
 		if err != nil {
-			itemErrs = append(itemErrs, fmt.Errorf("段 %s payload: %w", name, err))
+			itemErrs = append(itemErrs, fmt.Errorf("%w: 段 %s payload: %w", ErrMalformedState, name, err))
 			continue
 		}
 		tag, err := decodeBase64(*item.T)
 		if err != nil {
-			itemErrs = append(itemErrs, fmt.Errorf("段 %s tag: %w", name, err))
+			itemErrs = append(itemErrs, fmt.Errorf("%w: 段 %s tag: %w", ErrMalformedState, name, err))
 			continue
 		}
 		aad, err := sessionStateAAD(doc.SessionID, projectHash, name)
@@ -369,7 +388,7 @@ func decryptUsageSegment(ctx context.Context, doc *stateDocument, projectHash st
 		}
 		ledger, isUsage, err := parseUsageSegment(plain)
 		if err != nil {
-			itemErrs = append(itemErrs, fmt.Errorf("段 %s: %w", name, err))
+			itemErrs = append(itemErrs, fmt.Errorf("%w: 段 %s: %w", ErrMalformedState, name, err))
 			continue
 		}
 		if isUsage {

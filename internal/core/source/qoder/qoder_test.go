@@ -176,6 +176,123 @@ func TestDiscoverAndMissingDirectory(t *testing.T) {
 	}
 }
 
+func TestNoHostLookupDuringTests(t *testing.T) {
+	// Fail before any lookup, even when the test binary lacks the acceptance tag.
+	if localInstallAllowed {
+		t.Fatal("test binaries must disable host discovery")
+	}
+	for _, app := range []App{AppQoder, AppQoderCN} {
+		ring, err := PrepareKeyRing(t.Context(), app, LocalInstallation, "")
+		if err != nil || len(ring.sources) != 0 || len(ring.keys) != 0 {
+			t.Fatalf("%s: test process must have no host sources, err=%v", app, err)
+		}
+	}
+}
+
+func TestWorkspaceFailureDoesNotAuthorizeTranscript(t *testing.T) {
+	key := testMasterKey(49)
+	ring, err := NewStaticKeyRing(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := writeEncryptedState(t, testutil.RecycledTempDir(t), "p", "s", key, `C:\repo`,
+		[]string{`C:\different`}, []string{`{"cwd":"C:\\repo"}`}, "s0",
+		map[string]any{"latest": TokenUsage{InputTokens: 1}, "total": TokenUsage{InputTokens: 2}}, nil)
+	if _, err := DecryptSessionFile(t.Context(), AppQoder, path, "", "", ring); !errors.Is(err, ErrDecryptionFailed) {
+		t.Fatalf("must not recover a conflicting workspace via the transcript: %v", err)
+	}
+}
+
+func TestSessionRejectsChangedInput(t *testing.T) {
+	key := testMasterKey(92)
+	ring, err := NewStaticKeyRing(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := testutil.RecycledTempDir(t)
+	path := writeEncryptedState(t, root, "p", "s", key, `C:\repo`,
+		nil, []string{`{"cwd":"C:\\repo"}`}, "s0",
+		map[string]any{"latest": TokenUsage{InputTokens: 1}, "total": TokenUsage{InputTokens: 2}}, nil)
+	if in, err := openSession(path, root, filepath.Join(root, "outside")); err == nil {
+		in.close()
+		t.Fatal("accepted path outside the acceptance root")
+	}
+	for _, target := range []string{path, transcriptPath(path)} {
+		t.Run(filepath.Base(target), func(t *testing.T) {
+			in, err := openSession(path, root, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer in.close()
+			if _, err := in.openTranscript(); err != nil {
+				t.Fatal(err)
+			}
+			// Appended whitespace preserves both formats but changes the observed size.
+			f, err := os.OpenFile(target, os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.WriteString("\n")
+			if err := errors.Join(err, f.Close()); err != nil {
+				t.Fatal(err)
+			}
+			adapter := Adapter{app: AppQoder, keys: ring}
+			if _, err := adapter.read(t.Context(), in, ""); err == nil {
+				t.Fatal("accepted a changed input")
+			}
+		})
+	}
+}
+
+func TestAdapterSkipsMalformedInputsBeforeRuntimeLookup(t *testing.T) {
+	root := testutil.RecycledTempDir(t)
+	path := writeEncryptedState(t, root, "p", "s", testMasterKey(23), `C:\repo`, []string{`C:\repo`}, nil, "", nil, nil)
+	adapter, err := NewAdapter(model.Qoder, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := adapter.ParseFile(t.Context(), root, path, "")
+	if !errors.Is(err, ErrMalformedState) || res.Stats.BadLines != 1 || res.Fingerprint != "" || adapter.keys != nil {
+		t.Errorf("invalid state: stats=%+v prepared=%t err=%v", res.Stats, adapter.keys != nil, err)
+	}
+	writeEncryptedState(t, root, "p", "s", testMasterKey(23), `C:\repo`, []string{`C:\repo`}, nil, "", nil,
+		map[string]json.RawMessage{"s0": json.RawMessage(`{"c":"v1","u":"","n":"!","p":"","t":""}`)})
+	res, err = adapter.ParseFile(t.Context(), root, path, "")
+	if !errors.Is(err, ErrMalformedState) || res.Stats.BadLines != 1 || res.Stats.IOErrors != 0 || res.Fingerprint != "" {
+		t.Errorf("invalid segment: stats=%+v err=%v", res.Stats, err)
+	}
+}
+
+func TestSessionInputsRejectHardLinks(t *testing.T) {
+	key := testMasterKey(57)
+	ring, err := NewStaticKeyRing(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"state", "transcript"} {
+		t.Run(name, func(t *testing.T) {
+			root := testutil.RecycledTempDir(t)
+			state := writeEncryptedState(t, root, "p", "s", key, `C:\repo`, nil,
+				[]string{`{"cwd":"C:\\repo"}`}, "s0", map[string]any{
+					"latest": TokenUsage{InputTokens: 1}, "total": TokenUsage{InputTokens: 2},
+				}, nil)
+			target := state
+			if name == "transcript" {
+				target = filepath.Join(root, "p", "s.jsonl")
+			}
+			if err := os.Link(target, filepath.Join(root, "peer")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := DecryptSessionFile(t.Context(), AppQoderCN, state, "", "", ring); err == nil {
+				t.Fatal("accepted a session through a multi-linked file")
+			}
+		})
+	}
+}
+
 func TestExtractMasterKeyAndScopeIsolation(t *testing.T) {
 	decoy := testMasterKey(1)
 	realKey := testMasterKey(40)

@@ -28,6 +28,51 @@ func qoderWrite(app model.AgentKind, sessionID, seg, path, project string, ts ti
 	}
 }
 
+func TestQoderEnrichmentCannotReplaceKnownFacts(t *testing.T) {
+	db, ctx := openFixtureHistory(t)
+	ts := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	const path = "c:/fixture/p/s/state.json"
+	base := qoderWrite(model.Qoder, "s", "s0", path, "C:/repo", ts, 1, 10, 5, 0, 0)
+	cn := qoderWrite(model.QoderCN, "s", "s0", path, "C:/repo", ts, 1, 10, 5, 0, 0)
+	cn.ProjectKey = nil
+	cn.ModelRaw, cn.ModelIdentity, cn.ModelMissing = "model-a", "modela", false
+	if _, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{base, cn}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	enriched := base
+	enriched.ModelRaw, enriched.ModelIdentity, enriched.ModelMissing = "model-b", "modelb", false
+	changedBuckets := enriched
+	changedBuckets.Tokens.Input--
+	changedBuckets.Tokens.Output++
+	changedProject := enriched
+	other := "C:/other"
+	changedProject.ProjectKey = &other
+	changedModel := cn
+	changedModel.ProjectKey = base.ProjectKey
+	changedModel.ModelRaw, changedModel.ModelIdentity = "model-b", "modelb"
+	for _, bad := range []EventWrite{changedBuckets, changedProject, changedModel} {
+		files := []SourceFileRecord{
+			{Key: SourceFileKey{App: model.Qoder, Root: "root", Path: path}, Fingerprint: "ok"},
+			{Key: SourceFileKey{App: model.QoderCN, Root: "root", Path: path}, Fingerprint: "ok"},
+		}
+		sum, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{bad}, nil, files)
+		if err != nil || sum.Conflicts != 1 || sum.Updated != 0 {
+			t.Errorf("incompatible %s enrichment: sum=%+v err=%v", bad.App, sum, err)
+		}
+		for _, f := range files {
+			stored, err := db.SourceFile(ctx, f.Key)
+			if err != nil || (stored.Fingerprint == "") != (bad.App == f.Key.App) {
+				t.Errorf("conflict in %s, registration for %s: fingerprint=%q err=%v", bad.App, f.Key.App, stored.Fingerprint, err)
+			}
+		}
+	}
+	cn.ProjectKey = base.ProjectKey
+	sum, err := db.WriteCollectedWithRegistrations(ctx, []EventWrite{enriched, cn}, nil, nil)
+	if err != nil || sum.Updated != 2 || sum.Conflicts != 0 {
+		t.Fatalf("compatible enrichment: sum=%+v err=%v", sum, err)
+	}
+}
+
 func TestQoderSessionGrowthStaleConflictAndAppIsolation(t *testing.T) {
 	db, ctx := openFixtureHistory(t)
 	blockCorrectionBackup(t, db) // Normal session progress must update in place without backup.
@@ -66,7 +111,7 @@ func TestQoderSessionGrowthStaleConflictAndAppIsolation(t *testing.T) {
 	sum, err = db.WriteCollectedWithRegistrations(ctx, []EventWrite{conflicting}, nil, []SourceFileRecord{
 		{Key: SourceFileKey{App: model.Qoder, Root: conflictPath, Path: conflictPath}, Fingerprint: "fp-bad"},
 	})
-	if err != nil || sum.Conflicts != 1 || sum.QoderConflicts[conflictPath] != 1 {
+	if err != nil || sum.Conflicts != 1 || sum.QoderConflicts[SourceFileKey{App: model.Qoder, Path: conflictPath}] != 1 {
 		t.Fatalf("conflict summary=%+v err=%v", sum, err)
 	}
 

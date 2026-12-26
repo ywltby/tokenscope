@@ -1,6 +1,7 @@
 package history
 
 import (
+	"cmp"
 	"errors"
 	"time"
 
@@ -27,60 +28,40 @@ func validateQoderWrite(w EventWrite) error {
 // timestamps/revisions and cumulative totals progress monotonically, keeps stale
 // copies untouched, and rejects irreconcilable divergence as a conflict.
 func classifyQoderRow(row Row, w EventWrite, old model.TokenCounts) WriteClass {
-	rowMissing := row.ModelMissing != 0
-	equal := rowContentEqual(row, w) && rowMissing == w.ModelMissing &&
-		row.CwdEvidence == w.CWDEvidence && row.SourceUpdatedMs == w.SourceUpdatedMS
-	shift := int64(w.Precedence) - row.OriginRank
-	if equal {
-		if shift > 0 {
-			return Update
-		}
-		return Unchanged
-	}
-	if shift > 0 {
+	if int64(w.Precedence) > row.OriginRank {
 		return Update
 	}
-	if shift < 0 {
+	if int64(w.Precedence) < row.OriginRank {
 		return Conflict
 	}
-
-	rowTime := time.Unix(row.TsSeconds, row.TsNanos).UTC()
-	incomingTime := w.TS.UTC()
-	cmpTotal := w.Tokens.Total().Cmp(old.Total())
-	revAdvance := w.SourceUpdatedMS > row.SourceUpdatedMs
-	revOlder := w.SourceUpdatedMS < row.SourceUpdatedMs
-
+	clock := w.TS.Compare(time.Unix(row.TsSeconds, row.TsNanos))
+	revision := cmp.Compare(w.SourceUpdatedMS, row.SourceUpdatedMs)
+	total := w.Tokens.Total().Cmp(old.Total())
 	switch {
-	case incomingTime.After(rowTime):
-		if cmpTotal >= 0 && !revOlder {
-			return Update
-		}
-		return Conflict
-	case incomingTime.Equal(rowTime):
-		if cmpTotal > 0 && !revOlder {
-			return Update
-		}
-		if revAdvance && cmpTotal >= 0 {
-			return Update
-		}
-		if cmpTotal == 0 && !revOlder {
-			if (rowMissing && !w.ModelMissing) || (row.ProjectKey == nil && w.ProjectKey != nil) {
-				return Update
-			}
-			if sameText(row.ProjectKey, w.ProjectKey) && row.ModelRaw == w.ModelRaw && rowMissing == w.ModelMissing &&
-				w.SourceUpdatedMS == row.SourceUpdatedMs && old == w.Tokens {
-				return Unchanged
-			}
-			return Conflict
-		}
-		if revOlder && cmpTotal <= 0 {
+	case clock < 0 || revision < 0:
+		if clock <= 0 && revision <= 0 && total <= 0 {
 			return Stale
 		}
 		return Conflict
-	default:
-		if cmpTotal <= 0 && !revAdvance {
-			return Stale
-		}
+	case total < 0:
+		return Conflict
+	case clock > 0 || revision > 0 || total > 0:
+		return Update
+	}
+
+	// At the same time, revision and total, a copy may only fill gaps.
+	// Equal totals alone do not prove equal billing buckets.
+	missing := row.ModelMissing != 0
+	addsModel := missing && !w.ModelMissing
+	addsProject := row.ProjectKey == nil && w.ProjectKey != nil
+	if old != w.Tokens || (!addsModel && (row.ModelRaw != w.ModelRaw || missing != w.ModelMissing)) ||
+		(!addsProject && !sameText(row.ProjectKey, w.ProjectKey)) ||
+		(row.SessionInitialCwd != nil && !sameText(row.SessionInitialCwd, w.SessionInitialCWD)) ||
+		(row.EventCwd != nil && !sameText(row.EventCwd, w.EventCWD)) {
 		return Conflict
 	}
+	if addsModel || addsProject {
+		return Update
+	}
+	return Unchanged
 }

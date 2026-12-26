@@ -108,7 +108,7 @@ type WriteSummary struct {
 	InsertedTokens, RemovedTokens                                                                                  model.BigTokenCounts
 	ZCodeConflicts                                                                                                 map[string]uint64
 	ZCodeLegacySessions                                                                                            map[string]uint64
-	QoderConflicts                                                                                                 map[string]uint64
+	QoderConflicts                                                                                                 map[SourceFileKey]uint64 // keyed by application and path across roots
 	UnprovenNative                                                                                                 map[model.AgentKind]uint64
 	UnprovenClaude                                                                                                 uint64
 	AmbiguousClaudeProxies                                                                                         uint64

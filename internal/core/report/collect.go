@@ -220,7 +220,7 @@ func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, a
 		stage.Diagnostics[i] = append(stage.Diagnostics[i], walk.Diagnostics...)
 		for _, path := range walk.Files {
 			key := path
-			if r.App == model.ZCode || r.App == model.MiMo {
+			if r.App == model.ZCode || r.App == model.MiMo || isQoderAgent(r.App) {
 				key = filepath.Clean(path)
 			} else if acceptanceRoot != "" {
 				scoped, err := discovery.ScopedPath(path, acceptanceRoot)
@@ -484,11 +484,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			return nil, err
 		}
 	}
-	qoderKeys := make(map[model.AgentKind]*qoder.KeyRing)
-	var qoderFiles []struct {
-		app  model.AgentKind
-		path string
-	}
+	qoderAdapters := make(map[model.AgentKind]*qoder.Adapter)
 	var ideCtx context.Context
 	var ideUnavailable bool
 	// Process replicas in a stable authority order before history adjudication.
@@ -574,7 +570,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				return nil, err
 			}
 			var keyPath string
-			if row.App == model.ZCode || row.App == model.MiMo {
+			if row.App == model.ZCode || row.App == model.MiMo || isQoderAgent(row.App) {
 				keyPath = strings.ToLower(filepath.Clean(path))
 			} else if opts.AcceptanceRoot != "" {
 				guarded, err := discovery.ScopedPath(path, opts.AcceptanceRoot)
@@ -619,45 +615,44 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				continue
 			}
 			if isQoderAgent(row.App) {
-				qoderFiles = append(qoderFiles, struct {
-					app  model.AgentKind
-					path string
-				}{row.App, keyPath})
-				beforeQoder, qfp := qoderStamp(path, row, opts.AcceptanceRoot)
-				old := known[key]
-				if !opts.Refresh && qfp != "" && old.State == "present" && old.Fingerprint == qfp && old.ContextRevision == contextRev {
-					hashCollectionFile(digest, keyPath, old.Fingerprint, old.ContextRevision)
-					stats.AddFile(source.FileParse{Stats: cachedSourceStats(old.Stats)})
-					continue
-				}
-				keys, ok := qoderKeys[row.App]
-				if !ok {
-					keys, err = prepareQoderKeysForRoot(ctx, row.App, opts)
+				adapter := qoderAdapters[row.App]
+				if adapter == nil {
+					adapter, err = qoder.NewAdapter(row.App, opts.AcceptanceRoot)
 					if err != nil {
-						if ctx.Err() != nil {
-							return nil, err
-						}
-						stats.IOErrors++
-						out.RetryRequired = true
-						out.addQoderFault(row.App, path, qoderReadFault(err))
-						continue
+						return nil, err
 					}
-					qoderKeys[row.App] = keys
+					qoderAdapters[row.App] = adapter
 				}
-				ev, hasUsage, rec, qStats, faultKind, qErr := collectQoderFile(ctx, row, rootKey, path, keyPath, keys, opts, now, contextRev)
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
+				old := known[key]
+				var cached string
+				if !opts.Refresh && old.State == "present" && old.ContextRevision == contextRev {
+					cached = old.Fingerprint
 				}
-				stats.AddFile(source.FileParse{Stats: qStats})
-				if qErr != nil || !beforeQoder.valid {
+				parsed, parseErr := adapter.ParseFile(ctx, root, path, cached)
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				if parsed.Cached {
+					parsed.Stats = cachedSourceStats(old.Stats)
+				}
+				stats.AddFile(parsed.FileParse)
+				if parseErr != nil {
 					out.RetryRequired = true
-					out.addQoderFault(row.App, path, faultKind)
+					out.addQoderFault(row.App, path, qoderReadFault(parseErr))
 					continue
 				}
-				hashCollectionFile(digest, keyPath, rec.Fingerprint, contextRev)
-				registrations = append(registrations, *rec)
-				if hasUsage {
-					events = append(events, ev)
+				hashCollectionFile(digest, keyPath, parsed.Fingerprint, contextRev)
+				if !parsed.Cached {
+					success := timeutil.FormatTimestampUTC(now)
+					registrations = append(registrations, history.SourceFileRecord{
+						Key: key, Fingerprint: parsed.Fingerprint, SizeBytes: parsed.SizeBytes,
+						MTimeMS: parsed.MTimeMS, ContextRevision: contextRev,
+						LastSuccessUTC: &success, Stats: calcSourceStats(parsed.Stats),
+					})
+					for j := range parsed.Events {
+						parsed.Events[j].SourcePath = keyPath
+					}
+					events = append(events, parsed.Events...)
 				}
 				continue
 			}
@@ -907,10 +902,12 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			out.addZCodeFault(path, FaultZCodeConflict, nil)
 		}
 	}
-	for _, item := range qoderFiles {
-		if written.QoderConflicts[item.path] > 0 {
-			out.RetryRequired = true
-			out.addQoderFault(item.app, item.path, FaultQoderConflict)
+	if len(written.QoderConflicts) != 0 {
+		for _, rec := range registrations {
+			if written.QoderConflicts[history.SourceFileKey{App: rec.Key.App, Path: rec.Key.Path}] > 0 {
+				out.RetryRequired = true
+				out.addQoderFault(rec.Key.App, rec.Key.Path, FaultQoderConflict)
+			}
 		}
 	}
 	out.RetryRequired = out.RetryRequired || written.MiMoRetained > 0

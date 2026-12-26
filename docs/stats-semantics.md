@@ -358,10 +358,12 @@ SQL NULL、空串和字面 `"NULL"` 分别保存。只改存在位也要复核�
 
 ### 2.10 Qoder 与 Qoder CN
 
-- **范围与加密账本**：`qoder`（默认 `~/.qoder/projects`）与 `qoder-cn`（默认 `~/.qoder-cn/projects`）保持独立命名空间。仅扫描受控两级子目录 `<projectsRoot>/<project>/<session>/state.json`（跳过 symlink/junction 与 subagents 零值转录）；新版同级 `<session>.jsonl` 仅只读提取 `cwd` / `directories` 元字段用于校验 AES-256-GCM AAD `{sessionId, projectHash, segmentKey}`。
-- **运行期密钥恢复与隔离**：主密钥不写入 TokenScope。生产环境按需从本机安装的 `qoder-worker-runtime*.mjs` 只读提取；测试及验收构建禁止探测宿主注册表或真实安装目录，只使用注入密钥或验收根 `<root>/sources/<app>-install` 下的合成运行时。
-- **会话级累计与四桶归一**：每个非零 `Usage.Total` 会话以强身份 `(SessionID, SegmentKey)`（方案 `qoder-session`）记 1 条累计事件，四桶全零计入 `skipped_zero_usage`；`Input = max(0, input_tokens - cache_read_input_tokens)`，经 `ValidateBuckets()` 校验 `uint64` 上界。不把 `credits` 金额计为费用或 token。
-- **时间与模型口径**：时间戳优先取 `Usage.UpdatedAt`，依次回退顶层 `UpdatedAt` → `CreatedAt`，确保活跃续聊进入「当日 / 24h」。鉴于实采样本 `credits.byModel` 仅记录内部路由/档位别名（如 `dfmodel`、`gfmodel`、`qfmodel`、`hmodel`、`qmodel_latest`、`qmodel_latest_preview`、`auto` 等）且跨别名共享同一累计 `Total`，无法确认唯一真实模型名时统一标记 `Model = unknown` 与 `ModelMissing = true`（界面显示「未指定模型」，不计价）。续聊会话 `UpdatedAt` / `Revision` 推进且总量非递减时原地更新统计；较旧副本判为 stale；不可调和冲突或解密失败保留已采信事实、拒绝缓存成功指纹并输出诊断。
+- **读取范围**　`qoder` 与 `qoder-cn` 分别使用 `~/.qoder/projects` 与 `~/.qoder-cn/projects`，仅扫描 `<projectsRoot>/<project>/<session>/state.json`。只在 `workspaceDirectories` 缺失或为空数组时读取 `<project>/<session>.jsonl` 的 `cwd`、`directories` 元字段。已有工作目录校验失败时保留诊断，禁止改用转写覆盖。读取时校验文件及父目录，拒绝重解析点和多链接文件。
+- **运行期隔离**　生产环境按需从本机安装的 `qoder-worker-runtime*.mjs` 只读获取主密钥，在进程内校验 AES-256-GCM AAD `{sessionId, projectHash, segmentKey}`。不保存主密钥。普通测试与验收均禁止探测宿主注册表或真实安装目录，只使用注入密钥或隔离目录内的合成运行时。
+- **会话级累计**　两款应用独立记账。每个非零 `Usage.Total` 按 `qoder-session` 身份 `(SessionID, SegmentKey)` 记 1 条主链会话事件，不拆分请求或叠加子代理。输入按 `max(0, input_tokens - cache_read_input_tokens)` 归一，四桶经 `ValidateBuckets()` 检查。全零计入 `skipped_zero_usage`，结构损坏、无效时间、用量段歧义或 token 溢出计入 `bad_lines`，文件读取失败计入 `io_errors`。
+- **时间与模型**　时间戳优先取 `Usage.UpdatedAt`，依次回退顶层 `UpdatedAt`、`CreatedAt`。仅 `credits.byModel` 提供唯一可识别的真实模型时保留该 ID。缺失、多模型或仅有 `dfmodel`、`gfmodel`、`qfmodel`、`hmodel`、`qmodel_latest`、`qmodel_latest_preview`、`auto` 等内部别名时标记 `Model = unknown` 与 `ModelMissing = true`，显示「未指定模型」且不计价。`credits` 金额不计费用或 token。
+- **续聊与副本**　事件时间、`Revision`、总量均未回退且至少一项增加时原位更新。时间或版本较旧且其他两项未增加的副本视为过期。三者相同时，只有四桶一致且所有已知模型、项目和目录信息兼容才允许补全缺失的模型或项目。其他冲突保留已采信事实，仅对冲突应用和文件提示并重试。
+- **缓存与重试**　`qoder-state-v2` 用文件大小和文件系统提供的完整修改时间判断是否复用，只有实际使用转写的会话才纳入转写指纹。命中缓存无需查找运行时。解析后复核文件身份、大小和修改时间。读取中变化、解析或认证失败、冲突均保留已有历史，不登记成功指纹。
 
 ### 2.1 异常 token 算术（SF08）
 

@@ -73,6 +73,14 @@ func NewStaticKeyRing(keys ...[]byte) (*KeyRing, error) {
 	return &KeyRing{keys: loaded}, nil
 }
 
+func sessionKeys(ctx context.Context, app App, acceptanceRoot string) (*KeyRing, error) {
+	scope := LocalInstallation
+	if acceptanceRoot != "" {
+		scope = AcceptanceFixture
+	}
+	return PrepareKeyRing(ctx, app, scope, acceptanceRoot)
+}
+
 // PrepareKeyRing resolves a key ring matching the requested isolation scope.
 // An explicit ring attached via WithKeyRing takes precedence for tests and fixtures.
 func PrepareKeyRing(ctx context.Context, app App, scope ReaderScope, acceptanceRoot string) (*KeyRing, error) {

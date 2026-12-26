@@ -53,14 +53,14 @@ type loadedKey struct {
 // OS discovery; each root may be an installation directory, a resources
 // directory, or a worker runtime file.
 func NewKeyRing(app App, installRoots ...string) (*KeyRing, error) {
-	if err := app.validate(); err != nil {
-		return nil, err
-	}
 	if len(installRoots) == 0 {
-		if !localInstallAllowed {
-			return &KeyRing{}, nil
+		var err error
+		installRoots, err = DefaultInstallRoots(app)
+		if err != nil {
+			return nil, err
 		}
-		installRoots = defaultInstallRoots(app)
+	} else if err := app.validate(); err != nil {
+		return nil, err
 	}
 	return &KeyRing{sources: runtimeSources(installRoots)}, nil
 }

@@ -11,7 +11,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source/projectpath"
 )
 
-const ParseRevision = "qoder-state-v1"
+const ParseRevision = "qoder-state-v2"
 
 // AgentKind returns the core model identifier corresponding to App.
 func (a App) AgentKind() (model.AgentKind, error) {
