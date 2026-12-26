@@ -214,11 +214,10 @@ UPDATE usage_events
 SET model_raw = sqlc.arg(model_raw), model_identity = sqlc.arg(model_identity), parser_revision = sqlc.arg(parser_revision)
 WHERE id = sqlc.arg(id);
 
--- name: FillCodexSettings :exec
+-- name: SetRequestSettings :exec
 UPDATE usage_events
-SET codex_speed_tier = CASE WHEN codex_speed_tier = '' THEN sqlc.arg(codex_speed_tier) ELSE codex_speed_tier END,
-    codex_reasoning_effort = CASE WHEN codex_reasoning_effort = '' THEN sqlc.arg(codex_reasoning_effort) ELSE codex_reasoning_effort END
-WHERE id = sqlc.arg(id) AND app = 'codex';
+SET speed_tier=sqlc.arg(speed_tier), reasoning_effort=sqlc.arg(reasoning_effort), effort_from_ccs=sqlc.arg(effort_from_ccs)
+WHERE id = sqlc.arg(id) AND app IN ('codex','claude-code');
 
 -- name: MaxEventID :one
 SELECT CAST(COALESCE(MAX(id), 0) AS INTEGER) FROM usage_events;
@@ -228,18 +227,18 @@ INSERT INTO usage_events (id, event_key, app, ts_seconds, ts_nanos, model_raw, m
   session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens,
   cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds,
   observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage,
-  codex_speed_tier, codex_reasoning_effort)
+  speed_tier, reasoning_effort, effort_from_ccs)
 VALUES (sqlc.arg(id), sqlc.arg(event_key), sqlc.arg(app), sqlc.arg(ts_seconds), sqlc.arg(ts_nanos),
   sqlc.arg(model_raw), sqlc.arg(model_identity), sqlc.arg(identity_revision), sqlc.narg(session_id),
   sqlc.narg(record_id), sqlc.narg(project_key), sqlc.narg(session_initial_cwd), sqlc.narg(event_cwd),
   sqlc.arg(input_tokens), sqlc.arg(output_tokens), sqlc.arg(cache_write_tokens), sqlc.arg(cache_read_tokens),
   sqlc.arg(origin_rank), sqlc.arg(observed_at_utc), sqlc.arg(observed_at_seconds), sqlc.arg(observed_at_nanos),
   sqlc.arg(parser_revision), sqlc.narg(cache_write_5m), sqlc.narg(cache_write_1h), sqlc.arg(model_missing), sqlc.arg(cwd_evidence), sqlc.arg(source_updated_ms), sqlc.arg(observed_requests), sqlc.arg(request_usage),
-  sqlc.arg(codex_speed_tier), sqlc.arg(codex_reasoning_effort));
+  sqlc.arg(speed_tier), sqlc.arg(reasoning_effort), sqlc.arg(effort_from_ccs));
 
 -- name: UpdateEvent :exec
 UPDATE usage_events SET request_usage=sqlc.arg(request_usage), observed_requests=sqlc.arg(observed_requests), model_missing=sqlc.arg(model_missing), cwd_evidence=sqlc.arg(cwd_evidence),
-  codex_speed_tier=sqlc.arg(codex_speed_tier), codex_reasoning_effort=sqlc.arg(codex_reasoning_effort),
+  speed_tier=sqlc.arg(speed_tier), reasoning_effort=sqlc.arg(reasoning_effort), effort_from_ccs=sqlc.arg(effort_from_ccs),
   source_updated_ms=sqlc.arg(source_updated_ms), event_key=sqlc.arg(event_key), ts_seconds=sqlc.arg(ts_seconds), ts_nanos=sqlc.arg(ts_nanos),
   model_raw=sqlc.arg(model_raw), model_identity=sqlc.arg(model_identity),
   identity_revision=sqlc.arg(identity_revision), session_id=sqlc.narg(session_id),
@@ -399,17 +398,17 @@ DELETE FROM usage_events WHERE id = ?;
 -- name: UpsertObservation :exec
 INSERT INTO event_file_observations (event_id, app, source_file, event_key, ts_seconds, ts_nanos, model_raw,
   model_identity, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens,
-  cache_read_tokens, cache_write_5m, cache_write_1h, parser_revision)
+  cache_read_tokens, cache_write_5m, cache_write_1h, parser_revision, reasoning_effort)
 VALUES (sqlc.arg(event_id), sqlc.arg(app), sqlc.arg(source_file), sqlc.arg(event_key), sqlc.arg(ts_seconds),
   sqlc.arg(ts_nanos), sqlc.arg(model_raw), sqlc.arg(model_identity), sqlc.narg(project_key), sqlc.narg(session_initial_cwd),
   sqlc.narg(event_cwd), sqlc.arg(input_tokens), sqlc.arg(output_tokens), sqlc.arg(cache_write_tokens),
-  sqlc.arg(cache_read_tokens), sqlc.narg(cache_write_5m), sqlc.narg(cache_write_1h), sqlc.arg(parser_revision))
+  sqlc.arg(cache_read_tokens), sqlc.narg(cache_write_5m), sqlc.narg(cache_write_1h), sqlc.arg(parser_revision), sqlc.arg(reasoning_effort))
 ON CONFLICT(event_id, source_file) DO UPDATE SET event_key=excluded.event_key, ts_seconds=excluded.ts_seconds,
   ts_nanos=excluded.ts_nanos, model_raw=excluded.model_raw, model_identity=excluded.model_identity,
   project_key=excluded.project_key, session_initial_cwd=excluded.session_initial_cwd, event_cwd=excluded.event_cwd,
   input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens, cache_write_tokens=excluded.cache_write_tokens,
   cache_read_tokens=excluded.cache_read_tokens, cache_write_5m=excluded.cache_write_5m,
-  cache_write_1h=excluded.cache_write_1h, parser_revision=excluded.parser_revision;
+  cache_write_1h=excluded.cache_write_1h, parser_revision=excluded.parser_revision, reasoning_effort=excluded.reasoning_effort;
 
 -- name: RemoveOneObservation :execrows
 DELETE FROM event_file_observations WHERE event_id=sqlc.arg(event_id) AND source_file=sqlc.arg(source_file)

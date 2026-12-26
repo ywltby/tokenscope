@@ -13,17 +13,31 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/modelid"
 )
 
-func TestCodexSettingsBackfillRejectsContradictoryCopies(t *testing.T) {
-	fast := Row{CodexSpeedTier: "Fast"}
-	high := Row{CodexReasoningEffort: "high"}
-	both := model.CodexSettings{SpeedTier: "Fast", ReasoningEffort: "high"}
-	if !fast.canFillCodexSettings(both) || !high.canFillCodexSettings(both) {
+func TestRequestSettingsBackfillRejectsContradictoryCopies(t *testing.T) {
+	fast := Row{SpeedTier: "Fast"}
+	high := Row{ReasoningEffort: "high"}
+	both := model.RequestSettings{SpeedTier: "Fast", ReasoningEffort: "high"}
+	if !fast.canFillRequestSettings(both) || !high.canFillRequestSettings(both) {
 		t.Fatal("a compatible replay should supply a missing setting")
 	}
-	if fast.canFillCodexSettings(model.CodexSettings{SpeedTier: "Standard", ReasoningEffort: "high"}) ||
-		high.canFillCodexSettings(model.CodexSettings{SpeedTier: "Fast", ReasoningEffort: "low"}) ||
-		fast.canFillCodexSettings(model.CodexSettings{}) {
+	if fast.canFillRequestSettings(model.RequestSettings{SpeedTier: "Standard", ReasoningEffort: "high"}) ||
+		high.canFillRequestSettings(model.RequestSettings{SpeedTier: "Fast", ReasoningEffort: "low"}) ||
+		fast.canFillRequestSettings(model.RequestSettings{}) {
 		t.Fatal("incompatible or empty observations must leave settings alone")
+	}
+	// A replacement owns its explicit settings. It may inherit a missing
+	// value only if the previous observation is compatible.
+	row := Row{ModelRaw: "raw", OriginRank: int64(NativeLog), SpeedTier: "Fast", ReasoningEffort: "high"}
+	w := EventWrite{App: model.ClaudeCode, Precedence: NativeLog, ModelRaw: "raw",
+		RequestSettings: model.RequestSettings{SpeedTier: "Standard"}}
+	d := withRequestSettings(row, storedWriteDecision{class: Update, payload: w})
+	if d.settingsOnly || d.payload.RequestSettings != w.RequestSettings {
+		t.Fatalf("combined conflicting observations: %+v", d)
+	}
+	w.RequestSettings.SpeedTier = "Fast"
+	d = withRequestSettings(row, storedWriteDecision{class: Update, payload: w})
+	if d.settingsOnly || d.payload.RequestSettings != both {
+		t.Fatalf("lost compatible settings on replacement: %+v", d)
 	}
 }
 

@@ -153,6 +153,11 @@ func (s *ReadSnapshot) ClassifyImport(ctx context.Context, writes []EventWrite, 
 		if err != nil {
 			return ImportClasses{}, err
 		}
+		var settingsOnly bool
+		if hit != 0 {
+			d := withRequestSettings(states[hit], storedWriteDecision{class: class, payload: w})
+			class, w, settingsOnly = d.class, d.payload, d.settingsOnly
+		}
 		out.Events = append(out.Events, class)
 		if class == OverlapCandidate {
 			continue
@@ -161,6 +166,10 @@ func (s *ReadSnapshot) ClassifyImport(ctx context.Context, writes []EventWrite, 
 			hit, next = next, next-1
 			keys[w.EventKey] = hit
 			states[hit] = simulateImportRow(hit, w.EventKey, w)
+		} else if settingsOnly {
+			r := states[hit]
+			r.SpeedTier, r.ReasoningEffort, r.EffortFromCcs = w.RequestSettings.SpeedTier, w.RequestSettings.ReasoningEffort, w.effortSource()
+			states[hit] = r
 		} else if class == Update {
 			states[hit] = simulateImportRow(hit, states[hit].EventKey, w)
 		}

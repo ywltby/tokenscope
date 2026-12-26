@@ -902,7 +902,7 @@ func businessIdentityHistory(c *Case) (err error) {
 	if _, err = os.Stat(index); err != nil {
 		return fmt.Errorf("missing rebuilt price index: %w", err)
 	}
-	if err = businessCodexSettings(s); err != nil {
+	if err = businessRequestSettings(s); err != nil {
 		return err
 	}
 	if err = businessGoSettings(s, "Data sources"); err != nil {
@@ -931,7 +931,7 @@ func businessIdentityHistory(c *Case) (err error) {
 	return uiClose(s)
 }
 
-func businessCodexSettings(s *Session) error {
+func businessRequestSettings(s *Session) error {
 	if err := businessAppFilter(s, "Codex"); err != nil {
 		return err
 	}
@@ -940,27 +940,40 @@ func businessCodexSettings(s *Session) error {
 	}
 	for _, tc := range []struct{ tier, effort string }{{"Fast", "xhigh"}, {"Standard", "persistent"}} {
 		hint := "Speed tier  " + tc.tier + "\nReasoning effort  " + tc.effort
-		n, err := businessReveal(s, "Claude_Opus_5.5", func(n Node) bool { return n.Description == hint })
-		if err != nil {
-			return fmt.Errorf("Codex %s settings after restart: %w", tc.tier, err)
-		}
-		if err = s.Move(n.Bounds.Center()); err != nil {
-			return err
-		}
-		if _, err = s.Wait(hint); err != nil {
-			return err
-		}
-		if err = s.Capture("codex-settings-" + strings.ToLower(tc.tier) + ".png"); err != nil {
-			return err
-		}
-		if err = s.Move(10, 10); err != nil {
-			return err
-		}
-		if err = s.WaitGone(hint); err != nil {
+		if err := businessHoverSettings(s, "Claude_Opus_5.5", hint, "codex-settings-"+strings.ToLower(tc.tier)); err != nil {
 			return err
 		}
 	}
+	if err := businessAppFilter(s, "Claude Code"); err != nil {
+		return err
+	}
+	if err := uiWaitRequests(s, 8, 8*time.Second); err != nil {
+		return err
+	}
+	if err := businessHoverSettings(s, "claude-opus-5-5", "Speed tier  Fast\nReasoning effort  max", "claude-settings"); err != nil {
+		return err
+	}
 	return businessAppFilter(s, "All apps")
+}
+
+func businessHoverSettings(s *Session, raw, hint, capture string) error {
+	n, err := businessReveal(s, raw, func(n Node) bool { return n.Description == hint })
+	if err != nil {
+		return fmt.Errorf("%s request settings: %w", capture, err)
+	}
+	if err = s.Move(n.Bounds.Center()); err != nil {
+		return err
+	}
+	if _, err = s.Wait(hint); err != nil {
+		return err
+	}
+	if err = s.Capture(capture); err != nil {
+		return err
+	}
+	if err = s.Move(10, 10); err != nil {
+		return err
+	}
+	return s.WaitGone(hint)
 }
 
 func businessDisableClaudeSource(s *Session) error {

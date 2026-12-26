@@ -99,48 +99,49 @@ INSERT INTO usage_events (id, event_key, app, ts_seconds, ts_nanos, model_raw, m
   session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens,
   cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds,
   observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage,
-  codex_speed_tier, codex_reasoning_effort)
+  speed_tier, reasoning_effort, effort_from_ccs)
 VALUES (?1, ?2, ?3, ?4, ?5,
   ?6, ?7, ?8, ?9,
   ?10, ?11, ?12, ?13,
   ?14, ?15, ?16, ?17,
   ?18, ?19, ?20, ?21,
   ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29,
-  ?30, ?31)
+  ?30, ?31, ?32)
 `
 
 type AddEventParams struct {
-	ID                   int64
-	EventKey             string
-	App                  string
-	TsSeconds            int64
-	TsNanos              int64
-	ModelRaw             string
-	ModelIdentity        string
-	IdentityRevision     int64
-	SessionID            *string
-	RecordID             *string
-	ProjectKey           *string
-	SessionInitialCwd    *string
-	EventCwd             *string
-	InputTokens          string
-	OutputTokens         string
-	CacheWriteTokens     string
-	CacheReadTokens      string
-	OriginRank           int64
-	ObservedAtUtc        string
-	ObservedAtSeconds    int64
-	ObservedAtNanos      int64
-	ParserRevision       int64
-	CacheWrite5m         *string
-	CacheWrite1h         *string
-	ModelMissing         int64
-	CwdEvidence          string
-	SourceUpdatedMs      int64
-	ObservedRequests     int64
-	RequestUsage         string
-	CodexSpeedTier       string
-	CodexReasoningEffort string
+	ID                int64
+	EventKey          string
+	App               string
+	TsSeconds         int64
+	TsNanos           int64
+	ModelRaw          string
+	ModelIdentity     string
+	IdentityRevision  int64
+	SessionID         *string
+	RecordID          *string
+	ProjectKey        *string
+	SessionInitialCwd *string
+	EventCwd          *string
+	InputTokens       string
+	OutputTokens      string
+	CacheWriteTokens  string
+	CacheReadTokens   string
+	OriginRank        int64
+	ObservedAtUtc     string
+	ObservedAtSeconds int64
+	ObservedAtNanos   int64
+	ParserRevision    int64
+	CacheWrite5m      *string
+	CacheWrite1h      *string
+	ModelMissing      int64
+	CwdEvidence       string
+	SourceUpdatedMs   int64
+	ObservedRequests  int64
+	RequestUsage      string
+	SpeedTier         string
+	ReasoningEffort   string
+	EffortFromCcs     int64
 }
 
 func (q *Queries) AddEvent(ctx context.Context, arg AddEventParams) error {
@@ -174,8 +175,9 @@ func (q *Queries) AddEvent(ctx context.Context, arg AddEventParams) error {
 		arg.SourceUpdatedMs,
 		arg.ObservedRequests,
 		arg.RequestUsage,
-		arg.CodexSpeedTier,
-		arg.CodexReasoningEffort,
+		arg.SpeedTier,
+		arg.ReasoningEffort,
+		arg.EffortFromCcs,
 	)
 	return err
 }
@@ -694,7 +696,7 @@ func (q *Queries) DistinctQueryModelIdentities(ctx context.Context, arg Distinct
 }
 
 const fetchQueryEvents = `-- name: FetchQueryEvents :many
-SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage, codex_speed_tier, codex_reasoning_effort FROM usage_events WHERE id IN (/*SLICE:ids*/?) LIMIT 256
+SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage, speed_tier, reasoning_effort, effort_from_ccs FROM usage_events WHERE id IN (/*SLICE:ids*/?) LIMIT 256
 `
 
 func (q *Queries) FetchQueryEvents(ctx context.Context, ids []int64) ([]UsageEvent, error) {
@@ -746,8 +748,9 @@ func (q *Queries) FetchQueryEvents(ctx context.Context, ids []int64) ([]UsageEve
 			&i.SourceUpdatedMs,
 			&i.ObservedRequests,
 			&i.RequestUsage,
-			&i.CodexSpeedTier,
-			&i.CodexReasoningEffort,
+			&i.SpeedTier,
+			&i.ReasoningEffort,
+			&i.EffortFromCcs,
 		); err != nil {
 			return nil, err
 		}
@@ -833,24 +836,6 @@ func (q *Queries) FetchQuerySummary(ctx context.Context, ids []int64) ([]FetchQu
 		return nil, err
 	}
 	return items, nil
-}
-
-const fillCodexSettings = `-- name: FillCodexSettings :exec
-UPDATE usage_events
-SET codex_speed_tier = CASE WHEN codex_speed_tier = '' THEN ?1 ELSE codex_speed_tier END,
-    codex_reasoning_effort = CASE WHEN codex_reasoning_effort = '' THEN ?2 ELSE codex_reasoning_effort END
-WHERE id = ?3 AND app = 'codex'
-`
-
-type FillCodexSettingsParams struct {
-	CodexSpeedTier       string
-	CodexReasoningEffort string
-	ID                   int64
-}
-
-func (q *Queries) FillCodexSettings(ctx context.Context, arg FillCodexSettingsParams) error {
-	_, err := q.db.ExecContext(ctx, fillCodexSettings, arg.CodexSpeedTier, arg.CodexReasoningEffort, arg.ID)
-	return err
 }
 
 const findClaudeProxyOrigin = `-- name: FindClaudeProxyOrigin :one
@@ -1053,7 +1038,7 @@ func (q *Queries) FinishImportRun(ctx context.Context, arg FinishImportRunParams
 }
 
 const getEvent = `-- name: GetEvent :one
-SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage, codex_speed_tier, codex_reasoning_effort FROM usage_events WHERE id = ?
+SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage, speed_tier, reasoning_effort, effort_from_ccs FROM usage_events WHERE id = ?
 `
 
 func (q *Queries) GetEvent(ctx context.Context, id int64) (UsageEvent, error) {
@@ -1089,8 +1074,9 @@ func (q *Queries) GetEvent(ctx context.Context, id int64) (UsageEvent, error) {
 		&i.SourceUpdatedMs,
 		&i.ObservedRequests,
 		&i.RequestUsage,
-		&i.CodexSpeedTier,
-		&i.CodexReasoningEffort,
+		&i.SpeedTier,
+		&i.ReasoningEffort,
+		&i.EffortFromCcs,
 	)
 	return i, err
 }
@@ -2106,7 +2092,7 @@ func (q *Queries) PutMiMoWorkspace(ctx context.Context, arg PutMiMoWorkspacePara
 }
 
 const readEventObservations = `-- name: ReadEventObservations :many
-SELECT event_id, app, source_file, event_key, ts_seconds, ts_nanos, model_raw, model_identity, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h, parser_revision FROM event_file_observations WHERE event_id=? ORDER BY source_file
+SELECT event_id, app, source_file, event_key, ts_seconds, ts_nanos, model_raw, model_identity, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h, parser_revision, reasoning_effort FROM event_file_observations WHERE event_id=? ORDER BY source_file
 `
 
 func (q *Queries) ReadEventObservations(ctx context.Context, eventID int64) ([]EventFileObservation, error) {
@@ -2137,6 +2123,7 @@ func (q *Queries) ReadEventObservations(ctx context.Context, eventID int64) ([]E
 			&i.CacheWrite5m,
 			&i.CacheWrite1h,
 			&i.ParserRevision,
+			&i.ReasoningEffort,
 		); err != nil {
 			return nil, err
 		}
@@ -2726,7 +2713,7 @@ func (q *Queries) ScanDashboard(ctx context.Context, arg ScanDashboardParams) ([
 }
 
 const scanEventsPage = `-- name: ScanEventsPage :many
-SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage, codex_speed_tier, codex_reasoning_effort FROM usage_events
+SELECT id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision, session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds, observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage, speed_tier, reasoning_effort, effort_from_ccs FROM usage_events
 WHERE app IN (SELECT value FROM json_each(CAST(?1 AS TEXT)))
   AND (app = 'claude-code' OR origin_rank >= 1)
   AND ts_seconds >= ?2 AND ts_seconds <= ?3
@@ -2792,8 +2779,9 @@ func (q *Queries) ScanEventsPage(ctx context.Context, arg ScanEventsPageParams) 
 			&i.SourceUpdatedMs,
 			&i.ObservedRequests,
 			&i.RequestUsage,
-			&i.CodexSpeedTier,
-			&i.CodexReasoningEffort,
+			&i.SpeedTier,
+			&i.ReasoningEffort,
+			&i.EffortFromCcs,
 		); err != nil {
 			return nil, err
 		}
@@ -2970,6 +2958,29 @@ func (q *Queries) ScanSourceRootsPage(ctx context.Context, arg ScanSourceRootsPa
 	return items, nil
 }
 
+const setRequestSettings = `-- name: SetRequestSettings :exec
+UPDATE usage_events
+SET speed_tier=?1, reasoning_effort=?2, effort_from_ccs=?3
+WHERE id = ?4 AND app IN ('codex','claude-code')
+`
+
+type SetRequestSettingsParams struct {
+	SpeedTier       string
+	ReasoningEffort string
+	EffortFromCcs   int64
+	ID              int64
+}
+
+func (q *Queries) SetRequestSettings(ctx context.Context, arg SetRequestSettingsParams) error {
+	_, err := q.db.ExecContext(ctx, setRequestSettings,
+		arg.SpeedTier,
+		arg.ReasoningEffort,
+		arg.EffortFromCcs,
+		arg.ID,
+	)
+	return err
+}
+
 const setSourceFileMissing = `-- name: SetSourceFileMissing :execrows
 UPDATE source_files SET state='missing', last_seen_utc=?1
 WHERE app=?2 AND root=?3 AND path=?4
@@ -3111,50 +3122,51 @@ func (q *Queries) UpdateCodexModelOnly(ctx context.Context, arg UpdateCodexModel
 
 const updateEvent = `-- name: UpdateEvent :exec
 UPDATE usage_events SET request_usage=?1, observed_requests=?2, model_missing=?3, cwd_evidence=?4,
-  codex_speed_tier=?5, codex_reasoning_effort=?6,
-  source_updated_ms=?7, event_key=?8, ts_seconds=?9, ts_nanos=?10,
-  model_raw=?11, model_identity=?12,
-  identity_revision=?13, session_id=?14,
-  record_id=?15, project_key=?16, session_initial_cwd=?17,
-  event_cwd=?18, input_tokens=?19, output_tokens=?20,
-  cache_write_tokens=?21, cache_read_tokens=?22,
-  cache_write_5m=?23, cache_write_1h=?24,
-  origin_rank=?25, observed_at_utc=?26, observed_at_seconds=?27,
-  observed_at_nanos=?28, parser_revision=?29
-WHERE id=?30
+  speed_tier=?5, reasoning_effort=?6, effort_from_ccs=?7,
+  source_updated_ms=?8, event_key=?9, ts_seconds=?10, ts_nanos=?11,
+  model_raw=?12, model_identity=?13,
+  identity_revision=?14, session_id=?15,
+  record_id=?16, project_key=?17, session_initial_cwd=?18,
+  event_cwd=?19, input_tokens=?20, output_tokens=?21,
+  cache_write_tokens=?22, cache_read_tokens=?23,
+  cache_write_5m=?24, cache_write_1h=?25,
+  origin_rank=?26, observed_at_utc=?27, observed_at_seconds=?28,
+  observed_at_nanos=?29, parser_revision=?30
+WHERE id=?31
 `
 
 type UpdateEventParams struct {
-	RequestUsage         string
-	ObservedRequests     int64
-	ModelMissing         int64
-	CwdEvidence          string
-	CodexSpeedTier       string
-	CodexReasoningEffort string
-	SourceUpdatedMs      int64
-	EventKey             string
-	TsSeconds            int64
-	TsNanos              int64
-	ModelRaw             string
-	ModelIdentity        string
-	IdentityRevision     int64
-	SessionID            *string
-	RecordID             *string
-	ProjectKey           *string
-	SessionInitialCwd    *string
-	EventCwd             *string
-	InputTokens          string
-	OutputTokens         string
-	CacheWriteTokens     string
-	CacheReadTokens      string
-	CacheWrite5m         *string
-	CacheWrite1h         *string
-	OriginRank           int64
-	ObservedAtUtc        string
-	ObservedAtSeconds    int64
-	ObservedAtNanos      int64
-	ParserRevision       int64
-	ID                   int64
+	RequestUsage      string
+	ObservedRequests  int64
+	ModelMissing      int64
+	CwdEvidence       string
+	SpeedTier         string
+	ReasoningEffort   string
+	EffortFromCcs     int64
+	SourceUpdatedMs   int64
+	EventKey          string
+	TsSeconds         int64
+	TsNanos           int64
+	ModelRaw          string
+	ModelIdentity     string
+	IdentityRevision  int64
+	SessionID         *string
+	RecordID          *string
+	ProjectKey        *string
+	SessionInitialCwd *string
+	EventCwd          *string
+	InputTokens       string
+	OutputTokens      string
+	CacheWriteTokens  string
+	CacheReadTokens   string
+	CacheWrite5m      *string
+	CacheWrite1h      *string
+	OriginRank        int64
+	ObservedAtUtc     string
+	ObservedAtSeconds int64
+	ObservedAtNanos   int64
+	ParserRevision    int64
+	ID                int64
 }
 
 func (q *Queries) UpdateEvent(ctx context.Context, arg UpdateEventParams) error {
@@ -3163,8 +3175,9 @@ func (q *Queries) UpdateEvent(ctx context.Context, arg UpdateEventParams) error 
 		arg.ObservedRequests,
 		arg.ModelMissing,
 		arg.CwdEvidence,
-		arg.CodexSpeedTier,
-		arg.CodexReasoningEffort,
+		arg.SpeedTier,
+		arg.ReasoningEffort,
+		arg.EffortFromCcs,
 		arg.SourceUpdatedMs,
 		arg.EventKey,
 		arg.TsSeconds,
@@ -3250,17 +3263,17 @@ func (q *Queries) UpsertMeta(ctx context.Context, arg UpsertMetaParams) error {
 const upsertObservation = `-- name: UpsertObservation :exec
 INSERT INTO event_file_observations (event_id, app, source_file, event_key, ts_seconds, ts_nanos, model_raw,
   model_identity, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens,
-  cache_read_tokens, cache_write_5m, cache_write_1h, parser_revision)
+  cache_read_tokens, cache_write_5m, cache_write_1h, parser_revision, reasoning_effort)
 VALUES (?1, ?2, ?3, ?4, ?5,
   ?6, ?7, ?8, ?9, ?10,
   ?11, ?12, ?13, ?14,
-  ?15, ?16, ?17, ?18)
+  ?15, ?16, ?17, ?18, ?19)
 ON CONFLICT(event_id, source_file) DO UPDATE SET event_key=excluded.event_key, ts_seconds=excluded.ts_seconds,
   ts_nanos=excluded.ts_nanos, model_raw=excluded.model_raw, model_identity=excluded.model_identity,
   project_key=excluded.project_key, session_initial_cwd=excluded.session_initial_cwd, event_cwd=excluded.event_cwd,
   input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens, cache_write_tokens=excluded.cache_write_tokens,
   cache_read_tokens=excluded.cache_read_tokens, cache_write_5m=excluded.cache_write_5m,
-  cache_write_1h=excluded.cache_write_1h, parser_revision=excluded.parser_revision
+  cache_write_1h=excluded.cache_write_1h, parser_revision=excluded.parser_revision, reasoning_effort=excluded.reasoning_effort
 `
 
 type UpsertObservationParams struct {
@@ -3282,6 +3295,7 @@ type UpsertObservationParams struct {
 	CacheWrite5m      *string
 	CacheWrite1h      *string
 	ParserRevision    int64
+	ReasoningEffort   string
 }
 
 func (q *Queries) UpsertObservation(ctx context.Context, arg UpsertObservationParams) error {
@@ -3304,6 +3318,7 @@ func (q *Queries) UpsertObservation(ctx context.Context, arg UpsertObservationPa
 		arg.CacheWrite5m,
 		arg.CacheWrite1h,
 		arg.ParserRevision,
+		arg.ReasoningEffort,
 	)
 	return err
 }

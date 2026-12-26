@@ -166,7 +166,8 @@ func writeDSHMap[T any](ctx context.Context, q *sqlcgen.Queries, key string, m m
 func dshRow(w EventWrite) sqlcgen.EventFileObservation {
 	p := eventParams(0, w, ParserRevision)
 	return sqlcgen.EventFileObservation{App: p.App, SourceFile: w.SourceFile, EventKey: p.EventKey, TsSeconds: p.TsSeconds, TsNanos: p.TsNanos,
-		ModelRaw: p.ModelRaw, ModelIdentity: p.ModelIdentity, ProjectKey: p.ProjectKey, SessionInitialCwd: p.SessionInitialCwd, EventCwd: p.EventCwd,
+		ReasoningEffort: p.ReasoningEffort,
+		ModelRaw:        p.ModelRaw, ModelIdentity: p.ModelIdentity, ProjectKey: p.ProjectKey, SessionInitialCwd: p.SessionInitialCwd, EventCwd: p.EventCwd,
 		InputTokens: p.InputTokens, OutputTokens: p.OutputTokens, CacheWriteTokens: p.CacheWriteTokens, CacheReadTokens: p.CacheReadTokens,
 		CacheWrite5m: p.CacheWrite5m, CacheWrite1h: p.CacheWrite1h, ParserRevision: p.ParserRevision}
 }
@@ -307,7 +308,8 @@ func (s dshSlot) materialize(ctx context.Context, q *sqlcgen.Queries, prior Row,
 		}
 	}
 	w := EventWrite{App: model.DeepSeekHarness, EventKey: winner.Key, TS: winner.TS, ObservedAt: winner.TS, Tokens: winner.Tokens, Precedence: NativeLog,
-		SessionID: &s.session, RecordID: &s.record, ModelRaw: best.ModelRaw, ModelIdentity: best.ModelIdentity,
+		RequestSettings: model.RequestSettings{ReasoningEffort: best.ReasoningEffort},
+		SessionID:       &s.session, RecordID: &s.record, ModelRaw: best.ModelRaw, ModelIdentity: best.ModelIdentity,
 		ProjectKey: best.ProjectKey, SessionInitialCWD: best.SessionInitialCwd, EventCWD: best.EventCwd}
 	changed := false
 	id := prior.ID
@@ -328,7 +330,7 @@ func (s dshSlot) materialize(ctx context.Context, q *sqlcgen.Queries, prior Row,
 		summary.Inserted++
 		summary.InsertedTokens = summary.InsertedTokens.AddCounts(w.Tokens)
 		changed = true
-	} else if prior.EventKey != w.EventKey || !rowContentEqual(prior, w) || prior.ParserRevision != best.ParserRevision {
+	} else if prior.EventKey != w.EventKey || !rowContentEqual(prior, w) || prior.ParserRevision != best.ParserRevision || prior.ReasoningEffort != best.ReasoningEffort {
 		if err := updateEvent(ctx, q, id, w, best.ParserRevision); err != nil {
 			return false, err
 		}

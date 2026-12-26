@@ -152,6 +152,9 @@ func businessCCSWorkflow(c *Case) (err error) {
 	if err = s.Capture("ccs-union"); err != nil {
 		return err
 	}
+	if err = businessHoverSettings(s, "claude-opus-5-5", "Reasoning effort  medium", "ccs-settings"); err != nil {
+		return err
+	}
 	if err = businessGoSettings(s, "Usage data"); err != nil {
 		return err
 	}

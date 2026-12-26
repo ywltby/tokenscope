@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 13
+	SchemaVersion    = 14
 	ParserRevision   = 3
 	IdentityRevision = 1
 )
@@ -240,7 +240,14 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, maxEventIDKey, strconv.For
 	return err
 }
 
-var schemaMigrations = [...]string{schemaV1, schemaV2, schemaV3, schemaV4, "", schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, "", "", ""}
+var schemaMigrations = [...]string{schemaV1, schemaV2, schemaV3, schemaV4, "", schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, "", "", "", schemaV14}
+
+const schemaV14 = `
+ALTER TABLE usage_events RENAME COLUMN codex_speed_tier TO speed_tier;
+ALTER TABLE usage_events RENAME COLUMN codex_reasoning_effort TO reasoning_effort;
+ALTER TABLE usage_events ADD COLUMN effort_from_ccs INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE event_file_observations ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT '';
+`
 
 // The migration SQL follows the v0.11.0 Rust history.rs (566b266). Do
 // not collapse the data migrations into the final sqlc reference DDL.

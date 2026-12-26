@@ -112,15 +112,17 @@ func TestQoderRequestUsageShowsFullAndInputOnlyRows(t *testing.T) {
 	}
 }
 
-func TestCodexModelTooltipUsesOnlyRecordedSettings(t *testing.T) {
+func TestModelTooltipUsesOnlyRecordedSettings(t *testing.T) {
 	var d controller.Dashboard
 	d.Query.QueryID = "codex-settings"
 	d.Events.Rows = []query.EventRow{
-		{Agent: model.Codex, RowID: "1", Model: "raw/gpt-5", CodexSettings: model.CodexSettings{SpeedTier: "Fast", ReasoningEffort: "xhigh"}},
-		{Agent: model.Codex, RowID: "2", Model: "only-tier", CodexSettings: model.CodexSettings{SpeedTier: "Ultrafast"}},
-		{Agent: model.Codex, RowID: "3", Model: "only-effort", CodexSettings: model.CodexSettings{ReasoningEffort: "persistent"}},
+		{Agent: model.Codex, RowID: "1", Model: "raw/gpt-5", RequestSettings: model.RequestSettings{SpeedTier: "Fast", ReasoningEffort: "xhigh"}},
+		{Agent: model.Codex, RowID: "2", Model: "only-tier", RequestSettings: model.RequestSettings{SpeedTier: "Ultrafast"}},
+		{Agent: model.Codex, RowID: "3", Model: "only-effort", RequestSettings: model.RequestSettings{ReasoningEffort: "persistent"}},
 		{Agent: model.Codex, RowID: "4", Model: "older"},
-		{Agent: model.ClaudeCode, RowID: "5", Model: "other", CodexSettings: model.CodexSettings{SpeedTier: "Fast"}},
+		{Agent: model.WorkBuddy, RowID: "5", Model: "other", RequestSettings: model.RequestSettings{SpeedTier: "Fast"}},
+		{Agent: model.ClaudeCode, RowID: "6", Model: "raw/claude", RequestSettings: model.RequestSettings{SpeedTier: "Fast", ReasoningEffort: "max"}},
+		{Agent: model.DeepSeekHarness, RowID: "7", Model: "raw/deepseek", RequestSettings: model.RequestSettings{ReasoningEffort: "high"}},
 	}
 	d.Events.Total = uint64(len(d.Events.Rows))
 	var v DashboardView
@@ -132,11 +134,12 @@ func TestCodexModelTooltipUsesOnlyRecordedSettings(t *testing.T) {
 		tt.SetLocale(lang)
 		tt.Frame()
 		m := locales.In(lang)
-		both := m.CodexSpeedTier("Fast") + "\n" + m.CodexReasoningEffort("xhigh")
+		both := m.RequestSpeedTier("Fast") + "\n" + m.RequestReasoningEffort("xhigh")
 		absent(t, tt, both)
 		for _, tc := range []struct{ label, hint string }{
-			{"raw/gpt-5", both}, {"only-tier", m.CodexSpeedTier("Ultrafast")},
-			{"only-effort", m.CodexReasoningEffort("persistent")}, {"older", ""}, {"other", ""},
+			{"raw/gpt-5", both}, {"only-tier", m.RequestSpeedTier("Ultrafast")},
+			{"only-effort", m.RequestReasoningEffort("persistent")}, {"older", ""}, {"other", ""},
+			{"raw/claude", m.RequestSpeedTier("Fast") + "\n" + m.RequestReasoningEffort("max")}, {"raw/deepseek", m.RequestReasoningEffort("high")},
 		} {
 			n, ok := tt.AccessByRole(ui.RoleText, tc.label)
 			if !ok || n.Description != tc.hint {

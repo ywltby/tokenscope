@@ -231,7 +231,8 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 		EventKey: key, App: e.Agent, TS: e.TS, ObservedAt: e.TS, ModelRaw: e.Model, ModelIdentity: modelid.IdentityKey(e.Model),
 		SessionID: nonEmpty(e.SessionID), RecordID: nonEmpty(e.RecordID), ProjectKey: nonEmpty(e.Project),
 		SessionInitialCWD: e.SessionInitialCWD, EventCWD: e.EventCWD, Tokens: e.TokenCounts(), Precedence: history.NativeLog,
-		Origins: []history.EventOrigin{nativeOrigin(e.Agent, key)},
+		Origins:         []history.EventOrigin{nativeOrigin(e.Agent, key)},
+		RequestSettings: e.RequestSettings,
 	}
 	if e.Agent == model.MiMo {
 		w.SourceFile, w.MiMoSource, w.SourceUpdatedMS = e.SourcePath, e.MiMoSource, e.MiMoUpdated
@@ -245,8 +246,6 @@ func nativeWrite(e model.UsageEvent) history.EventWrite {
 		w.MiMoCWDSource = e.MiMoCWDSource
 		w.MiMoRootSource = e.MiMoRootSource
 		w.ModelIdentity = modelid.MiMoIdentity(e.Model, e.ModelMissing)
-	} else if e.Agent == model.Codex {
-		w.CodexSettings = e.CodexSettings
 	} else if e.Agent == model.DeepSeekHarness {
 		w.SourceFile = e.SourcePath
 		w.DSHAddOnly = e.DSHAddOnly

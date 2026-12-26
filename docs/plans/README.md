@@ -5,6 +5,8 @@
 
 ## 已修复 · 待发布
 
+- **2026-12-26 Claude Code、DeepSeek Harness 和 CCS 请求设置（v0.19.0）。** 请求模型悬浮提示支持 Claude Code 的速度档位、思考等级和 DeepSeek Harness 的思考等级。原生会话自动重扫，CCS 手动重导可补充 Claude Code 等级。见[实施与验收记录](archive/implemented/2026-12-26-claude-dsh-ccs-request-settings.md)。
+
 - **2026-12-26 Codex 请求设置与历史补全（v0.19.0）。** 在请求明细的模型 ID 上悬停，查看速度档位和思考等级。升级后自动重扫可访问的 Codex 会话，保持原有请求、用量和计价口径。见[实施与验收记录](archive/implemented/2026-12-26-codex-request-settings.md)。
 
 - **2026-12-26 Qoder 双版请求数、原始 ID 与用量（v0.19.0）。** 汇总保留全部去重请求，明细只列有用量的请求，每次一行，按时间倒序显示原始 ID 和用量，图标与时间列沿用通用样式。见[请求数接入](archive/implemented/2026-12-26-qoder-request-evidence.md)、[用量核对](archive/implemented/2026-12-26-qoder-raw-usage.md)、[明细修正](archive/implemented/2026-12-26-qoder-request-rows.md)、[明细过滤](archive/implemented/2026-12-26-qoder-detail-visibility.md)和[模型用量提示](archive/implemented/2026-12-26-qoder-usage-tooltip.md)。

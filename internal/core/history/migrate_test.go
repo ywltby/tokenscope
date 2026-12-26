@@ -131,7 +131,7 @@ func TestMigrateV1V2V5V6V7V8PreservingFactsAndRecoverableBackup(t *testing.T) {
 				}
 			}
 			var marked int
-			if err := db.QueryRow("SELECT count(*) FROM usage_events WHERE model_missing<>0 OR cwd_evidence<>'' OR source_updated_ms<>0 OR observed_requests<>0 OR request_usage<>'' OR codex_speed_tier<>'' OR codex_reasoning_effort<>''").Scan(&marked); err != nil || marked != 0 {
+			if err := db.QueryRow("SELECT count(*) FROM usage_events WHERE model_missing<>0 OR cwd_evidence<>'' OR source_updated_ms<>0 OR observed_requests<>0 OR request_usage<>'' OR speed_tier<>'' OR reasoning_effort<>''").Scan(&marked); err != nil || marked != 0 {
 				t.Fatalf("unexpected source metadata on pre-existing rows: %d / %v", marked, err)
 			}
 

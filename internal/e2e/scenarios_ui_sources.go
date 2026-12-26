@@ -46,7 +46,8 @@ func uiSourcePaths(c *Case) error {
 	if err := seedPrivacyQoder(c); err != nil {
 		return err
 	}
-	const seededRequests = 9 // Claude, two CodeBuddy steps, two ZCode requests, DeepSeek Harness, MiMo, Qoder and Qoder CN.
+	// Both Qoder fixtures record two requests, even though only one has per-request usage.
+	const seededRequests = 1 + 2 + 2 + 1 + 1 + 2 + 2 // Claude, CodeBuddy, ZCode, DSH, MiMo, Qoder, Qoder CN.
 	s, err := c.Start()
 	if err != nil {
 		return err
@@ -259,6 +260,9 @@ func uiSourcePaths(c *Case) error {
 		return err
 	}
 	if err = uiWaitRequests(s, 1, 8*time.Second); err != nil {
+		return err
+	}
+	if err = businessHoverSettings(s, "fixture-dsh", "Reasoning effort  high", "dsh-settings"); err != nil {
 		return err
 	}
 	if err = businessAppFilter(s, "CodeBuddy CLI"); err != nil {

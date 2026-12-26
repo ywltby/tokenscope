@@ -18,6 +18,33 @@ import (
 
 var fixture = filepath.Join("..", "..", "..", "..", "testdata", "fixtures")
 
+func TestClaudeSettingsFollowOnlyTheSameReply(t *testing.T) {
+	line := func(id, fields, speed string) string {
+		return fmt.Sprintf(`{"type":"assistant","timestamp":"2026-07-11T15:00:00Z","sessionId":"s",%s"message":{"id":%q,"model":"vendor/raw","usage":{"input_tokens":7,"output_tokens":1%s}}}`, fields, id, speed)
+	}
+	body := strings.Join([]string{
+		line("a", `"effort":"low","perTurnEffort":"max",`, `,"speed":"fast"`),
+		line("b", `"isSidechain":true,"perTurnEffort":null,"effort":" high ",`, `,"speed":"standard"`),
+		line("a", "", ""),
+		line("c", `"perTurnEffort":{},"effort":"bad value",`, `,"speed":"priority"`),
+		line("d", `"effort":"low","perTurnEffort":" ",`, `,"speed":42`),
+		line("e", "", ""),
+	}, "\n")
+	out, err := claude.Parse(strings.NewReader(body), "root/p/s.jsonl", "root", nil)
+	want := []model.RequestSettings{
+		{SpeedTier: "Fast", ReasoningEffort: "max"}, {SpeedTier: "Standard", ReasoningEffort: "high"},
+		{SpeedTier: "Fast", ReasoningEffort: "max"}, {}, {ReasoningEffort: "low"}, {},
+	}
+	if err != nil || out.Stats.BadLines != 0 || len(out.Events) != len(want) {
+		t.Fatalf("%+v / %v", out.Stats, err)
+	}
+	for i, e := range out.Events {
+		if e.RequestSettings != want[i] || e.InputTokens != 7 || e.Model != "vendor/raw" {
+			t.Errorf("event %d settings %+v, want %+v", i, e.RequestSettings, want[i])
+		}
+	}
+}
+
 func TestFrozenClaudeBasicFixture(t *testing.T) {
 	root := filepath.Join(fixture, "claude", "basic")
 	paths := []string{filepath.Join(root, "proj-alpha", "sess-a.jsonl"), filepath.Join(root, "proj-beta", "sess-b.jsonl")}

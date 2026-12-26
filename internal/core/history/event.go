@@ -56,7 +56,8 @@ type EventWrite struct {
 	SourceUpdatedMS                                              int64
 	ObservedRequests                                             int64
 	RequestUsage                                                 string
-	CodexSettings                                                model.CodexSettings
+	RequestSettings                                              model.RequestSettings
+	effortFromCCS                                                bool
 	EventKey                                                     string
 	App                                                          model.AgentKind
 	TS, ObservedAt                                               time.Time
@@ -364,18 +365,26 @@ func (d *DB) ClassifyWrite(ctx context.Context, w EventWrite) (WriteClass, error
 }
 
 type storedWriteDecision struct {
-	class             WriteClass
-	payload           EventWrite
-	meta              *codeBuddyMetaUpdate
-	legacySession     bool
-	nativeWinner      string
-	unprovenNative    bool
-	claudeWinner      string
-	unprovenClaude    bool
-	codexSettingsOnly bool
+	class          WriteClass
+	payload        EventWrite
+	meta           *codeBuddyMetaUpdate
+	legacySession  bool
+	nativeWinner   string
+	unprovenNative bool
+	claudeWinner   string
+	unprovenClaude bool
+	settingsOnly   bool
 }
 
 func classifyStoredRow(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWrite, byCopy bool) (storedWriteDecision, error) {
+	d, err := classifyUsage(ctx, q, row, w, byCopy)
+	if err != nil {
+		return d, err
+	}
+	return withRequestSettings(row, d), nil
+}
+
+func classifyUsage(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWrite, byCopy bool) (storedWriteDecision, error) {
 	if w.App == model.MiMo {
 		return classifyMiMo(row, w)
 	}
@@ -390,13 +399,7 @@ func classifyStoredRow(ctx context.Context, q *sqlcgen.Queries, row Row, w Event
 	}
 	if candidate, ok := rankedObservation(w); ok {
 		if row.OriginRank == int64(NativeLog) && !(codexMirror(w) != nil && !nonempty(row.RecordID)) {
-			d, err := selectNativeWinner(ctx, q, row, w, candidate)
-			// Enrich only an exact replay after deciding the native winner.
-			// Keep its original event key, observation time and parser revision.
-			if err == nil && w.App == model.Codex && d.class == Unchanged && row.canFillCodexSettings(w.CodexSettings) {
-				d.class, d.codexSettingsOnly = Update, true
-			}
-			return d, err
+			return selectNativeWinner(ctx, q, row, w, candidate)
 		}
 		// A first native observation may replace a CCS row or strengthen
 		// a Codex count. Keep the established precedence checks.
@@ -418,15 +421,6 @@ func classifyStoredRow(ctx context.Context, q *sqlcgen.Queries, row Row, w Event
 		}
 	}
 	return d, err
-}
-
-func (row Row) canFillCodexSettings(s model.CodexSettings) bool {
-	// A contradictory copy cannot supply the other half of a setting pair.
-	if row.CodexSpeedTier != "" && s.SpeedTier != "" && row.CodexSpeedTier != s.SpeedTier ||
-		row.CodexReasoningEffort != "" && s.ReasoningEffort != "" && row.CodexReasoningEffort != s.ReasoningEffort {
-		return false
-	}
-	return row.CodexSpeedTier == "" && s.SpeedTier != "" || row.CodexReasoningEffort == "" && s.ReasoningEffort != ""
 }
 
 func classifyRow(row Row, w EventWrite, byCopy bool) (WriteClass, error) {
@@ -531,7 +525,8 @@ func eventParams(id int64, w EventWrite, parserRev int64) sqlcgen.AddEventParams
 	p.CwdEvidence, p.SourceUpdatedMs = w.CWDEvidence, w.SourceUpdatedMS
 	p.ObservedRequests = w.ObservedRequests
 	p.RequestUsage = w.RequestUsage
-	p.CodexSpeedTier, p.CodexReasoningEffort = w.CodexSettings.SpeedTier, w.CodexSettings.ReasoningEffort
+	p.SpeedTier, p.ReasoningEffort = w.RequestSettings.SpeedTier, w.RequestSettings.ReasoningEffort
+	p.EffortFromCcs = w.effortSource()
 	if w.ModelMissing {
 		p.ModelMissing = 1
 	}
@@ -592,7 +587,7 @@ func updateEvent(ctx context.Context, q *sqlcgen.Queries, id int64, w EventWrite
 
 func updateEventRow(ctx context.Context, q *sqlcgen.Queries, p Row) error {
 	return q.UpdateEvent(ctx, sqlcgen.UpdateEventParams{RequestUsage: p.RequestUsage, ObservedRequests: p.ObservedRequests, ModelMissing: p.ModelMissing, CwdEvidence: p.CwdEvidence, SourceUpdatedMs: p.SourceUpdatedMs, ID: p.ID, EventKey: p.EventKey, TsSeconds: p.TsSeconds, TsNanos: p.TsNanos,
-		CodexSpeedTier: p.CodexSpeedTier, CodexReasoningEffort: p.CodexReasoningEffort,
+		SpeedTier: p.SpeedTier, ReasoningEffort: p.ReasoningEffort, EffortFromCcs: p.EffortFromCcs,
 		ModelRaw: p.ModelRaw, ModelIdentity: p.ModelIdentity, IdentityRevision: p.IdentityRevision, SessionID: p.SessionID, RecordID: p.RecordID,
 		ProjectKey: p.ProjectKey, SessionInitialCwd: p.SessionInitialCwd, EventCwd: p.EventCwd, InputTokens: p.InputTokens, OutputTokens: p.OutputTokens,
 		CacheWriteTokens: p.CacheWriteTokens, CacheReadTokens: p.CacheReadTokens, CacheWrite5m: p.CacheWrite5m, CacheWrite1h: p.CacheWrite1h,

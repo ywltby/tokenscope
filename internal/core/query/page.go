@@ -119,32 +119,32 @@ type ModelFilterMigration struct {
 }
 
 type EventRow struct {
-	TS                string              `json:"ts"`
-	RecordID          string              `json:"record_id"`
-	Cursor            string              `json:"cursor"`
-	RowID             string              `json:"row_id"`
-	Agent             model.AgentKind     `json:"agent"`
-	Model             string              `json:"model"`
-	ModelMissing      bool                `json:"model_missing,omitempty"`
-	CodexSettings     model.CodexSettings `json:"codex_settings,omitzero"`
-	ObservedRequests  int64               `json:"observed_requests,omitempty"`
-	Prompt            uint64              `json:"prompt,omitempty"`
-	PartialUsage      bool                `json:"partial_usage,omitempty"`
-	CWDEvidence       string              `json:"cwd_evidence,omitempty"`
-	SessionID         string              `json:"session_id"`
-	Project           string              `json:"project"`
-	SessionInitialCWD *string             `json:"session_initial_cwd"`
-	EventCWD          *string             `json:"event_cwd"`
-	Input             bigint.BigUint      `json:"input"`
-	Output            bigint.BigUint      `json:"output"`
-	CacheWrite        bigint.BigUint      `json:"cache_write"`
-	CacheRead         bigint.BigUint      `json:"cache_read"`
-	CacheWrite5m      *bigint.BigUint     `json:"cache_write_5m,omitempty"`
-	CacheWrite1h      *bigint.BigUint     `json:"cache_write_1h,omitempty"`
-	CostUSD           *decimal.Decimal    `json:"cost_usd"`
-	CostBreakdown     *EventCostBreakdown `json:"cost_breakdown"`
-	Rollup            *RollupRowMeta      `json:"rollup,omitempty"`
-	CoveredByRollup   *string             `json:"covered_by_rollup,omitempty"`
+	TS                string                `json:"ts"`
+	RecordID          string                `json:"record_id"`
+	Cursor            string                `json:"cursor"`
+	RowID             string                `json:"row_id"`
+	Agent             model.AgentKind       `json:"agent"`
+	Model             string                `json:"model"`
+	ModelMissing      bool                  `json:"model_missing,omitempty"`
+	RequestSettings   model.RequestSettings `json:"request_settings,omitzero"`
+	ObservedRequests  int64                 `json:"observed_requests,omitempty"`
+	Prompt            uint64                `json:"prompt,omitempty"`
+	PartialUsage      bool                  `json:"partial_usage,omitempty"`
+	CWDEvidence       string                `json:"cwd_evidence,omitempty"`
+	SessionID         string                `json:"session_id"`
+	Project           string                `json:"project"`
+	SessionInitialCWD *string               `json:"session_initial_cwd"`
+	EventCWD          *string               `json:"event_cwd"`
+	Input             bigint.BigUint        `json:"input"`
+	Output            bigint.BigUint        `json:"output"`
+	CacheWrite        bigint.BigUint        `json:"cache_write"`
+	CacheRead         bigint.BigUint        `json:"cache_read"`
+	CacheWrite5m      *bigint.BigUint       `json:"cache_write_5m,omitempty"`
+	CacheWrite1h      *bigint.BigUint       `json:"cache_write_1h,omitempty"`
+	CostUSD           *decimal.Decimal      `json:"cost_usd"`
+	CostBreakdown     *EventCostBreakdown   `json:"cost_breakdown"`
+	Rollup            *RollupRowMeta        `json:"rollup,omitempty"`
+	CoveredByRollup   *string               `json:"covered_by_rollup,omitempty"`
 }
 
 type EventCostBreakdown struct {
@@ -468,7 +468,7 @@ func (s *Snapshot) eventRow(idx *rowIndex, e model.UsageEvent, drill string) (Ev
 	r := EventRow{TS: civilDate(local) + local.Format(" 15:04:05"), RecordID: e.RecordID,
 		Cursor: cursor, RowID: "event:" + strconv.FormatInt(idx.ID, 10),
 		Agent: e.Agent, Model: e.Model, SessionID: e.SessionID, Project: e.Project,
-		CodexSettings:     e.CodexSettings,
+		RequestSettings:   e.RequestSettings,
 		SessionInitialCWD: e.SessionInitialCWD, EventCWD: e.EventCWD, ModelMissing: e.ModelMissing, ObservedRequests: e.ObservedRequests, CWDEvidence: e.CWDEvidence}
 	if s.requests != nil && idx.ID < 0 {
 		s.requests.rows[-idx.ID-1].formatRow(&r)

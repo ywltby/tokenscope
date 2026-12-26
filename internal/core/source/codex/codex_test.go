@@ -161,7 +161,7 @@ func TestRequestSettingsFollowRecordedUsage(t *testing.T) {
 		fast, `{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"effort":"medium"}}}`, c,
 		`{"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"m","service_tier":null,"reasoning_effort":7}}}`, c,
 	), sourcePath)
-	want := []model.CodexSettings{
+	want := []model.RequestSettings{
 		{}, {SpeedTier: "Fast", ReasoningEffort: "xhigh"}, {SpeedTier: "Fast", ReasoningEffort: "persistent"},
 		{SpeedTier: "Standard"}, {SpeedTier: "Ultrafast", ReasoningEffort: "high"},
 		{SpeedTier: "Fast"}, {}, {SpeedTier: "Fast", ReasoningEffort: "none"},
@@ -172,8 +172,8 @@ func TestRequestSettingsFollowRecordedUsage(t *testing.T) {
 		t.Fatalf("parse: %+v %v", out.Stats, err)
 	}
 	for i, event := range out.Events {
-		if event.CodexSettings != want[i] {
-			t.Errorf("request %d: got %+v, want %+v", i, event.CodexSettings, want[i])
+		if event.RequestSettings != want[i] {
+			t.Errorf("request %d: got %+v, want %+v", i, event.RequestSettings, want[i])
 		}
 	}
 }

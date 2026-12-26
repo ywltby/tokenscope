@@ -570,7 +570,8 @@ func privacyDSHPath(c *Case) string {
 }
 func seedPrivacyDSH(c *Case) error {
 	return privacyWrite(privacyDSHPath(c), []byte(`{"type":"session","id":"s","version":4,"isSeeded":false}
-{"type":"assistant/message","seq":0,"time":1796169600000,"data":{"turn":1,"step":1,"message":{"source":{"model":"fixture-dsh"}},"usage":{"inputTokens":17,"outputTokens":3,"cacheReadTokens":5}}}
+{"type":"request/header","seq":0,"data":{"header":{"config":{"reasoningEffort":"high"}}}}
+{"type":"assistant/message","seq":1,"time":1796169600000,"data":{"turn":1,"step":1,"message":{"source":{"model":"fixture-dsh"}},"usage":{"inputTokens":17,"outputTokens":3,"cacheReadTokens":5}}}
 `))
 }
 func checkPrivacyDSH(c *Case) error {

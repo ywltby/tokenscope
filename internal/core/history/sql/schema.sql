@@ -72,8 +72,9 @@ CREATE TABLE IF NOT EXISTS usage_events (
     source_updated_ms INTEGER NOT NULL DEFAULT 0,
     observed_requests INTEGER NOT NULL DEFAULT 0 CHECK (observed_requests >= 0),
     request_usage TEXT NOT NULL DEFAULT '',
-    codex_speed_tier TEXT NOT NULL DEFAULT '',
-    codex_reasoning_effort TEXT NOT NULL DEFAULT ''
+    speed_tier TEXT NOT NULL DEFAULT '',
+    reasoning_effort TEXT NOT NULL DEFAULT '',
+    effort_from_ccs INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS mimo_source_signatures (
     request_key TEXT NOT NULL,
@@ -222,5 +223,6 @@ CREATE TABLE IF NOT EXISTS event_file_observations (
     cache_write_5m TEXT,
     cache_write_1h TEXT,
     parser_revision INTEGER NOT NULL,
+    reasoning_effort TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (event_id, source_file)
 );

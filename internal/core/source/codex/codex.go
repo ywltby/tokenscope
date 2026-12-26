@@ -89,7 +89,7 @@ func Parse(r io.Reader, sourcePath string) (source.FileParse, error) {
 type scanState struct {
 	session  string
 	model    string
-	settings model.CodexSettings
+	settings model.RequestSettings
 	tracker  projectpath.ProjectRootTracker
 	initial  *string
 	weak     *model.UsageEvent
@@ -355,8 +355,8 @@ func (p *parser) event(ts time.Time, lineNo uint64, u usage, id *model.CodexResp
 	}
 	out := model.UsageEvent{
 		TS: ts, Agent: model.Codex, Model: p.state.model, SessionID: p.state.session,
-		CodexSettings: p.state.settings,
-		Project:       project, SessionInitialCWD: p.state.initial, CodexResponse: id, Line: lineNo,
+		RequestSettings: p.state.settings,
+		Project:         project, SessionInitialCWD: p.state.initial, CodexResponse: id, Line: lineNo,
 		SourcePath: p.sourcePath, InputTokens: u.input - cached, OutputTokens: u.output,
 		CacheReadTokens: u.read, CacheWriteTokens: u.write,
 	}

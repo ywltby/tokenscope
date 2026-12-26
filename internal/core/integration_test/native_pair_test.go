@@ -401,7 +401,7 @@ func seedLegacyPair(t *testing.T, db *sql.DB, app model.AgentKind) {
 		"UPDATE event_aliases SET identity_value=(SELECT " + alias + " FROM usage_events WHERE id=" + keeper + ");" +
 		"DELETE FROM usage_events WHERE id=" + loser + ";" +
 		"DELETE FROM history_meta WHERE key LIKE 'native_winner_key:%';" +
-		"UPDATE source_files SET context_revision=replace(replace(replace(context_revision,'claude-terminal-v5','claude-terminal-v2'),'codex-settings-v5','codex-quota-v2'),'workbuddy-model-v8','workbuddy-model-v6');"
+		"UPDATE source_files SET context_revision=replace(replace(replace(context_revision,'claude-settings-v6','claude-terminal-v2'),'codex-settings-v5','codex-quota-v2'),'workbuddy-model-v8','workbuddy-model-v6');"
 	if app != model.ClaudeCode {
 		sqlText += "UPDATE usage_events SET event_key=(SELECT origin_key FROM event_origins ORDER BY origin_key LIMIT 1);"
 	}

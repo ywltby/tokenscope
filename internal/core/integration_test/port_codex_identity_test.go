@@ -467,7 +467,7 @@ func TestPortCodexArchivedPathAndLineChangeCorrectsOnlyTheOldModel(t *testing.T)
 		rows[0].ModelIdentity != modelid.IdentityKey(newModel) || rows[0].ParserRevision != history.ParserRevision {
 		t.Fatalf("model-only correction overrode the historical physical identity: %+v", rows)
 	}
-	if rows[0].CodexSpeedTier != "Fast" || rows[0].CodexReasoningEffort != "high" {
+	if rows[0].SpeedTier != "Fast" || rows[0].ReasoningEffort != "high" {
 		t.Fatalf("archived request did not receive settings during model correction: %+v", rows[0])
 	}
 	read, err := sqliteengine.OpenReadOnly(db.Path(), time.Second)
@@ -524,9 +524,9 @@ func TestCodexV12ReplaysSettingsWithoutChangingFacts(t *testing.T) {
 		if r.Totals.Requests != 2 || r.Totals.Tokens.Total().String() != "135" || p.Total != 2 || len(p.Rows) != 2 {
 			t.Fatalf("%s: totals=%+v details=%d", phase, r.Totals, p.Total)
 		}
-		for i, want := range []model.CodexSettings{{SpeedTier: "Standard", ReasoningEffort: "persistent"}, {SpeedTier: "Fast", ReasoningEffort: "xhigh"}} {
-			if p.Rows[i].CodexSettings != want {
-				t.Fatalf("%s row %d: got %+v, want %+v", phase, i, p.Rows[i].CodexSettings, want)
+		for i, want := range []model.RequestSettings{{SpeedTier: "Standard", ReasoningEffort: "persistent"}, {SpeedTier: "Fast", ReasoningEffort: "xhigh"}} {
+			if p.Rows[i].RequestSettings != want {
+				t.Fatalf("%s row %d: got %+v, want %+v", phase, i, p.Rows[i].RequestSettings, want)
 			}
 			p.Rows[i].Cursor = ""
 		}
@@ -543,8 +543,10 @@ func TestCodexV12ReplaysSettingsWithoutChangingFacts(t *testing.T) {
 		if err := db.QueryRowContext(ctx, "SELECT value FROM history_meta WHERE key='generation'").Scan(&initialGeneration); err != nil {
 			t.Fatal(err)
 		}
-		_, err := db.ExecContext(ctx, `ALTER TABLE usage_events DROP COLUMN codex_speed_tier;
-			ALTER TABLE usage_events DROP COLUMN codex_reasoning_effort;
+		_, err := db.ExecContext(ctx, `ALTER TABLE usage_events DROP COLUMN speed_tier;
+			ALTER TABLE usage_events DROP COLUMN reasoning_effort;
+			ALTER TABLE usage_events DROP COLUMN effort_from_ccs;
+			ALTER TABLE event_file_observations DROP COLUMN reasoning_effort;
 			UPDATE usage_events SET parser_revision=2;
 			UPDATE source_files SET context_revision='7|codex-quota-v4';
 			CREATE TRIGGER interrupt_backfill BEFORE UPDATE OF context_revision ON source_files
@@ -563,7 +565,7 @@ func TestCodexV12ReplaysSettingsWithoutChangingFacts(t *testing.T) {
 	}
 	editPositionFixture(t, data, func(db *sql.DB) {
 		var untouched int
-		err := db.QueryRowContext(ctx, `SELECT count(*) FROM usage_events WHERE codex_speed_tier='' AND codex_reasoning_effort=''`).Scan(&untouched)
+		err := db.QueryRowContext(ctx, `SELECT count(*) FROM usage_events WHERE speed_tier='' AND reasoning_effort=''`).Scan(&untouched)
 		if err != nil || untouched != 2 {
 			t.Fatalf("interrupted backfill left %d untouched rows: %v", untouched, err)
 		}

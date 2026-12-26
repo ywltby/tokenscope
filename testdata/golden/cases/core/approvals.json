@@ -1,7 +1,7 @@
 [
   {
     "fixture": "core",
-    "go": "7|disabled-d76b56741d9489c6|claude-terminal-v5",
+    "go": "7|disabled-d76b56741d9489c6|claude-settings-v6",
     "pointer": "/history/source_files/0/context_revision",
     "rust": "7|disabled-d76b56741d9489c6"
   },

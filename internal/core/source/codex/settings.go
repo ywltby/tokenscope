@@ -3,6 +3,8 @@ package codex
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/ywltby/tokenscope/internal/core/model"
 )
 
 // A complete thread snapshot omits a cleared service tier. A turn context
@@ -47,17 +49,6 @@ func recordedEffort(fields map[string]json.RawMessage) (string, bool) {
 		}
 		raw = object(fields["reasoning"])["effort"]
 	}
-	// Preserve new level names without accepting arbitrary text in a tooltip.
 	value, _ := asString(raw)
-	value = strings.TrimSpace(value)
-	if len(value) > 32 {
-		return "", true
-	}
-	for i, r := range value {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || i > 0 && (r >= '0' && r <= '9' || r == '_' || r == '-') {
-			continue
-		}
-		return "", true
-	}
-	return value, true
+	return model.EffortIdentifier(value), true
 }

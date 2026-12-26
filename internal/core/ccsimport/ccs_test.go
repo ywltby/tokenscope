@@ -122,6 +122,146 @@ func TestCCSProxyDonationCandidateIdentity(t *testing.T) {
 	}
 }
 
+func TestCCSReimportEnrichesOnlyTheMatchedClaudeRequest(t *testing.T) {
+	ctx := t.Context()
+	root := testutil.RecycledTempDir(t)
+	src := ccsImportFixture(t, ctx, root)
+	db, err := history.Open(ctx, filepath.Join(root, "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	importer := NewImporter(db)
+	apply := func(insert, update uint64, effort string) {
+		t.Helper()
+		p, err := importer.Preview(ctx, src, PreviewOptions{MaxSourceBytes: 2 << 20, SourceDayTimezone: "UTC"})
+		if err != nil || p.RequestsImportable != 1 || p.RequestsSkippedOtherApp != 1 || p.WouldInsert != insert || p.WouldUpdate != update {
+			t.Fatalf("preview %+v / %v", p, err)
+		}
+		report, err := importer.Commit(ctx, p.PlanID, history.KeepExisting, false)
+		if err != nil || report.RequestsInserted != insert || report.RequestsUpdated != update {
+			t.Fatalf("commit %+v / %v", report, err)
+		}
+		s, err := db.ReadSnapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		var rows []history.Row
+		err = s.ForEachRowBatchWindow(ctx, history.RowWindow{}, 8, func(rs []history.Row) error { rows = append(rows, rs...); return nil })
+		if err != nil || len(rows) != 1 || rows[0].SpeedTier != "" || rows[0].ReasoningEffort != effort || rows[0].InputTokens != "3" || rows[0].OutputTokens != "7" {
+			t.Fatalf("stored %+v / %v", rows, err)
+		}
+	}
+	apply(1, 0, "")
+	edit := func(stmt string) {
+		conn, err := sqliteengine.OpenReadWrite(src, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err = conn.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit(`ALTER TABLE proxy_request_logs ADD COLUMN reasoning_effort TEXT;
+		ALTER TABLE proxy_request_logs ADD COLUMN pricing_tier TEXT;
+		UPDATE proxy_request_logs SET pricing_tier='fast,long_context',reasoning_effort='xhigh';
+		UPDATE proxy_request_logs SET reasoning_effort=NULL WHERE data_source='proxy';`)
+	apply(0, 1, "xhigh")
+	apply(0, 0, "xhigh")
+	edit(`UPDATE proxy_request_logs SET reasoning_effort='low',pricing_tier='peak';`)
+	apply(0, 0, "xhigh")
+	edit(`UPDATE proxy_request_logs SET reasoning_effort=X'FF',pricing_tier=42;`)
+	apply(0, 0, "xhigh")
+}
+
+func TestCCSAndNativeSettingsInEitherOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		nativeFirst, conflict bool
+	}{
+		{"native-first", true, false}, {"ccs-first", false, false},
+		{"native-conflict", true, true}, {"ccs-conflict", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			root := testutil.RecycledTempDir(t)
+			src := ccsImportFixture(t, ctx, root)
+			conn, err := sqliteengine.OpenReadWrite(src, time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			readerExec(t, conn, "ALTER TABLE proxy_request_logs ADD COLUMN reasoning_effort TEXT",
+				"UPDATE proxy_request_logs SET reasoning_effort=CASE WHEN data_source='proxy' THEN 'medium' ELSE 'low' END")
+			if tc.conflict {
+				readerExec(t, conn, "UPDATE proxy_request_logs SET output_tokens=8")
+			}
+			readerClose(t, conn)
+			db, err := history.Open(ctx, filepath.Join(root, "history.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			importer := NewImporter(db)
+			reimport := func() {
+				t.Helper()
+				p, err := importer.Preview(ctx, src, PreviewOptions{MaxSourceBytes: 2 << 20, SourceDayTimezone: "UTC"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := importer.Commit(ctx, p.PlanID, history.KeepExisting, false)
+				if err != nil || r.RequestsInserted != p.WouldInsert || r.RequestsUpdated != p.WouldUpdate {
+					t.Fatalf("preview %+v, commit %+v, err %v", p, r, err)
+				}
+			}
+			e := model.UsageEvent{Agent: model.ClaudeCode, Model: "sample-model", SessionID: "session-id", RecordID: "message-id",
+				TS: time.Unix(1800000000, 0).UTC(), InputTokens: 3, OutputTokens: 7, SourcePath: "c:/synthetic.jsonl", Line: 1}
+			key := e.NativeSourceKey()
+			native := func(effort string) {
+				t.Helper()
+				w := history.EventWrite{App: e.Agent, EventKey: key, SessionID: &e.SessionID, RecordID: &e.RecordID, TS: e.TS, ObservedAt: e.TS,
+					ModelRaw: e.Model, ModelIdentity: "samplemodel", Tokens: e.TokenCounts(), Precedence: history.NativeLog,
+					Aliases:         []history.EventAlias{{App: e.Agent, Scheme: "claude-message", Value: model.IdentityPair(e.SessionID, e.RecordID)}},
+					Origins:         []history.EventOrigin{{Kind: "native_file", Key: key, App: e.Agent, ParserRevision: history.ParserRevision}},
+					RequestSettings: model.RequestSettings{SpeedTier: "Fast", ReasoningEffort: effort}}
+				if _, err := db.WriteCollected(ctx, []history.EventWrite{w}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := func(effort string, ccs int64) {
+				t.Helper()
+				s, err := db.ReadSnapshot(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+				var rows []history.Row
+				err = s.ForEachRowBatchWindow(ctx, history.RowWindow{}, 8, func(rs []history.Row) error { rows = append(rows, rs...); return nil })
+				if err != nil || len(rows) != 1 || rows[0].SpeedTier != "Fast" || rows[0].ReasoningEffort != effort || rows[0].EffortFromCcs != ccs ||
+					rows[0].InputTokens != "3" || rows[0].OutputTokens != "7" || rows[0].TsSeconds != e.TS.Unix() || rows[0].OriginRank != int64(history.NativeLog) {
+					t.Fatalf("want Fast, %q and origin %d, got %+v / %v", effort, ccs, rows, err)
+				}
+			}
+			if tc.nativeFirst {
+				native("")
+				reimport()
+			} else {
+				reimport()
+				native("")
+			}
+			if tc.conflict {
+				check("", 0)
+			} else {
+				check("medium", 1)
+			}
+			native("max")
+			reimport()
+			check("max", 0)
+		})
+	}
+}
+
 func TestCCSPreviewCommitDiscardBindsGenerationAndTransfersAlias(t *testing.T) {
 	ctx := context.Background()
 	root := testutil.RecycledTempDir(t)

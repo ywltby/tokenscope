@@ -154,7 +154,7 @@ type UsageEvent struct {
 	ClaudeCopy           *ClaudeCopyEvidence
 	CodexResponse        *CodexResponseIdentity
 	CodexLegacyOrigin    *string
-	CodexSettings        CodexSettings `json:"codex_settings,omitzero"`
+	RequestSettings      RequestSettings `json:"request_settings,omitzero"`
 	Line                 uint64
 	SourcePath           string
 	InputTokens          uint64

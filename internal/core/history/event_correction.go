@@ -561,7 +561,7 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 						return false, err
 					}
 				}
-				if nativeClaude(w) && old.OriginRank == int64(NativeLog) && !allowCorrection {
+				if nativeClaude(w) && old.OriginRank == int64(NativeLog) && !decision.settingsOnly && !allowCorrection {
 					return false, errNeedsCorrectionBackup
 				}
 				if w.App == model.ZCode && old.SessionID == nil && payload.SessionID != nil && !allowCorrection {
@@ -574,8 +574,8 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				if !(w.App == model.Codex && old.RecordID == nil && w.RecordID != nil) {
 					payload.EventKey = old.EventKey
 				}
-				if decision.codexSettingsOnly {
-					err = fillCodexSettings(ctx, q, id, payload)
+				if decision.settingsOnly {
+					err = setRequestSettings(ctx, q, id, payload)
 				} else if w.App == model.AntigravityIDE {
 					// A copy can identify the model without owning the original session or project.
 					old.ModelRaw, old.ModelIdentity, old.ModelMissing = payload.ModelRaw, payload.ModelIdentity, 0
