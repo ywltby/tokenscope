@@ -646,7 +646,72 @@ func businessIdentity(c *Case) error {
 	if err := businessIdentityHistory(c); err != nil {
 		return err
 	}
+	if err := c.Subcase("free-tier-drill", businessFreeTierDrill); err != nil {
+		return err
+	}
 	return c.Subcase("legacy-model-drill", businessIdentityLegacy)
+}
+
+func businessFreeTierDrill(c *Case) (err error) {
+	defer businessFailureEvidence(c, &err)
+	if err = uiSeed(c, nil); err != nil {
+		return err
+	}
+	const session = "wb111111-2222-4333-8444-555555555555"
+	wb := filepath.Join(c.Root, "sources", "workbuddy", "projects", businessProjectSlug, session+".jsonl")
+	if err = writeBusinessRows(wb,
+		businessWorkBuddy("free", session, "message", businessProjectC, "hy4-flash-free", 1791900000000, 3000, 30, 500),
+		businessWorkBuddy("next", session, "message", businessProjectC, "hy4.1-flash-free", 1791900001000, 2000, 20, 400)); err != nil {
+		return err
+	}
+	cb := filepath.Join(c.Root, "sources", "codebuddy-cli", "projects", "p", "paid.jsonl")
+	if err = writeBusinessRows(cb, businessJSON{"type": "message", "role": "assistant", "sessionId": "paid",
+		"cwd": businessProjectC, "timestamp": 1791900002000, "providerData": businessJSON{
+			"messageId": "m1", "stepSeq": 1, "model": "hy4flash",
+			"rawUsage": businessJSON{"prompt_tokens": 1000000, "completion_tokens": 10}}}); err != nil {
+		return err
+	}
+	const prices = "[[model]]\nprefix='hy4-flash-free'\ninput=0.0\noutput=0.0\ncache_read=0.0\n" +
+		"[[model]]\nprefix='hy4flash'\ninput=2.0\noutput=0.0\n"
+	if err = writeBusinessFixtureFile(filepath.Join(c.Data, "pricing.toml"), []byte(prices)); err != nil {
+		return err
+	}
+	s, err := c.Start()
+	if err != nil {
+		return err
+	}
+	if err = uiWaitRequests(s, 3, 15*time.Second); err != nil {
+		return err
+	}
+	if err = businessGroupBy(s, "By model", "Usage by model"); err != nil {
+		return err
+	}
+	if _, err = businessGroup(s, "hy4.1-flash-free", 1); err != nil {
+		return err
+	}
+	row, err := businessGroup(s, "Hy4 flash", 2)
+	if err != nil {
+		return err
+	}
+	c.Record("free_tier_group", row.Text)
+	if err = businessActivateRow(s, row.Node); err != nil {
+		return err
+	}
+	if err = businessWaitDrill(c, "model", "tencent/hy4flash"); err != nil {
+		return err
+	}
+	for _, item := range []struct{ app, id, cost string }{{"WorkBuddy", "hy4-flash-free", "$0.00"}, {"CodeBuddy CLI", "hy4flash", "$2.00"}} {
+		if _, err = businessFindRow(s, "Request details", item.id, func(r businessTableRow) bool {
+			return slices.Contains(r.Text, item.app) && slices.Contains(r.Text, item.id) && slices.Contains(r.Text, item.cost)
+		}); err != nil {
+			return err
+		}
+	}
+	if err = s.Capture("hy4-flash-drill"); err != nil {
+		return err
+	}
+	c.check("confirmed_free_tier_drill", true, "Hy4 flash 合并两条请求，下钻保留两个应用的原始 ID 和各自费用，4.1 版本独立。")
+	return uiClose(s)
 }
 
 const businessAntigravityPricing = `[[model]]

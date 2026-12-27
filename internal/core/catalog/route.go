@@ -23,16 +23,21 @@ func (i *embeddedIndex) redirectsOfficialID(key, target string) bool {
 	return false
 }
 
-// CanonicalModelKey takes a normalized ID. Prefer the full publisher/model
-// suffix, otherwise require exactly one official ID for the complete leaf.
-// Never infer a version from a display string or strip a variant.
+// CanonicalModelKey takes a normalized ID. A billing alias needs a direct
+// catalog relationship. Never infer a version from a display string.
 func (c *NameCatalog) CanonicalModelKey(key string) (string, bool) {
-	if !validRoute(key) || strings.Contains(key, ":") {
+	if !validRoute(key) {
 		return "", false
 	}
 	last := strings.LastIndexByte(key, '/')
 	leaf := key[last+1:]
 	index := c.canonicalIndex()
+	if strings.HasSuffix(leaf, "free") && len(index.canonicalLeaf[leaf]) == 0 {
+		return c.freeTierKey(key, leaf)
+	}
+	if strings.Contains(key, ":") {
+		return "", false
+	}
 	if _, own := index.canonical[key]; own {
 		return key, true
 	}
@@ -70,6 +75,32 @@ func (c *NameCatalog) CanonicalModelKey(key string) (string, bool) {
 			}
 		}
 		_, path, _ = strings.Cut(path, "/")
+	}
+	return base, true
+}
+
+// A qualified ID must be listed in its own right. For a bare ID, all
+// declarations for that leaf must agree. Compare the complete model version
+// against the declared target, including any preview or date component.
+func (c *NameCatalog) freeTierKey(key, leaf string) (string, bool) {
+	index := c.canonicalIndex()
+	base := index.aliases[key]
+	if key == leaf {
+		base, _ = uniqueKey(index.aliasLeaf[leaf])
+		router := c.routerLeaves[leaf]
+		if _, conflict := c.freeTierConflicts[leaf]; conflict || router.ambiguous || (router.explicit && router.target != base) {
+			return "", false
+		}
+	}
+	if _, official := index.canonical[base]; !official {
+		return "", false
+	}
+	if claim, exists := c.claims[key]; exists && claim != base {
+		return "", false
+	}
+	version := base[strings.LastIndexByte(base, '/')+1:]
+	if leaf != version+"free" && leaf != version+":free" {
+		return "", false
 	}
 	return base, true
 }

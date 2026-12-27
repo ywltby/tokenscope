@@ -161,6 +161,7 @@ type NameCatalog struct {
 	modelsDev, openRouter sourceIndex
 	claims                map[string]string
 	routerLeaves          map[string]routerIdentity
+	freeTierConflicts     keySet
 }
 
 func Offline() *NameCatalog { return &NameCatalog{embedded: sharedEmbedded()} }
@@ -192,6 +193,16 @@ func FromSnapshots(modelsDev, openRouter Snapshot) *NameCatalog {
 		}
 		// A discarded conflict must also block inference from an inner route.
 		c.claims[strings.Clone(key)] = strings.Clone(target)
+		// Resolve conflicts once per snapshot, never scan providers per event.
+		leaf := key[strings.LastIndexByte(key, '/')+1:]
+		if strings.HasSuffix(leaf, "free") {
+			if base, _ := uniqueKey(c.embedded.aliasLeaf[leaf]); base != "" && target != base {
+				if c.freeTierConflicts == nil {
+					c.freeTierConflicts = make(keySet)
+				}
+				c.freeTierConflicts[strings.Clone(leaf)] = struct{}{}
+			}
+		}
 	}
 	c.indexRouterLeaves()
 	return c
@@ -579,6 +590,13 @@ func (c *NameCatalog) RetainedBytes() uint64 {
 		// Keys and targets share text with the already charged indexes.
 		add(256)
 		count(len(c.routerLeaves), 128)
+	}
+	if c.freeTierConflicts != nil {
+		add(256)
+		count(len(c.freeTierConflicts), 64)
+		for leaf := range c.freeTierConflicts {
+			add(uint64(len(leaf)))
+		}
 	}
 	for from, to := range c.claims {
 		add(uint64(len(from)))

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,104 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/timeutil"
 	"github.com/ywltby/tokenscope/internal/testutil"
 )
+
+func TestConfirmedFreeTierSharesGroupAndDrillButKeepsOriginalPrices(t *testing.T) {
+	ctx, db := t.Context(), queryTestDB(t)
+	const free, paid, group = "hy4-flash-free", "hy4flash", "tencent/hy4flash"
+	at := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
+	rows := []history.EventWrite{
+		{App: model.WorkBuddy, ModelRaw: free, ModelIdentity: "hy4flashfree", TS: at, ObservedAt: at,
+			EventKey: "free", Tokens: model.TokenCounts{Input: 3_000_000}, Precedence: history.NativeLog},
+		{App: model.CodeBuddyCLI, ModelRaw: paid, ModelIdentity: paid, TS: at.Add(-time.Minute), ObservedAt: at,
+			EventKey: "paid", Tokens: model.TokenCounts{Input: 1_000_000}, Precedence: history.NativeLog},
+	}
+	if _, err := db.WriteCollected(ctx, rows, nil); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(Config{PrecomputeGroups: true})
+	defer m.Close()
+	h, err := m.Begin(ctx, func(ctx context.Context) (Prepared, error) {
+		p, err := queryTestPrepare(db, "hy4", 1, 0)(ctx)
+		if err != nil {
+			return Prepared{}, err
+		}
+		p.By = aggregate.ByModel
+		for _, rate := range []struct {
+			id    string
+			input uint64
+		}{{free, 0}, {paid, 2}} {
+			p.Pricing.AddEntry(pricing.Entry{Display: rate.id, Tier: pricing.TierExternal,
+				Plan: pricing.PricePlan{Base: pricing.PriceRates{Input: pricing.FixedRate(decimal.FromUint64(rate.input))}}})
+		}
+		return p, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := m.sessions[h.QueryID]
+	if s.Pricing().CanonicalModelIdentity(free) == s.Pricing().CanonicalModelIdentity(paid) {
+		t.Fatal("statistics changed CCS coverage")
+	}
+	summary, err := s.Aggregate(ctx)
+	if err != nil || len(summary.DataGroups()) != 1 {
+		t.Fatalf("expected one Hy4 flash group, got %d: %v", len(summary.DataGroups()), err)
+	}
+	g := summary.DataGroups()[0]
+	if g.Key != group || g.Label == nil || *g.Label != "Hy4 flash" || g.Requests != 2 ||
+		g.Tokens.Input.String() != "4000000" || g.CostUSD.String() != "2" || g.CostPartiallyUnknown ||
+		summary.Totals.CostUSD.String() != "2" || summary.Totals.Requests != 2 {
+		t.Fatalf("group=%+v totals=%+v", g, summary.Totals)
+	}
+	for _, key := range []string{"hy4flashfree", free, paid, group} {
+		one := 1
+		page, err := m.Events(ctx, h.QueryID, EventFilter{Model: &key, Limit: &one})
+		if err != nil || page.Total != 2 || page.ModelKey != group || len(page.Rows) != 1 ||
+			page.Rows[0].Agent != model.WorkBuddy || page.Rows[0].Model != free ||
+			page.Rows[0].CostUSD == nil || !page.Rows[0].CostUSD.IsZero() {
+			t.Fatalf("first page for %s: %+v %v", key, page, err)
+		}
+		next, err := m.Events(ctx, h.QueryID, EventFilter{Model: &g.Key, Before: &page.Rows[0].Cursor, Limit: &one})
+		if err != nil || next.Total != 2 || len(next.Rows) != 1 || next.Rows[0].Agent != model.CodeBuddyCLI ||
+			next.Rows[0].Model != paid || next.Rows[0].CostUSD == nil || next.Rows[0].CostUSD.String() != "2" {
+			t.Fatalf("second page for %s: %+v %v", key, next, err)
+		}
+	}
+}
+
+func TestConfirmedFreeTierRollupKeepsSourceIDsAndCost(t *testing.T) {
+	ctx, db := t.Context(), queryTestDB(t)
+	m := NewManager(Config{})
+	defer m.Close()
+	ids := []string{"hy4-flash-free", "hy4flash"}
+	h, err := m.Begin(ctx, func(ctx context.Context) (Prepared, error) {
+		p, err := queryTestPrepare(db, "free-ccs", 1, 0)(ctx)
+		if err != nil {
+			return Prepared{}, err
+		}
+		p.By = aggregate.ByModel
+		for i, raw := range ids {
+			cost := decimal.FromUint64(uint64(i))
+			p.RollupSelection.Contributions = append(p.RollupSelection.Contributions, aggregate.RollupContribution{
+				Day: "2026-02-03", SourceTZ: "UTC", App: model.ClaudeCode, Model: raw, Source: "ccs",
+				Tokens: model.TokenCounts{Input: 100}, Requests: 2, SourceCostUSD: &cost,
+			})
+		}
+		return p, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKey := "hy4flashfree"
+	page, err := m.Events(ctx, h.QueryID, EventFilter{Model: &oldKey})
+	if err != nil || page.Total != 1 || len(page.Rows) != 1 {
+		t.Fatalf("expected one daily row: %+v %v", page, err)
+	}
+	row := page.Rows[0]
+	if row.Model != "tencent/hy4flash" || row.Rollup == nil || row.Rollup.Label != "Hy4 flash" ||
+		row.Rollup.Requests != 4 || !slices.Equal(row.Rollup.Models, ids) || row.CostUSD == nil || row.CostUSD.String() != "1" {
+		t.Fatalf("rollup=%+v row=%+v", row.Rollup, row)
+	}
+}
 
 func TestQueryBudgetMessagesMatchPinnedUnitsAndAdvice(t *testing.T) {
 	for _, tc := range []struct {

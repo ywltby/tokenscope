@@ -147,7 +147,7 @@ class SelectionCase(RegistryCase):
 
     def test_too_many_origins_stop_instead_of_expanding_silently(self):
         registry = self.without("0.3.2", "0.3.3")
-        for index, version in enumerate(f"0.3.{patch}" for patch in range(2, 12)):
+        for index, version in enumerate(f"0.3.{patch}" for patch in range(2, 13)):
             registry["entries"].append({
                 "version": version, "tag": "v" + version, "commit": SHA,
                 "origin_release": "v" + version, "profile": "history", "status": "published",
@@ -157,16 +157,16 @@ class SelectionCase(RegistryCase):
                                    f"{version}/TokenScope_v{version}_windows-x64-setup.exe",
                             "sha256": "0" * 64}]})
         self.assertEqual(len(baselines.select_origins(registry, "0.3.8")), 8)
-        payload = baselines.selection_payload(registry, "0.3.11")
-        origins = ["0.1.0"] + [f"0.3.{patch}" for patch in range(1, 11)]
+        payload = baselines.selection_payload(registry, "0.3.12")
+        origins = ["0.1.0"] + [f"0.3.{patch}" for patch in range(1, 12)]
         self.assertEqual(payload["origins"], origins)
         self.assertEqual(payload["chain"], origins)
         self.assertEqual(payload["include"], [
             {"origin": origin, "source_state": state}
             for origin in origins for state in ("present", "deleted")
         ])
-        with self.assertRaisesRegex(ValueError, "起点数 12 超过 11"):
-            baselines.select_origins(registry, "0.3.12")
+        with self.assertRaisesRegex(ValueError, "起点数 13 超过 12"):
+            baselines.select_origins(registry, "0.3.13")
 
 
 class RegistryValidationCase(RegistryCase):

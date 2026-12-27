@@ -1122,6 +1122,11 @@ v7 后新格式以强身份天然去重；弱记录（旧格式）沿用保守�
     `commandcode-plan/deepseek/deepseek-v4.1-flash` 与裸名 `deepseek-v4.1-flash`
     共用 `deepseek/deepseekv41flash`。多个正式发布方、冲突的身份关系、渠道独立名称、
     动态路由、冒号变体或残缺路径都不能靠末段归并。日期版本只匹配该版本。
+  - **随包目录确认的免费档（v0.19.1）**。仅当目录明确将 `-free` 或 `:free` 指向同版本
+    正式型号，且没有冲突证据时，才与基础型号归组。带渠道的 ID 须有对应的完整映射，
+    裸 ID 须有唯一目标。例如 `hy4-flash-free` 和 `hy4flash` 同归 **Hy4 flash**，
+    `hy4.1-flash-free` 仍独立。请求明细保留原始 ID，各自计价后再相加。
+    CCS 日汇总展示使用相同分组，覆盖判定与去重身份保持不变。
   - **目录证据**：models.dev 的 [`canonical_model_id`](https://github.com/anomalyco/models.dev#api-reference)
     来自上游 `base_model`（明确的 `lab/model`）。统计读取完整提供方条目；对
     `openrouter/<路由 ID>` 同时接受该条目明确描述的 OpenRouter 路由 ID。完整
