@@ -1,5 +1,5 @@
 {
   "schema_version": 1,
   "kind": "minor",
-  "summary": "接入 Qoder 与 Qoder CN 本地加密会话用量采集，默认启用并升级共同同意至修订 12。"
+  "summary": "新增 Qoder、Qoder CN 和 OpenCode 本地用量统计。OpenCode 的全部时间合计会补入可核实的会话差额。悬停请求模型可查看 Codex、Claude Code 的速度档位和思考等级，以及 DeepSeek Harness 的思考等级。支持从保留的历史会话和 CCS 导入记录补全可用字段。隐私政策与用户许可协议更新至修订 12，升级后需重新确认。"
 }
