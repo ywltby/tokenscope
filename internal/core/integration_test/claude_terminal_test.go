@@ -27,7 +27,7 @@ func claudeV1Checkpoint(t *testing.T, dir, path string) {
 		t.Fatal(err)
 	}
 	fp := fmt.Sprintf("%d:%d", stat.Size(), stat.ModTime().UnixMilli())
-	got, err := db.ExecContext(t.Context(), `UPDATE source_files SET context_revision=replace(context_revision,'|claude-terminal-v5','|claude-terminal-v1'),
+	got, err := db.ExecContext(t.Context(), `UPDATE source_files SET context_revision=replace(context_revision,'|claude-settings-v6','|claude-terminal-v1'),
 		fingerprint=?,size_bytes=?,mtime_ms=? WHERE app='claude-code'`, fp, stat.Size(), stat.ModTime().UnixMilli())
 	if closeErr := db.Close(); err != nil || closeErr != nil {
 		t.Fatalf("checkpoint: %v / %v", err, closeErr)

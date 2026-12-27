@@ -54,6 +54,10 @@ type EventWrite struct {
 	ModelMissing, MiMoImported                                   bool
 	CWDEvidence, MiMoSource                                      string
 	SourceUpdatedMS                                              int64
+	ObservedRequests                                             int64
+	RequestUsage                                                 string
+	RequestSettings                                              model.RequestSettings
+	effortFromCCS                                                bool
 	EventKey                                                     string
 	App                                                          model.AgentKind
 	TS, ObservedAt                                               time.Time
@@ -100,6 +104,9 @@ type EventRetraction struct {
 }
 
 type WriteSummary struct {
+	OpenCodeConflicts          map[string]uint64
+	openCodeBlocked            map[string]bool
+	OpenCodeTotalsChanged      bool
 	MiMoConflicts              map[string]uint64
 	MiMoRepeated, MiMoRetained uint64
 	ImportCorrections
@@ -108,6 +115,7 @@ type WriteSummary struct {
 	InsertedTokens, RemovedTokens                                                                                  model.BigTokenCounts
 	ZCodeConflicts                                                                                                 map[string]uint64
 	ZCodeLegacySessions                                                                                            map[string]uint64
+	QoderConflicts                                                                                                 map[SourceFileKey]uint64 // keyed by application and path across roots
 	UnprovenNative                                                                                                 map[model.AgentKind]uint64
 	UnprovenClaude                                                                                                 uint64
 	AmbiguousClaudeProxies                                                                                         uint64
@@ -162,8 +170,14 @@ func validateWrite(w EventWrite) error {
 	if w.App == model.MiMo {
 		return validateMiMo(w)
 	}
+	if w.App == model.OpenCode {
+		return validateOpenCode(w)
+	}
 	if w.App == model.ZCode {
 		return validateZCodeWrite(w)
+	}
+	if isQoderApp(w.App) {
+		return validateQoderWrite(w)
 	}
 	return nil
 }
@@ -365,9 +379,21 @@ type storedWriteDecision struct {
 	unprovenNative bool
 	claudeWinner   string
 	unprovenClaude bool
+	settingsOnly   bool
 }
 
 func classifyStoredRow(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWrite, byCopy bool) (storedWriteDecision, error) {
+	d, err := classifyUsage(ctx, q, row, w, byCopy)
+	if err != nil {
+		return d, err
+	}
+	return withRequestSettings(row, d), nil
+}
+
+func classifyUsage(ctx context.Context, q *sqlcgen.Queries, row Row, w EventWrite, byCopy bool) (storedWriteDecision, error) {
+	if w.App == model.OpenCode {
+		return classifyOpenCode(row, w), nil
+	}
 	if w.App == model.MiMo {
 		return classifyMiMo(row, w)
 	}
@@ -416,6 +442,9 @@ func classifyRow(row Row, w EventWrite, byCopy bool) (WriteClass, error) {
 	}
 	if w.App == model.AntigravityIDE {
 		return classifyAntigravityIDERow(row, w), nil
+	}
+	if isQoderApp(w.App) {
+		return classifyQoderRow(row, w, old), nil
 	}
 	rowTime := time.Unix(row.TsSeconds, row.TsNanos)
 	if byCopy && rowTime.Equal(w.TS) && row.ModelRaw == w.ModelRaw && old == w.Tokens {
@@ -503,6 +532,10 @@ func eventParams(id int64, w EventWrite, parserRev int64) sqlcgen.AddEventParams
 		OriginRank: int64(w.Precedence), ObservedAtUtc: timeutil.FormatTimestampUTC(w.ObservedAt), ObservedAtSeconds: w.ObservedAt.Unix(),
 		ObservedAtNanos: int64(w.ObservedAt.Nanosecond()), ParserRevision: parserRev}
 	p.CwdEvidence, p.SourceUpdatedMs = w.CWDEvidence, w.SourceUpdatedMS
+	p.ObservedRequests = w.ObservedRequests
+	p.RequestUsage = w.RequestUsage
+	p.SpeedTier, p.ReasoningEffort = w.RequestSettings.SpeedTier, w.RequestSettings.ReasoningEffort
+	p.EffortFromCcs = w.effortSource()
 	if w.ModelMissing {
 		p.ModelMissing = 1
 	}
@@ -562,7 +595,8 @@ func updateEvent(ctx context.Context, q *sqlcgen.Queries, id int64, w EventWrite
 }
 
 func updateEventRow(ctx context.Context, q *sqlcgen.Queries, p Row) error {
-	return q.UpdateEvent(ctx, sqlcgen.UpdateEventParams{ModelMissing: p.ModelMissing, CwdEvidence: p.CwdEvidence, SourceUpdatedMs: p.SourceUpdatedMs, ID: p.ID, EventKey: p.EventKey, TsSeconds: p.TsSeconds, TsNanos: p.TsNanos,
+	return q.UpdateEvent(ctx, sqlcgen.UpdateEventParams{RequestUsage: p.RequestUsage, ObservedRequests: p.ObservedRequests, ModelMissing: p.ModelMissing, CwdEvidence: p.CwdEvidence, SourceUpdatedMs: p.SourceUpdatedMs, ID: p.ID, EventKey: p.EventKey, TsSeconds: p.TsSeconds, TsNanos: p.TsNanos,
+		SpeedTier: p.SpeedTier, ReasoningEffort: p.ReasoningEffort, EffortFromCcs: p.EffortFromCcs,
 		ModelRaw: p.ModelRaw, ModelIdentity: p.ModelIdentity, IdentityRevision: p.IdentityRevision, SessionID: p.SessionID, RecordID: p.RecordID,
 		ProjectKey: p.ProjectKey, SessionInitialCwd: p.SessionInitialCwd, EventCwd: p.EventCwd, InputTokens: p.InputTokens, OutputTokens: p.OutputTokens,
 		CacheWriteTokens: p.CacheWriteTokens, CacheReadTokens: p.CacheReadTokens, CacheWrite5m: p.CacheWrite5m, CacheWrite1h: p.CacheWrite1h,

@@ -1362,6 +1362,28 @@ func (msgs Messages) Model() string {
 	return Catalog.Format(msgs.locale, "model", nil)
 }
 
+// RequestSpeedTier says "速度档位\u3000{tier}"
+// in the language the app shows.
+func RequestSpeedTier(tier string) string { return In(i18n.Locale()).RequestSpeedTier(tier) }
+
+// RequestSpeedTier says "速度档位\u3000{tier}"
+// in the language of msgs.
+func (msgs Messages) RequestSpeedTier(tier string) string {
+	return Catalog.Format(msgs.locale, "requestSpeedTier", map[string]any{"tier": tier})
+}
+
+// RequestReasoningEffort says "思考等级\u3000{effort}"
+// in the language the app shows.
+func RequestReasoningEffort(effort string) string {
+	return In(i18n.Locale()).RequestReasoningEffort(effort)
+}
+
+// RequestReasoningEffort says "思考等级\u3000{effort}"
+// in the language of msgs.
+func (msgs Messages) RequestReasoningEffort(effort string) string {
+	return Catalog.Format(msgs.locale, "requestReasoningEffort", map[string]any{"effort": effort})
+}
+
 // UnknownModel says "未指定模型"
 // in the language the app shows.
 func UnknownModel() string { return In(i18n.Locale()).UnknownModel() }
@@ -1370,6 +1392,36 @@ func UnknownModel() string { return In(i18n.Locale()).UnknownModel() }
 // in the language of msgs.
 func (msgs Messages) UnknownModel() string {
 	return Catalog.Format(msgs.locale, "unknownModel", nil)
+}
+
+// UsageLowerBound says "「≥」表示该模型至少用了这么多 Token…"
+// in the language the app shows.
+func UsageLowerBound() string { return In(i18n.Locale()).UsageLowerBound() }
+
+// UsageLowerBound says "「≥」表示该模型至少用了这么多 Token…"
+// in the language of msgs.
+func (msgs Messages) UsageLowerBound() string {
+	return Catalog.Format(msgs.locale, "usageLowerBound", nil)
+}
+
+// UnassignedUsage says "「—」表示无法单独核实该模型的这项用量。会话总用量已计入合计。"
+// in the language the app shows.
+func UnassignedUsage() string { return In(i18n.Locale()).UnassignedUsage() }
+
+// UnassignedUsage says "「—」表示无法单独核实该模型的这项用量。会话总用量已计入合计。"
+// in the language of msgs.
+func (msgs Messages) UnassignedUsage() string {
+	return Catalog.Format(msgs.locale, "unassignedUsage", nil)
+}
+
+// SessionSemantics says "Qoder 与 Qoder CN 的明细仅显示有可核实用量的请求。汇总包含全部去重请求和会话用量。"
+// in the language the app shows.
+func SessionSemantics() string { return In(i18n.Locale()).SessionSemantics() }
+
+// SessionSemantics says "Qoder 与 Qoder CN 的明细仅显示有可核实用量的请求。汇总包含全部去重请求和会话用量。"
+// in the language of msgs.
+func (msgs Messages) SessionSemantics() string {
+	return Catalog.Format(msgs.locale, "sessionSemantics", nil)
 }
 
 // MimoInitial says "初始目录 · {path}"
@@ -2746,4 +2798,164 @@ func PriceTokenMin(min string) string { return In(i18n.Locale()).PriceTokenMin(m
 // in the language of msgs.
 func (msgs Messages) PriceTokenMin(min string) string {
 	return Catalog.Format(msgs.locale, "priceTokenMin", map[string]any{"min": min})
+}
+
+// OpenCodeEnvIgnored says "OpenCode 已忽略无效的路径设置 {name}。"
+// in the language the app shows.
+func OpenCodeEnvIgnored(name string) string { return In(i18n.Locale()).OpenCodeEnvIgnored(name) }
+
+// OpenCodeEnvIgnored says "OpenCode 已忽略无效的路径设置 {name}。"
+// in the language of msgs.
+func (msgs Messages) OpenCodeEnvIgnored(name string) string {
+	return Catalog.Format(msgs.locale, "openCodeEnvIgnored", map[string]any{"name": name})
+}
+
+// OpenCodeLimit says "OpenCode 用量超出本轮暂存上限，已保留历史统计。{path}"
+// in the language the app shows.
+func OpenCodeLimit(path string) string { return In(i18n.Locale()).OpenCodeLimit(path) }
+
+// OpenCodeLimit says "OpenCode 用量超出本轮暂存上限，已保留历史统计。{path}"
+// in the language of msgs.
+func (msgs Messages) OpenCodeLimit(path string) string {
+	return Catalog.Format(msgs.locale, "openCodeLimit", map[string]any{"path": path})
+}
+
+// OpenCodeRead says "无法读取 OpenCode 用量库，已保留历史统计。{path}"
+// in the language the app shows.
+func OpenCodeRead(path string) string { return In(i18n.Locale()).OpenCodeRead(path) }
+
+// OpenCodeRead says "无法读取 OpenCode 用量库，已保留历史统计。{path}"
+// in the language of msgs.
+func (msgs Messages) OpenCodeRead(path string) string {
+	return Catalog.Format(msgs.locale, "openCodeRead", map[string]any{"path": path})
+}
+
+// OpenCodePartial says "已跳过 OpenCode 中格式无效的用量记录。{path}"
+// in the language the app shows.
+func OpenCodePartial(path string) string { return In(i18n.Locale()).OpenCodePartial(path) }
+
+// OpenCodePartial says "已跳过 OpenCode 中格式无效的用量记录。{path}"
+// in the language of msgs.
+func (msgs Messages) OpenCodePartial(path string) string {
+	return Catalog.Format(msgs.locale, "openCodePartial", map[string]any{"path": path})
+}
+
+// OpenCodeMissingModel says "OpenCode 保存了这笔用量，但没有可核实的模型 ID。用量已计入，费用未知。"
+// in the language the app shows.
+func OpenCodeMissingModel() string { return In(i18n.Locale()).OpenCodeMissingModel() }
+
+// OpenCodeMissingModel says "OpenCode 保存了这笔用量，但没有可核实的模型 ID。用量已计入，费用未知。"
+// in the language of msgs.
+func (msgs Messages) OpenCodeMissingModel() string {
+	return Catalog.Format(msgs.locale, "openCodeMissingModel", nil)
+}
+
+// OpenCodeBalance says "其中 {count} 个 Token 仅见于 OpenCode …"
+// in the language the app shows.
+func OpenCodeBalance(count string) string { return In(i18n.Locale()).OpenCodeBalance(count) }
+
+// OpenCodeBalance says "其中 {count} 个 Token 仅见于 OpenCode …"
+// in the language of msgs.
+func (msgs Messages) OpenCodeBalance(count string) string {
+	return Catalog.Format(msgs.locale, "openCodeBalance", map[string]any{"count": count})
+}
+
+// OpenCodeUnpricedBalance says "OpenCode 会话差额缺少计价依据，未计入费用。"
+// in the language the app shows.
+func OpenCodeUnpricedBalance() string { return In(i18n.Locale()).OpenCodeUnpricedBalance() }
+
+// OpenCodeUnpricedBalance says "OpenCode 会话差额缺少计价依据，未计入费用。"
+// in the language of msgs.
+func (msgs Messages) OpenCodeUnpricedBalance() string {
+	return Catalog.Format(msgs.locale, "openCodeUnpricedBalance", nil)
+}
+
+// OpenCodeCoverage says "OpenCode 有部分记录无法核对，仅保留已核实的用量。{path}"
+// in the language the app shows.
+func OpenCodeCoverage(path string) string { return In(i18n.Locale()).OpenCodeCoverage(path) }
+
+// OpenCodeCoverage says "OpenCode 有部分记录无法核对，仅保留已核实的用量。{path}"
+// in the language of msgs.
+func (msgs Messages) OpenCodeCoverage(path string) string {
+	return Catalog.Format(msgs.locale, "openCodeCoverage", map[string]any{"path": path})
+}
+
+// OpenCodeConflict says "OpenCode 用量副本不一致，已保留先前核实的记录。{path}"
+// in the language the app shows.
+func OpenCodeConflict(path string) string { return In(i18n.Locale()).OpenCodeConflict(path) }
+
+// OpenCodeConflict says "OpenCode 用量副本不一致，已保留先前核实的记录。{path}"
+// in the language of msgs.
+func (msgs Messages) OpenCodeConflict(path string) string {
+	return Catalog.Format(msgs.locale, "openCodeConflict", map[string]any{"path": path})
+}
+
+// QoderKeyMissing says "{app} 未能从已安装客户端恢复会话解密密钥。{path}"
+// in the language the app shows.
+func QoderKeyMissing(app string, path string) string {
+	return In(i18n.Locale()).QoderKeyMissing(app, path)
+}
+
+// QoderKeyMissing says "{app} 未能从已安装客户端恢复会话解密密钥。{path}"
+// in the language of msgs.
+func (msgs Messages) QoderKeyMissing(app string, path string) string {
+	return Catalog.Format(msgs.locale, "qoderKeyMissing", map[string]any{"app": app, "path": path})
+}
+
+// QoderDecryption says "{app} 会话状态文件解密校验失败，已保留历史统计。{path}"
+// in the language the app shows.
+func QoderDecryption(app string, path string) string {
+	return In(i18n.Locale()).QoderDecryption(app, path)
+}
+
+// QoderDecryption says "{app} 会话状态文件解密校验失败，已保留历史统计。{path}"
+// in the language of msgs.
+func (msgs Messages) QoderDecryption(app string, path string) string {
+	return Catalog.Format(msgs.locale, "qoderDecryption", map[string]any{"app": app, "path": path})
+}
+
+// QoderMalformed says "{app} 会话状态文件格式无效或已损坏，已跳过该文件。{path}"
+// in the language the app shows.
+func QoderMalformed(app string, path string) string {
+	return In(i18n.Locale()).QoderMalformed(app, path)
+}
+
+// QoderMalformed says "{app} 会话状态文件格式无效或已损坏，已跳过该文件。{path}"
+// in the language of msgs.
+func (msgs Messages) QoderMalformed(app string, path string) string {
+	return Catalog.Format(msgs.locale, "qoderMalformed", map[string]any{"app": app, "path": path})
+}
+
+// QoderProjectRoot says "{app} 会话缺少项目目录信息，无法校验状态文件。{path}"
+// in the language the app shows.
+func QoderProjectRoot(app string, path string) string {
+	return In(i18n.Locale()).QoderProjectRoot(app, path)
+}
+
+// QoderProjectRoot says "{app} 会话缺少项目目录信息，无法校验状态文件。{path}"
+// in the language of msgs.
+func (msgs Messages) QoderProjectRoot(app string, path string) string {
+	return Catalog.Format(msgs.locale, "qoderProjectRoot", map[string]any{"app": app, "path": path})
+}
+
+// QoderAmbiguous says "{app} 会话状态文件包含多个用量段，无法安全归账。{path}"
+// in the language the app shows.
+func QoderAmbiguous(app string, path string) string {
+	return In(i18n.Locale()).QoderAmbiguous(app, path)
+}
+
+// QoderAmbiguous says "{app} 会话状态文件包含多个用量段，无法安全归账。{path}"
+// in the language of msgs.
+func (msgs Messages) QoderAmbiguous(app string, path string) string {
+	return Catalog.Format(msgs.locale, "qoderAmbiguous", map[string]any{"app": app, "path": path})
+}
+
+// QoderConflict says "{app} 会话副本存在冲突，已保留先采信的用量。{path}"
+// in the language the app shows.
+func QoderConflict(app string, path string) string { return In(i18n.Locale()).QoderConflict(app, path) }
+
+// QoderConflict says "{app} 会话副本存在冲突，已保留先采信的用量。{path}"
+// in the language of msgs.
+func (msgs Messages) QoderConflict(app string, path string) string {
+	return Catalog.Format(msgs.locale, "qoderConflict", map[string]any{"app": app, "path": path})
 }

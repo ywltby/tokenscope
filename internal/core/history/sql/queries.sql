@@ -54,6 +54,9 @@ SELECT * FROM usage_events WHERE id = ?;
 -- name: CountEventsForApp :one
 SELECT COUNT(*) FROM usage_events WHERE app = ?;
 
+-- name: CountSessionRequests :one
+SELECT CAST(COALESCE(SUM(MAX(1, observed_requests)), 0) AS INTEGER) FROM usage_events WHERE app = ?;
+
 -- name: CountStoredEvents :one
 SELECT COUNT(*) FROM usage_events;
 
@@ -70,12 +73,12 @@ LIMIT sqlc.arg(batch_size);
 SELECT * FROM usage_events WHERE id IN (sqlc.slice('ids')) LIMIT 256;
 
 -- name: FetchQuerySummary :many
-SELECT id, app, ts_seconds, ts_nanos, model_raw, model_missing, project_key, input_tokens, output_tokens,
+SELECT id, app, ts_seconds, ts_nanos, model_raw, model_missing, observed_requests, request_usage, project_key, input_tokens, output_tokens,
   cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
 FROM usage_events WHERE id IN (sqlc.slice('ids')) LIMIT 256;
 
 -- name: ScanDashboard :many
-SELECT id, app, ts_seconds, ts_nanos, record_id, model_raw, model_missing, project_key,
+SELECT id, app, ts_seconds, ts_nanos, record_id, model_raw, model_missing, observed_requests, request_usage, project_key,
   input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h
 FROM usage_events
 WHERE app IN (SELECT value FROM json_each(CAST(sqlc.arg(apps) AS TEXT)))
@@ -211,6 +214,11 @@ UPDATE usage_events
 SET model_raw = sqlc.arg(model_raw), model_identity = sqlc.arg(model_identity), parser_revision = sqlc.arg(parser_revision)
 WHERE id = sqlc.arg(id);
 
+-- name: SetRequestSettings :exec
+UPDATE usage_events
+SET speed_tier=sqlc.arg(speed_tier), reasoning_effort=sqlc.arg(reasoning_effort), effort_from_ccs=sqlc.arg(effort_from_ccs)
+WHERE id = sqlc.arg(id) AND app IN ('codex','claude-code');
+
 -- name: MaxEventID :one
 SELECT CAST(COALESCE(MAX(id), 0) AS INTEGER) FROM usage_events;
 
@@ -218,16 +226,19 @@ SELECT CAST(COALESCE(MAX(id), 0) AS INTEGER) FROM usage_events;
 INSERT INTO usage_events (id, event_key, app, ts_seconds, ts_nanos, model_raw, model_identity, identity_revision,
   session_id, record_id, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens,
   cache_write_tokens, cache_read_tokens, origin_rank, observed_at_utc, observed_at_seconds,
-  observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms)
+  observed_at_nanos, parser_revision, cache_write_5m, cache_write_1h, model_missing, cwd_evidence, source_updated_ms, observed_requests, request_usage,
+  speed_tier, reasoning_effort, effort_from_ccs)
 VALUES (sqlc.arg(id), sqlc.arg(event_key), sqlc.arg(app), sqlc.arg(ts_seconds), sqlc.arg(ts_nanos),
   sqlc.arg(model_raw), sqlc.arg(model_identity), sqlc.arg(identity_revision), sqlc.narg(session_id),
   sqlc.narg(record_id), sqlc.narg(project_key), sqlc.narg(session_initial_cwd), sqlc.narg(event_cwd),
   sqlc.arg(input_tokens), sqlc.arg(output_tokens), sqlc.arg(cache_write_tokens), sqlc.arg(cache_read_tokens),
   sqlc.arg(origin_rank), sqlc.arg(observed_at_utc), sqlc.arg(observed_at_seconds), sqlc.arg(observed_at_nanos),
-  sqlc.arg(parser_revision), sqlc.narg(cache_write_5m), sqlc.narg(cache_write_1h), sqlc.arg(model_missing), sqlc.arg(cwd_evidence), sqlc.arg(source_updated_ms));
+  sqlc.arg(parser_revision), sqlc.narg(cache_write_5m), sqlc.narg(cache_write_1h), sqlc.arg(model_missing), sqlc.arg(cwd_evidence), sqlc.arg(source_updated_ms), sqlc.arg(observed_requests), sqlc.arg(request_usage),
+  sqlc.arg(speed_tier), sqlc.arg(reasoning_effort), sqlc.arg(effort_from_ccs));
 
 -- name: UpdateEvent :exec
-UPDATE usage_events SET model_missing=sqlc.arg(model_missing), cwd_evidence=sqlc.arg(cwd_evidence),
+UPDATE usage_events SET request_usage=sqlc.arg(request_usage), observed_requests=sqlc.arg(observed_requests), model_missing=sqlc.arg(model_missing), cwd_evidence=sqlc.arg(cwd_evidence),
+  speed_tier=sqlc.arg(speed_tier), reasoning_effort=sqlc.arg(reasoning_effort), effort_from_ccs=sqlc.arg(effort_from_ccs),
   source_updated_ms=sqlc.arg(source_updated_ms), event_key=sqlc.arg(event_key), ts_seconds=sqlc.arg(ts_seconds), ts_nanos=sqlc.arg(ts_nanos),
   model_raw=sqlc.arg(model_raw), model_identity=sqlc.arg(model_identity),
   identity_revision=sqlc.arg(identity_revision), session_id=sqlc.narg(session_id),
@@ -375,6 +386,20 @@ WHERE event_aliases.event_id = sqlc.arg(event_id) AND event_aliases.app = 'claud
       AND other.identity_value = sqlc.arg(new_value) AND other.event_id <> sqlc.arg(event_id)
   );
 
+-- name: ReadOpenCodeTotal :one
+SELECT * FROM opencode_session_totals WHERE session_id = ?;
+
+-- name: PutOpenCodeTotal :exec
+INSERT INTO opencode_session_totals(session_id,source_file,input_tokens,output_tokens,cache_write_tokens,cache_read_tokens,blocked)
+VALUES (?,?,?,?,?,?,?)
+ON CONFLICT(session_id) DO UPDATE SET
+    source_file=excluded.source_file, input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens,
+    cache_write_tokens=excluded.cache_write_tokens, cache_read_tokens=excluded.cache_read_tokens, blocked=excluded.blocked;
+
+-- name: ListOpenCodeCompression :many
+SELECT * FROM usage_events WHERE app='opencode'
+AND (record_id GLOB 'c:*' OR record_id GLOB 'z:*');
+
 -- name: RemoveEventOrigins :exec
 DELETE FROM event_origins WHERE event_id = ?;
 
@@ -387,17 +412,17 @@ DELETE FROM usage_events WHERE id = ?;
 -- name: UpsertObservation :exec
 INSERT INTO event_file_observations (event_id, app, source_file, event_key, ts_seconds, ts_nanos, model_raw,
   model_identity, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens,
-  cache_read_tokens, cache_write_5m, cache_write_1h, parser_revision)
+  cache_read_tokens, cache_write_5m, cache_write_1h, parser_revision, reasoning_effort)
 VALUES (sqlc.arg(event_id), sqlc.arg(app), sqlc.arg(source_file), sqlc.arg(event_key), sqlc.arg(ts_seconds),
   sqlc.arg(ts_nanos), sqlc.arg(model_raw), sqlc.arg(model_identity), sqlc.narg(project_key), sqlc.narg(session_initial_cwd),
   sqlc.narg(event_cwd), sqlc.arg(input_tokens), sqlc.arg(output_tokens), sqlc.arg(cache_write_tokens),
-  sqlc.arg(cache_read_tokens), sqlc.narg(cache_write_5m), sqlc.narg(cache_write_1h), sqlc.arg(parser_revision))
+  sqlc.arg(cache_read_tokens), sqlc.narg(cache_write_5m), sqlc.narg(cache_write_1h), sqlc.arg(parser_revision), sqlc.arg(reasoning_effort))
 ON CONFLICT(event_id, source_file) DO UPDATE SET event_key=excluded.event_key, ts_seconds=excluded.ts_seconds,
   ts_nanos=excluded.ts_nanos, model_raw=excluded.model_raw, model_identity=excluded.model_identity,
   project_key=excluded.project_key, session_initial_cwd=excluded.session_initial_cwd, event_cwd=excluded.event_cwd,
   input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens, cache_write_tokens=excluded.cache_write_tokens,
   cache_read_tokens=excluded.cache_read_tokens, cache_write_5m=excluded.cache_write_5m,
-  cache_write_1h=excluded.cache_write_1h, parser_revision=excluded.parser_revision;
+  cache_write_1h=excluded.cache_write_1h, parser_revision=excluded.parser_revision, reasoning_effort=excluded.reasoning_effort;
 
 -- name: RemoveOneObservation :execrows
 DELETE FROM event_file_observations WHERE event_id=sqlc.arg(event_id) AND source_file=sqlc.arg(source_file)

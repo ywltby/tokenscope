@@ -53,6 +53,7 @@ func TestDeepSeekZeroPreservesAllFiles(t *testing.T) {
 				}
 			}
 			a, b := dshWrite("a", 80, 2, false), dshZero("b", 3)
+			a.RequestSettings.ReasoningEffort = "high"
 			switch order {
 			case "positive-first":
 				write([]EventWrite{a})
@@ -85,7 +86,15 @@ func TestDeepSeekZeroPreservesAllFiles(t *testing.T) {
 			partial.DSHAddOnly = true
 			write([]EventWrite{partial})
 			count("select count(*) from usage_events", 0)
-			write([]EventWrite{dshWrite("b", 60, 1, false)})
+			lower := dshWrite("b", 60, 1, false)
+			lower.RequestSettings.ReasoningEffort = "low"
+			write([]EventWrite{lower})
+			count("select count(*) from usage_events where reasoning_effort='high'", 1)
+			count("select count(*) from event_file_observations where reasoning_effort='low'", 1)
+			// A complete rescan may remove the effort without changing any tokens.
+			a.RequestSettings.ReasoningEffort = ""
+			write([]EventWrite{a})
+			count("select count(*) from usage_events where reasoning_effort=''", 1)
 			fact := readObservationFact(t, ctx, db)
 			if fact.key != a.EventKey || fact.tokens != "80" || fact.project != "project-a" || fact.modelRaw != "model-a" {
 				t.Fatalf("not restored: %+v", fact)

@@ -138,7 +138,7 @@ func (s *Snapshot) indexedEvents(ctx context.Context, positions []int, after, li
 		for i, pos := range batch {
 			ids[i] = s.rows[pos].ID
 		}
-		rows, err := s.prepared.Read.FetchQueryEvents(ctx, ids)
+		rows, err := s.readEvents(ctx, ids, s.prepared.Read.FetchQueryEvents)
 		if err != nil {
 			return err
 		}

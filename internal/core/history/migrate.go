@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 10
+	SchemaVersion    = 15
 	ParserRevision   = 3
 	IdentityRevision = 1
 )
@@ -87,6 +87,18 @@ WHERE key IN ('generation','parser_revision','identity_revision','created_utc','
 			}
 		case 5:
 			err = ensureEventColumns(ctx, tx, "cache_write_5m TEXT", "cache_write_1h TEXT")
+		case 13:
+			err = ensureEventColumns(ctx, tx, "codex_speed_tier TEXT NOT NULL DEFAULT ''", "codex_reasoning_effort TEXT NOT NULL DEFAULT ''")
+		case 12:
+			err = ensureEventColumns(ctx, tx, "request_usage TEXT NOT NULL DEFAULT ''")
+			if err == nil {
+				// The previous synthetic label carried no request ID. A replay
+				// of the transcript can supply the original IDs after migration.
+				_, err = tx.ExecContext(ctx, `UPDATE usage_events SET model_raw='unknown', model_identity='unknown'
+					WHERE app IN ('qoder','qoder-cn') AND model_missing=1 AND model_raw='<mixed>'`)
+			}
+		case 11:
+			err = ensureEventColumns(ctx, tx, "observed_requests INTEGER NOT NULL DEFAULT 0 CHECK (observed_requests >= 0)")
 		case 9:
 			if _, err = tx.ExecContext(ctx, ddl); err == nil && current >= 7 {
 				err = restoreMiMoWorkspaces(ctx, tx)
@@ -228,7 +240,28 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, maxEventIDKey, strconv.For
 	return err
 }
 
-var schemaMigrations = [...]string{schemaV1, schemaV2, schemaV3, schemaV4, "", schemaV6, schemaV7, schemaV8, schemaV9, schemaV10}
+var schemaMigrations = [...]string{schemaV1, schemaV2, schemaV3, schemaV4, "", schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, "", "", "", schemaV14, schemaV15}
+
+const schemaV15 = `
+CREATE TABLE IF NOT EXISTS opencode_session_totals (
+    session_id TEXT PRIMARY KEY NOT NULL,
+    source_file TEXT NOT NULL,
+    input_tokens TEXT NOT NULL,
+    output_tokens TEXT NOT NULL,
+    cache_write_tokens TEXT NOT NULL,
+    cache_read_tokens TEXT NOT NULL,
+    blocked INTEGER NOT NULL CHECK (blocked IN (0,1))
+);
+CREATE INDEX IF NOT EXISTS idx_opencode_session
+    ON usage_events(session_id) WHERE app='opencode';
+`
+
+const schemaV14 = `
+ALTER TABLE usage_events RENAME COLUMN codex_speed_tier TO speed_tier;
+ALTER TABLE usage_events RENAME COLUMN codex_reasoning_effort TO reasoning_effort;
+ALTER TABLE usage_events ADD COLUMN effort_from_ccs INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE event_file_observations ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT '';
+`
 
 // The migration SQL follows the v0.11.0 Rust history.rs (566b266). Do
 // not collapse the data migrations into the final sqlc reference DDL.

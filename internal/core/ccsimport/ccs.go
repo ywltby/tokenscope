@@ -263,6 +263,9 @@ func stageRequests(ctx context.Context, snap *history.ReadSnapshot, p *ImportPre
 		writes[i].RequireProxyDeclaration = index.legacyGroups[n]
 		if s, ok := index.session[n]; ok && (s.legacy || len(index.inherited[n]) == 1) {
 			donor := writes[s.write]
+			if len(index.inherited[n]) == 1 && writes[i].RequestSettings.ReasoningEffort == "" {
+				writes[i].RequestSettings.ReasoningEffort = donor.RequestSettings.ReasoningEffort
+			}
 			writes[i].CCSSession = &donor
 			writes[i].PreviousProxy = s.previous
 		}

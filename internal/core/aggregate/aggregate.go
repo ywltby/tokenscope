@@ -52,6 +52,8 @@ type Group struct {
 	// The compatibility footer can have the same key as a real model or
 	// project. This in-process marker never appears in exported JSON.
 	isTotal                  bool
+	SessionBalance           model.BigTokenCounts `json:"session_balance,omitzero"`
+	PartialUsage             bool                 `json:"partial_usage,omitempty"`
 	Key                      string               `json:"key"`
 	Label                    *string              `json:"label,omitempty"`
 	Requests                 uint64               `json:"requests"`
@@ -74,7 +76,7 @@ type Group struct {
 // UnpricedSources describes only tokens lacking an amount. A source can
 // contribute to the group without contributing any unpriced usage.
 func (g Group) UnpricedSources() (requests, rollups bool) {
-	if bigTokensZero(g.UnknownTokens) {
+	if bigTokensZero(g.UnknownTokens) || g.UnknownTokens.Total().Cmp(g.SessionBalance.Total()) == 0 {
 		return false, false
 	}
 	switch g.UnknownReason {
@@ -145,11 +147,14 @@ func (a *Aggregated) UnmarshalJSON(raw []byte) error {
 
 // Event is the narrow view needed in the streamed history query path.
 type Event struct {
-	TS             time.Time
-	Agent          model.AgentKind
-	Model, Project string
-	Tokens         model.TokenCounts
-	ModelMissing   bool
+	TS               time.Time
+	Agent            model.AgentKind
+	Model, Project   string
+	Tokens           model.TokenCounts
+	ModelMissing     bool
+	ObservedRequests int64
+	SessionUsage     *model.SessionUsage
+	PartialUsage     bool
 }
 
 type groupState struct {
@@ -172,12 +177,14 @@ type coveredZone struct {
 // State consumes details before the chosen day-level rollups, in the
 // report's frozen visitation order. Do not mutate pricing during aggregation.
 type State struct {
-	by      GroupBy
-	tz      *time.Location
-	pricing *pricing.Pricing
-	groups  map[string]groupState
-	agents  []string
-	covered []coveredZone
+	by             GroupBy
+	tz             *time.Location
+	pricing        *pricing.Pricing
+	groups         map[string]groupState
+	unallocated    model.BigTokenCounts
+	sessionBalance model.BigTokenCounts
+	agents         []string
+	covered        []coveredZone
 }
 
 func NewState(by GroupBy, tz *time.Location, p *pricing.Pricing) *State {
@@ -268,7 +275,7 @@ type PricedEvent struct {
 }
 
 func (s *State) PriceEvent(e model.UsageEvent) PricedEvent {
-	return s.price(Event{TS: e.TS, Agent: e.Agent, Model: e.Model, Project: e.Project, Tokens: e.TokenCounts(), ModelMissing: e.ModelMissing})
+	return s.price(Event{TS: e.TS, Agent: e.Agent, Model: e.Model, Project: e.Project, Tokens: e.TokenCounts(), ModelMissing: e.ModelMissing, ObservedRequests: e.ObservedRequests, SessionUsage: e.SessionUsage, PartialUsage: e.PartialUsage})
 }
 
 func (s *State) price(e Event) PricedEvent {
@@ -285,10 +292,36 @@ func (s *State) price(e Event) PricedEvent {
 func (s *State) Push(e Event) error { return s.PushPriced(s.price(e)) }
 
 func (s *State) PushPriced(e PricedEvent) error {
+	return s.pushPriced(e, uint64(max(1, e.ObservedRequests)))
+}
+
+// AddSessionBalance includes only the ledger remainder. Each observed
+// request has already contributed its own count on its own date.
+func (s *State) AddSessionBalance(e Event, unassigned bool) error {
+	if s.by == ByModel && unassigned {
+		s.unallocated = s.unallocated.AddCounts(e.Tokens)
+		return nil
+	}
+	return s.pushPriced(s.price(e), 0)
+}
+
+func (s *State) pushPriced(e PricedEvent, count uint64) error {
 	if !s.by.valid() {
 		return fmt.Errorf("未知聚合维度 %q", s.by)
 	}
 	if e.covered {
+		return nil
+	}
+	// Only the model dimension needs a split. Count each request once,
+	// preserving any unassignable remainder exclusively in the grand total.
+	if detail := e.SessionUsage; s.by == ByModel && detail != nil && len(detail.Models) > 1 {
+		for _, part := range detail.Models {
+			item := Event{Agent: e.Agent, TS: e.TS, Project: e.Project, Model: part.Model, ModelMissing: true, ObservedRequests: part.Requests, Tokens: part.Tokens, PartialUsage: part.Partial}
+			if err := s.PushPriced(PricedEvent{Event: item}); err != nil {
+				return err
+			}
+		}
+		s.unallocated = s.unallocated.AddCounts(detail.Remainder)
 		return nil
 	}
 	var key string
@@ -304,7 +337,7 @@ func (s *State) PushPriced(e PricedEvent) error {
 	}
 	acc := s.groups[key]
 	g := &acc.group
-	requests, err := model.CheckedAddU64(g.Requests, 1)
+	requests, err := model.CheckedAddU64(g.Requests, count)
 	if err != nil {
 		return fmt.Errorf("分组 %s 的请求数累计超出可表示范围", key)
 	}
@@ -325,9 +358,10 @@ func (s *State) PushPriced(e PricedEvent) error {
 		g.CachePriceZeroEstimated = g.CachePriceZeroEstimated || e.zero
 	}
 	g.Key, g.Requests = key, requests
+	g.PartialUsage = g.PartialUsage || s.by == ByModel && e.PartialUsage
 	g.Tokens = g.Tokens.AddCounts(e.Tokens)
 	g.CostDetail = mergeDetail(g.CostDetail, "detail")
-	acc.unknownModel = acc.unknownModel || e.ModelMissing || e.Agent.IsUnknownModel(e.Model)
+	acc.unknownModel = acc.unknownModel || (e.ModelMissing && !e.Agent.HasModelLabel(e.Model, e.ModelMissing)) || e.Agent.IsUnknownModel(e.Model)
 	s.remember(key, acc, e.Model, e.Agent)
 	return nil
 }
@@ -471,6 +505,25 @@ func ModelLabel(key, representative string, p *pricing.Pricing) string {
 	return p.FallbackModelLabel(representative)
 }
 
+// SetOpenCodeBalance includes only usage with no identifiable request.
+// Apply it once, outside cached detail blocks and any pricing calculations.
+func (s *State) SetOpenCodeBalance(balance model.BigTokenCounts) {
+	s.sessionBalance = balance
+	if s.by == ByAgent && !bigTokensZero(balance) {
+		key := model.OpenCode.String()
+		acc := s.groups[key]
+		acc.group.Key = key
+		s.remember(key, acc, "", model.OpenCode)
+	}
+}
+
+func (g *Group) includeBalance(b model.BigTokenCounts) {
+	g.SessionBalance = b
+	g.Tokens = g.Tokens.Add(b)
+	g.UnknownTokens = g.UnknownTokens.Add(b)
+	g.UnknownPricing = true
+}
+
 func (s *State) Finish() (Aggregated, error) {
 	if !s.by.valid() {
 		return Aggregated{}, fmt.Errorf("未知聚合维度 %q", s.by)
@@ -500,6 +553,9 @@ func (s *State) Finish() (Aggregated, error) {
 			}
 			g.Label = &label
 		}
+		if s.by == ByAgent && key == model.OpenCode.String() && !bigTokensZero(s.sessionBalance) {
+			g.includeBalance(s.sessionBalance)
+		}
 		if len(s.agents) < 2 {
 			g.Agents = nil
 		} else {
@@ -513,6 +569,20 @@ func (s *State) Finish() (Aggregated, error) {
 		}
 		g.omitDetailDefaults()
 		rows = append(rows, g)
+	}
+	totals.PartialUsage = false
+	if !bigTokensZero(s.sessionBalance) {
+		if s.by == ByAgent {
+			totals.SessionBalance = s.sessionBalance
+		} else {
+			totals.includeBalance(s.sessionBalance)
+		}
+	}
+	if !bigTokensZero(s.unallocated) {
+		totals.Tokens = totals.Tokens.Add(s.unallocated)
+		totals.UnknownTokens = totals.UnknownTokens.Add(s.unallocated)
+		totals.UnknownReason = mergeDetail(totals.UnknownReason, "detail")
+		totals.UnknownPricing = true
 	}
 	totals.omitDetailDefaults()
 	if err := finalizeCost(&totals); err != nil {
@@ -539,6 +609,7 @@ func addGroup(total *Group, g Group) error {
 	total.Requests, total.CostUSD, total.SourceCostUSD = requests, cost, source
 	total.Tokens = total.Tokens.Add(g.Tokens)
 	total.UnknownTokens = total.UnknownTokens.Add(g.UnknownTokens)
+	total.PartialUsage = total.PartialUsage || g.PartialUsage
 	total.UnknownPricing = total.UnknownPricing || g.UnknownPricing
 	total.HasEstimatedCost = total.HasEstimatedCost || g.HasEstimatedCost
 	total.CacheWriteSplitEstimated = total.CacheWriteSplitEstimated || g.CacheWriteSplitEstimated

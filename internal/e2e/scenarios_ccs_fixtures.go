@@ -55,6 +55,12 @@ INSERT INTO usage_daily_rollups
 			return err
 		}
 		_, err = tx.Exec(ccsFixtureInsert, "ccs-only-request", 700, 90, 30, 10, "ccs-only-session", ts+3600, "proxy")
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(`ALTER TABLE proxy_request_logs ADD COLUMN reasoning_effort TEXT;
+ALTER TABLE proxy_request_logs ADD COLUMN pricing_tier TEXT;
+UPDATE proxy_request_logs SET reasoning_effort='medium',pricing_tier='peak' WHERE request_id='ccs-only-request';`)
 		return err
 	})
 }

@@ -73,24 +73,30 @@ type SummaryOptions struct {
 }
 
 type SummaryReport struct {
-	HistoryOnly            bool                     `json:"-"`
-	MiMoDiagnostics        []SourceFault            `json:"-"`
-	MiMoRuntimeRevision    uint64                   `json:"-"`
-	QueryID                string                   `json:"query_id"`
-	PricingRevision        string                   `json:"pricing_revision"`
-	Timezone               string                   `json:"timezone"`
-	By                     aggregate.GroupBy        `json:"by"`
-	Groups                 []aggregate.Group        `json:"groups"`
-	Totals                 aggregate.Group          `json:"totals"`
-	Sources                []SourceReport           `json:"sources"`
-	Warnings               []string                 `json:"warnings"`
-	AmbiguousClaudeProxies uint64                   `json:"ambiguous_claude_proxies,omitempty"`
-	warningSources         []warningOwners          // indices in Warnings owned by live source discovery
-	ZCodeDiagnostics       []SourceFault            `json:"-"`
-	ZCodeRuntimeRevision   uint64                   `json:"-"`
-	RollupCoverage         aggregate.RollupCoverage `json:"rollup_coverage"`
-	GeneratedAt            string                   `json:"generated_at"`
-	Range                  *query.RangeView         `json:"range"`
+	HistoryOnly             bool                     `json:"-"`
+	MiMoDiagnostics         []SourceFault            `json:"-"`
+	MiMoRuntimeRevision     uint64                   `json:"-"`
+	QueryID                 string                   `json:"query_id"`
+	PricingRevision         string                   `json:"pricing_revision"`
+	Timezone                string                   `json:"timezone"`
+	By                      aggregate.GroupBy        `json:"by"`
+	Groups                  []aggregate.Group        `json:"groups"`
+	Totals                  aggregate.Group          `json:"totals"`
+	Sources                 []SourceReport           `json:"sources"`
+	Warnings                []string                 `json:"warnings"`
+	AmbiguousClaudeProxies  uint64                   `json:"ambiguous_claude_proxies,omitempty"`
+	warningSources          []warningOwners          // indices in Warnings owned by live source discovery
+	ZCodeDiagnostics        []SourceFault            `json:"-"`
+	ZCodeRuntimeRevision    uint64                   `json:"-"`
+	QoderDiagnostics        []SourceFault            `json:"-"`
+	QoderRuntimeRevision    uint64                   `json:"-"`
+	QoderCNDiagnostics      []SourceFault            `json:"-"`
+	QoderCNRuntimeRevision  uint64                   `json:"-"`
+	OpenCodeDiagnostics     []SourceFault            `json:"-"`
+	OpenCodeRuntimeRevision uint64                   `json:"-"`
+	RollupCoverage          aggregate.RollupCoverage `json:"rollup_coverage"`
+	GeneratedAt             string                   `json:"generated_at"`
+	Range                   *query.RangeView         `json:"range"`
 }
 
 // DataGroups excludes the compatibility footer shared with Totals.
@@ -294,6 +300,22 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 				Timezone: label, Range: query.NewRangeView(rng)})
 		}
 		apps := history.QueryApps{Agent: opts.Agent, Disabled: opts.DisabledApps}
+		var balance model.BigTokenCounts
+		if apps.Includes(model.OpenCode) && rng.Kind() == timeutil.RangeUnbounded && opts.Rollups != DetailOnly {
+			var conflict string
+			balance, conflict, err = p.read.OpenCodeBalance(call)
+			if err != nil {
+				_ = p.read.Close()
+				return query.Prepared{}, err
+			}
+			if conflict != "" {
+				local := *p.collection
+				local.Warnings = slices.Clone(local.Warnings)
+				local.openCodeFaults = slices.Clone(local.openCodeFaults)
+				local.addOpenCodeFault(conflict, FaultOpenCodeCoverage)
+				p.collection = &local
+			}
+		}
 		rollups, err := p.read.DailyRollups(call, apps)
 		if err != nil {
 			_ = p.read.Close()
@@ -322,8 +344,8 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 		return query.Prepared{Read: p.read, Pricing: p.collection.Pricing, PricingRevision: p.collection.PricingRevision,
 			MainFingerprint: p.collection.SourceFingerprint, AsOf: opts.AsOf, Timezone: loc, TZLabel: label, Range: rng, Agent: opts.Agent, DisabledApps: opts.DisabledApps,
 			By: opts.By, Auto: opts.Trigger == Auto, Warnings: warnings, PrefetchSummary: true,
-			CacheDashboard: s.cacheDashboard && p.cacheablePrices && opts.Rollups != DetailOnly,
-			SelectRollups:  selectCoverage, ReuseRollups: reuseCoverage,
+			CacheDashboard:  s.cacheDashboard && p.cacheablePrices && opts.Rollups != DetailOnly,
+			OpenCodeBalance: balance, SelectRollups: selectCoverage, ReuseRollups: reuseCoverage,
 			Collection:              preparedSummary{agent: collectionAgent(opts.Agent), collection: p.collection, warningSources: sources, pendingProxies: pending, historyOnly: p.historyOnly},
 			CollectionRetainedBytes: retained}, nil
 	})
@@ -526,7 +548,7 @@ func collectionKey(opts SummaryOptions, priceSignature string) (string, bool) {
 		fault, _ := activeRootConflict(row)
 		part(fault.Path)
 		part(fault.Peer)
-		if (row.App == model.AntigravityCLI || row.App == model.ZCode || row.App == model.MiMo) && row.SelectedForCollection() && includeAgent(opts.Agent, row.App) {
+		if (row.App == model.AntigravityCLI || row.App == model.ZCode || row.App == model.MiMo || row.App == model.OpenCode || isQoderAgent(row.App)) && row.SelectedForCollection() && includeAgent(opts.Agent, row.App) {
 			needsSourceCheck = true
 		}
 	}
@@ -551,6 +573,12 @@ func collectionBytes(c *CollectionSnapshot) int {
 	n += cap(c.zcodeFaults) * int(unsafe.Sizeof(SourceFault{}))
 	for _, fault := range c.zcodeFaults {
 		n += len(fault.Path) + len(fault.Peer) + len(fault.Unit)
+	}
+	for _, fault := range [][]SourceFault{c.qoderFaults, c.qoderCNFaults, c.openCodeFaults} {
+		n += cap(fault) * int(unsafe.Sizeof(SourceFault{}))
+		for _, item := range fault {
+			n += len(item.Path) + len(item.Peer) + len(item.Unit) + len(item.WarningText)
+		}
 	}
 	for _, s := range c.Sources {
 		n += len(s.Agent)
@@ -613,6 +641,18 @@ func (r *SummaryReport) setSources(c *CollectionSnapshot, agent model.AgentKind)
 	if agent == "" || agent == model.MiMo {
 		r.MiMoDiagnostics = slices.Clone(c.mimoFaults)
 		r.MiMoRuntimeRevision = c.mimoRuntimeRevision
+	}
+	if agent == "" || agent == model.Qoder {
+		r.QoderDiagnostics = slices.Clone(c.qoderFaults)
+		r.QoderRuntimeRevision = c.qoderRuntimeRevision
+	}
+	if agent == "" || agent == model.QoderCN {
+		r.QoderCNDiagnostics = slices.Clone(c.qoderCNFaults)
+		r.QoderCNRuntimeRevision = c.qoderCNRuntimeRevision
+	}
+	if agent == "" || agent == model.OpenCode {
+		r.OpenCodeDiagnostics = slices.Clone(c.openCodeFaults)
+		r.OpenCodeRuntimeRevision = c.openCodeRuntimeRevision
 	}
 }
 

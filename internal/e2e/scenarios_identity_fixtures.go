@@ -91,6 +91,9 @@ func writeIdentityFixture(root string, allApps bool) (string, error) {
 		return "", err
 	}
 	claude := filepath.Join(businessClaudeDir(root), businessClaSession+".jsonl")
+	fast := businessClaude("msg-acceptance-8", "claude-opus-5-5", "2026-10-09T01:00:00Z", businessProjectD+"/src", 1000, 100, 10, 50, nil)
+	fast["effort"], fast["perTurnEffort"] = "low", "max"
+	fast["message"].(businessJSON)["usage"].(businessJSON)["speed"] = "fast"
 	if err := writeBusinessRows(claude,
 		businessClaude("msg-acceptance-1", "claude-opus-5-5", "2026-10-06T01:00:00Z", businessProjectC, 1200, 640, 100, 3000, nil),
 		businessClaude("msg-acceptance-2", "claude-opus-5-5", "2026-10-06T02:30:00Z", businessProjectC+"/src", 900, 400, 0, 2000, nil),
@@ -99,15 +102,16 @@ func writeIdentityFixture(root string, allApps bool) (string, error) {
 		businessClaude("msg-acceptance-5", "gpt-5.6", "2026-10-08T01:00:00Z", "C:/acceptance/workspace/pricing", 272000, 20, 0, 0, nil),
 		businessClaude("msg-acceptance-6", "gpt-5.6", "2026-10-08T01:01:00Z", "C:/acceptance/workspace/pricing/src", 272001, 20, 0, 0, nil),
 		businessClaude("msg-acceptance-7", "claude-opus-5-5", "2026-10-08T17:00:00Z", businessProjectD, 1000, 100, 10, 50, nil),
-		businessClaude("msg-acceptance-8", "claude-opus-5-5", "2026-10-09T01:00:00Z", businessProjectD+"/src", 1000, 100, 10, 50, nil),
+		fast,
 		nil); err != nil {
 		return "", err
 	}
 	codex := filepath.Join(root, "sources", "codex", "sessions", "2026", "10", "07", "rollout-acceptance.jsonl")
 	if err := writeBusinessRows(codex,
 		businessJSON{"timestamp": "2026-10-07T05:00:00Z", "type": "session_meta", "payload": businessJSON{"id": "acceptance-codex", "cwd": businessProjectC}},
-		businessJSON{"timestamp": "2026-10-07T05:00:00Z", "type": "turn_context", "payload": businessJSON{"turn_id": "acceptance-turn", "model": "Claude_Opus_5.5", "cwd": businessProjectC}},
+		businessJSON{"timestamp": "2026-10-07T05:00:00Z", "type": "turn_context", "payload": businessJSON{"turn_id": "acceptance-turn", "model": "Claude_Opus_5.5", "cwd": businessProjectC, "service_tier": "priority", "effort": "xhigh"}},
 		businessCodex("2026-10-07T05:00:10Z", 2000, 800, 100, 1000),
+		businessJSON{"timestamp": "2026-10-07T05:00:15Z", "type": "event_msg", "payload": businessJSON{"type": "thread_settings_applied", "thread_settings": businessJSON{"model": "Claude_Opus_5.5", "service_tier": "default", "reasoning_effort": "persistent"}}},
 		businessCodex("2026-10-07T05:00:20Z", 100, 20, 0, 0)); err != nil {
 		return "", err
 	}

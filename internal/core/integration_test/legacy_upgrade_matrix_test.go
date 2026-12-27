@@ -50,6 +50,7 @@ func readUpgradeSummary(t *testing.T, o report.SummaryOptions, phase string) rep
 }
 
 func TestLegacyUpgradeCCS(t *testing.T) {
+	parallelPortFixture(t)
 	base := testutil.RecycledTempDir(t)
 	for _, mode := range []string{
 		"same-later", "same-before", "same-stream", "sibling-three", "sibling-three-stream", "sibling-paged", "sibling-paged-stream",
@@ -257,6 +258,7 @@ func seedWorkBuddyUpgrade(t *testing.T, dir string, b model.UsageEvent, direct b
 }
 
 func TestLegacyWorkBuddyTerminalIdentity(t *testing.T) {
+	parallelPortFixture(t)
 	base := testutil.RecycledTempDir(t)
 	for _, app := range []model.AgentKind{model.WorkBuddy, model.WorkBuddyAI} {
 		for _, mode := range []string{"mixed", "mixed-tied", "mixed-leading", "cut", "cut-staged", "cut-reverse"} {
@@ -330,6 +332,7 @@ func TestLegacyWorkBuddyTerminalIdentity(t *testing.T) {
 }
 
 func TestLegacyUpgradeWorkBuddy(t *testing.T) {
+	parallelPortFixture(t)
 	base := testutil.RecycledTempDir(t)
 	for _, app := range []model.AgentKind{model.WorkBuddy, model.WorkBuddyAI} {
 		for _, mode := range []string{

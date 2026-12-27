@@ -90,7 +90,11 @@ func TestMiMoCorrectPrunedWorkspacesAfterMigration(t *testing.T) {
 			miMoExec(t, p, `UPDATE message SET data=json_set(data,'$.path.cwd','D:/repo') WHERE id='a';
  UPDATE message SET data=json_remove(data,'$.path.cwd') WHERE id='d'`)
 			initial := miMoReopenAndScan(t, root, p)
-			ddl := `DROP TABLE mimo_source_signatures;`
+			ddl := `DROP TABLE mimo_source_signatures;
+ALTER TABLE usage_events DROP COLUMN speed_tier;
+ALTER TABLE usage_events DROP COLUMN reasoning_effort;
+ALTER TABLE usage_events DROP COLUMN effort_from_ccs;
+ALTER TABLE event_file_observations DROP COLUMN reasoning_effort;`
 			if version == "7" {
 				ddl += `DROP TABLE mimo_workspaces; DROP TABLE mimo_import_signatures;`
 			}

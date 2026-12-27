@@ -49,12 +49,49 @@ const (
 	FaultZCodePartial                     SourceFaultKind = "zcode_partial"
 	FaultZCodeEnvIgnored                  SourceFaultKind = "zcode_env_ignored"
 	FaultZCodeEnvPreference               SourceFaultKind = "zcode_env_preference"
+	FaultQoderKeyMissing                  SourceFaultKind = "qoder_key_missing"
+	FaultQoderDecryption                  SourceFaultKind = "qoder_decryption"
+	FaultQoderMalformed                   SourceFaultKind = "qoder_malformed"
+	FaultQoderProjectRoot                 SourceFaultKind = "qoder_project_root"
+	FaultQoderAmbiguous                   SourceFaultKind = "qoder_ambiguous"
+	FaultQoderConflict                    SourceFaultKind = "qoder_conflict"
+	FaultOpenCodeEnvIgnored               SourceFaultKind = "opencode_env_ignored"
+	FaultOpenCodeLimit                    SourceFaultKind = "opencode_limit"
+	FaultOpenCodeRead                     SourceFaultKind = "opencode_read"
+	FaultOpenCodePartial                  SourceFaultKind = "opencode_partial"
+	FaultOpenCodeCoverage                 SourceFaultKind = "opencode_coverage"
+	FaultOpenCodeConflict                 SourceFaultKind = "opencode_conflict"
 	FaultRootConflict                     SourceFaultKind = "root_conflict"
 	FaultFileConflict                     SourceFaultKind = "file_conflict"
 )
 
 func (k SourceFaultKind) IsMiMoRuntime() bool {
 	return strings.HasPrefix(string(k), "mimo_") && k != FaultMiMoEnvIgnored
+}
+
+func (k SourceFaultKind) IsOpenCodeRuntime() bool {
+	return k != FaultOpenCodeEnvIgnored && strings.HasPrefix(string(k), "opencode_")
+}
+
+func (s *CollectionSnapshot) addOpenCodeFault(path string, kind SourceFaultKind) {
+	reason := "无法读取用量库，已保留历史统计"
+	switch kind {
+	case FaultOpenCodeLimit:
+		reason = "用量暂存超出上限，已保留历史统计"
+	case FaultOpenCodePartial:
+		reason = "已跳过无效用量记录"
+	case FaultOpenCodeCoverage:
+		reason = "部分用量无法核实到请求，仅统计可核实的明细"
+	case FaultOpenCodeConflict:
+		reason = "副本冲突，保留已采信数据"
+	}
+	msg := "OpenCode · " + reason + " (" + path + ")"
+	s.openCodeFaults = append(s.openCodeFaults, SourceFault{Path: path, Kind: kind, WarningText: msg})
+	s.Warnings = append(s.Warnings, CollectionWarning{Agent: model.OpenCode, Message: msg})
+}
+
+func (k SourceFaultKind) IsQoderRuntime() bool {
+	return strings.HasPrefix(string(k), "qoder_")
 }
 
 // SourceFault contains structured display parameters, not OS error prose.
@@ -72,15 +109,17 @@ type SourceFault struct {
 }
 
 type SourceStatus struct {
-	MiMoRuntimeRevision  uint64          `json:"-"`
-	ZCodeRuntimeRevision uint64          `json:"-"`
-	Agent                model.AgentKind `json:"agent"`
-	Dir                  string          `json:"dir"`
-	Enabled              bool            `json:"enabled"`
-	Exists               bool            `json:"exists"`
-	Files                uint64          `json:"files"`
-	State                string          `json:"state"`
-	Diagnostics          []SourceFault   `json:"diagnostics,omitempty"`
+	MiMoRuntimeRevision     uint64          `json:"-"`
+	ZCodeRuntimeRevision    uint64          `json:"-"`
+	QoderRuntimeRevision    uint64          `json:"-"`
+	OpenCodeRuntimeRevision uint64          `json:"-"`
+	Agent                   model.AgentKind `json:"agent"`
+	Dir                     string          `json:"dir"`
+	Enabled                 bool            `json:"enabled"`
+	Exists                  bool            `json:"exists"`
+	Files                   uint64          `json:"files"`
+	State                   string          `json:"state"`
+	Diagnostics             []SourceFault   `json:"diagnostics,omitempty"`
 }
 
 // RepresentativeFirstDiagnostics returns the display order for a notice.
@@ -258,6 +297,10 @@ func buildSourceStatus(app model.AgentKind, config settings.SourceConfig, resolv
 	}
 	if out.Enabled {
 		switch app {
+		case model.OpenCode:
+			for _, env := range resolved.OpenCodeIgnoredEnv {
+				out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultOpenCodeEnvIgnored, Path: env})
+			}
 		case model.MiMo:
 			for _, env := range resolved.MiMoIgnoredEnv {
 				out.Diagnostics = append(out.Diagnostics, SourceFault{Kind: FaultMiMoEnvIgnored, Path: env})

@@ -69,7 +69,12 @@ CREATE TABLE IF NOT EXISTS usage_events (
     cache_write_1h TEXT,
     model_missing INTEGER NOT NULL DEFAULT 0,
     cwd_evidence TEXT NOT NULL DEFAULT '',
-    source_updated_ms INTEGER NOT NULL DEFAULT 0
+    source_updated_ms INTEGER NOT NULL DEFAULT 0,
+    observed_requests INTEGER NOT NULL DEFAULT 0 CHECK (observed_requests >= 0),
+    request_usage TEXT NOT NULL DEFAULT '',
+    speed_tier TEXT NOT NULL DEFAULT '',
+    reasoning_effort TEXT NOT NULL DEFAULT '',
+    effort_from_ccs INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS mimo_source_signatures (
     request_key TEXT NOT NULL,
@@ -118,6 +123,17 @@ CREATE TABLE IF NOT EXISTS mimo_session_directories (
     directory TEXT NOT NULL,
     PRIMARY KEY (source_id, session_id)
 );
+CREATE TABLE IF NOT EXISTS opencode_session_totals (
+    session_id TEXT PRIMARY KEY NOT NULL,
+    source_file TEXT NOT NULL,
+    input_tokens TEXT NOT NULL,
+    output_tokens TEXT NOT NULL,
+    cache_write_tokens TEXT NOT NULL,
+    cache_read_tokens TEXT NOT NULL,
+    blocked INTEGER NOT NULL CHECK (blocked IN (0,1))
+);
+CREATE INDEX IF NOT EXISTS idx_opencode_session
+    ON usage_events(session_id) WHERE app='opencode';
 CREATE INDEX IF NOT EXISTS idx_usage_time
     ON usage_events(ts_seconds, ts_nanos, id);
 CREATE INDEX IF NOT EXISTS idx_usage_app_time
@@ -218,5 +234,6 @@ CREATE TABLE IF NOT EXISTS event_file_observations (
     cache_write_5m TEXT,
     cache_write_1h TEXT,
     parser_revision INTEGER NOT NULL,
+    reasoning_effort TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (event_id, source_file)
 );

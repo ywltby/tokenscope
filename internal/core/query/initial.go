@@ -17,6 +17,12 @@ func (s *Snapshot) initialRows(ctx context.Context) error {
 	if err := s.resolveRollups(nil); err != nil {
 		return err
 	}
+	if err := s.indexRequests(ctx); err != nil {
+		return err
+	}
+	if s.requests != nil {
+		return s.buildRows(ctx)
+	}
 	return s.startRows(ctx)
 }
 

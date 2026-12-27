@@ -30,6 +30,56 @@ func withPrice(t *testing.T, p *pricing.Pricing, model string, rate string) {
 	}})
 }
 
+func TestQoderUnallocatedUsageSurvivesMerge(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		e := model.UsageEvent{Agent: model.QoderCN, Model: "dfmodel\nauto", ModelMissing: true, ObservedRequests: 3,
+			InputTokens: 60, OutputTokens: 10, CacheWriteTokens: 5, CacheReadTokens: 40}
+		rows := []model.SessionRequest{{Model: "dfmodel"}, {Model: "auto"}, {Model: "auto"}}
+		if known {
+			rows[2] = model.SessionRequest{Model: "auto", Input: 30, Output: 6, Read: 10, Known: true}
+		}
+		detail, err := model.NewSessionUsage(rows, e.TokenCounts())
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.SessionUsage = detail
+		for _, by := range []GroupBy{ByModel, ByDay, ByProject, ByAgent} {
+			state := NewState(by, time.UTC, nil)
+			part := state.NewDetailState()
+			if err := part.PushEvent(e); err != nil {
+				t.Fatal(err)
+			}
+			frozen, _ := part.FreezeDetails()
+			if err := state.MergeDetails(frozen); err != nil {
+				t.Fatal(err)
+			}
+			a, err := state.Finish()
+			if err != nil || a.Totals.Requests != 3 || a.Totals.PartialUsage ||
+				!reflect.DeepEqual(a.Totals.Tokens, e.TokenCounts().ToBig()) || a.Totals.UnknownTokens.Total().String() != "115" {
+				t.Fatalf("%s: session totals changed: %+v / %v", by, a.Totals, err)
+			}
+			if by != ByModel {
+				if len(a.DataGroups()) != 1 || a.DataGroups()[0].Tokens.Total().String() != "115" {
+					t.Fatalf("%s: split session %+v", by, a.DataGroups())
+				}
+				continue
+			}
+			if len(a.DataGroups()) != 2 {
+				t.Fatal(a.DataGroups())
+			}
+			for _, g := range a.DataGroups() {
+				want := "0"
+				if known && *g.Label == "auto" {
+					want = "46"
+				}
+				if !g.PartialUsage || g.Tokens.Total().String() != want || g.Requests != map[string]uint64{"dfmodel": 1, "auto": 2}[*g.Label] {
+					t.Fatalf("unverified allocation: %+v", g)
+				}
+			}
+		}
+	}
+}
+
 func TestRoutedModelLabels(t *testing.T) {
 	p := pricing.New()
 	for _, tc := range []struct{ raw, label, key string }{

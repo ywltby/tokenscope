@@ -199,3 +199,44 @@ func TestMiMoBadUsageNoticesExplainRejection(t *testing.T) {
 		}
 	}
 }
+
+func TestQoderFaultNoticesAndRuntimeRecovery(t *testing.T) {
+	for _, locale := range []string{"zh-Hans", "en"} {
+		m := locales.In(locale)
+		seen := map[string]bool{}
+		for _, k := range []report.SourceFaultKind{
+			report.FaultQoderKeyMissing,
+			report.FaultQoderDecryption,
+			report.FaultQoderMalformed,
+			report.FaultQoderProjectRoot,
+			report.FaultQoderAmbiguous,
+			report.FaultQoderConflict,
+		} {
+			items := sourceNotices(m, []report.SourceStatus{{
+				Agent:       model.QoderCN,
+				Enabled:     true,
+				Diagnostics: []report.SourceFault{{Kind: k, Path: "C:/fixture/state.json"}},
+			}})
+			if len(items) != 1 || !strings.Contains(items[0].Text, "Qoder CN") || !strings.Contains(items[0].Text, "C:/fixture/state.json") || seen[items[0].Text] {
+				t.Fatalf("%s %s unexpected notices: %+v", locale, k, items)
+			}
+			seen[items[0].Text] = true
+		}
+	}
+
+	m := locales.In("en")
+	frozen := []report.SourceFault{{Kind: report.FaultQoderDecryption, Path: "C:/fixture/state.json"}}
+	rows := []report.SourceStatus{{Agent: model.Qoder, Enabled: true, QoderRuntimeRevision: 1, Diagnostics: []report.SourceFault{{Kind: report.FaultQoderKeyMissing, Path: "C:/fixture/old.json"}}}}
+	if items := sourceNotices(m, withDatabaseFaults(rows, model.Qoder, frozen, 2)); len(items) != 1 || !strings.Contains(items[0].Text, "C:/fixture/state.json") {
+		t.Fatalf("frozen runtime fault did not replace stale Qoder fault: %+v", items)
+	}
+	rows[0].QoderRuntimeRevision = 3
+	rows[0].Diagnostics = nil
+	if items := sourceNotices(m, withDatabaseFaults(rows, model.Qoder, frozen, 2)); len(items) != 0 {
+		t.Fatalf("later recovery did not clear stale Qoder runtime fault: %+v", items)
+	}
+	rows[0].Enabled = false
+	if items := sourceNotices(m, withDatabaseFaults(rows, model.Qoder, frozen, 4)); len(items) != 0 {
+		t.Fatalf("disabled Qoder showed runtime fault: %+v", items)
+	}
+}

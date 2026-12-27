@@ -336,7 +336,13 @@ func TestPortHistoryStorageN18PersistedNullsAndMigrations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = raw.Exec("ALTER TABLE usage_events DROP COLUMN cache_write_5m; ALTER TABLE usage_events DROP COLUMN cache_write_1h; PRAGMA user_version=4;")
+		_, err = raw.Exec(`ALTER TABLE usage_events DROP COLUMN cache_write_5m;
+			ALTER TABLE usage_events DROP COLUMN cache_write_1h;
+			ALTER TABLE usage_events DROP COLUMN speed_tier;
+			ALTER TABLE usage_events DROP COLUMN reasoning_effort;
+			ALTER TABLE usage_events DROP COLUMN effort_from_ccs;
+			ALTER TABLE event_file_observations DROP COLUMN reasoning_effort;
+			PRAGMA user_version=4;`)
 		if closeErr := raw.Close(); err != nil || closeErr != nil {
 			t.Fatal(errors.Join(err, closeErr))
 		}

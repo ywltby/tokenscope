@@ -23,6 +23,16 @@ func totalInput(input, write, read bigint.BigUint) bigint.BigUint {
 	return input.Add(write).Add(read)
 }
 
+func usageCell(value bigint.BigUint, partial bool) string {
+	if partial {
+		if value.IsZero() {
+			return "—"
+		}
+		return "≥" + format.TokenCount(value)
+	}
+	return format.TokenCount(value)
+}
+
 func decimalText(v *decimal.Decimal) string {
 	if v == nil {
 		return ""
@@ -63,6 +73,9 @@ func groupCost(g aggregate.Group, m locales.Messages, lang string) components.Co
 		opts.Parts = append(opts.Parts, components.CostPart{Label: label, Amount: g.SourceCostUSD.String()})
 	} else if g.SourceCostState == "absent" {
 		opts.Details = append(opts.Details, m.DailyCostsAbsent())
+	}
+	if !g.SessionBalance.Total().IsZero() {
+		opts.Details = append(opts.Details, m.OpenCodeUnpricedBalance())
 	}
 	requests, rollups := g.UnpricedSources()
 	if rollups {
@@ -135,13 +148,13 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 		case groupNameColumn:
 			return displayGroupLabel(g, by, m)
 		case groupInputColumn:
-			return format.TokenCount(totalInput(g.Tokens.Input, g.Tokens.CacheWrite, g.Tokens.CacheRead))
+			return usageCell(totalInput(g.Tokens.Input, g.Tokens.CacheWrite, g.Tokens.CacheRead), g.PartialUsage)
 		case groupOutputColumn:
-			return format.TokenCount(g.Tokens.Output)
+			return usageCell(g.Tokens.Output, g.PartialUsage)
 		case groupWriteColumn:
-			return format.TokenCount(g.Tokens.CacheWrite)
+			return usageCell(g.Tokens.CacheWrite, g.PartialUsage)
 		case groupReadColumn:
-			return format.TokenCount(g.Tokens.CacheRead)
+			return usageCell(g.Tokens.CacheRead, g.PartialUsage)
 		case groupRequestsColumn:
 			return format.Count(g.Requests)
 		default:
@@ -162,9 +175,24 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			components.CostPopover(c.Key(costKey), p, cost)
 			return false
 		}
-		text := ui.Text(c, cell(g, col)).FillWidth().FontFeatures("tnum").TextAlign(ui.Center)
+		value := cell(g, col)
+		text := ui.Text(c, value).FillWidth().FontFeatures("tnum").TextAlign(ui.Center)
 		if col == groupNameColumn {
 			return components.SelectableLabelClicked(text)
+		}
+		if col >= groupInputColumn && col <= groupReadColumn {
+			balance := g.SessionBalance
+			values := [4]bigint.BigUint{totalInput(balance.Input, balance.CacheWrite, balance.CacheRead), balance.Output, balance.CacheWrite, balance.CacheRead}
+			if amount := values[col-groupInputColumn]; !amount.IsZero() {
+				text.Tooltip(m.OpenCodeBalance(format.TokenCount(amount)))
+			}
+		}
+		if !footer && g.PartialUsage && col >= groupInputColumn && col <= groupReadColumn {
+			if value == "—" {
+				text.Tooltip(m.UnassignedUsage())
+			} else {
+				text.Tooltip(m.UsageLowerBound())
+			}
 		}
 		return components.SelectableNumberClicked(text) && !footer
 	}
@@ -176,6 +204,12 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 			}
 			ui.Text(c, m.AggregationHelp()).FontWeight(600)
 			ui.Text(c, m.AggregateSemantics())
+			for _, s := range d.Summary.Sources {
+				if s.Agent == model.Qoder || s.Agent == model.QoderCN {
+					ui.Text(c, m.SessionSemantics())
+					break
+				}
+			}
 		})
 	}}, func() {
 		components.ScrollTable(c.Key("groups"), &v.groupTable, components.ScrollTableOptions{
@@ -243,6 +277,9 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			}
 			return appName(row.Agent)
 		case 2:
+			if row.Agent.HasModelLabel(row.Model, row.ModelMissing) {
+				return row.Model
+			}
 			if row.ModelMissing {
 				return m.UnknownModel()
 			}
@@ -256,13 +293,16 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			}
 			return row.Project
 		case 4:
-			return format.TokenCount(totalInput(row.Input, row.CacheWrite, row.CacheRead))
+			if row.Prompt > 0 {
+				return format.Count(row.Prompt)
+			}
+			return usageCell(totalInput(row.Input, row.CacheWrite, row.CacheRead), row.PartialUsage)
 		case 5:
-			return format.TokenCount(row.Output)
+			return usageCell(row.Output, row.PartialUsage)
 		case 6:
-			return format.TokenCount(row.CacheWrite)
+			return usageCell(row.CacheWrite, row.PartialUsage)
 		case 7:
-			return format.TokenCount(row.CacheRead)
+			return usageCell(row.CacheRead, row.PartialUsage)
 		default:
 			return format.Money(eventCost(row, m, lang).Amount, format.Request, displayLocale(lang))
 		}
@@ -319,6 +359,16 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 					return
 				}
 				text := ui.Text(c, cell(row, col)).FillWidth().FontFeatures("tnum").TextAlign(ui.Center)
+				if col == 2 && row.Rollup == nil && (row.Agent == model.Codex || row.Agent == model.ClaudeCode || row.Agent == model.DeepSeekHarness || row.Agent == model.OpenCode) {
+					hint := requestSettingsHint(row.RequestSettings, m)
+					if row.Agent == model.OpenCode && row.ModelMissing {
+						if hint != "" {
+							hint += "\n"
+						}
+						hint += m.OpenCodeMissingModel()
+					}
+					text.Tooltip(hint)
+				}
 				if col >= 4 {
 					components.SelectableNumberClicked(text)
 				} else {
@@ -327,6 +377,20 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 			},
 		})
 	})
+}
+
+func requestSettingsHint(settings model.RequestSettings, m locales.Messages) string {
+	var hint string
+	if settings.SpeedTier != "" {
+		hint = m.RequestSpeedTier(settings.SpeedTier)
+	}
+	if settings.ReasoningEffort != "" {
+		if hint != "" {
+			hint += "\n"
+		}
+		hint += m.RequestReasoningEffort(settings.ReasoningEffort)
+	}
+	return hint
 }
 
 func miMoWorkspace(row query.EventRow, m locales.Messages) string {

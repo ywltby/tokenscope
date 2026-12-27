@@ -5,6 +5,18 @@
 
 ## 已修复 · 待发布
 
+- **2026-12-27 OpenCode 会话用量核对（v0.19.0）。** 历史库 v15 在全部时间汇总中计入可核实的会话差额。缺失模型只按同一压缩记录的证据补齐，请求数和明细保持原口径。见[实施与验收记录](archive/implemented/2026-12-27-opencode-coverage.md)。
+
+- **2026-12-27 OpenCode 原生用量（v0.19.0）。** 支持本地 SQLite 历史、逐次用量、原始模型 ID 和思考等级悬浮提示。只统计可核实的请求，会话合计不重复累加。见[实施与验收记录](archive/implemented/2026-12-27-opencode-usage.md)。
+
+- **2026-12-26 Claude Code、DeepSeek Harness 和 CCS 请求设置（v0.19.0）。** 请求模型悬浮提示支持 Claude Code 的速度档位、思考等级和 DeepSeek Harness 的思考等级。原生会话自动重扫，CCS 手动重导可补充 Claude Code 等级。见[实施与验收记录](archive/implemented/2026-12-26-claude-dsh-ccs-request-settings.md)。
+
+- **2026-12-26 Codex 请求设置与历史补全（v0.19.0）。** 在请求明细的模型 ID 上悬停，查看速度档位和思考等级。升级后自动重扫可访问的 Codex 会话，保持原有请求、用量和计价口径。见[实施与验收记录](archive/implemented/2026-12-26-codex-request-settings.md)。
+
+- **2026-12-26 Qoder 双版请求数、原始 ID 与用量（v0.19.0）。** 汇总保留全部去重请求，明细只列有用量的请求，每次一行，按时间倒序显示原始 ID 和用量，图标与时间列沿用通用样式。见[请求数接入](archive/implemented/2026-12-26-qoder-request-evidence.md)、[用量核对](archive/implemented/2026-12-26-qoder-raw-usage.md)、[明细修正](archive/implemented/2026-12-26-qoder-request-rows.md)、[明细过滤](archive/implemented/2026-12-26-qoder-detail-visibility.md)和[模型用量提示](archive/implemented/2026-12-26-qoder-usage-tooltip.md)。
+
+- **2026-12-26 Qoder 与 Qoder CN 采集规范对齐（v0.19.0）。** 修复同毫秒等长改写漏采、转写读取范围、异常计数、测试隔离与副本冲突。四种全仓 Go 测试和两项定向原生验收通过。见[实施与验收记录](archive/implemented/2026-12-26-qoder-integration-followup.md)。
+- **2026-12-26 Qoder 与 Qoder CN 用量接入（v0.19.0）。** 完成 `qoder` / `qoder-cn` 受控发现与解密适配器、去重/历史/诊断接入、图标与双语、设置格式 9 / 共同同意修订 12 与迁移矩阵。单测与四种 Go 测试模式通过；隔离原生 E2E 隐私及来源路径等 24 场景通过，单实例前台校验受本地会话无前台窗口限制，由交互桌面或 CI `native-ui` 继续复核。见[实施计划](archive/implemented/2026-12-26-qoder-usage.md)。
 - **2026-12-25 v0.18.0 升级测试。** 保留全部历史库和设置格式代表，升级起点上限调至 11。上一版的协议修订从登记表读取。见[起点评审及本地验证](archive/implemented/2026-12-25-upgrade-origins-018.md)。
 
 - **2026-12-25 数据源开关与汇总。** 停用应用后隐藏图标并排除其用量，重新启用即可查看已保存的历史。见[实施与验收记录](archive/implemented/2026-12-25-source-visibility.md)。

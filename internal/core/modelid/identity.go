@@ -75,7 +75,17 @@ func MiMoLiteralKey(raw string) string {
 	return rawPrefix + hex.EncodeToString([]byte(raw))
 }
 
-func IsTaggedKey(key string) bool { return key == MissingKey || strings.HasPrefix(key, rawPrefix) }
+const routePrefix = "qoder:route-label:"
+
+func IsRouteKey(key string) bool { return strings.HasPrefix(key, routePrefix) }
+
+func RouteKey(label string) string {
+	return routePrefix + hex.EncodeToString([]byte(label))
+}
+
+func IsTaggedKey(key string) bool {
+	return key == MissingKey || strings.HasPrefix(key, rawPrefix) || IsRouteKey(key)
+}
 
 // EquivalenceFragment folds ASCII uppercase and removes ASCII "-", ".", and
 // "_". Other characters, including whitespace and Unicode case, stay intact.

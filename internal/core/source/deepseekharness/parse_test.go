@@ -64,6 +64,35 @@ func encode(t *testing.T, pieces ...string) []byte {
 	return buf
 }
 
+func TestHeaderEffortTracksRetryForkAndCompaction(t *testing.T) {
+	const header = `{"type":"request/header","seq":%d,"data":{"header":{"config":{"model":"raw"%s}}}}`
+	rows := []string{header4, fmt.Sprintf(header, 0, `,"reasoningEffort":"high"`), fmt.Sprintf(message, 1, 10),
+		fmt.Sprintf(retry, 2), fmt.Sprintf(header, 3, `,"reasoningEffort":"max"`),
+		`{"type":"request/context","seq":4,"data":{"model":"raw"}}`, fmt.Sprintf(message, 5, 15),
+		`{"type":"compaction/summary","seq":6,"time":1234,"data":{"compactionId":"c","usage":{"inputTokens":2,"outputTokens":1}}}`,
+		fmt.Sprintf(retry, 7), fmt.Sprintf(header, 8, ""), fmt.Sprintf(message, 9, 20),
+		fmt.Sprintf(retry, 10), fmt.Sprintf(header, 11, `,"reasoningEffort":7`), fmt.Sprintf(message, 12, 25)}
+	for _, p := range []source.FileParse{parseRows(t, rows...), parseBytes(t, encode(t, lines(rows...)), true, false)} {
+		want := []string{"high", "max", "", "", ""}
+		if len(p.Events) != len(want) || p.Stats.BadLines != 0 {
+			t.Fatalf("%+v", p)
+		}
+		for i, e := range p.Events {
+			if e.RequestSettings != (model.RequestSettings{ReasoningEffort: want[i]}) || e.Model != "raw" {
+				t.Errorf("request %d: %+v", i, e)
+			}
+		}
+	}
+	fork := parseRows(t, strings.Replace(header4, "false", "true", 1), fmt.Sprintf(header, 0, `,"reasoningEffort":"high"`), fmt.Sprintf(marker, 1), fmt.Sprintf(message, 2, 13))
+	if len(fork.Events) != 1 || fork.Events[0].RequestSettings.ReasoningEffort != "" {
+		t.Fatalf("inherited settings %+v", fork)
+	}
+	old := parseRows(t, header0, fmt.Sprintf(header, 0, `,"reasoningEffort":"low"`), fmt.Sprintf(chunk, 1), fmt.Sprintf(header, 2, `,"reasoningEffort":"high"`))
+	if len(old.Events) != 1 || old.Events[0].RequestSettings.ReasoningEffort != "low" {
+		t.Fatalf("legacy chunk %+v", old)
+	}
+}
+
 func TestFrameBoundariesAndUsage(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join(testutil.CheckoutRoot(t), "testdata", "fixtures", "deepseekharness", "session.v4.jsonl"))
 	if err != nil {

@@ -92,6 +92,7 @@ type Schema struct {
 type RawRequest struct {
 	RequestID, SessionID, PricingModel, TotalCostUSD                                                *string
 	AppType, Model, DataSource                                                                      string
+	ReasoningEffort, PricingTier                                                                    string
 	InputTokens, OutputTokens, CacheReadTokens, CacheCreationTokens, CreatedAt, InputTokenSemantics int64
 	StatusCode                                                                                      *int64
 }
@@ -206,10 +207,11 @@ func (r *Reader) ReadRequests(ctx context.Context, limit int) ([]RawRequest, err
 		return nil, err
 	}
 	statement := fmt.Sprintf(`SELECT request_id, app_type, model, %s, %s, input_tokens, output_tokens,
- cache_read_tokens, cache_creation_tokens, %s, created_at, COALESCE(data_source, 'proxy'), %s, input_token_semantics
+ cache_read_tokens, cache_creation_tokens, %s, created_at, COALESCE(data_source, 'proxy'), %s, input_token_semantics, %s, %s
  FROM proxy_request_logs`,
 		optionalColumn(cols, "session_id"), optionalColumn(cols, "pricing_model"),
-		optionalColumn(cols, "total_cost_usd"), optionalColumn(cols, "status_code"))
+		optionalColumn(cols, "total_cost_usd"), optionalColumn(cols, "status_code"),
+		optionalColumn(cols, "reasoning_effort"), optionalColumn(cols, "pricing_tier"))
 	rows := make([]RawRequest, 0)
 	err = r.each(ctx, statement, func(stmt *sqlite3.Stmt) error {
 		if len(rows) >= limit {
@@ -231,6 +233,8 @@ func (r *Reader) ReadRequests(ctx context.Context, limit int) ([]RawRequest, err
 			DataSource:          row.text(11, "data_source"),
 			StatusCode:          row.optionalInteger(12, "status_code"),
 			InputTokenSemantics: row.integer(13, "input_token_semantics"),
+			ReasoningEffort:     row.setting(14),
+			PricingTier:         row.setting(15),
 		}
 		if row.err != nil {
 			return row.err
@@ -314,6 +318,16 @@ func (r *Reader) each(ctx context.Context, fixedSQL string, visit func(*sqlite3.
 type readerRow struct {
 	stmt *sqlite3.Stmt
 	err  error
+}
+
+// Settings are optional evidence. Malformed metadata cannot reject valid usage.
+func (r *readerRow) setting(i int) string {
+	if r.stmt.ColumnType(i) == sqlite3.TEXT {
+		if v := r.stmt.ColumnText(i); len(v) <= 64 && utf8.ValidString(v) {
+			return v
+		}
+	}
+	return ""
 }
 
 func (r *readerRow) text(i int, column string) string {

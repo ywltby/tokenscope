@@ -129,9 +129,11 @@ func uiVisualSize(s *Session, mode string, size [2]int) error {
 	if err = uiAppIconPixels(c, tag, mode == "dark", nodes, client, content); err != nil {
 		return err
 	}
-	filter, ok := uiNamedRole(nodes, "Codex", "radio")
+	// At minimum width the app selector now reaches the ambient sample
+	// strip. The shorter grouping selector leaves the entire strip clear.
+	filter, ok := uiNamedRole(nodes, "By app", "radio")
 	if !ok {
-		return fmt.Errorf("%s: no app filter for background sampling", tag)
+		return fmt.Errorf("%s: no grouping filter for background sampling", tag)
 	}
 	if err = uiCheckAmbient(c, tag, mode == "dark", size, client, uiPixelRect(filter.Bounds, content, client.Bounds())); err != nil {
 		return err
@@ -280,6 +282,10 @@ func uiAppIconPixels(c *Case, tag string, dark bool, nodes []Node, img image.Ima
 			tile = color.NRGBA{R: 250, G: 250, B: 250, A: 255}
 		case uiLegacyIDEName:
 			tile = color.NRGBA{R: 20, G: 32, B: 51, A: 255}
+		case "OpenCode":
+			tile = color.NRGBA{R: 31, G: 31, B: 31, A: 255}
+		case "Qoder", "Qoder CN":
+			tile = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
 		}
 		tilePixels := 0
 		for y := r.Min.Y + r.Dy()/4; y < r.Max.Y-r.Dy()/4; y++ {
@@ -326,6 +332,14 @@ func uiAppIconPixels(c *Case, tag string, dark bool, nodes []Node, img image.Ima
 				case uiLegacyIDEName:
 					// Dark roundel with a pale arch and blue terminal badge.
 					if p.R > 200 && p.G > 220 && p.B > 235 {
+						counts[app]++
+					}
+				case "OpenCode":
+					if uiSameColor(p, color.NRGBA{R: 210, G: 210, B: 210, A: 255}, 5) {
+						counts[app]++
+					}
+				case "Qoder", "Qoder CN":
+					if p.R < 110 && p.G < 110 && p.B < 110 {
 						counts[app]++
 					}
 				}

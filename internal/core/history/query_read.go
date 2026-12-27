@@ -32,7 +32,11 @@ func (s *ReadSnapshot) StorageCounts(ctx context.Context, apps []model.AgentKind
 		return 0, 0, err
 	}
 	for _, app := range apps {
-		count, err := s.q.CountEventsForApp(ctx, app.String())
+		counter := s.q.CountEventsForApp
+		if isQoderApp(app) {
+			counter = s.q.CountSessionRequests
+		}
+		count, err := counter(ctx, app.String())
 		if err != nil {
 			return 0, 0, err
 		}
@@ -187,6 +191,10 @@ func (s *ReadSnapshot) StreamDashboard(ctx context.Context, apps QueryApps, visi
 				return err
 			}
 			item.Event.ModelMissing = r.ModelMissing != 0
+			item.Event.ObservedRequests = r.ObservedRequests
+			if err = item.Event.LoadSessionUsage(r.RequestUsage); err != nil {
+				return err
+			}
 			item.Event.RecordID = queryText(r.RecordID, "")
 			batch[i] = item
 		}
@@ -211,7 +219,12 @@ func (s *ReadSnapshot) FetchQueryEvents(ctx context.Context, ids []int64) ([]Que
 			return QueryEvent{}, err
 		}
 		item.Event.ModelMissing = r.ModelMissing != 0
+		item.Event.ObservedRequests = r.ObservedRequests
+		if err = item.Event.LoadSessionUsage(r.RequestUsage); err != nil {
+			return QueryEvent{}, err
+		}
 		item.Event.CWDEvidence = r.CwdEvidence
+		item.Event.RequestSettings = model.RequestSettings{SpeedTier: r.SpeedTier, ReasoningEffort: r.ReasoningEffort}
 		item.Event.RecordID = queryText(r.RecordID, "")
 		item.Event.SessionID = queryText(r.SessionID, "")
 		item.Event.ZCodeSessionPresent = item.Event.Agent == model.ZCode && r.SessionID != nil
@@ -225,6 +238,10 @@ func (s *ReadSnapshot) FetchQuerySummary(ctx context.Context, ids []int64) ([]Qu
 		item, err := queryEventBase(r.ID, r.App, r.TsSeconds, r.TsNanos, r.ModelRaw, r.ProjectKey,
 			r.InputTokens, r.OutputTokens, r.CacheWriteTokens, r.CacheReadTokens, r.CacheWrite5m, r.CacheWrite1h)
 		item.Event.ModelMissing = r.ModelMissing != 0
+		item.Event.ObservedRequests = r.ObservedRequests
+		if err == nil {
+			err = item.Event.LoadSessionUsage(r.RequestUsage)
+		}
 		return item, err
 	})
 }

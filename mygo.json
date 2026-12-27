@@ -1,7 +1,7 @@
 {
   "name": "tokenscope",
   "identifier": "io.github.ywltby.tokenscope",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "main": "./cmd/tokenscope",
   "out": "build",
   "icon": "assets/app-icon.png",

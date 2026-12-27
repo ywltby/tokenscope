@@ -31,6 +31,8 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/source/deepseekharness"
 	"github.com/ywltby/tokenscope/internal/core/source/discovery"
 	"github.com/ywltby/tokenscope/internal/core/source/mimo"
+	"github.com/ywltby/tokenscope/internal/core/source/opencode"
+	"github.com/ywltby/tokenscope/internal/core/source/qoder"
 	"github.com/ywltby/tokenscope/internal/core/source/workbuddy"
 	"github.com/ywltby/tokenscope/internal/core/timeutil"
 )
@@ -56,19 +58,25 @@ type CollectionWarning struct {
 }
 
 type CollectionSnapshot struct {
-	mimoFaults           []SourceFault
-	mimoRuntimeRevision  uint64
-	discoveryRows        []SourceStatus // transferred to the service before the snapshot is pinned
-	zcodeFaults          []SourceFault
-	zcodeRuntimeRevision uint64
-	Generation           uint64
-	RetryRequired        bool
-	Changed              bool
-	Sources              []SourceReport
-	Warnings             []CollectionWarning
-	Pricing              *pricing.Pricing
-	PricingRevision      string
-	SourceFingerprint    string
+	mimoFaults              []SourceFault
+	mimoRuntimeRevision     uint64
+	discoveryRows           []SourceStatus // transferred to the service before the snapshot is pinned
+	zcodeFaults             []SourceFault
+	zcodeRuntimeRevision    uint64
+	qoderFaults             []SourceFault
+	qoderRuntimeRevision    uint64
+	qoderCNFaults           []SourceFault
+	qoderCNRuntimeRevision  uint64
+	openCodeFaults          []SourceFault
+	openCodeRuntimeRevision uint64
+	Generation              uint64
+	RetryRequired           bool
+	Changed                 bool
+	Sources                 []SourceReport
+	Warnings                []CollectionWarning
+	Pricing                 *pricing.Pricing
+	PricingRevision         string
+	SourceFingerprint       string
 }
 
 func (c *CollectionSnapshot) warningMessages(agent *model.AgentKind) ([]string, []warningOwners) {
@@ -118,10 +126,10 @@ func resolvedSources(opts SummaryOptions) discovery.ResolvedSources {
 		state, display := discovery.Missing, p.Root
 		key := p.Root
 		enabled := true
-		if p.Agent == model.DeepSeekHarness {
+		if p.Agent == model.DeepSeekHarness || isQoderAgent(p.Agent) {
 			enabled = opts.Settings.SourceConfig(p.Agent).Enabled
 		}
-		if p.Agent == model.ZCode || p.Agent == model.MiMo {
+		if p.Agent == model.ZCode || p.Agent == model.MiMo || p.Agent == model.OpenCode {
 			enabled = opts.Settings.SourceConfig(p.Agent).Enabled
 			guard := discovery.Context{DataDir: opts.DataDir}
 			if opts.Discovery != nil {
@@ -138,7 +146,7 @@ func resolvedSources(opts SummaryOptions) discovery.ResolvedSources {
 					key = probe.Canonical
 				}
 			}
-		} else if sourceIsDir(p.Root, opts.AcceptanceRoot) {
+		} else if enabled && sourceIsDir(p.Root, opts.AcceptanceRoot) {
 			state = discovery.Ready
 			if opts.AcceptanceRoot != "" {
 				if scoped, err := discovery.ScopedPath(p.Root, opts.AcceptanceRoot); err == nil {
@@ -189,7 +197,7 @@ func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, a
 		switch r.App {
 		case model.DeepSeekHarness:
 			walk.Files, sqliteRoots[i], walk.Diagnostics = deepseekharness.Discover(root, acceptanceRoot)
-		case model.ZCode, model.MiMo:
+		case model.ZCode, model.MiMo, model.OpenCode:
 			walk.Files = []string{root}
 		case model.ClaudeCode:
 			walk = claude.Discover(root, ledger, acceptanceRoot)
@@ -203,11 +211,19 @@ func listSourceClaims(ctx context.Context, resolved discovery.ResolvedSources, a
 			walk.Files, walk.Diagnostics = antigravityide.Discover(root)
 		case model.CodeBuddyCLI:
 			walk = codebuddy.Discover(root, ledger, acceptanceRoot)
+		case model.Qoder, model.QoderCN:
+			if qapp, qerr := qoder.AppFromAgent(r.App); qerr == nil {
+				qres, derr := qoder.Discover(qapp, root, ledger, acceptanceRoot)
+				walk.Files, walk.Diagnostics = qres.Files, qres.Diagnostics
+				if derr != nil {
+					walk.Diagnostics = append(walk.Diagnostics, derr.Error())
+				}
+			}
 		}
 		stage.Diagnostics[i] = append(stage.Diagnostics[i], walk.Diagnostics...)
 		for _, path := range walk.Files {
 			key := path
-			if r.App == model.ZCode || r.App == model.MiMo {
+			if r.App == model.ZCode || r.App == model.MiMo || r.App == model.OpenCode || isQoderAgent(r.App) {
 				key = filepath.Clean(path)
 			} else if acceptanceRoot != "" {
 				scoped, err := discovery.ScopedPath(path, acceptanceRoot)
@@ -375,6 +391,12 @@ func sourceDisplayName(a model.AgentKind) string {
 		return model.AntigravityIDEName
 	case model.CodeBuddyCLI:
 		return "CodeBuddy CLI"
+	case model.Qoder:
+		return "Qoder"
+	case model.QoderCN:
+		return "Qoder CN"
+	case model.OpenCode:
+		return "OpenCode"
 	default:
 		return a.String()
 	}
@@ -460,6 +482,13 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			break
 		}
 	}
+	ocEvents, ocBytes := opencode.MaxEvents, opencode.MaxBytes
+	ocFiles := 0
+	for i, r := range stage.Resolved.Roots {
+		if r.App == model.OpenCode {
+			ocFiles += len(stage.Attribution.FilesByRoot[i])
+		}
+	}
 	zround := newZCodeRound(stage)
 	if len(zround.files) != 0 && includeAgent(opts.Agent, model.ZCode) {
 		zround.historyGeneration, err = db.Generation(ctx)
@@ -467,6 +496,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			return nil, err
 		}
 	}
+	qoderAdapters := make(map[model.AgentKind]*qoder.Adapter)
 	var ideCtx context.Context
 	var ideUnavailable bool
 	// Process replicas in a stable authority order before history adjudication.
@@ -488,7 +518,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		contextRev := fmt.Sprintf("%d|", ParseRulesRevision)
 		if row.App == model.ClaudeCode {
 			mapping = claude.LoadProjectMappingScoped(row.MappingPath, opts.AcceptanceRoot)
-			contextRev += mapping.Revision() + "|claude-terminal-v5"
+			contextRev += mapping.Revision() + "|claude-settings-v6"
 		} else if row.App == model.AntigravityCLI {
 			ag = antigravity.NewAdapter(root, opts.AcceptanceRoot, antigravity.LoadWorkspace(root, opts.AcceptanceRoot))
 			contextRev += ag.ContextRevision()
@@ -505,6 +535,8 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			contextRev += codex.ParseRevision
 		} else if row.App == model.WorkBuddy || row.App == model.WorkBuddyAI {
 			contextRev += workbuddy.ParseRevision
+		} else if isQoderAgent(row.App) {
+			contextRev += qoder.ParseRevision
 		}
 		hashCollectionPart(digest, contextRev)
 		// Only tag a failed root already explained by a live discovery
@@ -514,7 +546,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 		for _, w := range stage.Diagnostics[i] {
 			out.Warnings = append(out.Warnings, CollectionWarning{Agent: row.App, Message: w, discovery: covered})
 		}
-		if (row.App == model.AntigravityIDE || row.App == model.CodeBuddyCLI || row.App == model.DeepSeekHarness) && len(stage.Diagnostics[i]) != 0 {
+		if (row.App == model.AntigravityIDE || row.App == model.CodeBuddyCLI || row.App == model.DeepSeekHarness || isQoderAgent(row.App)) && len(stage.Diagnostics[i]) != 0 {
 			out.RetryRequired = true
 		}
 		if len(files) == 0 && row.State != discovery.Ready && !sourceIsDir(root, opts.AcceptanceRoot) {
@@ -550,7 +582,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				return nil, err
 			}
 			var keyPath string
-			if row.App == model.ZCode || row.App == model.MiMo {
+			if row.App == model.ZCode || row.App == model.MiMo || row.App == model.OpenCode || isQoderAgent(row.App) {
 				keyPath = strings.ToLower(filepath.Clean(path))
 			} else if opts.AcceptanceRoot != "" {
 				guarded, err := discovery.ScopedPath(path, opts.AcceptanceRoot)
@@ -570,6 +602,43 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 					return nil, err
 				}
 				hashCollectionPart(digest, keyPath)
+				continue
+			}
+			if row.App == model.OpenCode {
+				parsed, err := opencode.Read(ctx, path, opts.AcceptanceRoot, ocEvents, ocBytes)
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				hashCollectionPart(digest, keyPath)
+				if err != nil {
+					stats.IOErrors++
+					out.RetryRequired = true
+					kind := FaultOpenCodeRead
+					if errors.Is(err, opencode.ErrLimit) {
+						kind = FaultOpenCodeLimit
+					}
+					out.addOpenCodeFault(path, kind)
+					continue
+				}
+				ocEvents -= len(parsed.Events)
+				ocBytes -= parsed.StagedBytes
+				stats.AddFile(parsed.FileParse)
+				stats.DuplicatesDropped += parsed.Stats.DuplicatesDropped
+				fp := *parsed.ContentSHA256
+				hashCollectionFile(digest, keyPath, fp, opencode.ParseRevision)
+				if parsed.Stats.BadLines != 0 {
+					out.addOpenCodeFault(path, FaultOpenCodePartial)
+				}
+				if parsed.Unattributed {
+					out.addOpenCodeFault(path, FaultOpenCodeCoverage)
+				}
+				old := known[key]
+				if ocFiles == 1 && !opts.Refresh && old.State == "present" && old.ContextRevision == opencode.ParseRevision && old.Fingerprint == fp {
+					continue
+				}
+				success := timeutil.FormatTimestampUTC(now)
+				registrations = append(registrations, history.SourceFileRecord{Key: key, Fingerprint: fp, SizeBytes: parsed.SizeBytes, ContextRevision: opencode.ParseRevision, LastSuccessUTC: &success, Stats: calcSourceStats(parsed.Stats), OpenCodeCounters: parsed.Counters})
+				events = append(events, parsed.Events...)
 				continue
 			}
 			if row.App == model.ZCode {
@@ -592,6 +661,48 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 					registrations = append(registrations, *rec)
 				}
 				events = append(events, parsed.Events...)
+				continue
+			}
+			if isQoderAgent(row.App) {
+				adapter := qoderAdapters[row.App]
+				if adapter == nil {
+					adapter, err = qoder.NewAdapter(row.App, opts.AcceptanceRoot)
+					if err != nil {
+						return nil, err
+					}
+					qoderAdapters[row.App] = adapter
+				}
+				old := known[key]
+				var cached string
+				if !opts.Refresh && old.State == "present" && old.ContextRevision == contextRev {
+					cached = old.Fingerprint
+				}
+				parsed, parseErr := adapter.ParseFile(ctx, root, path, cached)
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				if parsed.Cached {
+					parsed.Stats = cachedSourceStats(old.Stats)
+				}
+				stats.AddFile(parsed.FileParse)
+				if parseErr != nil {
+					out.RetryRequired = true
+					out.addQoderFault(row.App, path, qoderReadFault(parseErr))
+					continue
+				}
+				hashCollectionFile(digest, keyPath, parsed.Fingerprint, contextRev)
+				if !parsed.Cached {
+					success := timeutil.FormatTimestampUTC(now)
+					registrations = append(registrations, history.SourceFileRecord{
+						Key: key, Fingerprint: parsed.Fingerprint, SizeBytes: parsed.SizeBytes,
+						MTimeMS: parsed.MTimeMS, ContextRevision: contextRev,
+						LastSuccessUTC: &success, Stats: calcSourceStats(parsed.Stats),
+					})
+					for j := range parsed.Events {
+						parsed.Events[j].SourcePath = keyPath
+					}
+					events = append(events, parsed.Events...)
+				}
 				continue
 			}
 			before := stampFile(path, row, opts.AcceptanceRoot)
@@ -840,6 +951,20 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			out.addZCodeFault(path, FaultZCodeConflict, nil)
 		}
 	}
+	for _, rec := range registrations {
+		if rec.Key.App == model.OpenCode && written.OpenCodeConflicts[rec.Key.Path] > 0 {
+			out.RetryRequired = true
+			out.addOpenCodeFault(rec.Key.Path, FaultOpenCodeConflict)
+		}
+	}
+	if len(written.QoderConflicts) != 0 {
+		for _, rec := range registrations {
+			if written.QoderConflicts[history.SourceFileKey{App: rec.Key.App, Path: rec.Key.Path}] > 0 {
+				out.RetryRequired = true
+				out.addQoderFault(rec.Key.App, rec.Key.Path, FaultQoderConflict)
+			}
+		}
+	}
 	out.RetryRequired = out.RetryRequired || written.MiMoRetained > 0
 	var conflicts uint64
 	for _, n := range written.MiMoConflicts {
@@ -876,13 +1001,17 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	if err != nil {
 		return nil, err
 	}
-	out.Changed = written.Inserted+written.Updated+written.Deleted > 0
+	out.Changed = written.OpenCodeTotalsChanged || written.Inserted+written.Updated+written.Deleted > 0
 	out.SourceFingerprint = hex.EncodeToString(digest.Sum(nil))
 	for _, app := range sourceOrder {
 		stats := statsByAgent[app]
 		for _, drop := range batch.Dropped {
 			if drop.Agent == app {
-				stats.DuplicatesDropped = drop.Count
+				if app == model.OpenCode {
+					stats.DuplicatesDropped += drop.Count
+				} else {
+					stats.DuplicatesDropped = drop.Count
+				}
 				break
 			}
 		}

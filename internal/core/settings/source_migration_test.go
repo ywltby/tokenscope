@@ -357,15 +357,17 @@ func TestPortSourcePathsSettingsFormatV8(t *testing.T) {
 		if !f.load(t).SourceConfig(model.MiMo).Enabled || !f.load(t).SourceConfig(model.ZCode).Enabled {
 			t.Fatal("missing ZCode key must default to enabled")
 		}
-		f.write(t, "[sources.antigravity_cli]\nenabled = false\n[sources.deepseek_harness]\nenabled = false\n[sources.zcode]\nenabled = false\n[sources.mimo]\nenabled = false\n")
-		if settings.SettingsFormatRevision != 8 || f.load(t).SourceConfig(model.AntigravityCLI).Enabled {
+		f.write(t, "[sources.antigravity_cli]\nenabled = false\n[sources.deepseek_harness]\nenabled = false\n[sources.zcode]\nenabled = false\n[sources.mimo]\nenabled = false\n[sources.qoder]\nenabled = false\n[sources.qoder_cn]\nenabled = false\n")
+		if settings.SettingsFormatRevision != 9 || f.load(t).SourceConfig(model.AntigravityCLI).Enabled {
 			t.Fatal("settings format revision or disabled Antigravity lost")
 		}
 		if err := settings.Update(f.path, func(*settings.Settings) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
-		if f.load(t).SourceConfig(model.AntigravityCLI).Enabled || f.load(t).SourceConfig(model.AgentKind("deepseek-harness")).Enabled || f.load(t).SourceConfig(model.ZCode).Enabled || f.load(t).SourceConfig(model.MiMo).Enabled {
-			t.Fatal("disabled Antigravity or ZCode did not roundtrip")
+		if f.load(t).SourceConfig(model.AntigravityCLI).Enabled || f.load(t).SourceConfig(model.AgentKind("deepseek-harness")).Enabled ||
+			f.load(t).SourceConfig(model.ZCode).Enabled || f.load(t).SourceConfig(model.MiMo).Enabled ||
+			f.load(t).SourceConfig(model.Qoder).Enabled || f.load(t).SourceConfig(model.QoderCN).Enabled {
+			t.Fatal("disabled Antigravity, ZCode, MiMo, or Qoder did not roundtrip")
 		}
 	})
 	t.Run("codebuddy_default_and_explicit_disable_survive_upgrade", func(t *testing.T) {
@@ -382,6 +384,23 @@ func TestPortSourcePathsSettingsFormatV8(t *testing.T) {
 		got := f.load(t)
 		if got.SourceConfig(app).Enabled || !got.SourceConfig(app).AutoDiscover || got.SourceConfig(model.Codex).Enabled {
 			t.Fatalf("paired consent changed source preferences: %s", f.body(t))
+		}
+	})
+	t.Run("qoder_source_keys_default_and_roundtrip", func(t *testing.T) {
+		f := newSourceMigrationFixture(t)
+		f.write(t, "[sources.codex]\nenabled = false\n")
+		if !f.load(t).SourceConfig(model.Qoder).Enabled || !f.load(t).SourceConfig(model.QoderCN).Enabled {
+			t.Fatal("missing Qoder keys must default to enabled")
+		}
+		f.write(t, "[sources.qoder]\nenabled = false\n[sources.qoder_cn]\nenabled = true\n")
+		if err := settings.Update(f.path, func(*settings.Settings) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		got := f.load(t)
+		body := f.body(t)
+		if got.SourceConfig(model.Qoder).Enabled || !got.SourceConfig(model.QoderCN).Enabled ||
+			!strings.Contains(body, "[sources.qoder]") || !strings.Contains(body, "[sources.qoder_cn]") {
+			t.Fatalf("Qoder named settings changed: %s", body)
 		}
 	})
 	t.Run("workbuddy_source_keys_roundtrip", func(t *testing.T) {

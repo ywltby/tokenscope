@@ -116,6 +116,18 @@ func correctCollectedCodexModel(ctx context.Context, q *sqlcgen.Queries, w Event
 	}); err != nil {
 		return w, false, false, err
 	}
+	if w.RequestSettings.SpeedTier != "" || w.RequestSettings.ReasoningEffort != "" {
+		existing, err := q.GetEvent(ctx, id)
+		if err != nil {
+			return w, false, false, err
+		}
+		d := withRequestSettings(Row(existing), storedWriteDecision{class: Unchanged, payload: w})
+		if d.settingsOnly {
+			if err := setRequestSettings(ctx, q, id, d.payload); err != nil {
+				return w, false, false, err
+			}
+		}
+	}
 	for _, a := range w.Aliases {
 		params := sqlcgen.FindEventByAliasParams{App: a.App.String(), Scheme: a.Scheme, Value: a.Value}
 		added, err := q.AddAlias(ctx, sqlcgen.AddAliasParams{

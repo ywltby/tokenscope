@@ -72,6 +72,9 @@ func TestFrozenReaderSeesOnlyRequiredAndOptionalUsageColumns(t *testing.T) {
 		"CREATE TABLE credentials(witness TEXT)",
 		"INSERT INTO credentials VALUES('not-selected')",
 		"INSERT INTO proxy_request_logs VALUES('r1','claude','m',7,3,2,1,1770000000,NULL,2,' 0.1234567890123456789 ','do-not-read-request-alias',201)",
+		"ALTER TABLE proxy_request_logs ADD COLUMN reasoning_effort TEXT",
+		"ALTER TABLE proxy_request_logs ADD COLUMN pricing_tier TEXT",
+		"UPDATE proxy_request_logs SET reasoning_effort='high', pricing_tier='peak'",
 		"INSERT INTO usage_daily_rollups VALUES('2026-12-01','codex','p','m',2,8,4,0,2,1,'first-alias','0.1234567890123456790')",
 		"INSERT INTO usage_daily_rollups VALUES('2026-12-01','codex','p','m',3,9,5,2,3,1,NULL,NULL)",
 	)
@@ -95,6 +98,9 @@ func TestFrozenReaderSeesOnlyRequiredAndOptionalUsageColumns(t *testing.T) {
 		t.Fatalf("requests: %+v %v", requests, err)
 	}
 	q := requests[0]
+	if q.ReasoningEffort != "high" || q.PricingTier != "peak" {
+		t.Fatalf("optional request fields: %+v", q)
+	}
 	if q.RequestID == nil || *q.RequestID != "r1" || q.DataSource != "proxy" || q.SessionID != nil || q.PricingModel != nil || q.TotalCostUSD == nil || *q.TotalCostUSD != " 0.1234567890123456789 " || q.StatusCode == nil || *q.StatusCode != 201 || q.InputTokenSemantics != 2 {
 		t.Errorf("request whitelist/default or raw amount changed: %+v", q)
 	}

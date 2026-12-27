@@ -29,7 +29,7 @@ type savedDashboard struct {
 func (s *Snapshot) canResume() bool {
 	// Unnamed POSIX rules all resolve to "local", even if their offsets
 	// and transitions differ between two application runs.
-	return s.prepared.CacheDashboard && s.PricingRevision() != "" && s.Range().Kind() == timeutil.RangeUnbounded &&
+	return s.requests == nil && s.prepared.CacheDashboard && s.PricingRevision() != "" && s.Range().Kind() == timeutil.RangeUnbounded &&
 		s.TZLabel() != "" && s.TZLabel() != "local"
 }
 
@@ -40,7 +40,7 @@ func (s *Snapshot) dashboardChecksum(ctx context.Context, d savedDashboard) (str
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal([]any{"dashboard-summary-v4", s.generation, count, highest, p.apps(), p.PricingRevision,
+	raw, err := json.Marshal([]any{"dashboard-summary-v6", p.OpenCodeBalance, s.generation, count, highest, p.apps(), p.PricingRevision,
 		p.TZLabel, p.Timezone.String(), p.RollupSelection, d.Rows, d.RecordBytes, d.Groups})
 	if err != nil {
 		return "", err

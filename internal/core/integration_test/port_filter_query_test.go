@@ -78,6 +78,7 @@ func portSeedVariantRollups(t *testing.T, path string, days, models int) {
 }
 
 func TestPortFilteredQueryVariantSequence(t *testing.T) {
+	parallelPortFixture(t)
 	root := testutil.RecycledTempDir(t)
 	data := filepath.Join(root, "owned")
 	path := filepath.Join(data, "history.db")
@@ -204,6 +205,7 @@ func TestPortFilteredQueryVariantSequence(t *testing.T) {
 // counter. The deliberately invalid payloads are still indexable, but trying
 // to decode either unrelated row as coverage detail must fail the query.
 func TestPortCoverageScanReadsOnlyChosenAppsAndStoredModelAliases(t *testing.T) {
+	parallelPortFixture(t)
 	root := testutil.RecycledTempDir(t)
 	data := filepath.Join(root, "owned")
 	p := filepath.Join(data, "history.db")

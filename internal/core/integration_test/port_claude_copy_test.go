@@ -210,7 +210,7 @@ func TestClaudeCopyLegacyOwnerRequiresOneReparse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.ExecContext(ctx, "UPDATE usage_events SET session_id='z',project_key='C:/z',session_initial_cwd='C:/z',event_cwd='C:/z'; DELETE FROM history_meta WHERE key LIKE 'claude_winner_key:%'; UPDATE source_files SET context_revision=replace(context_revision,'|claude-terminal-v5','')")
+	_, err = db.ExecContext(ctx, "UPDATE usage_events SET session_id='z',project_key='C:/z',session_initial_cwd='C:/z',event_cwd='C:/z'; DELETE FROM history_meta WHERE key LIKE 'claude_winner_key:%'; UPDATE source_files SET context_revision=replace(context_revision,'|claude-settings-v6','')")
 	if closeErr := db.Close(); err != nil || closeErr != nil {
 		t.Fatalf("seed %v / %v", err, closeErr)
 	}
@@ -227,7 +227,7 @@ func TestClaudeCopyLegacyOwnerRequiresOneReparse(t *testing.T) {
 			if opts.Refresh {
 				want++
 			}
-			if reg.Observations != want || !strings.HasSuffix(reg.ContextRevision, "|claude-terminal-v5") || reg.Fingerprint != prior[i].Fingerprint {
+			if reg.Observations != want || !strings.HasSuffix(reg.ContextRevision, "|claude-settings-v6") || reg.Fingerprint != prior[i].Fingerprint {
 				t.Fatalf("%s: register %+v, prior %+v", phase, reg, prior[i])
 			}
 		}

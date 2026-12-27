@@ -43,6 +43,9 @@ const (
 	ZCode           AgentKind = "zcode"
 	DeepSeekHarness AgentKind = "deepseek-harness"
 	MiMo            AgentKind = "mimo"
+	Qoder           AgentKind = "qoder"
+	QoderCN         AgentKind = "qoder-cn"
+	OpenCode        AgentKind = "opencode"
 
 	// DefaultAgentKind is only for callers requesting the historical default.
 	// Invalid stored identifiers must never be interpreted as Claude Code.
@@ -51,12 +54,17 @@ const (
 
 func (a AgentKind) String() string { return string(a) }
 
+// HasModelLabel distinguishes a recorded routing label from a missing ID.
+func (a AgentKind) HasModelLabel(raw string, missing bool) bool {
+	return (a == Qoder || a == QoderCN) && missing && raw != "" && !a.IsUnknownModel(raw)
+}
+
 // IsUnknownModel identifies sources that explicitly preserve unlabelled usage.
 func (a AgentKind) IsUnknownModel(raw string) bool {
 	if a == Codex {
 		return raw == CodexUnknownModel
 	}
-	if a != AntigravityCLI && a != AntigravityIDE && a != CodeBuddyCLI && a != ZCode && a != DeepSeekHarness {
+	if a != AntigravityCLI && a != AntigravityIDE && a != CodeBuddyCLI && a != ZCode && a != DeepSeekHarness && a != Qoder && a != QoderCN {
 		return false
 	}
 	raw = strings.TrimSpace(raw)
@@ -71,7 +79,7 @@ func (a AgentKind) IsUnknownModel(raw string) bool {
 	return true
 }
 
-var agentKinds = [...]AgentKind{ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, AntigravityIDE, CodeBuddyCLI, ZCode, DeepSeekHarness, MiMo}
+var agentKinds = [...]AgentKind{ClaudeCode, Codex, WorkBuddy, WorkBuddyAI, AntigravityCLI, AntigravityIDE, CodeBuddyCLI, ZCode, DeepSeekHarness, MiMo, Qoder, QoderCN, OpenCode}
 
 // AgentKinds returns the supported applications in display order.
 func AgentKinds() [len(agentKinds)]AgentKind { return agentKinds }
@@ -147,6 +155,7 @@ type UsageEvent struct {
 	ClaudeCopy           *ClaudeCopyEvidence
 	CodexResponse        *CodexResponseIdentity
 	CodexLegacyOrigin    *string
+	RequestSettings      RequestSettings `json:"request_settings,omitzero"`
 	Line                 uint64
 	SourcePath           string
 	InputTokens          uint64
@@ -177,7 +186,15 @@ type UsageEvent struct {
 	// DSHAttempt distinguishes a provisional attempt from a settled message.
 	DSHAttempt bool
 	// DSHAddOnly prevents partial input from changing existing observations.
-	DSHAddOnly bool
+	DSHAddOnly        bool
+	OpenCodeUpdatedMS int64 `json:",omitempty"`
+	// QoderRevision carries the monotonic state.json revision for session ledger progression.
+	QoderRevision int64
+	// ObservedRequests is the deduplicated transcript count for a cumulative event.
+	// Zero means there was no request evidence, so a nonzero event counts once.
+	ObservedRequests int64
+	SessionUsage     *SessionUsage `json:"-"`
+	PartialUsage     bool          `json:"-"`
 }
 
 // MiMoWorkspaceContext is transient input for repairing pruned rows during
@@ -313,6 +330,8 @@ func (e UsageEvent) NativeIdentity() (scheme, value string, ok bool) {
 		return "", "", false
 	}
 	switch e.Agent {
+	case OpenCode:
+		return "opencode-request", IdentityPair(e.SessionID, e.RecordID), true
 	case MiMo:
 		return "mimo-message", IdentityPair(e.SessionID, e.RecordID), true
 	case ClaudeCode:
@@ -339,6 +358,13 @@ func (e UsageEvent) NativeIdentity() (scheme, value string, ok bool) {
 		return e.dshIdentity()
 	case CodeBuddyCLI:
 		return e.codeBuddyIdentity()
+	case Qoder, QoderCN:
+		if strings.TrimSpace(e.SessionID) == "" || strings.TrimSpace(e.RecordID) == "" ||
+			strings.IndexByte(e.SessionID, 0) >= 0 || strings.IndexByte(e.RecordID, 0) >= 0 ||
+			!utf8.ValidString(e.SessionID) || !utf8.ValidString(e.RecordID) {
+			return "", "", false
+		}
+		return "qoder-session", IdentityPair(e.SessionID, e.RecordID), true
 	default:
 		return "", "", false
 	}

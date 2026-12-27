@@ -69,6 +69,7 @@ type EventFileObservation struct {
 	CacheWrite5m      *string
 	CacheWrite1h      *string
 	ParserRevision    int64
+	ReasoningEffort   string
 }
 
 type EventOrigin struct {
@@ -158,6 +159,16 @@ type MimoWorkspace struct {
 	ZeroCwd    string
 }
 
+type OpencodeSessionTotal struct {
+	SessionID        string
+	SourceFile       string
+	InputTokens      string
+	OutputTokens     string
+	CacheWriteTokens string
+	CacheReadTokens  string
+	Blocked          int64
+}
+
 type SourceFile struct {
 	ID                      int64
 	App                     string
@@ -210,4 +221,9 @@ type UsageEvent struct {
 	ModelMissing      int64
 	CwdEvidence       string
 	SourceUpdatedMs   int64
+	ObservedRequests  int64
+	RequestUsage      string
+	SpeedTier         string
+	ReasoningEffort   string
+	EffortFromCcs     int64
 }

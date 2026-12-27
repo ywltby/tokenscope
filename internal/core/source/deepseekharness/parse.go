@@ -17,7 +17,7 @@ import (
 	"github.com/ywltby/tokenscope/internal/core/timeutil"
 )
 
-const ParseRevision = "dsh-v1"
+const ParseRevision = "dsh-settings-v2"
 const maxSafeInteger = 1<<53 - 1
 
 type envelope struct {
@@ -52,6 +52,7 @@ type parser struct {
 	path                                   string
 	out                                    source.FileParse
 	session, project, activeModel, compact string
+	effort                                 string
 	version, seedLength, next              uint64
 	seeded, marker, poisoned               bool
 	pending                                *attemptGroup
@@ -79,6 +80,7 @@ func Parse(file *os.File, path string) (source.FileParse, error) {
 // Each inherited marker invalidates every earlier candidate. Keep the model
 // context inherited from the prefix even across nested forks.
 func (p *parser) reset() {
+	p.effort = ""
 	p.byID = make(map[string]int)
 	p.retries = make(map[coordinates]uint64)
 	p.candidates = nil
@@ -162,6 +164,9 @@ func (p *parser) line(raw []byte) error {
 	p.next++
 	if row.Type == "request/header" || row.Type == "request/context" {
 		p.context(row)
+		if seq < p.seedLength {
+			p.effort = ""
+		}
 		return nil
 	}
 	if p.version < 2 {
@@ -265,11 +270,16 @@ func (p *parser) finish() error {
 }
 
 func (p *parser) context(row envelope) {
+	if row.Type == "request/header" {
+		// A new complete header supersedes the previous effort even when absent.
+		p.effort = ""
+	}
 	var data struct {
 		Model  string `json:"model"`
 		Header struct {
 			Config struct {
-				Model string `json:"model"`
+				Model  string         `json:"model"`
+				Effort jsontext.Value `json:"reasoningEffort"`
 			} `json:"config"`
 		} `json:"header"`
 	}
@@ -279,6 +289,10 @@ func (p *parser) context(row envelope) {
 	name := data.Model
 	if row.Type == "request/header" {
 		name = data.Header.Config.Model
+		var level string
+		if raw := data.Header.Config.Effort; raw.Kind() == '"' && jsonv2.Unmarshal(raw, &level) == nil {
+			p.effort = model.EffortIdentifier(level)
+		}
 	}
 	if strings.TrimSpace(modelid.IdentityKey(name)) != "" {
 		p.activeModel = name
@@ -328,6 +342,7 @@ func (p *parser) assistant(row envelope, seq uint64) {
 	}
 	key := data.key()
 	attempt := row.Type == "assistant/attempt"
+	effort := p.effort
 	var usage jsontext.Value
 	var name string
 	spans, valid := decodeSources(row.Sources, seq)
@@ -351,6 +366,7 @@ func (p *parser) assistant(row envelope, seq uint64) {
 				p.poison()
 				return
 			default:
+				effort = g.effort
 				if usage == nil {
 					usage = g.usage
 					valid = !g.invalid
@@ -362,7 +378,7 @@ func (p *parser) assistant(row envelope, seq uint64) {
 	if usage == nil && valid {
 		usage, valid = streamUsage(data.Stream)
 	}
-	p.record(p.slot(key), attempt, name, row.Time, usage, valid)
+	p.record(p.slot(key), attempt, name, effort, row.Time, usage, valid)
 }
 
 func (p *parser) slot(key coordinates) string {
@@ -408,7 +424,7 @@ func (p *parser) compaction(row envelope, seq uint64) {
 		return
 	}
 	record, _ := json.Marshal([2]string{"compact", id})
-	p.record(string(record), false, data.Model, row.Time, data.Usage, true)
+	p.record(string(record), false, data.Model, "", row.Time, data.Usage, true)
 }
 
 func readUsage(raw jsontext.Value, e *model.UsageEvent) bool {
@@ -429,7 +445,7 @@ func readUsage(raw jsontext.Value, e *model.UsageEvent) bool {
 
 // A damaged terminal sample occupies its slot. Dropping just the line could
 // expose an earlier zero and incorrectly retract a settled message.
-func (p *parser) record(id string, attempt bool, name string, ms, usage jsontext.Value, valid bool) {
+func (p *parser) record(id string, attempt bool, name, effort string, ms, usage jsontext.Value, valid bool) {
 	if usage == nil && valid {
 		return
 	}
@@ -442,6 +458,7 @@ func (p *parser) record(id string, attempt bool, name string, ms, usage jsontext
 	t, ok := number(ms)
 	ts, err := timeutil.TimestampFromUnixMillis(t)
 	e := model.UsageEvent{Agent: model.DeepSeekHarness, Model: name, Project: p.project, SessionID: p.session, RecordID: id, TS: ts, SourcePath: p.path, Line: p.out.Stats.LinesSeen - 1, DSHAttempt: attempt}
+	e.RequestSettings.ReasoningEffort = effort
 	if p.project != model.UnknownProject {
 		// Keep the project value without retaining the parser's working maps.
 		project := p.project

@@ -67,6 +67,7 @@ type attemptGroup struct {
 	invalid, terminal bool
 	line              uint64
 	model             string
+	effort            string
 }
 
 func (g *attemptGroup) matches(refs []span) bool { return slices.Equal(g.spans, refs) }
@@ -81,7 +82,7 @@ func (p *parser) closePending() {
 		return
 	}
 	id := p.slot(g.key)
-	p.record(id, true, g.model, g.ms, g.usage, !g.invalid)
+	p.record(id, true, g.model, g.effort, g.ms, g.usage, !g.invalid)
 	if g.usage != nil || g.invalid {
 		p.candidates[p.byID[id]].event.Line = g.line
 	}
@@ -92,7 +93,7 @@ func (p *parser) group(key coordinates, r span, ms jsontext.Value) *attemptGroup
 		p.closePending()
 	}
 	if p.pending == nil {
-		p.pending = &attemptGroup{key: key}
+		p.pending = &attemptGroup{key: key, effort: p.effort}
 	} else if p.pending.spans[0].first < p.seedLength && r.first >= p.seedLength {
 		return nil
 	}

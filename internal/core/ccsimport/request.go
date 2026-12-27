@@ -139,7 +139,10 @@ func requestWrite(app model.AgentKind, raw *rawRequest, logicalSource string) (h
 	}
 	return history.EventWrite{
 		EventKey: key, App: app, TS: ts, ObservedAt: ts,
-		ModelRaw: raw.Model, ModelIdentity: modelid.IdentityKey(raw.Model),
+		// pricing_tier describes Codex surcharges or peak pricing. It
+		// cannot attest to the speed of a Claude request.
+		RequestSettings: model.RequestSettings{ReasoningEffort: model.EffortIdentifier(raw.ReasoningEffort)},
+		ModelRaw:        raw.Model, ModelIdentity: modelid.IdentityKey(raw.Model),
 		SessionID: sessionID, RecordID: recordID, Tokens: tokens,
 		Precedence: history.CcsImport, Aliases: aliases,
 		Origins: []history.EventOrigin{{

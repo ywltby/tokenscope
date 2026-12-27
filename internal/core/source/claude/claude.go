@@ -40,6 +40,12 @@ func Parse(r io.Reader, sourcePath, root string, mapping *ProjectMapping) (sourc
 	var out source.FileParse
 	fallback := fileProject(sourcePath, root, mapping)
 	contexts := make(map[sessionContext]*cwdTracker)
+	// A later streaming block can omit settings from the same reply.
+	type reply struct {
+		sessionContext
+		id, model string
+	}
+	settings := make(map[reply]model.RequestSettings)
 	err := source.ForEachLine(r, func(line string, index uint64) error {
 		if strings.TrimSpace(line) == "" {
 			return nil
@@ -102,6 +108,20 @@ func Parse(r io.Reader, sourcePath, root string, mapping *ProjectMapping) (sourc
 			out.Stats.BadLines++
 			return nil
 		}
+		key := reply{group, msg.id, msg.model}
+		current := settings[key]
+		if usage.speed != "" {
+			current.SpeedTier = usage.speed
+		}
+		if record.perTurnEffort != "" {
+			current.ReasoningEffort = record.perTurnEffort
+		} else if current.ReasoningEffort == "" {
+			current.ReasoningEffort = record.effort
+		}
+		if current != (model.RequestSettings{}) {
+			settings[key] = current
+			event.RequestSettings = current
+		}
 		out.Events = append(out.Events, event)
 		return nil
 	})
@@ -144,6 +164,7 @@ type lineRecord struct {
 	kind, timestamp, session string
 	sidechain                bool
 	request, uuid, cwd       string
+	effort, perTurnEffort    string
 	message                  *messageRecord
 }
 
@@ -156,11 +177,12 @@ type usageRecord struct {
 	input, output, write, read uint64
 	five, hour                 uint64
 	splitKnown                 bool
+	speed                      string
 }
 
 func decodeLine(line string) (lineRecord, bool) {
 	var rec lineRecord
-	fields, ok := typedFields([]byte(line), "type", "isSidechain", "timestamp", "sessionId", "requestId", "uuid", "cwd", "message")
+	fields, ok := fieldsWithSettings([]byte(line), 8, "type", "isSidechain", "timestamp", "sessionId", "requestId", "uuid", "cwd", "message", "effort", "perTurnEffort")
 	if !ok || !decodeString(fields[0], &rec.kind, false) || !decodeString(fields[2], &rec.timestamp, true) || !decodeString(fields[3], &rec.session, false) {
 		return rec, false
 	}
@@ -187,7 +209,19 @@ func decodeLine(line string) (lineRecord, bool) {
 	if !absent(fields[7]) {
 		rec.message, ok = decodeMessage(fields[7])
 	}
+	if rec.kind == "assistant" {
+		rec.effort = model.EffortIdentifier(settingString(fields[8]))
+		rec.perTurnEffort = model.EffortIdentifier(settingString(fields[9]))
+	}
 	return rec, ok
+}
+
+func settingString(raw []byte) string {
+	var s string
+	if !absent(raw) && raw[0] == '"' {
+		_ = json.Unmarshal(raw, &s)
+	}
+	return s
 }
 
 func decodeMessage(raw []byte) (*messageRecord, bool) {
@@ -203,11 +237,17 @@ func decodeMessage(raw []byte) (*messageRecord, bool) {
 }
 
 func decodeUsage(raw []byte) (*usageRecord, bool) {
-	fields, ok := typedFields(raw, "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "cache_creation")
+	fields, ok := fieldsWithSettings(raw, 5, "input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "cache_creation", "speed")
 	if !ok {
 		return nil, false
 	}
 	var usage usageRecord
+	switch strings.ToLower(strings.TrimSpace(settingString(fields[5]))) {
+	case "fast":
+		usage.speed = "Fast"
+	case "standard":
+		usage.speed = "Standard"
+	}
 	for i, dest := range []*uint64{&usage.input, &usage.output, &usage.write, &usage.read} {
 		if fields[i] == nil {
 			continue
@@ -258,6 +298,11 @@ func serdeValue(raw []byte) (any, bool) {
 // names, rejection of duplicate known fields, and optional sequence syntax.
 // Unknown fields are consumed but not interpreted as typed observations.
 func typedFields(raw []byte, names ...string) ([]json.RawMessage, bool) {
+	return fieldsWithSettings(raw, len(names), names...)
+}
+
+// Optional settings never change validation of the original wire format.
+func fieldsWithSettings(raw []byte, original int, names ...string) ([]json.RawMessage, bool) {
 	fields := make([]json.RawMessage, len(names))
 	d := json.NewDecoder(bytes.NewReader(raw))
 	first, err := d.Token()
@@ -279,6 +324,10 @@ func typedFields(raw []byte, names ...string) ([]json.RawMessage, bool) {
 			for i, field := range names {
 				if name == field {
 					if fields[i] != nil {
+						if i >= original {
+							fields[i] = json.RawMessage("null")
+							break
+						}
 						return nil, false
 					}
 					fields[i] = val
@@ -288,7 +337,7 @@ func typedFields(raw []byte, names ...string) ([]json.RawMessage, bool) {
 		}
 	case json.Delim('['):
 		for i := 0; d.More(); i++ {
-			if i == len(fields) || d.Decode(&fields[i]) != nil {
+			if i == original || d.Decode(&fields[i]) != nil {
 				return nil, false
 			}
 		}

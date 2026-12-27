@@ -19,14 +19,20 @@ type checkedDiscovery struct {
 // discovery per application and runtime faults on their own revision so a
 // settings change never reorders diagnostics in a frozen usage query.
 type sourceDiagnostics struct {
-	mimoRuntimeRevision  uint64
-	mimoFaults           []SourceFault
-	round                uint64
-	collected            map[model.AgentKind]checkedDiscovery
-	observed             map[model.AgentKind]SourceStatus
-	noticeRevision       uint64
-	zcodeRuntimeRevision uint64
-	zcodeFaults          []SourceFault
+	mimoRuntimeRevision     uint64
+	mimoFaults              []SourceFault
+	round                   uint64
+	collected               map[model.AgentKind]checkedDiscovery
+	observed                map[model.AgentKind]SourceStatus
+	noticeRevision          uint64
+	zcodeRuntimeRevision    uint64
+	zcodeFaults             []SourceFault
+	qoderRuntimeRevision    uint64
+	qoderFaults             []SourceFault
+	qoderCNRuntimeRevision  uint64
+	qoderCNFaults           []SourceFault
+	openCodeRuntimeRevision uint64
+	openCodeFaults          []SourceFault
 }
 
 func (s *Service) updateSourceDiagnostics(dataDir string, current *CollectionSnapshot) *collectionstatus.SourceDiagnosticsChange {
@@ -62,6 +68,30 @@ func (s *Service) updateSourceDiagnostics(dataDir string, current *CollectionSna
 				state.zcodeFaults = slices.Clone(current.zcodeFaults)
 			}
 			current.zcodeRuntimeRevision = state.zcodeRuntimeRevision
+		}
+		if row.Agent == model.Qoder {
+			if !known || !slices.Equal(state.qoderFaults, current.qoderFaults) {
+				changed = true
+				state.qoderRuntimeRevision++
+				state.qoderFaults = slices.Clone(current.qoderFaults)
+			}
+			current.qoderRuntimeRevision = state.qoderRuntimeRevision
+		}
+		if row.Agent == model.QoderCN {
+			if !known || !slices.Equal(state.qoderCNFaults, current.qoderCNFaults) {
+				changed = true
+				state.qoderCNRuntimeRevision++
+				state.qoderCNFaults = slices.Clone(current.qoderCNFaults)
+			}
+			current.qoderCNRuntimeRevision = state.qoderCNRuntimeRevision
+		}
+		if row.Agent == model.OpenCode {
+			if !known || !slices.Equal(state.openCodeFaults, current.openCodeFaults) {
+				changed = true
+				state.openCodeRuntimeRevision++
+				state.openCodeFaults = slices.Clone(current.openCodeFaults)
+			}
+			current.openCodeRuntimeRevision = state.openCodeRuntimeRevision
 		}
 	}
 	current.discoveryRows = nil
@@ -118,12 +148,15 @@ func (s *Service) readSourceStatuses(ctx context.Context, opts SummaryOptions, c
 	// Pair this discovery walk with the runtime state at its start. A
 	// newer collection may know about a source this walk did not see.
 	var revision, noticeRevision, round uint64
-	var faults, miMoFaults []SourceFault
-	var miMoRevision uint64
+	var faults, miMoFaults, qoderFaults, qoderCNFaults, openCodeFaults []SourceFault
+	var miMoRevision, qoderRevision, qoderCNRevision, openCodeRevision uint64
 	s.mu.Lock()
 	if state := s.sourceStates[opts.DataDir]; state != nil {
 		miMoRevision, miMoFaults = state.mimoRuntimeRevision, slices.Clone(state.mimoFaults)
 		revision, faults = state.zcodeRuntimeRevision, slices.Clone(state.zcodeFaults)
+		qoderRevision, qoderFaults = state.qoderRuntimeRevision, slices.Clone(state.qoderFaults)
+		qoderCNRevision, qoderCNFaults = state.qoderCNRuntimeRevision, slices.Clone(state.qoderCNFaults)
+		openCodeRevision, openCodeFaults = state.openCodeRuntimeRevision, slices.Clone(state.openCodeFaults)
 		noticeRevision, round = state.noticeRevision, state.round
 	}
 	s.mu.Unlock()
@@ -153,6 +186,15 @@ func (s *Service) readSourceStatuses(ctx context.Context, opts SummaryOptions, c
 		case model.MiMo:
 			rows[i].MiMoRuntimeRevision = miMoRevision
 			current = miMoFaults
+		case model.Qoder:
+			rows[i].QoderRuntimeRevision = qoderRevision
+			current = qoderFaults
+		case model.QoderCN:
+			rows[i].QoderRuntimeRevision = qoderCNRevision
+			current = qoderCNFaults
+		case model.OpenCode:
+			rows[i].OpenCodeRuntimeRevision = openCodeRevision
+			current = openCodeFaults
 		default:
 			continue
 		}
@@ -161,7 +203,7 @@ func (s *Service) readSourceStatuses(ctx context.Context, opts SummaryOptions, c
 		}
 		for _, fault := range current {
 			for _, root := range stage.Resolved.Roots {
-				if root.App == rows[i].Agent && root.SelectedForCollection() && (fault.Path == "" || strings.EqualFold(filepath.Clean(fault.Path), filepath.Clean(root.DiscoveryPath()))) {
+				if root.App == rows[i].Agent && root.SelectedForCollection() && faultMatchesRoot(fault.Path, root.DiscoveryPath()) {
 					rows[i].Diagnostics = append(rows[i].Diagnostics, fault)
 					break
 				}
@@ -169,4 +211,17 @@ func (s *Service) readSourceStatuses(ctx context.Context, opts SummaryOptions, c
 		}
 	}
 	return rows, nil
+}
+
+func faultMatchesRoot(faultPath, rootPath string) bool {
+	if faultPath == "" {
+		return true
+	}
+	cleanFault := filepath.Clean(faultPath)
+	cleanRoot := filepath.Clean(rootPath)
+	if strings.EqualFold(cleanFault, cleanRoot) {
+		return true
+	}
+	rel, err := filepath.Rel(cleanRoot, cleanFault)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && filepath.IsLocal(rel)
 }

@@ -29,9 +29,20 @@ const portScaleEnv = "TOKENSCOPE_SYNTHETIC_SCALE"
 
 var portFrozenClock = time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
 
+// Only parallelize fixtures with private databases, sources and services.
+// Keep each upgrade or reimport sequence in order, and keep opt-in scale
+// measurements and process-wide heap samples serial.
+func parallelPortFixture(t *testing.T) {
+	t.Helper()
+	if os.Getenv(portScaleEnv) != "1" {
+		t.Parallel()
+	}
+}
+
 // Baseline perf_synthetic_rounds.rs: 40 source files, 12,000 requests,
 // one true cold collection followed by three fresh warm rounds.
 func TestPortSyntheticColdWarmRounds(t *testing.T) {
+	parallelPortFixture(t)
 	portCollectionScale(t, 4, 10, 300, 0, 0, 3)
 }
 

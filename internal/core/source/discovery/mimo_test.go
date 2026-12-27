@@ -57,6 +57,7 @@ func TestMiMoDiscovery(t *testing.T) {
 		}
 	}
 	v.Enabled = false
+	ctx.Env.XDGDataHome = "" // This probe only covers disabled MiMo paths.
 	ctx.Probe = func(p string) discovery.RootProbe {
 		if filepath.Ext(p) == ".db" || filepath.Ext(p) == ".sqlite" {
 			t.Fatalf("disabled probe %q", p)
