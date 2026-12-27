@@ -105,6 +105,8 @@ type EventRetraction struct {
 
 type WriteSummary struct {
 	OpenCodeConflicts          map[string]uint64
+	openCodeBlocked            map[string]bool
+	OpenCodeTotalsChanged      bool
 	MiMoConflicts              map[string]uint64
 	MiMoRepeated, MiMoRetained uint64
 	ImportCorrections

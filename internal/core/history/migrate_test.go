@@ -45,15 +45,15 @@ func TestFreshMigrationMatchesSQLcV9AndReopenDoesNotBackup(t *testing.T) {
 
 	tables := []string{"ccs_daily_usage", "event_aliases", "event_file_observations", "event_origins",
 		"history_meta", "import_runs", "source_files", "usage_events", "mimo_observations", "mimo_session_directories", "mimo_import_signatures", "mimo_workspaces", "mimo_source_signatures",
-		"antigravity_ide_groups", "antigravity_ide_group_responses"}
+		"antigravity_ide_groups", "antigravity_ide_group_responses", "opencode_session_totals"}
 	ddl := schemaObjects(t, db)
 	for _, table := range tables {
 		if _, ok := ddl[table]; !ok {
 			t.Errorf("missing table %s", table)
 		}
 	}
-	if len(ddl) != 24 {
-		t.Errorf("expected 15 tables and 9 explicit indexes, got %v", ddl)
+	if len(ddl) != 26 {
+		t.Errorf("expected 16 tables and 10 explicit indexes, got %v", ddl)
 	}
 	schemaFixture := openMigrationFixture(t, filepath.Join(root, "sqlc.db"))
 	execFixture(t, schemaFixture, sqlcSchema)
@@ -83,7 +83,7 @@ func TestMigrateV1V2V5V6V7V8PreservingFactsAndRecoverableBackup(t *testing.T) {
 	for _, tc := range []struct {
 		version int
 		high    string
-	}{{1, "1"}, {2, "42"}, {5, "73"}, {6, "73"}, {7, "73"}, {8, "73"}, {10, "73"}, {11, "73"}, {12, "73"}} {
+	}{{1, "1"}, {2, "42"}, {5, "73"}, {6, "73"}, {7, "73"}, {8, "73"}, {10, "73"}, {11, "73"}, {12, "73"}, {14, "73"}} {
 		t.Run(fmt.Sprintf("v%d", tc.version), func(t *testing.T) {
 			root := testutil.RecycledTempDir(t)
 			path := filepath.Join(root, "有单引号's-history", "history.db")
@@ -109,8 +109,12 @@ func TestMigrateV1V2V5V6V7V8PreservingFactsAndRecoverableBackup(t *testing.T) {
 						if tc.version >= 11 {
 							execFixture(t, db, "ALTER TABLE usage_events ADD COLUMN observed_requests INTEGER NOT NULL DEFAULT 0 CHECK (observed_requests >= 0); PRAGMA user_version=11")
 						}
-						if tc.version == 12 {
+						if tc.version >= 12 {
 							execFixture(t, db, "ALTER TABLE usage_events ADD COLUMN request_usage TEXT NOT NULL DEFAULT ''; PRAGMA user_version=12")
+						}
+						if tc.version == 14 {
+							execFixture(t, db, `ALTER TABLE usage_events ADD COLUMN codex_speed_tier TEXT NOT NULL DEFAULT '';
+        ALTER TABLE usage_events ADD COLUMN codex_reasoning_effort TEXT NOT NULL DEFAULT '';`+schemaV14+"PRAGMA user_version=14")
 						}
 					}
 				}

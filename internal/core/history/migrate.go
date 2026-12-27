@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 14
+	SchemaVersion    = 15
 	ParserRevision   = 3
 	IdentityRevision = 1
 )
@@ -240,7 +240,21 @@ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, maxEventIDKey, strconv.For
 	return err
 }
 
-var schemaMigrations = [...]string{schemaV1, schemaV2, schemaV3, schemaV4, "", schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, "", "", "", schemaV14}
+var schemaMigrations = [...]string{schemaV1, schemaV2, schemaV3, schemaV4, "", schemaV6, schemaV7, schemaV8, schemaV9, schemaV10, "", "", "", schemaV14, schemaV15}
+
+const schemaV15 = `
+CREATE TABLE IF NOT EXISTS opencode_session_totals (
+    session_id TEXT PRIMARY KEY NOT NULL,
+    source_file TEXT NOT NULL,
+    input_tokens TEXT NOT NULL,
+    output_tokens TEXT NOT NULL,
+    cache_write_tokens TEXT NOT NULL,
+    cache_read_tokens TEXT NOT NULL,
+    blocked INTEGER NOT NULL CHECK (blocked IN (0,1))
+);
+CREATE INDEX IF NOT EXISTS idx_opencode_session
+    ON usage_events(session_id) WHERE app='opencode';
+`
 
 const schemaV14 = `
 ALTER TABLE usage_events RENAME COLUMN codex_speed_tier TO speed_tier;

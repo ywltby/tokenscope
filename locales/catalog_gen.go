@@ -2840,11 +2840,41 @@ func (msgs Messages) OpenCodePartial(path string) string {
 	return Catalog.Format(msgs.locale, "openCodePartial", map[string]any{"path": path})
 }
 
-// OpenCodeCoverage says "OpenCode 部分用量无法核实到具体请求，仅统计可核实的明细。{path}"
+// OpenCodeMissingModel says "OpenCode 保存了这笔用量，但没有可核实的模型 ID。用量已计入，费用未知。"
+// in the language the app shows.
+func OpenCodeMissingModel() string { return In(i18n.Locale()).OpenCodeMissingModel() }
+
+// OpenCodeMissingModel says "OpenCode 保存了这笔用量，但没有可核实的模型 ID。用量已计入，费用未知。"
+// in the language of msgs.
+func (msgs Messages) OpenCodeMissingModel() string {
+	return Catalog.Format(msgs.locale, "openCodeMissingModel", nil)
+}
+
+// OpenCodeBalance says "其中 {count} 个 Token 仅见于 OpenCode …"
+// in the language the app shows.
+func OpenCodeBalance(count string) string { return In(i18n.Locale()).OpenCodeBalance(count) }
+
+// OpenCodeBalance says "其中 {count} 个 Token 仅见于 OpenCode …"
+// in the language of msgs.
+func (msgs Messages) OpenCodeBalance(count string) string {
+	return Catalog.Format(msgs.locale, "openCodeBalance", map[string]any{"count": count})
+}
+
+// OpenCodeUnpricedBalance says "OpenCode 会话差额缺少计价依据，未计入费用。"
+// in the language the app shows.
+func OpenCodeUnpricedBalance() string { return In(i18n.Locale()).OpenCodeUnpricedBalance() }
+
+// OpenCodeUnpricedBalance says "OpenCode 会话差额缺少计价依据，未计入费用。"
+// in the language of msgs.
+func (msgs Messages) OpenCodeUnpricedBalance() string {
+	return Catalog.Format(msgs.locale, "openCodeUnpricedBalance", nil)
+}
+
+// OpenCodeCoverage says "OpenCode 有部分记录无法核对，仅保留已核实的用量。{path}"
 // in the language the app shows.
 func OpenCodeCoverage(path string) string { return In(i18n.Locale()).OpenCodeCoverage(path) }
 
-// OpenCodeCoverage says "OpenCode 部分用量无法核实到具体请求，仅统计可核实的明细。{path}"
+// OpenCodeCoverage says "OpenCode 有部分记录无法核对，仅保留已核实的用量。{path}"
 // in the language of msgs.
 func (msgs Messages) OpenCodeCoverage(path string) string {
 	return Catalog.Format(msgs.locale, "openCodeCoverage", map[string]any{"path": path})

@@ -386,6 +386,16 @@ WHERE event_aliases.event_id = sqlc.arg(event_id) AND event_aliases.app = 'claud
       AND other.identity_value = sqlc.arg(new_value) AND other.event_id <> sqlc.arg(event_id)
   );
 
+-- name: ReadOpenCodeTotal :one
+SELECT * FROM opencode_session_totals WHERE session_id = ?;
+
+-- name: PutOpenCodeTotal :exec
+INSERT INTO opencode_session_totals(session_id,source_file,input_tokens,output_tokens,cache_write_tokens,cache_read_tokens,blocked)
+VALUES (?,?,?,?,?,?,?)
+ON CONFLICT(session_id) DO UPDATE SET
+    source_file=excluded.source_file, input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens,
+    cache_write_tokens=excluded.cache_write_tokens, cache_read_tokens=excluded.cache_read_tokens, blocked=excluded.blocked;
+
 -- name: ListOpenCodeCompression :many
 SELECT * FROM usage_events WHERE app='opencode'
 AND (record_id GLOB 'c:*' OR record_id GLOB 'z:*');

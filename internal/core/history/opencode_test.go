@@ -57,3 +57,53 @@ func TestOpenCodeAtomicCompactionReplacement(t *testing.T) {
 	}
 	check("new", 2, 2)
 }
+
+func TestOpenCodeSessionTotalsRollbackAndOverflow(t *testing.T) {
+	db, ctx := openFixtureHistory(t)
+	key := SourceFileKey{App: model.OpenCode, Root: "/fixture", Path: "/fixture/opencode.db"}
+	f := SourceFileRecord{Key: key, Fingerprint: "before", OpenCodeCounters: []model.OpenCodeCounter{
+		{SessionID: "a", Tokens: model.TokenCounts{Output: ^uint64(0) - 1}},
+		{SessionID: "b", Tokens: model.TokenCounts{Output: 5}},
+	}}
+	write := func() error {
+		_, err := db.WriteCollectedWithRegistrations(ctx, nil, nil, []SourceFileRecord{f})
+		return err
+	}
+	verify := func(gen uint64, amount string) {
+		t.Helper()
+		read, err := db.ReadSnapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		if g, err := read.Generation(ctx); err != nil || g != gen {
+			t.Fatalf("generation %d %v", g, err)
+		}
+		if b, conflict, err := read.OpenCodeBalance(ctx); err != nil || conflict != "" || b.Total().String() != amount {
+			t.Fatalf("balance %v %q %v", b, conflict, err)
+		}
+	}
+	if err := write(); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(); err != nil {
+		t.Fatal(err)
+	}
+	verify(1, "18446744073709551619")
+	if _, err := db.db.ExecContext(ctx, `CREATE TRIGGER reject_opencode_totals BEFORE INSERT ON source_files BEGIN SELECT RAISE(ABORT,'registration failed'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	f.Fingerprint = "after"
+	f.OpenCodeCounters[1].Tokens.Output++
+	if err := write(); err == nil {
+		t.Fatal("expected failure")
+	}
+	verify(1, "18446744073709551619")
+	if _, err := db.db.ExecContext(ctx, "DROP TRIGGER reject_opencode_totals"); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(); err != nil {
+		t.Fatal(err)
+	}
+	verify(2, "18446744073709551620")
+}

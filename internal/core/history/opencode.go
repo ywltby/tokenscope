@@ -45,7 +45,11 @@ func classifyOpenCode(row Row, w EventWrite) storedWriteDecision {
 	return d
 }
 
-func (s *WriteSummary) openCodeConflict(path string) {
+func (s *WriteSummary) openCodeConflict(path, sid string) {
+	if s.openCodeBlocked == nil {
+		s.openCodeBlocked = map[string]bool{}
+	}
+	s.openCodeBlocked[sid] = true
 	if s.OpenCodeConflicts == nil {
 		s.OpenCodeConflicts = map[string]uint64{}
 	}
@@ -118,7 +122,7 @@ func writeOpenCode(ctx context.Context, q *sqlcgen.Queries, writes []EventWrite,
 				}
 			}
 			if sums[group{sid, w.SourceFile}] != total {
-				summary.openCodeConflict(w.SourceFile)
+				summary.openCodeConflict(w.SourceFile, *w.SessionID)
 				continue
 			}
 			for _, row := range rows {

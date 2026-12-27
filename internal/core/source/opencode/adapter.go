@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	ParseRevision       = "opencode-sqlite-v1"
+	ParseRevision       = "opencode-sqlite-v2"
 	MaxEvents           = 200_000
 	MaxBytes      int64 = 128 << 20
 )
@@ -37,14 +37,15 @@ type Result struct {
 	SizeBytes    uint64
 	StagedBytes  int64
 	Unattributed bool
+	Counters     []model.OpenCodeCounter
 }
 
 type identity struct{ session, id string }
 type record struct {
 	identity
-	created, updated                         int64
-	raw, kind, name, variant, dir, root, cwd string
-	terminal, legacy, invalid, inherited     bool
+	created, updated                             int64
+	raw, kind, name, variant, dir, root, cwd     string
+	terminal, legacy, invalid, inherited, failed bool
 }
 type reader struct {
 	Result
@@ -54,7 +55,7 @@ type reader struct {
 	messages    map[identity]record
 	compression map[string]model.TokenCounts
 	projected   map[string]model.TokenCounts
-	totals      map[string]model.TokenCounts
+	blocked     map[string]bool
 }
 
 func Read(ctx context.Context, path, acceptanceRoot string, remainingEvents int, remainingBytes int64) (Result, error) {
@@ -70,7 +71,7 @@ func Read(ctx context.Context, path, acceptanceRoot string, remainingEvents int,
 	r := reader{
 		limit: min(remainingEvents, MaxEvents), budget: min(remainingBytes, MaxBytes),
 		messages: make(map[identity]record), compression: make(map[string]model.TokenCounts),
-		projected: make(map[string]model.TokenCounts), totals: make(map[string]model.TokenCounts),
+		projected: make(map[string]model.TokenCounts), blocked: make(map[string]bool),
 	}
 	err := sqliteengine.WithProtectedSnapshot(ctx, path, sqliteengine.FreezeOptions{ExactPath: true, AllowLiveWAL: true}, func(s *sqliteengine.Snapshot, info sqliteengine.ProtectedSnapshotInfo) error {
 		r.path, r.SizeBytes = info.Key, info.SizeBytes
@@ -90,19 +91,15 @@ func Read(ctx context.Context, path, acceptanceRoot string, remainingEvents int,
 	for sid, want := range r.projected {
 		if exceeds(want, r.compression[sid]) {
 			r.Unattributed = true
+			r.blocked[sid] = true
 		}
 	}
-	// Session counters are a coverage check only. They cannot identify a request.
-	actual := make(map[string]model.TokenCounts)
-	for _, e := range r.Events {
-		sum, err := actual[e.SessionID].CheckedAdd(e.TokenCounts())
-		if err != nil {
-			return Result{}, err
-		}
-		actual[e.SessionID] = sum
-	}
-	for sid, want := range r.totals {
-		if exceeds(want, actual[sid]) {
+	// The frozen history query subtracts all retained facts, not just the
+	// subset still visible in this copy. Never put a counter in Events.
+	for i := range r.Counters {
+		c := &r.Counters[i]
+		if r.blocked[c.SessionID] {
+			c.Blocked = true
 			r.Unattributed = true
 		}
 	}
@@ -119,6 +116,11 @@ func Read(ctx context.Context, path, acceptanceRoot string, remainingEvents int,
 	enc := json.NewEncoder(h)
 	if err := enc.Encode(r.Stats); err != nil {
 		return Result{}, err
+	}
+	for i := range r.Counters {
+		if err := enc.Encode(&r.Counters[i]); err != nil {
+			return Result{}, err
+		}
 	}
 	for i := range r.Events {
 		if err := ctx.Err(); err != nil {
@@ -156,6 +158,11 @@ type usage struct {
 	Total *uint64 `json:"total"`
 }
 
+func (r *reader) invalidUsage(sid string) {
+	r.Stats.BadLines++
+	r.blocked[sid] = true
+}
+
 func (r *reader) tokens(m record) (model.TokenCounts, bool) {
 	var u usage
 	if m.raw == "" || m.raw == "null" {
@@ -163,7 +170,7 @@ func (r *reader) tokens(m record) (model.TokenCounts, bool) {
 		return model.TokenCounts{}, false
 	}
 	if jsonv2.Unmarshal([]byte(m.raw), &u) != nil || u.Input == nil || u.Output == nil || u.Reasoning == nil || u.Cache.Read == nil || u.Cache.Write == nil {
-		r.Stats.BadLines++
+		r.invalidUsage(m.session)
 		return model.TokenCounts{}, false
 	}
 	c := model.TokenCounts{Input: *u.Input, Output: *u.Output, CacheRead: *u.Cache.Read, CacheWrite: *u.Cache.Write}
@@ -171,6 +178,7 @@ func (r *reader) tokens(m record) (model.TokenCounts, bool) {
 	// exact total disambiguates those rows. Never assign a remainder to output.
 	if m.legacy && *u.Reasoning > 0 {
 		if u.Total == nil {
+			r.blocked[m.session] = true
 			r.Unattributed = true
 			return model.TokenCounts{}, false
 		}
@@ -181,10 +189,11 @@ func (r *reader) tokens(m record) (model.TokenCounts, bool) {
 	var err error
 	c.Output, err = model.CheckedAddU64(c.Output, *u.Reasoning)
 	if err != nil || (model.UsageEvent{InputTokens: c.Input, OutputTokens: c.Output, CacheWriteTokens: c.CacheWrite, CacheReadTokens: c.CacheRead}).ValidateBuckets() != nil {
-		r.Stats.BadLines++
+		r.invalidUsage(m.session)
 		return model.TokenCounts{}, false
 	}
 	if n, _ := c.Total().Uint64(); m.legacy && *u.Reasoning > 0 && n != *u.Total {
+		r.blocked[m.session] = true
 		r.Unattributed = true
 		return model.TokenCounts{}, false
 	}
@@ -222,7 +231,7 @@ func (r *reader) emit(m record) error {
 		return nil
 	}
 	if m.invalid || !validID(m.id) || !validID(m.session) {
-		r.Stats.BadLines++
+		r.invalidUsage(m.session)
 		return nil
 	}
 	if !m.terminal {
@@ -230,7 +239,7 @@ func (r *reader) emit(m record) error {
 	}
 	ts, err := timeutil.TimestampFromUnixMillis(uint64(m.created))
 	if err != nil || m.created <= 0 || m.updated < 0 {
-		r.Stats.BadLines++
+		r.invalidUsage(m.session)
 		return nil
 	}
 	c, ok := r.tokens(m)

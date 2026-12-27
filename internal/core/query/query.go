@@ -62,6 +62,7 @@ type Prepared struct {
 	CacheDashboard                   bool
 	Warnings                         []string
 	RollupSelection                  aggregate.RollupSelection
+	OpenCodeBalance                  model.BigTokenCounts
 	// SelectRollups defers coverage work until Begin has verified the
 	// preceding transaction. ReuseRollups requires group-independent coverage.
 	SelectRollups           func() (aggregate.RollupSelection, error)

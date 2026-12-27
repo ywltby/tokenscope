@@ -637,7 +637,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 					continue
 				}
 				success := timeutil.FormatTimestampUTC(now)
-				registrations = append(registrations, history.SourceFileRecord{Key: key, Fingerprint: fp, SizeBytes: parsed.SizeBytes, ContextRevision: opencode.ParseRevision, LastSuccessUTC: &success, Stats: calcSourceStats(parsed.Stats)})
+				registrations = append(registrations, history.SourceFileRecord{Key: key, Fingerprint: fp, SizeBytes: parsed.SizeBytes, ContextRevision: opencode.ParseRevision, LastSuccessUTC: &success, Stats: calcSourceStats(parsed.Stats), OpenCodeCounters: parsed.Counters})
 				events = append(events, parsed.Events...)
 				continue
 			}
@@ -1001,7 +1001,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 	if err != nil {
 		return nil, err
 	}
-	out.Changed = written.Inserted+written.Updated+written.Deleted > 0
+	out.Changed = written.OpenCodeTotalsChanged || written.Inserted+written.Updated+written.Deleted > 0
 	out.SourceFingerprint = hex.EncodeToString(digest.Sum(nil))
 	for _, app := range sourceOrder {
 		stats := statsByAgent[app]

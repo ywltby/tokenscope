@@ -178,7 +178,7 @@ func (v *DashboardView) render(c *ui.Context, p theme.Tokens, m locales.Messages
 					ui.Column(c).FillWidth().Background(p.SurfaceSolid).Radius(10).Border(1, p.Separator).
 						Padding(8, 10).Children(func() { trend.Plot(c.Key("chart-plot")) })
 				})
-			} else if dash.Query.QueryID != "" && dash.SummaryError == nil {
+			} else if dash.Query.QueryID != "" && dash.SummaryError == nil && dash.Summary.Totals.SessionBalance.Total().IsZero() {
 				components.Card(c.Key("empty"), p, components.CardOptions{}, func() {
 					title, hint := m.EmptyUsage(), m.EmptyHint()
 					if len(v.spec.Options.DisabledApps.Enabled(nil)) == 0 {
@@ -467,7 +467,7 @@ func percentage(num, den bigint.BigUint) float64 {
 
 func (v *DashboardView) hero(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, d controller.Dashboard, colors [4]ui.Color) {
 	g := d.Summary.Totals
-	hasResult := len(d.Summary.DataGroups()) != 0
+	hasResult := len(d.Summary.DataGroups()) != 0 || !g.SessionBalance.Total().IsZero()
 	if d.Preview != nil {
 		g, hasResult = *d.Preview, true
 	}
@@ -480,6 +480,12 @@ func (v *DashboardView) hero(c *ui.Context, p theme.Tokens, m locales.Messages, 
 		tokenUnit = format.SummaryTokenUnit(raw, displayLocale(lang))
 		if tokenUnit == "tokens" {
 			tokenUnit = ""
+		}
+		if amount := g.SessionBalance.Total(); !amount.IsZero() {
+			if tokenUnit != "" {
+				tokenUnit += "\n"
+			}
+			tokenUnit += m.OpenCodeBalance(format.TokenCount(amount))
 		}
 		requestText = format.Count(g.Requests)
 		if !prompt.IsZero() {

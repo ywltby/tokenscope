@@ -186,6 +186,9 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err != nil {
 		return WriteSummary{}, err
 	}
+	if err := writeOpenCodeTotals(ctx, q, files, &summary); err != nil {
+		return WriteSummary{}, err
+	}
 	mimoChanged, err := writeMiMo(ctx, q, mimo, gen, mimoBackup, &summary)
 	if err != nil {
 		return WriteSummary{}, err
@@ -221,7 +224,7 @@ func (d *DB) WriteCollectedWithRegistrations(ctx context.Context, writes []Event
 	if err := touchCollectedFilesInTx(ctx, q, files, summary.ZCodeConflicts, d.utcNow); err != nil {
 		return WriteSummary{}, err
 	}
-	if ocChanged || mimoChanged || wrote || observed || dshChanged || zcodeChanged || ideGroupsChanged || summary.Deleted != 0 || upgradeMessages || len(claude.members) != 0 {
+	if summary.OpenCodeTotalsChanged || ocChanged || mimoChanged || wrote || observed || dshChanged || zcodeChanged || ideGroupsChanged || summary.Deleted != 0 || upgradeMessages || len(claude.members) != 0 {
 		if err := bumpGeneration(ctx, q); err != nil {
 			return WriteSummary{}, err
 		}
@@ -603,7 +606,7 @@ func writeEventsWithProof(ctx context.Context, q *sqlcgen.Queries, writes []Even
 				changed = true
 			case Conflict:
 				if w.App == model.OpenCode {
-					summary.openCodeConflict(w.SourceFile)
+					summary.openCodeConflict(w.SourceFile, *w.SessionID)
 					continue
 				}
 				if w.App == model.MiMo {

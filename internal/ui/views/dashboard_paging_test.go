@@ -87,6 +87,35 @@ func TestPartialModelUsageTooltips(t *testing.T) {
 	}
 }
 
+func TestOpenCodeBalanceTooltip(t *testing.T) {
+	var d controller.Dashboard
+	d.Query.QueryID = "opencode-balance"
+	d.Summary.By = aggregate.ByDay
+	d.Summary.Groups = []aggregate.Group{{Key: "2026-12-27", Tokens: model.TokenCounts{Input: 11, Output: 7}.ToBig(), Requests: 1}}
+	d.Summary.Totals = aggregate.Group{Requests: 1, Tokens: model.TokenCounts{Input: 21, Output: 9, CacheRead: 8}.ToBig(), SessionBalance: model.TokenCounts{Input: 10, Output: 2, CacheRead: 8}.ToBig()}
+	var v DashboardView
+	tt := newViewTester(func(c *ui.Context) {
+		lang := c.Locale()
+		v.aggregation(c, theme.Palette(false), locales.In(lang), lang, false, d, &Business{}, 620)
+	}, 980, 620)
+	for _, lang := range []string{"zh-Hans", "en"} {
+		tt.SetLocale(lang)
+		tt.Frame()
+		m := locales.In(lang)
+		for _, tc := range []struct{ label, hint string }{{"29", m.OpenCodeBalance("18")}, {"9", m.OpenCodeBalance("2")}, {"8", m.OpenCodeBalance("8")}, {"11", ""}, {"7", ""}} {
+			n, ok := tt.AccessByRole(ui.RoleText, tc.label)
+			if !ok || n.Description != tc.hint {
+				t.Fatalf("%s %q: %q want %q", lang, tc.label, n.Description, tc.hint)
+			}
+			tt.Move(n.Bounds.X+n.Bounds.W/2, n.Bounds.Y+n.Bounds.H/2)
+			tt.Advance(time.Second)
+			if tc.hint != "" && !tt.HasText(tc.hint) {
+				t.Fatalf("tooltip %s: %v", tc.label, tt.Texts())
+			}
+		}
+	}
+}
+
 func TestQoderRequestUsageShowsFullAndInputOnlyRows(t *testing.T) {
 	const table = "Request details"
 	var d controller.Dashboard
@@ -124,6 +153,7 @@ func TestModelTooltipUsesOnlyRecordedSettings(t *testing.T) {
 		{Agent: model.ClaudeCode, RowID: "6", Model: "raw/claude", RequestSettings: model.RequestSettings{SpeedTier: "Fast", ReasoningEffort: "max"}},
 		{Agent: model.DeepSeekHarness, RowID: "7", Model: "raw/deepseek", RequestSettings: model.RequestSettings{ReasoningEffort: "high"}},
 		{Agent: model.OpenCode, RowID: "8", Model: "raw/OC-v1", RequestSettings: model.RequestSettings{ReasoningEffort: "medium"}},
+		{Agent: model.OpenCode, RowID: "9", Model: model.UnknownModel, ModelMissing: true},
 	}
 	d.Events.Total = uint64(len(d.Events.Rows))
 	var v DashboardView
@@ -141,7 +171,7 @@ func TestModelTooltipUsesOnlyRecordedSettings(t *testing.T) {
 			{"raw/gpt-5", both}, {"only-tier", m.RequestSpeedTier("Ultrafast")},
 			{"only-effort", m.RequestReasoningEffort("persistent")}, {"older", ""}, {"other", ""},
 			{"raw/claude", m.RequestSpeedTier("Fast") + "\n" + m.RequestReasoningEffort("max")}, {"raw/deepseek", m.RequestReasoningEffort("high")},
-			{"raw/OC-v1", m.RequestReasoningEffort("medium")},
+			{"raw/OC-v1", m.RequestReasoningEffort("medium")}, {m.UnknownModel(), m.OpenCodeMissingModel()},
 		} {
 			n, ok := tt.AccessByRole(ui.RoleText, tc.label)
 			if !ok || n.Description != tc.hint {

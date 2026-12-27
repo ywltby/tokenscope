@@ -77,7 +77,7 @@ DeepSeek Harness 启用时，应用只读扫描 `~/.dsh/sessions`、`DSH_HOME` �
 
 ZCode 来源默认读取 `~/.zcode/cli/db/db.sqlite` 中的 `model_usage` 请求账本。启用后，本软件按需只读访问数据库页，校验 WAL 中已提交的修改，仅保留统计所需的精简用量、项目及来源证据。早期只有消息记录的会话可能缺少用量；缓存、重试和错误状态会影响与其他软件的请求数对比。具体读取范围见[隐私政策](privacy.md)。
 
-OpenCode 启用时，本软件以只读快照核对本地 `opencode.db`、通道库和已配置的 SQLite 文件（包括 `OPENCODE_DB`）中的请求、模型、思考等级和用量，去除重复记录。会话累计和明细可能不一致，统计以可核实的请求为准。具体范围见[隐私政策](privacy.md)。
+OpenCode 启用时，本软件以只读快照核对本地 `opencode.db`、通道库和已配置的 SQLite 文件（包括 `OPENCODE_DB`）中的请求、模型、思考等级和用量，去除重复记录。会话累计与明细可能不一致。可核实的会话差额仅计入全部时间总量和对应应用合计，不增加请求数或估算费用。具体范围见[隐私政策](privacy.md)。
 
 Qoder 与 Qoder CN 启用时，本软件只读扫描 `~/.qoder/projects`、`~/.qoder-cn/projects` 及已配置目录中的 `state.json` 会话账本，读取同级 `<session>.jsonl` 中核对主会话请求数、原始模型 ID 与逐次用量所需的元数据，并在需要校验项目摘要时读取目录字段，同时在进程内只读提取已安装 `qoder-worker-runtime*.mjs` 中的主密钥以完成解密；不启动第三方客户端，不保存主密钥、`credits`、转写请求标识或对话正文。未能确认的路由代号只用于展示。具体读取范围见[隐私政策](privacy.md)。
 

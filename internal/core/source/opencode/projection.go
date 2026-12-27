@@ -80,20 +80,49 @@ func (r *reader) project(s *sqliteengine.Snapshot) error {
 	if err := r.messagesFrom(s, "session_message", v2, sess, tables[sess], tables["project"]); err != nil {
 		return err
 	}
-	if tables[sess].has("tokens_input", "tokens_output", "tokens_reasoning", "tokens_cache_write", "tokens_cache_read") {
-		err := s.ForEachRow("SELECT id,tokens_input,tokens_output,tokens_reasoning,tokens_cache_write,tokens_cache_read FROM main."+sess, nil, func(row *sqlite3.Stmt) error {
-			var v [5]uint64
-			for i := range v {
-				if row.ColumnType(i+1) != sqlite3.INTEGER || row.ColumnInt64(i+1) < 0 {
-					return nil
-				}
-				v[i] = uint64(row.ColumnInt64(i + 1))
+	if sess == "session_v2" {
+		// Missing fields must invalidate an older counter for the same session.
+		fields := "NULL,NULL,NULL,NULL,NULL,1"
+		haveTotals := tables[sess].has("tokens_input", "tokens_output", "tokens_reasoning", "tokens_cache_write", "tokens_cache_read")
+		if haveTotals && tables[sess]["fork_session_id"] {
+			fields = "tokens_input,tokens_output,tokens_reasoning,tokens_cache_write,tokens_cache_read,fork_session_id IS NOT NULL"
+		}
+		err := s.ForEachRow("SELECT id,"+fields+" FROM main.session_v2 ORDER BY id", nil, func(row *sqlite3.Stmt) error {
+			sid := textAt(row, 0)
+			if !validID(sid) {
+				r.Stats.BadLines++
+				return nil
 			}
-			sid := row.ColumnText(0)
 			if err := r.reserve(record{identity: identity{session: sid}}); err != nil {
 				return err
 			}
-			r.totals[sid] = model.TokenCounts{Input: v[0], Output: v[1] + v[2], CacheWrite: v[3], CacheRead: v[4]}
+			if !haveTotals {
+				// Older layouts do not promise any session total. Keep them quiet
+				// unless a partial counter schema indicates an incomplete copy.
+				cols := tables[sess]
+				if cols["tokens_input"] || cols["tokens_output"] || cols["tokens_reasoning"] || cols["tokens_cache_write"] || cols["tokens_cache_read"] {
+					r.Unattributed = true
+				}
+				r.Counters = append(r.Counters, model.OpenCodeCounter{SessionID: sid, Blocked: true})
+				return nil
+			}
+			c := model.OpenCodeCounter{SessionID: sid, Blocked: intAt(row, 6) != 0}
+			if c.Blocked {
+				r.Unattributed = true
+			}
+			var v [5]uint64
+			for i := range v {
+				n := intAt(row, i+1)
+				if n < 0 {
+					r.Unattributed = true
+					c.Blocked = true
+					break
+				}
+				v[i] = uint64(n)
+			}
+			// Each component is a nonnegative signed SQLite integer.
+			c.Tokens = model.TokenCounts{Input: v[0], Output: v[1] + v[2], CacheWrite: v[3], CacheRead: v[4]}
+			r.Counters = append(r.Counters, c)
 			return nil
 		})
 		if err != nil {
@@ -183,7 +212,7 @@ func (r *reader) messagesFrom(s *sqliteengine.Snapshot, name string, msg columns
 		}
 		if kind == "compaction" {
 			status := textAt(row, 12)
-			m.kind, m.terminal = "c:", status == "completed" || status == "failed"
+			m.kind, m.terminal, m.failed = "c:", status == "completed" || status == "failed", status == "failed"
 		}
 		if err := r.reserve(m); err != nil {
 			return err

@@ -123,6 +123,17 @@ CREATE TABLE IF NOT EXISTS mimo_session_directories (
     directory TEXT NOT NULL,
     PRIMARY KEY (source_id, session_id)
 );
+CREATE TABLE IF NOT EXISTS opencode_session_totals (
+    session_id TEXT PRIMARY KEY NOT NULL,
+    source_file TEXT NOT NULL,
+    input_tokens TEXT NOT NULL,
+    output_tokens TEXT NOT NULL,
+    cache_write_tokens TEXT NOT NULL,
+    cache_read_tokens TEXT NOT NULL,
+    blocked INTEGER NOT NULL CHECK (blocked IN (0,1))
+);
+CREATE INDEX IF NOT EXISTS idx_opencode_session
+    ON usage_events(session_id) WHERE app='opencode';
 CREATE INDEX IF NOT EXISTS idx_usage_time
     ON usage_events(ts_seconds, ts_nanos, id);
 CREATE INDEX IF NOT EXISTS idx_usage_app_time

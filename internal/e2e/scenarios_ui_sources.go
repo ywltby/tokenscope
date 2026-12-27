@@ -271,6 +271,9 @@ func uiSourcePaths(c *Case) error {
 	if err = checkOpenCode(s); err != nil {
 		return err
 	}
+	if err = businessHoverSettings(s, "120", "Includes 30 tokens reported only in OpenCode session totals. They count toward all-time and app totals but cannot be attributed to requests, dates, models or projects.", "opencode-balance"); err != nil {
+		return err
+	}
 	if err = businessHoverSettings(s, "fixture-open", "Reasoning effort  high", "opencode-settings"); err != nil {
 		return err
 	}

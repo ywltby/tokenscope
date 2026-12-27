@@ -320,5 +320,6 @@ func (s *Snapshot) finishAggregate(state *aggregate.State) (aggregate.Aggregated
 			return aggregate.Aggregated{}, err
 		}
 	}
+	state.SetOpenCodeBalance(s.prepared.OpenCodeBalance)
 	return state.Finish()
 }

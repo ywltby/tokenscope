@@ -159,6 +159,16 @@ type MimoWorkspace struct {
 	ZeroCwd    string
 }
 
+type OpencodeSessionTotal struct {
+	SessionID        string
+	SourceFile       string
+	InputTokens      string
+	OutputTokens     string
+	CacheWriteTokens string
+	CacheReadTokens  string
+	Blocked          int64
+}
+
 type SourceFile struct {
 	ID                      int64
 	App                     string

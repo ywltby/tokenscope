@@ -2152,6 +2152,37 @@ func (q *Queries) PutMiMoWorkspace(ctx context.Context, arg PutMiMoWorkspacePara
 	return result.RowsAffected()
 }
 
+const putOpenCodeTotal = `-- name: PutOpenCodeTotal :exec
+INSERT INTO opencode_session_totals(session_id,source_file,input_tokens,output_tokens,cache_write_tokens,cache_read_tokens,blocked)
+VALUES (?,?,?,?,?,?,?)
+ON CONFLICT(session_id) DO UPDATE SET
+    source_file=excluded.source_file, input_tokens=excluded.input_tokens, output_tokens=excluded.output_tokens,
+    cache_write_tokens=excluded.cache_write_tokens, cache_read_tokens=excluded.cache_read_tokens, blocked=excluded.blocked
+`
+
+type PutOpenCodeTotalParams struct {
+	SessionID        string
+	SourceFile       string
+	InputTokens      string
+	OutputTokens     string
+	CacheWriteTokens string
+	CacheReadTokens  string
+	Blocked          int64
+}
+
+func (q *Queries) PutOpenCodeTotal(ctx context.Context, arg PutOpenCodeTotalParams) error {
+	_, err := q.db.ExecContext(ctx, putOpenCodeTotal,
+		arg.SessionID,
+		arg.SourceFile,
+		arg.InputTokens,
+		arg.OutputTokens,
+		arg.CacheWriteTokens,
+		arg.CacheReadTokens,
+		arg.Blocked,
+	)
+	return err
+}
+
 const readEventObservations = `-- name: ReadEventObservations :many
 SELECT event_id, app, source_file, event_key, ts_seconds, ts_nanos, model_raw, model_identity, project_key, session_initial_cwd, event_cwd, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cache_write_5m, cache_write_1h, parser_revision, reasoning_effort FROM event_file_observations WHERE event_id=? ORDER BY source_file
 `
@@ -2277,6 +2308,25 @@ func (q *Queries) ReadMiMoSessionDirectory(ctx context.Context, arg ReadMiMoSess
 	var directory string
 	err := row.Scan(&directory)
 	return directory, err
+}
+
+const readOpenCodeTotal = `-- name: ReadOpenCodeTotal :one
+SELECT session_id, source_file, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, blocked FROM opencode_session_totals WHERE session_id = ?
+`
+
+func (q *Queries) ReadOpenCodeTotal(ctx context.Context, sessionID string) (OpencodeSessionTotal, error) {
+	row := q.db.QueryRowContext(ctx, readOpenCodeTotal, sessionID)
+	var i OpencodeSessionTotal
+	err := row.Scan(
+		&i.SessionID,
+		&i.SourceFile,
+		&i.InputTokens,
+		&i.OutputTokens,
+		&i.CacheWriteTokens,
+		&i.CacheReadTokens,
+		&i.Blocked,
+	)
+	return i, err
 }
 
 const readSourceFile = `-- name: ReadSourceFile :one

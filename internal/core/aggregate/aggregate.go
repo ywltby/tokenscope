@@ -52,6 +52,7 @@ type Group struct {
 	// The compatibility footer can have the same key as a real model or
 	// project. This in-process marker never appears in exported JSON.
 	isTotal                  bool
+	SessionBalance           model.BigTokenCounts `json:"session_balance,omitzero"`
 	PartialUsage             bool                 `json:"partial_usage,omitempty"`
 	Key                      string               `json:"key"`
 	Label                    *string              `json:"label,omitempty"`
@@ -75,7 +76,7 @@ type Group struct {
 // UnpricedSources describes only tokens lacking an amount. A source can
 // contribute to the group without contributing any unpriced usage.
 func (g Group) UnpricedSources() (requests, rollups bool) {
-	if bigTokensZero(g.UnknownTokens) {
+	if bigTokensZero(g.UnknownTokens) || g.UnknownTokens.Total().Cmp(g.SessionBalance.Total()) == 0 {
 		return false, false
 	}
 	switch g.UnknownReason {
@@ -176,13 +177,14 @@ type coveredZone struct {
 // State consumes details before the chosen day-level rollups, in the
 // report's frozen visitation order. Do not mutate pricing during aggregation.
 type State struct {
-	by          GroupBy
-	tz          *time.Location
-	pricing     *pricing.Pricing
-	groups      map[string]groupState
-	unallocated model.BigTokenCounts
-	agents      []string
-	covered     []coveredZone
+	by             GroupBy
+	tz             *time.Location
+	pricing        *pricing.Pricing
+	groups         map[string]groupState
+	unallocated    model.BigTokenCounts
+	sessionBalance model.BigTokenCounts
+	agents         []string
+	covered        []coveredZone
 }
 
 func NewState(by GroupBy, tz *time.Location, p *pricing.Pricing) *State {
@@ -503,6 +505,25 @@ func ModelLabel(key, representative string, p *pricing.Pricing) string {
 	return p.FallbackModelLabel(representative)
 }
 
+// SetOpenCodeBalance includes only usage with no identifiable request.
+// Apply it once, outside cached detail blocks and any pricing calculations.
+func (s *State) SetOpenCodeBalance(balance model.BigTokenCounts) {
+	s.sessionBalance = balance
+	if s.by == ByAgent && !bigTokensZero(balance) {
+		key := model.OpenCode.String()
+		acc := s.groups[key]
+		acc.group.Key = key
+		s.remember(key, acc, "", model.OpenCode)
+	}
+}
+
+func (g *Group) includeBalance(b model.BigTokenCounts) {
+	g.SessionBalance = b
+	g.Tokens = g.Tokens.Add(b)
+	g.UnknownTokens = g.UnknownTokens.Add(b)
+	g.UnknownPricing = true
+}
+
 func (s *State) Finish() (Aggregated, error) {
 	if !s.by.valid() {
 		return Aggregated{}, fmt.Errorf("未知聚合维度 %q", s.by)
@@ -532,6 +553,9 @@ func (s *State) Finish() (Aggregated, error) {
 			}
 			g.Label = &label
 		}
+		if s.by == ByAgent && key == model.OpenCode.String() && !bigTokensZero(s.sessionBalance) {
+			g.includeBalance(s.sessionBalance)
+		}
 		if len(s.agents) < 2 {
 			g.Agents = nil
 		} else {
@@ -547,6 +571,13 @@ func (s *State) Finish() (Aggregated, error) {
 		rows = append(rows, g)
 	}
 	totals.PartialUsage = false
+	if !bigTokensZero(s.sessionBalance) {
+		if s.by == ByAgent {
+			totals.SessionBalance = s.sessionBalance
+		} else {
+			totals.includeBalance(s.sessionBalance)
+		}
+	}
 	if !bigTokensZero(s.unallocated) {
 		totals.Tokens = totals.Tokens.Add(s.unallocated)
 		totals.UnknownTokens = totals.UnknownTokens.Add(s.unallocated)

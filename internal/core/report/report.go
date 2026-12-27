@@ -300,6 +300,22 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 				Timezone: label, Range: query.NewRangeView(rng)})
 		}
 		apps := history.QueryApps{Agent: opts.Agent, Disabled: opts.DisabledApps}
+		var balance model.BigTokenCounts
+		if apps.Includes(model.OpenCode) && rng.Kind() == timeutil.RangeUnbounded && opts.Rollups != DetailOnly {
+			var conflict string
+			balance, conflict, err = p.read.OpenCodeBalance(call)
+			if err != nil {
+				_ = p.read.Close()
+				return query.Prepared{}, err
+			}
+			if conflict != "" {
+				local := *p.collection
+				local.Warnings = slices.Clone(local.Warnings)
+				local.openCodeFaults = slices.Clone(local.openCodeFaults)
+				local.addOpenCodeFault(conflict, FaultOpenCodeCoverage)
+				p.collection = &local
+			}
+		}
 		rollups, err := p.read.DailyRollups(call, apps)
 		if err != nil {
 			_ = p.read.Close()
@@ -328,8 +344,8 @@ func (s *Service) QueryBegin(ctx context.Context, opts SummaryOptions, collect b
 		return query.Prepared{Read: p.read, Pricing: p.collection.Pricing, PricingRevision: p.collection.PricingRevision,
 			MainFingerprint: p.collection.SourceFingerprint, AsOf: opts.AsOf, Timezone: loc, TZLabel: label, Range: rng, Agent: opts.Agent, DisabledApps: opts.DisabledApps,
 			By: opts.By, Auto: opts.Trigger == Auto, Warnings: warnings, PrefetchSummary: true,
-			CacheDashboard: s.cacheDashboard && p.cacheablePrices && opts.Rollups != DetailOnly,
-			SelectRollups:  selectCoverage, ReuseRollups: reuseCoverage,
+			CacheDashboard:  s.cacheDashboard && p.cacheablePrices && opts.Rollups != DetailOnly,
+			OpenCodeBalance: balance, SelectRollups: selectCoverage, ReuseRollups: reuseCoverage,
 			Collection:              preparedSummary{agent: collectionAgent(opts.Agent), collection: p.collection, warningSources: sources, pendingProxies: pending, historyOnly: p.historyOnly},
 			CollectionRetainedBytes: retained}, nil
 	})

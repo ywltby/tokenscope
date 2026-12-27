@@ -74,6 +74,9 @@ func groupCost(g aggregate.Group, m locales.Messages, lang string) components.Co
 	} else if g.SourceCostState == "absent" {
 		opts.Details = append(opts.Details, m.DailyCostsAbsent())
 	}
+	if !g.SessionBalance.Total().IsZero() {
+		opts.Details = append(opts.Details, m.OpenCodeUnpricedBalance())
+	}
 	requests, rollups := g.UnpricedSources()
 	if rollups {
 		opts.Details = append(opts.Details, m.UnpricedDailyUsage())
@@ -176,6 +179,13 @@ func (v *DashboardView) aggregation(c *ui.Context, p theme.Tokens, m locales.Mes
 		text := ui.Text(c, value).FillWidth().FontFeatures("tnum").TextAlign(ui.Center)
 		if col == groupNameColumn {
 			return components.SelectableLabelClicked(text)
+		}
+		if col >= groupInputColumn && col <= groupReadColumn {
+			balance := g.SessionBalance
+			values := [4]bigint.BigUint{totalInput(balance.Input, balance.CacheWrite, balance.CacheRead), balance.Output, balance.CacheWrite, balance.CacheRead}
+			if amount := values[col-groupInputColumn]; !amount.IsZero() {
+				text.Tooltip(m.OpenCodeBalance(format.TokenCount(amount)))
+			}
 		}
 		if !footer && g.PartialUsage && col >= groupInputColumn && col <= groupReadColumn {
 			if value == "—" {
@@ -350,7 +360,14 @@ func (v *DashboardView) details(c *ui.Context, p theme.Tokens, m locales.Message
 				}
 				text := ui.Text(c, cell(row, col)).FillWidth().FontFeatures("tnum").TextAlign(ui.Center)
 				if col == 2 && row.Rollup == nil && (row.Agent == model.Codex || row.Agent == model.ClaudeCode || row.Agent == model.DeepSeekHarness || row.Agent == model.OpenCode) {
-					text.Tooltip(requestSettingsHint(row.RequestSettings, m))
+					hint := requestSettingsHint(row.RequestSettings, m)
+					if row.Agent == model.OpenCode && row.ModelMissing {
+						if hint != "" {
+							hint += "\n"
+						}
+						hint += m.OpenCodeMissingModel()
+					}
+					text.Tooltip(hint)
 				}
 				if col >= 4 {
 					components.SelectableNumberClicked(text)

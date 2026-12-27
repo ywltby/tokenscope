@@ -165,6 +165,7 @@ func TestClaudeReimportRejectsUnprovenLegacyOwner(t *testing.T) {
 }
 
 func TestClaudeReimportPreviouslySplitSpelling(t *testing.T) {
+	parallelPortFixture(t)
 	base := testutil.RecycledTempDir(t)
 	for _, mode := range []string{"ccs", "first", "both", "missing", "same-generation", "changed", "missing-position"} {
 		t.Run(mode, func(t *testing.T) {
@@ -242,6 +243,7 @@ func TestClaudeReimportPreviouslySplitSpelling(t *testing.T) {
 }
 
 func TestClaudeReimportMultipleDonations(t *testing.T) {
+	parallelPortFixture(t)
 	base := testutil.RecycledTempDir(t)
 	for _, mode := range []string{"old", "late", "old-then-late", "incremental", "mixed", "ambiguous", "incomplete", "changed"} {
 		t.Run(mode, func(t *testing.T) {
@@ -361,6 +363,7 @@ func TestClaudeReimportLaterProxy(t *testing.T) {
 }
 
 func TestClaudeReimportChainedDonations(t *testing.T) {
+	parallelPortFixture(t)
 	base := testutil.RecycledTempDir(t)
 	for _, mode := range []string{"raw", "promoted", "missing-files", "later-batch", "bad-position", "incomplete", "abort"} {
 		t.Run(mode, func(t *testing.T) {
@@ -519,6 +522,7 @@ func TestClaudeReimportMovesCompleteGroupAtomically(t *testing.T) {
 }
 
 func TestClaudeReimportSeparateSources(t *testing.T) {
+	parallelPortFixture(t)
 	base := testutil.RecycledTempDir(t)
 	for _, mode := range []string{"proxy-first", "session-first", "stream", "stream-no-file", "stream-old", "stream-old-position", "stream-old-key", "donated", "changed-session", "missing-origin"} {
 		t.Run(mode, func(t *testing.T) {
