@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -59,6 +60,27 @@ func TestDashboardResumeFirstPageBeforeIndex(t *testing.T) {
 	if err != nil || raw == "" || strings.Contains(raw, orig.id) {
 		t.Fatalf("unexpected persisted dashboard: %v", err)
 	}
+	// A valid v6 checksum may describe two rows for the same free/paid model.
+	// Exercise the upgrade path without changing any of the source facts.
+	var old savedDashboard
+	if err := json.Unmarshal([]byte(raw), &old); err != nil {
+		t.Fatal(err)
+	}
+	p := &s.prepared
+	count, highest, err := p.Read.DashboardExtent(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := json.Marshal([]any{"dashboard-summary-v6", p.OpenCodeBalance, s.generation, count, highest, p.apps(), p.PricingRevision,
+		p.TZLabel, p.Timezone.String(), p.RollupSelection, old.Rows, old.RecordBytes, old.Groups})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Checksum = fmt.Sprintf("%x", sha256.Sum256(legacy))
+	previous, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
 	got, err := s.Aggregate(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +120,7 @@ func TestDashboardResumeFirstPageBeforeIndex(t *testing.T) {
 		t.Fatal("resume retained a lease")
 	}
 	for _, invalid := range []string{
+		string(previous),
 		strings.Replace(raw, "syntheticmodel", "wrongmodel", 1),
 		raw + strings.Repeat(" ", maxDashboardBytes),
 	} {

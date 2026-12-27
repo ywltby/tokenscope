@@ -41,6 +41,45 @@ func TestCanonicalModelKeyRejectsAmbiguousPublishers(t *testing.T) {
 	}
 }
 
+func TestFreeTierGroupingRequiresSameVersionCatalogEvidence(t *testing.T) {
+	for raw, want := range map[string]string{
+		"hy4flashfree":            "tencent/hy4flash",
+		"opencode/hy4flashfree":   "tencent/hy4flash",
+		"opencodego/hy4flashfree": "tencent/hy4flash",
+		"kenari/hy4flash:free":    "tencent/hy4flash",
+		"step5previewfree":        "stepfun/step5preview",
+	} {
+		if got, ok := Offline().CanonicalModelKey(raw); !ok || got != want {
+			t.Errorf("%s resolved to %q, want %q", raw, got, want)
+		}
+	}
+	for _, key := range []string{
+		"hy41flashfree", "hy4free", "hy4flash:thinking", "hy4flash:free:free",
+		"other/hy4flashfree", "~dynamic/hy4flashfree", "other//hy4flashfree",
+		"opencode/deepseekv41flashfree", "deepseekv4flashfree",
+	} {
+		if got, ok := Offline().CanonicalModelKey(key); ok {
+			t.Errorf("unverified version or channel %q joined %q", key, got)
+		}
+	}
+	// A display label cannot resolve conflicting publisher identities.
+	c := &NameCatalog{embedded: portSyntheticDisplayIndex([]Entry{
+		{ID: "a/demo", Name: "Demo"}, {ID: "b/demo", Name: "Demo"},
+	}, []Entry{
+		{ID: "one/demo-free", CanonicalID: "a/demo"},
+		{ID: "two/demo-free", CanonicalID: "b/demo"},
+	})}
+	if got, ok := c.CanonicalModelKey("demofree"); ok {
+		t.Fatalf("ambiguous free alias joined %q", got)
+	}
+	conflict := available(Entry{ID: "opencode/hy4-flash-free", CanonicalID: "other/hy4-flash"})
+	for _, key := range []string{"hy4flashfree", "opencode/hy4flashfree"} {
+		if got, ok := FromSnapshots(conflict, Snapshot{}).CanonicalModelKey(key); ok {
+			t.Errorf("conflict for %q joined %q", key, got)
+		}
+	}
+}
+
 func TestEmbeddedFrozenCatalog(t *testing.T) {
 	const sha = "74dea527b3a4887ade168483b683e796ea151d2307a1ce4ace2f05d0b2f40632"
 	if got := fmt.Sprintf("%x", sha256.Sum256(embeddedCatalogJSON)); got != sha || len(embeddedCatalogJSON) != 987553 {
