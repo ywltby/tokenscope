@@ -115,6 +115,7 @@ class ClassifyCase(unittest.TestCase):
 
     def test_config_and_gate_changes_fail_closed_to_full(self):
         for path in ("go.mod", "go.sum", "mygo.json", "sqlc.yaml", "build/installer.nsh",
+                     "build/installer-license.nsh", "scripts/build_installer.ps1",
                      "scripts/build-inputs.json", "scripts/pre_commit_checks.py",
                      "scripts/run_go_tests.py", "scripts/go_fixture_recycler.py",
                      ".github/workflows/ci.yml", ".githooks/pre-commit"):

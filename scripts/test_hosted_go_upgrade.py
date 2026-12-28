@@ -46,7 +46,7 @@ class HostedGoUpgradeCase(unittest.TestCase):
         for name in ("install-test", "release"):
             with self.subTest(workflow=name):
                 workflow = source(f".github/workflows/{name}.yml")
-                self.assertEqual(workflow.count("go tool mygo build -platform windows/amd64"), 1)
+                self.assertEqual(workflow.count("pwsh -NoProfile -File scripts/build_installer.ps1"), 1)
                 self.assertIn("verify_go_package.ps1", workflow)
                 self.assertIn("build/windows-amd64/tokenscope.exe", workflow)
                 self.assertIn("installer_name", workflow)

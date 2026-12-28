@@ -33,6 +33,7 @@ func privacyScenarios() map[string]scenarioFunc {
 		"privacy-revision6-consent":  privacyRevisionSix,
 		"privacy-revision11-consent": func(c *Case) error { return privacyReconsent(c, 11, "") },
 		"privacy-revision12-consent": func(c *Case) error { return privacyReconsent(c, 12, "") },
+		"privacy-revision13-consent": func(c *Case) error { return privacyReconsent(c, 13, "") },
 		"privacy-revision10-consent": func(c *Case) error { return privacyReconsent(c, 10, "") },
 		"privacy-revision9-consent":  func(c *Case) error { return privacyReconsent(c, 9, "") },
 		"privacy-revision8-consent":  func(c *Case) error { return privacyReconsent(c, 8, "") },
@@ -622,7 +623,7 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	if err := seedPrivacyClaude(c); err != nil {
 		return err
 	}
-	if revision == 11 || revision == 12 {
+	if revision >= 11 && revision <= 13 {
 		if err := seedPrivacyOpenCode(c); err != nil {
 			return err
 		}
@@ -761,7 +762,7 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	if err := privacyWaitBusiness(c, s); err != nil {
 		return err
 	}
-	if revision == 11 || revision == 12 {
+	if revision >= 11 && revision <= 13 {
 		if err := checkRevision12Sources(s); err != nil {
 			return err
 		}
@@ -824,7 +825,7 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 		}
 	}
 	var qoderBefore []privacyProjectionRow
-	if revision == 11 || revision == 12 {
+	if revision >= 11 && revision <= 13 {
 		if !slices.ContainsFunc(rows, func(e privacyTraceEntry) bool {
 			return e.Event == "source_file_read" && e.Agent == "opencode" && strings.EqualFold(e.Path, privacyOpenCodePath(c))
 		}) {
@@ -892,7 +893,7 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 	c.Record(fmt.Sprintf("revision%d_receipt", revision), map[string]any{"old_revision": revision, "new_revision": settings.PrivacyPolicyRevision, "trace": rows})
 	if shape != "junction" {
 		var verifyRestart func(*Session) error
-		if revision == 11 || revision == 12 {
+		if revision >= 11 && revision <= 13 {
 			verifyRestart = checkRevision12Sources
 		}
 		if revision == 9 {
@@ -913,7 +914,7 @@ func privacyReconsent(c *Case, revision int, shape string) error {
 		if err := keepFixtures(); err != nil {
 			return err
 		}
-		if revision == 11 || revision == 12 {
+		if revision >= 11 && revision <= 13 {
 			after, err := privacyQoderFacts(c)
 			if err != nil {
 				return err

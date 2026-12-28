@@ -18,7 +18,7 @@ import (
 
 const (
 	SettingsFormatRevision       = 9
-	PrivacyPolicyRevision  uint8 = 13
+	PrivacyPolicyRevision  uint8 = 14
 )
 
 type AdditionalSourcePath struct {

@@ -152,7 +152,8 @@ class ReleasePathCase(unittest.TestCase):
         self.assertEqual(executable, "build/windows-amd64/tokenscope.exe")
         for workflow in ("release", "install-test"):
             text = read(f".github/workflows/{workflow}.yml")
-            self.assertIn("go tool mygo build -platform windows/amd64", text)
+            self.assertIn("pwsh -NoProfile -File scripts/build_installer.ps1", text)
+            self.assertEqual(read("scripts/build_installer.ps1").count("go tool mygo build -platform windows/amd64"), 1)
             self.assertIn("'-tags=mygo_nowebview'", text)
             self.assertIn("$proof.installer_sha256 -cne $metadata.installer_sha256", text)
             self.assertIn("$proof.executable_sha256 -cne $metadata.executable_sha256", text)
@@ -252,7 +253,7 @@ class CiLayoutCase(unittest.TestCase):
 
     def test_install_test_paths_cover_go_product_and_policy(self):
         patterns = workflow_paths(".github/workflows/install-test.yml")
-        for name in ("**/*.go", "go.mod", "go.sum", "mygo.json", "build/installer.nsh",
+        for name in ("**/*.go", "go.mod", "go.sum", "mygo.json", "build/installer.nsh", "build/installer-license.nsh",
                      "docs/privacy.md", "docs/terms.md", "scripts/**", "locales/**", "resources/**"):
             self.assertIn(name, patterns)
         for legacy in ("Cargo.lock", "crates/tokenscope-core/**", "src-tauri/**", "frontend/**"):

@@ -271,6 +271,8 @@ def _mygo_inputs(root):
     yield "mygo.json"
     yield _inside(root, config["icon"])
     yield _inside(root, config["windows"]["installerInclude"])
+    yield _inside(root, "build/installer-license.nsh")
+    yield _inside(root, "scripts/build_installer.ps1")
     # Upstream automatically sweeps this directory even when a file is not
     # embedded by Go or listed in mygo.json. Keep directory consumption so a
     # newly added Markdown resource is not misclassified as a pure doc change.

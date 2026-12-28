@@ -102,7 +102,7 @@ func TestConsentCommitPreservesOtherEditsAndRejectsWithdrawal(t *testing.T) {
 func TestConsentMissingNeverUsesLegacyUntilApproved(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	path := filepath.Join(root, "settings.toml")
-	writeSettingsFixture(t, filepath.Join(root, "settings.json"), `{"timezone":"UTC","privacy_policy_accepted":true,"user_agreement_accepted":true,"privacy_policy_revision":13,"user_agreement_revision":13}`)
+	writeSettingsFixture(t, filepath.Join(root, "settings.json"), `{"timezone":"UTC","privacy_policy_accepted":true,"user_agreement_accepted":true,"privacy_policy_revision":14,"user_agreement_revision":14}`)
 	prior, err := settings.PeekConsent(path)
 	if err != nil || prior.State != settings.ConsentMissing {
 		t.Fatal(prior, err)

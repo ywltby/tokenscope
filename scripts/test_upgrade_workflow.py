@@ -130,8 +130,8 @@ class UpgradeMatrixCase(unittest.TestCase):
         script = (ROOT / "scripts/test_installer_consent.ps1").read_text(encoding="utf-8")
         self.assertLess(script.index("Assert-HostedInstallRunner"), script.index("[Diagnostics.Process]::Start"))
         for needle in ("Invoke-InstalledNativeConsent", "Get-InstalledGateSnapshot", "Wait-NativeSummary",
-                       "Test-ExactNativeConsent", "Assert-CurrentInstallerIdentity", "0.19.1",
-                       "SelectionItemPattern", "InvokePattern", "Get-LiteralSha256"):
+                       "Test-ExactNativeConsent", "Assert-CurrentInstallerIdentity", "0.20.0",
+                       "Wait-WizardPage", "Assert-LicenseState", "1034", "1203", "1204", "child.MainWindowHandle", "InvokePattern", "Get-LiteralSha256"):
             self.assertIn(needle, script)
         self.assertNotRegex(script, r"(privacy_policy|user_agreement)_accepted\s*=")
 

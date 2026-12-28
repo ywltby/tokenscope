@@ -22,7 +22,8 @@ SCRIPTS_CHECK = "scripts-contracts"
 # 门禁和构建配置变更要用完整规则检查自身，不能靠它们选择更少的检查放行。
 FULL_TRIGGERS = (
     ".github/", ".githooks/", ".gitignore", MANIFEST_PATH, "go.mod", "go.sum", "go.work", "go.work.sum",
-    "mygo.json", "sqlc.yaml", "build/installer.nsh", "release-change.json",
+    "mygo.json", "sqlc.yaml", "build/installer.nsh", "build/installer-license.nsh",
+    "scripts/build_installer.ps1", "release-change.json",
     "scripts/build_inputs.py", "scripts/test_build_inputs.py",
     "scripts/pre_commit_checks.py", "scripts/test_pre_commit_checks.py",
     "scripts/run_go_tests.py", "scripts/test_run_go_tests.py", "scripts/windows_recycle_target.py",
@@ -145,7 +146,7 @@ def _blocked_inputs(checks, unstaged, manifest=None):
                        "scripts/go_fixture_recycler.py"))
         scopes.extend(_manifest_inputs(manifest))
     if SCRIPTS_CHECK in checks:
-        scopes.extend(("scripts/", ".github/", ".githooks/", "build/installer.nsh",
+        scopes.extend(("scripts/", ".github/", ".githooks/", "build/installer.nsh", "build/installer-license.nsh",
                        "mygo.json", "go.mod", "docs/privacy.md", "docs/terms.md"))
     return sorted({path for path in unstaged or ()
                    if (go_selected and path.endswith(".go")) or _matches(path, scopes)})

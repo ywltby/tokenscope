@@ -20,11 +20,11 @@ $env:TOKENSCOPE_PRECOMMIT_MODE = 'full'
 python -B scripts/pre_commit_checks.py
 $env:CGO_ENABLED = '0'
 $env:GOFLAGS = '-tags=mygo_nowebview'
-go tool mygo build -platform windows/amd64
+pwsh -NoProfile -File scripts/build_installer.ps1
 pwsh -NoProfile -File scripts/verify_go_package.ps1 -InstallerPath build/windows-amd64/tokenscope-setup-0.12.0-amd64.exe -OutDir qa-artifacts/package-smoke
 ```
 
-上面的登记以 v0.11.0 为升级起点示例。复验时按当前版本替换安装包文件名。通过 `go.mod` 使用原版 MyGo 工具，生产包不带 `acceptance`。校验器在隔离目录解包，验证内嵌版本、干净的源码提交、零 WebView2 加载符号、忽略 `MYGO_AUTOMATION`、真实原生窗口渲染及 SHA-256。不在开发机执行实际安装、卸载或跨版本升级，不触碰本机真实数据。
+上面的登记以 v0.11.0 为升级起点示例。复验时按当前版本替换安装包文件名。生产包不带 `acceptance`。打包脚本调用 `go.mod` 锁定的原版 MyGo，在本次构建的临时 NSIS 脚本中，将项目许可页插在目录页之前。编译器适配器只在打包进程生效，缺少许可页或模板顺序变化会阻止构建。校验器在隔离目录解包，验证内嵌版本、干净的源码提交、零 WebView2 加载符号、忽略 `MYGO_AUTOMATION`、真实原生窗口渲染及 SHA-256。不在开发机执行实际安装、卸载或跨版本升级，不触碰本机真实数据。
 
 ## 远端工作流
 
@@ -35,7 +35,7 @@ pwsh -NoProfile -File scripts/verify_go_package.ps1 -InstallerPath build/windows
 
 ## 交互安装确认
 
-`install-test.yml` 和 `release.yml` 的 `installer-consent` 在独立的 GitHub 托管 Windows Runner 上分别验收新装与从 v0.19.1 升级。使用同一份构建产物，核对提交、版本和 SHA-256。通过 UIA 打开两份正文，分别验证拒绝、同意后取消、安装成功、首次启动和同修订重装。旧版通过自己的界面确认修订 12，保留历史和自定义设置。下载 `installer-consent-evidence-*` 查看进程退出、设置指纹和首启汇总。两项均通过才可发布。
+`install-test.yml` 和 `release.yml` 的 `installer-consent` 在独立的 GitHub 托管 Windows Runner 上分别验收新装与从 v0.20.0 升级。使用同一份构建产物，核对提交、版本和 SHA-256。通过 UIA 校验同一向导窗口中的两份正文、初始禁用、勾选后前进、返回取消勾选、关闭、取消、保存、首次启动和同修订重装。旧版通过自己的界面确认修订 13，保留历史和自定义设置。下载 `installer-consent-evidence-*` 查看向导截图、勾选与按钮状态、进程退出、设置指纹和首启汇总。两项均通过才可发布。
 
 `/S` 不运行确认程序、不代写同意、不自动打开应用。保留原静默升级矩阵、连续升级链和直接解包时的启动同意检查。不得在开发机执行真实安装验收。
 

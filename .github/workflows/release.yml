@@ -78,7 +78,7 @@ jobs:
             $env:CGO_ENABLED = '0'
             $env:GOFLAGS = '-tags=mygo_nowebview'
             Remove-Item Env:MYGO_INSPECTOR -ErrorAction SilentlyContinue
-            go tool mygo build -platform windows/amd64
+            pwsh -NoProfile -File scripts/build_installer.ps1
             exit $LASTEXITCODE
       - name: Collect installer and checksums
         run: |
