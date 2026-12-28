@@ -60,12 +60,14 @@ ZCode 持续占用数据库时，TokenScope 会在写者释放后补采。采集
 
 ## Code signing policy
 
-TokenScope is applying for the SignPath Foundation program. Upon approval, the project will use **free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)**. The application is pending; existing releases are not represented as signed by SignPath.
+TokenScope has applied to the SignPath Foundation for code signing. The [v0.20.1 Windows installer](https://github.com/ywltby/tokenscope/releases/tag/v0.20.1) has no Authenticode signature. If the application is approved, the following credit will apply to releases signed through the program.
+
+**Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)**
 
 - **Committers and reviewers:** [YWLBTWTK (@ywltby)](https://github.com/ywltby). Contributions from other authors will be reviewed by the maintainer before merging.
 - **Approvers:** [YWLBTWTK (@ywltby)](https://github.com/ywltby). Each release signing request requires manual approval. Maintainers must use multi-factor authentication for GitHub and SignPath.
 - **Build and download:** release artifacts are built from this repository using [GitHub Actions](https://github.com/ywltby/tokenscope/actions) and distributed through [GitHub Releases](https://github.com/ywltby/tokenscope/releases). Only artifacts built from the project's own source will be submitted for signing.
-- **Privacy policy:** [TokenScope Privacy Policy](docs/privacy.md). Usage data remains local. Optional online price synchronization requests public pricing from third-party services and can be disabled.
+- **Privacy policy:** [TokenScope Privacy Policy](docs/privacy.md). Usage data stays on the device. Price updates fetch public catalogs from [models.dev](https://models.dev/) and [OpenRouter](https://openrouter.ai/privacy/) without uploading usage data. Automatic price updates can be disabled in Settings.
 
 ## 统计口径
 
