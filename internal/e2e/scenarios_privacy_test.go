@@ -31,7 +31,7 @@ import (
 func TestPrivacyScenariosRegisterUpgradePaths(t *testing.T) {
 	want := []string{
 		"privacy-accept-order", "privacy-denied-business", "privacy-preseeded",
-		"privacy-revision10-consent", "privacy-revision11-consent", "privacy-revision12-consent", "privacy-revision2-consent", "privacy-revision3-consent", "privacy-revision4-consent",
+		"privacy-revision10-consent", "privacy-revision11-consent", "privacy-revision12-consent", "privacy-revision13-consent", "privacy-revision2-consent", "privacy-revision3-consent", "privacy-revision4-consent",
 		"privacy-revision5-consent", "privacy-revision6-consent", "privacy-revision7-consent", "privacy-revision8-consent", "privacy-revision9-consent", "privacy-variants-close",
 		"privacy-variants-corrupt",
 	}
@@ -48,20 +48,20 @@ func TestPrivacyScenariosRegisterUpgradePaths(t *testing.T) {
 }
 
 func TestPrivacyConsentFixtureShapes(t *testing.T) {
-	for revision := 2; revision <= 13; revision++ {
+	for revision := 2; revision <= 14; revision++ {
 		raw := privacyConsentFixture(revision, "")
 		if err := verifyPrivacyConsentBytes(raw, revision); err != nil {
 			t.Fatalf("revision %d: %v", revision, err)
 		}
-		if revision < 13 && verifyPrivacyConsentBytes(raw, 13) == nil {
+		if revision < 14 && verifyPrivacyConsentBytes(raw, 14) == nil {
 			t.Fatalf("revision %d was accepted as current", revision)
 		}
 	}
 	for _, invalid := range [][]byte{
-		[]byte("privacy_policy_accepted = \"true\"\nprivacy_policy_revision = 13\n"),
-		bytes.Replace(privacyConsentFixture(13, ""), []byte("user_agreement_revision = 13"), []byte("user_agreement_revision = 6"), 1),
-		append(privacyConsentFixture(13, ""), 0xff),
-		append(privacyConsentFixture(13, ""), []byte("[broken]\nx =\n")...),
+		[]byte("privacy_policy_accepted = \"true\"\nprivacy_policy_revision = 14\n"),
+		bytes.Replace(privacyConsentFixture(14, ""), []byte("user_agreement_revision = 14"), []byte("user_agreement_revision = 6"), 1),
+		append(privacyConsentFixture(14, ""), 0xff),
+		append(privacyConsentFixture(14, ""), []byte("[broken]\nx =\n")...),
 	} {
 		if verifyPrivacyConsentBytes(invalid, int(settings.PrivacyPolicyRevision)) == nil {
 			t.Errorf("invalid paired consent accepted: %q", invalid)

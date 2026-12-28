@@ -54,9 +54,9 @@ ZCode 持续占用数据库时，TokenScope 会在写者释放后补采。采集
 
 ## 使用
 
-从 [GitHub Releases](https://github.com/ywltby/tokenscope/releases) 下载已公开的 Windows x64 安装包，核对同一发布页的 `SHA256SUMS.txt`。首次交互安装或两份文档更新时，请在选择安装目录前阅读隐私政策和用户许可协议，点击「同意并继续安装」。安装成功后保存选择，启动时核验通过即可直接使用。
+从 [GitHub Releases](https://github.com/ywltby/tokenscope/releases) 下载已公开的 Windows x64 安装包，核对同一发布页的 `SHA256SUMS.txt`。首次交互安装或两份文档更新时，请在安装向导中阅读隐私政策和用户许可协议，勾选同意后点击「下一步」选择安装目录。安装成功后保存选择，启动时核验通过即可直接使用。
 
-从旧版升级时，新版不会复用旧自选安装目录。升级仅清理可识别的旧程序文件，保留目录中无关文件；升级和卸载不删除 `~/.tokenscope`。升级前同意过修订 1–12 的用户须重新确认修订 13。重同意前不读取历史、来源日志或旧偏好；同意后才从旧版 WebView2 偏好库一次性只读迁移主题、四桶颜色、筛选与时区。已有显式 TOML 时区优先。
+从旧版升级时，新版不会复用旧自选安装目录。升级仅清理可识别的旧程序文件，保留目录中无关文件；升级和卸载不删除 `~/.tokenscope`。升级前同意过修订 1–13 的用户须重新确认修订 14。重同意前不读取历史、来源日志或旧偏好；同意后才从旧版 WebView2 偏好库一次性只读迁移主题、四桶颜色、筛选与时区。已有显式 TOML 时区优先。
 
 ## 统计口径
 
@@ -79,7 +79,7 @@ Windows PowerShell，Go 1.27+（精确最低版本见 `go.mod`）、Python，`-r
 | `internal/core/`、`sqlc.yaml` | 发现、解析、历史库、查询与计价，生成 SQLite 查询 |
 | `testdata/fixtures/`、`testdata/golden/` | 合成夹具与离线金标，不含真实日志 |
 | `cmd/native-acceptance/`、`internal/e2e/` | 隔离的原生窗口验收驱动与场景 |
-| `mygo.json`、`build/installer.nsh` | 应用版本、打包设置及升级钩子 |
+| `mygo.json`、`build/installer-license.nsh`、`build/installer.nsh` | 应用版本、打包设置、许可页及升级钩子 |
 
 从仓库根运行。开发二进制可用于手动运行应用，自动化测试请使用隔离入口。
 
@@ -96,7 +96,7 @@ python -B scripts/run_go_tests.py --race
 python -B scripts/run_go_tests.py --race --acceptance
 ```
 
-打包使用同样的无 CGO 环境，执行 `go tool mygo build -platform windows/amd64`。MyGo 正式包移除 inspector，输出 `build/windows-amd64/tokenscope-setup-<version>-amd64.exe`。本机可按脚本契约验证正式包，真实安装、卸载和升级只在一次性 GitHub-hosted Runner 执行，见[发布指南](docs/releasing.md)。
+打包使用同样的无 CGO 环境，执行 `pwsh -NoProfile -File scripts/build_installer.ps1`。MyGo 正式包移除 inspector，输出 `build/windows-amd64/tokenscope-setup-<version>-amd64.exe`。本机可按脚本契约验证正式包，真实安装、卸载和升级只在一次性 GitHub-hosted Runner 执行，见[发布指南](docs/releasing.md)。
 
 原生验收请先执行 `pwsh -NoProfile -File scripts/record-acceptance-build.ps1`，再用 `go run ./cmd/native-acceptance --scenario all --out qa-artifacts/go-native-e2e`。仅测试不代表发布包已验证。程序化验收不触碰真实用户数据；覆盖率取证见[本地覆盖率](docs/coverage.md)。
 
@@ -130,7 +130,7 @@ python -B scripts/bump_version.py --check --base-ref origin/main
 ### 隐私政策与授权说明
 本软件秉持本地离线优先原则，相关数据处理受 [TokenScope 隐私政策](docs/privacy.md) 约束与保护。本软件在客户端内置前置知情同意机制：
 - 安装器和启动确认页均可离线阅读两份文档，取消安装不会新增同意记录。
-- 共同同意修订 13 调整确认时机，采集范围沿用修订 12。已同意修订 1–12 的用户需重新确认一次。确认前不读取业务数据或旧版偏好，也不联网同步价格。Antigravity IDE 1.16.5 仍默认关闭，启用需单独授权。
+- 共同同意修订 14 改为在安装向导内勾选确认，采集范围不变。已同意修订 1–13 的用户需重新确认一次。确认前不读取业务数据或旧版偏好，也不联网同步价格。Antigravity IDE 1.16.5 仍默认关闭，启用需单独授权。
 
 ### 准据语言声明
 本项目的所有法律文件（包括但不限于许可协议与隐私政策）均以简体中文版本为唯一权威依据并具有排他性法律效力；任何其他语言的翻译版本仅供用户阅读参考，若存在任何分歧或不一致，一律以简体中文版本为准。

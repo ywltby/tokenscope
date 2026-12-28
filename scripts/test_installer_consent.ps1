@@ -33,13 +33,16 @@ Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class WizardControl {
+    [StructLayout(LayoutKind.Sequential)] public struct Bounds { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Bounds rect);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
 }
 "@
 function Invoke-WizardButton {
     param($Button)
-    $hwnd = $Button.Element.Current.NativeWindowHandle
+    $hwnd = $Button.Handle
     if (-not $Button.Enabled -or -not $hwnd -or -not [WizardControl]::PostMessage($hwnd,0xF5,0,0)) {
         throw "无法操作安装向导按钮 $($Button.Name)"
     }
@@ -50,61 +53,124 @@ function Invoke-NativeButton {
     $Button.Element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
+function Save-WizardPage {
+    param($Wizard,[string]$Name)
+    $hwnd = [IntPtr]$Wizard.Hwnd
+    $bounds = [WizardControl+Bounds]::new()
+    if (-not [WizardControl]::GetWindowRect($hwnd,[ref]$bounds)) { throw '无法读取向导尺寸' }
+    $image = [Drawing.Bitmap]::new(($bounds.Right - $bounds.Left),($bounds.Bottom - $bounds.Top))
+    try {
+        $graphics = [Drawing.Graphics]::FromImage($image)
+        try {
+            $dc = $graphics.GetHdc()
+            try {
+                if (-not [WizardControl]::PrintWindow($hwnd,$dc,2)) { throw '无法截取安装向导' }
+            } finally { $graphics.ReleaseHdc($dc) }
+        } finally { $graphics.Dispose() }
+        $image.Save((Join-Path $evidence "$Name.png"),[Drawing.Imaging.ImageFormat]::Png)
+    } finally { $image.Dispose() }
+}
+
 function Wait-WizardPage {
-    param($Wizard, [string]$Page)
+    param($Wizard,[ValidateSet('license','directory','finish')][string]$Page)
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
     do {
+        $child = $Wizard.Child
+        $child.Refresh()
+        if (-not $child.HasExited -and $child.MainWindowHandle -ne [IntPtr]::Zero) { throw '协议辅助进程创建了独立窗口' }
         $nodes = @(Get-InstalledNativeNodes -Context $Wizard)
-        $next = $nodes | Where-Object { $_.Element.Current.AutomationId -eq '1' -and $_.Enabled }
-        if ($next -and $next.Name -match $Page) { return $nodes }
-        Start-Sleep -Milliseconds 200
+        if ($nodes.Count -gt 0) {
+            if (-not $Wizard.Hwnd) { $Wizard.Hwnd = $nodes[0].Window }
+            if ($nodes[0].Window -ne $Wizard.Hwnd) { throw '安装向导更换了顶层窗口' }
+        }
+        # Finish can be painted while the previous page's controls are disappearing.
+        # Require all controls from one enumeration, including the two finish options.
+        $controls = @{}
+        foreach ($node in $nodes) {
+            if ($node.AutomationId -and $node.Handle) { $controls[$node.AutomationId] = $node }
+        }
+        $next = $controls['1']
+        switch ($Page) {
+            'license' {
+                if ($next.Name -match '^(Next|下一步)' -and $controls['1000'] -and
+                    $controls['1034'].Enabled -and $controls['2'].Enabled) { return $controls }
+            }
+            'directory' {
+                if ($next.Enabled -and $next.Name -match '^(Install|安装)' -and
+                    $controls['1019'] -and $controls['2'].Enabled) { return $controls }
+            }
+            'finish' {
+                if ($next.Enabled -and $next.Name -match '^(Finish|完成)' -and
+                    $controls['1203'].Enabled -and $controls['1204'].Enabled) { return $controls }
+            }
+        }
+        Start-Sleep -Milliseconds 150
     } while ([DateTime]::UtcNow -lt $deadline)
-    throw "没有出现向导页 $Page，当前控件 $($nodes.Name -join ', ')"
+    $nodes | Select-Object Window,AutomationId,ControlType,Enabled,Handle,Name | ConvertTo-Json |
+        Set-Content -LiteralPath (Join-Path $evidence "$Page-timeout.json") -Encoding utf8NoBOM
+    throw "没有出现完整向导页 $Page，当前控件 $($controls.Keys -join ', ')"
+}
+
+function Assert-LicenseState {
+    param($Wizard,[bool]$Checked)
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    do {
+        $controls = Wait-WizardPage $Wizard license
+        $value = [WizardControl]::SendMessage($controls['1034'].Handle,0xF0,0,0).ToInt32()
+        if ($value -eq [int]$Checked -and $controls['1'].Enabled -eq $Checked) {
+            $Wizard.States += [ordered]@{ checked=$Checked; next=$controls['1'].Enabled; hwnd=$Wizard.Hwnd }
+            return $controls
+        }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "许可页应勾选=$Checked，实测勾选值=$value，下一步可用=$($controls['1'].Enabled)"
 }
 
 function Confirm-WizardDocuments {
-    param($Child, [switch]$Decline)
-    $deadline = [DateTime]::UtcNow.AddSeconds(45)
-    $context = [pscustomobject]@{ Process=$Child; Pid=$Child.Id }
-    do {
-        $nodes = @(Get-InstalledNativeNodes -Context $context)
-        $tab = $nodes | Where-Object Name -CIn @('用户许可协议','License Agreement') | Select-Object -First 1
-        if ($tab -and $nodes.Name -ccontains 'TokenScope 隐私政策' -and
-            ($nodes.Name -cmatch "(?:revision |修订 )$revision(?![0-9])")) { break }
-        Start-Sleep -Milliseconds 200
-    } while ([DateTime]::UtcNow -lt $deadline)
-    if ([DateTime]::UtcNow -ge $deadline) { throw '未显示当前修订和隐私政策' }
-    $tab.Element.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    $labels = if ($Decline) { @('不同意并退出','Decline and exit') } else {
-        @('同意并继续安装','Agree and continue installation')
+    param($Wizard,[string]$Action)
+    $controls = Assert-LicenseState $Wizard $false
+    $body = $controls['1000'].Name
+    $choices = @('我已阅读并同意《隐私政策》和《用户许可协议》',
+                  'I have read and agree to the Privacy Policy and License Agreement.')
+    $lastLine = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../docs/terms.md') -Encoding utf8 -Tail 1).Trim()
+    if ($controls['1034'].Name -cnotin $choices -or
+        $body -cnotmatch '(?s)^TokenScope 隐私政策.*TokenScope 最终用户许可与免责协议' -or
+        [regex]::Matches($body,"共同同意修订号：$revision(?![0-9])").Count -ne 2 -or
+        -not $lastLine -or -not $body.TrimEnd().EndsWith($lastLine)) { throw '许可页正文、修订号或复选框不完整' }
+    if ($Action -eq 'decline') { Invoke-WizardButton $controls['2']; return }
+    if ($Action -eq 'close') {
+        if (-not $Wizard.Process.CloseMainWindow()) { throw '无法关闭协议页' }
+        return
     }
-    do {
-        $nodes = @(Get-InstalledNativeNodes -Context $context)
-        $buttons = @($nodes | Where-Object { $_.Name -cin $labels -and $_.Enabled -and $_.ControlType -eq 'ControlType.Button' })
-        if ($nodes.Name -ccontains 'TokenScope 最终用户许可与免责协议' -and $buttons.Count -eq 1) {
-            Invoke-NativeButton $buttons[0]
-            return
-        }
-        Start-Sleep -Milliseconds 200
-    } while ([DateTime]::UtcNow -lt $deadline)
-    throw '没有读到用户许可协议或明确操作按钮'
+    Save-WizardPage $Wizard "$Action-license"
+    Invoke-WizardButton $controls['1034']
+    $controls = Assert-LicenseState $Wizard $true
+    Save-WizardPage $Wizard "$Action-checked"
+    Invoke-WizardButton $controls['1']
+    $directory = Wait-WizardPage $Wizard directory
+    Save-WizardPage $Wizard "$Action-directory"
+    Invoke-WizardButton $directory['3']
+    $controls = Assert-LicenseState $Wizard $true
+    Invoke-WizardButton $controls['1034']
+    $controls = Assert-LicenseState $Wizard $false
+    Invoke-WizardButton $controls['1034']
+    $controls = Assert-LicenseState $Wizard $true
+    Invoke-WizardButton $controls['1']
 }
 
 function Complete-Wizard {
     param($Wizard)
-    $nodes = @(Wait-WizardPage $Wizard '^(Finish|完成)')
-    # MUI 的运行和桌面快捷方式复选框。按真实控件取消勾选，随后单独观察首次启动。
+    $controls = Wait-WizardPage $Wizard finish
+    # 取消运行和桌面快捷方式，随后单独观察首次启动。
     foreach ($id in '1203','1204') {
-        $box = $nodes | Where-Object { $_.Element.Current.AutomationId -eq $id }
-        $handle = $box.Element.Current.NativeWindowHandle
-        if (-not $handle) { throw "缺少完成页选项 $id" }
-        if ([WizardControl]::SendMessage($handle,0xF0,0,0).ToInt32() -ne 0) {
+        $box = $controls[$id]
+        if ([WizardControl]::SendMessage($box.Handle,0xF0,0,0).ToInt32() -ne 0) {
             Invoke-WizardButton $box
             Start-Sleep -Milliseconds 200
-            if ([WizardControl]::SendMessage($handle,0xF0,0,0).ToInt32() -ne 0) { throw '无法取消完成页选项' }
+            if ([WizardControl]::SendMessage($box.Handle,0xF0,0,0).ToInt32() -ne 0) { throw '无法取消完成页选项' }
         }
     }
-    Invoke-WizardButton ($nodes | Where-Object { $_.Element.Current.AutomationId -eq '1' })
+    Invoke-WizardButton $controls['1']
 }
 
 function Get-SetupSnapshot {
@@ -115,12 +181,12 @@ function Get-SetupSnapshot {
 }
 
 function Invoke-InteractiveSetup {
-    param([ValidateSet('decline','cancel','install','reuse')][string]$Action)
+    param([ValidateSet('decline','close','cancel','install','reuse')][string]$Action)
     Assert-HostedInstallRunner
     $before = @(Get-SetupSnapshot)
     $beforeHash = if (Test-Path -LiteralPath $settings) { Get-LiteralSha256 $settings }
     $setup = [Diagnostics.Process]::Start($InstallerPath)
-    $wizard = [pscustomobject]@{Process=$setup; Pid=$setup.Id}
+    $wizard = [pscustomobject]@{Process=$setup; Pid=$setup.Id; Hwnd=0; Child=$null; States=@()}
     $deadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
         Require-ProcessAlive $wizard
@@ -130,24 +196,23 @@ function Invoke-InteractiveSetup {
     } while ([DateTime]::UtcNow -lt $deadline)
     if (-not $helper) { throw '安装器未启动本次协议进程' }
     $child = Get-Process -Id $helper.ProcessId
-    if ($Action -ne 'reuse') {
-        Confirm-WizardDocuments $child -Decline:($Action -eq 'decline')
-    }
-    if ($Action -ne 'decline') {
-        $nodes = @(Wait-WizardPage $wizard '^(Install|安装)')
+    $wizard.Child = $child
+    if ($Action -ne 'reuse') { Confirm-WizardDocuments $wizard $Action }
+    if ($Action -notin 'decline','close') {
+        $controls = Wait-WizardPage $wizard directory
         if (($before -join "`n") -cne ((Get-SetupSnapshot) -join "`n")) { throw '目录页之前安装或用户数据已变化' }
         $id = if ($Action -eq 'cancel') { '2' } else { '1' }
-        Invoke-WizardButton ($nodes | Where-Object { $_.Element.Current.AutomationId -eq $id })
+        Invoke-WizardButton $controls[$id]
         if ($Action -ne 'cancel') { Complete-Wizard $wizard }
     }
-    $expected = if ($Action -in 'decline','cancel') { 1 } else { 0 }
+    $expected = if ($Action -in 'decline','close','cancel') { 1 } else { 0 }
     if (-not $setup.WaitForExit(30000) -or $setup.ExitCode -ne $expected -or -not $child.WaitForExit(5000)) {
         throw "$Action 安装器或协议进程未按预期退出，退出码 $($setup.ExitCode)"
     }
     Assert-NoAliveTokenScope
     $afterHash = if (Test-Path -LiteralPath $settings) { Get-LiteralSha256 $settings }
     $result.operations += [ordered]@{
-        action=$Action; pid=$setup.Id; exit=$setup.ExitCode; child_pid=$child.Id; child_exited=$child.HasExited
+        action=$Action; pid=$setup.Id; hwnd=$wizard.Hwnd; states=$wizard.States; exit=$setup.ExitCode; child_pid=$child.Id; child_exited=$child.HasExited
         settings_before=$beforeHash; settings_after=$afterHash
     }
     if ($expected -eq 1) {
@@ -171,7 +236,7 @@ function Test-ApplicationLaunch {
     $app = Launch-AppOnce -ExePath $exe -Scenario $Name -RunId 'first' -EvidenceDir $dir -LiveLogsDir (Join-Path $dataDir 'logs')
     try {
         if ($Previous) {
-            Invoke-InstalledNativeConsent -Context $app -DataDir $dataDir -ExpectedRevision 12 `
+            Invoke-InstalledNativeConsent -Context $app -DataDir $dataDir -ExpectedRevision 13 `
                 -SnapshotPaths @($dataDir) -BeforeSnapshot $snapshot
         }
         $expected = if ($Scenario -eq 'upgrade') { 3 } else { 0 }
@@ -203,10 +268,10 @@ function Test-ApplicationLaunch {
 
 try {
     if ($Scenario -eq 'upgrade') {
-        $old = Invoke-UpgradePython @($assets,'download-baseline','--origin','0.19.1','--directory',(Join-Path $env:RUNNER_TEMP 'prior'))
+        $old = Invoke-UpgradePython @($assets,'download-baseline','--origin','0.20.0','--directory',(Join-Path $env:RUNNER_TEMP 'prior'))
         if ((Get-LiteralSha256 $old.installer) -cne $old.installer_sha256) { throw '旧包校验失败' }
         Invoke-SilentInstall -Path $old.installer -EvidenceRoot $evidence
-        Assert-NativeUninstallRegistration -AppVersion '0.19.1' -Entry (Get-UninstallEntry)
+        Assert-NativeUninstallRegistration -AppVersion '0.20.0' -Entry (Get-UninstallEntry)
         New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
         python -B (Join-Path $PSScriptRoot 'make_legacy_cache.py') (Join-Path $dataDir 'cache.db')
         if ($LASTEXITCODE) { throw '无法创建旧缓存' }
@@ -219,6 +284,7 @@ try {
         $result.prior_installer_sha256 = $old.installer_sha256
     }
     Invoke-InteractiveSetup decline
+    Invoke-InteractiveSetup close
     Invoke-InteractiveSetup cancel
     Invoke-InteractiveSetup install
     if ($Scenario -eq 'upgrade') {

@@ -15,6 +15,7 @@ on:
       - 'internal/**'
       - 'assets/app-icon.png'
       - 'build/installer.nsh'
+      - 'build/installer-license.nsh'
       - 'scripts/**'
       - 'release-change.json'
       - '.github/workflows/**'
@@ -76,7 +77,7 @@ jobs:
             $env:CGO_ENABLED = '0'
             $env:GOFLAGS = '-tags=mygo_nowebview'
             Remove-Item Env:MYGO_INSPECTOR -ErrorAction SilentlyContinue
-            go tool mygo build -platform windows/amd64
+            pwsh -NoProfile -File scripts/build_installer.ps1
             exit $LASTEXITCODE
       - name: Collect current installer and build identity
         run: |

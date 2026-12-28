@@ -12,6 +12,16 @@
       ]
     },
     {
+      "path": "build/installer-license.nsh",
+      "kind": "file",
+      "consumers": [
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
       "path": "build/installer.nsh",
       "kind": "file",
       "consumers": [
@@ -319,6 +329,16 @@
           "package": "tokenscope-go",
           "mode": "acceptance"
         },
+        {
+          "package": "tokenscope-go",
+          "mode": "default"
+        }
+      ]
+    },
+    {
+      "path": "scripts/build_installer.ps1",
+      "kind": "file",
+      "consumers": [
         {
           "package": "tokenscope-go",
           "mode": "default"

@@ -1,4 +1,4 @@
-; Per-user compatibility hooks for the untouched MyGo v0.11.1 installer.
+; Per-user compatibility hooks for the MyGo v0.11.1 installer.
 !include "LogicLib.nsh"
 !include "WordFunc.nsh"
 
@@ -842,8 +842,17 @@ Function TSRemoveLegacyLocationValue
 old_location_done:
 FunctionEnd
 
-; MyGo declares its pages before this include. Run the same offline consent
-; view from .onInit, before the directory page, never in the uninstall path.
+!ifndef TS_NATIVE_LICENSE_PAGE
+  !error "Build the Windows installer with scripts/build_installer.ps1"
+!endif
+
+LangString TSConsentCheckbox ${LANG_ENGLISH} "I have read and agree to the Privacy Policy and License Agreement."
+LangString TSConsentCheckbox ${LANG_SIMPCHINESE} "我已阅读并同意《隐私政策》和《用户许可协议》"
+LangString TSConsentRead ${LANG_ENGLISH} "Read both agreements. The Simplified Chinese text is authoritative."
+LangString TSConsentRead ${LANG_SIMPCHINESE} "请阅读以下《隐私政策》和《用户许可协议》。"
+LangString TSConsentContinue ${LANG_ENGLISH} "To continue, select the checkbox below and click Next."
+LangString TSConsentContinue ${LANG_SIMPCHINESE} "如同意以上两份协议，请勾选下方选项，然后单击「下一步」。"
+
 ; Build into a fresh compiler temporary file so a stale helper cannot ship.
 !tempfile TS_CONSENT_FILE
 !system 'go build -C "${__FILEDIR__}\.." -tags mygo_nowebview,mygo_noinspector -ldflags "-s -w -H windowsgui" -o "${TS_CONSENT_FILE}" ./cmd/installer-consent' = 0
@@ -860,6 +869,26 @@ Var TSConsentReady
 Var TSConsentCommit
 Var TSConsentCancel
 Var TSConsentFailed
+Var TSConsentNeedsReview
+Var TSConsentAccept
+Var TSConsentPageRequired
+Var TSConsentAccepted
+
+Function TSConsentPagePre
+  ; Back from the directory invalidates the previous Next. The native page
+  ; retains its checkbox state, which must pass the leave check again.
+  StrCpy $TSConsentAccepted "0"
+  StrCmp $TSConsentPageRequired "1" +2
+  Abort
+FunctionEnd
+
+Function TSConsentPageLeave
+  GetDlgItem $0 $mui.LicensePage 1034
+  SendMessage $0 ${BM_GETCHECK} 0 0 $1
+  StrCmp $1 ${BST_CHECKED} +2
+  Abort
+  StrCpy $TSConsentAccepted "1"
+FunctionEnd
 
 !macro TSCloseHandle VAR
   StrCmp $${VAR} "" close_${VAR}_done
@@ -878,6 +907,8 @@ release_events:
   !insertmacro TSCloseHandle TSConsentCommit
   !insertmacro TSCloseHandle TSConsentCancel
   !insertmacro TSCloseHandle TSConsentFailed
+  !insertmacro TSCloseHandle TSConsentNeedsReview
+  !insertmacro TSCloseHandle TSConsentAccept
 FunctionEnd
 
 Function .onGUIEnd
@@ -904,28 +935,31 @@ review_start:
   System::Call 'kernel32::CreateEventW(p 0,i 0,i 0,p 0)p.r0'
   StrCpy $TSConsentFailed $0
   StrCmp $0 0 review_error
+  System::Call 'kernel32::CreateEventW(p 0,i 1,i 0,p 0)p.r0'
+  StrCpy $TSConsentNeedsReview $0
+  StrCmp $0 0 review_error
+  System::Call 'kernel32::CreateEventW(p 0,i 0,i 0,p 0)p.r0'
+  StrCpy $TSConsentAccept $0
+  StrCmp $0 0 review_error
   ; STARTUPINFOW and PROCESS_INFORMATION for the 32-bit NSIS host.
   System::Call '*(i 68,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0)p.r1'
   System::Call '*(p 0,p 0,i 0,i 0)p.r2'
-  System::Call 'kernel32::CreateProcessW(w "$PLUGINSDIR\ts-consent.exe",w "ts-consent.exe $LANGUAGE $TSConsentReady $TSConsentCommit $TSConsentCancel $TSConsentFailed",p 0,p 0,i 0,i 0,p 0,w "$PLUGINSDIR",p r1,p r2)i.r0'
+  System::Call 'kernel32::CreateProcessW(w "$PLUGINSDIR\ts-consent.exe",w "ts-consent.exe $TSConsentReady $TSConsentCommit $TSConsentCancel $TSConsentFailed $TSConsentNeedsReview $TSConsentAccept",p 0,p 0,i 0,i 0,p 0,w "$PLUGINSDIR",p r1,p r2)i.r0'
   System::Call '*$2(p .r3,p .r4)'
   System::Free $1
   System::Free $2
   StrCmp $0 0 review_error
   StrCpy $TSConsentProcess $3
   System::Call 'kernel32::CloseHandle(p r4)'
-  ; Reading time is unlimited. Exiting without signalling ready never grants.
-  System::Call '*(p $TSConsentProcess,p $TSConsentReady)p.r1'
-  System::Call 'kernel32::WaitForMultipleObjects(i 2,p r1,i 0,i -1)i.r0'
+  ; Only a successful check of the current pair can skip the page.
+  System::Call '*(p $TSConsentProcess,p $TSConsentReady,p $TSConsentNeedsReview)p.r1'
+  System::Call 'kernel32::WaitForMultipleObjects(i 3,p r1,i 0,i 30000)i.r0'
   System::Free $1
+  StrCpy $TSConsentPageRequired "0"
   StrCmp $0 1 review_done
-  StrCmp $0 0 0 review_error
-  System::Call 'kernel32::GetExitCodeProcess(p $TSConsentProcess,*i .r1)i.r0'
-  StrCmp $0 0 review_error
-  StrCmp $1 1 0 review_error
-  Call TSReleaseConsent
-  SetErrorLevel 1
-  Abort
+  StrCmp $0 2 0 review_error
+  StrCpy $TSConsentPageRequired "1"
+  Return
 review_error:
   Call TSReleaseConsent
   MessageBox MB_RETRYCANCEL|MB_ICONSTOP "$(TSConsentReadFailed)" IDRETRY review_start
@@ -942,8 +976,21 @@ FunctionEnd
 
 Function TSRequireConsent
   IfSilent consent_ok
+  StrCmp $TSConsentPageRequired "0" consent_alive
+  StrCmp $TSConsentAccepted "1" 0 consent_error
+  System::Call 'kernel32::SetEvent(p $TSConsentAccept)i.r0'
+  StrCmp $0 0 consent_error
+  System::Call '*(p $TSConsentProcess,p $TSConsentReady)p.r1'
+  System::Call 'kernel32::WaitForMultipleObjects(i 2,p r1,i 0,i 30000)i.r0'
+  System::Free $1
+  StrCmp $0 1 0 consent_error
+  System::Call 'kernel32::ResetEvent(p $TSConsentReady)i.r0'
+  StrCmp $0 0 consent_error
+consent_alive:
   System::Call 'kernel32::WaitForSingleObject(p $TSConsentProcess,i 0)i.r0'
   StrCmp $0 258 consent_ok
+consent_error:
+  Call TSReleaseConsent
   MessageBox MB_OK|MB_ICONSTOP "$(TSConsentReadFailed)"
   SetErrorLevel 2115
   Abort

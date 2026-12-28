@@ -35,6 +35,20 @@ class HookSource(unittest.TestCase):
             cursor = i + len(command)
 
 class InstallerHooks(HookSource):
+    def test_license_is_a_native_page_with_no_secondary_dialog(self):
+        page = SCRIPT.with_name("installer-license.nsh").read_text(encoding="utf-8")
+        self.ordered(page, "!define MUI_LICENSEPAGE_CHECKBOX\n",
+                     'MUI_LICENSEPAGE_CHECKBOX_TEXT "$(TSConsentCheckbox)"',
+                     'MUI_LICENSEPAGE_BUTTON "$(^NextBtn)"', "!insertmacro MUI_PAGE_LICENSE")
+        self.assertEqual(page.count("!insertmacro MUI_PAGE_LICENSE"), 1)
+        self.assertIn("我已阅读并同意《隐私政策》和《用户许可协议》", self.code)
+        self.assertIn("!ifndef TS_NATIVE_LICENSE_PAGE", self.code)
+        self.ordered(self.block("Function TSConsentPageLeave"), "BM_GETCHECK", "BST_CHECKED", "Abort")
+        self.ordered(self.block("Function TSRequireConsent"), "$TSConsentAccepted", "SetEvent(p $TSConsentAccept", "WaitForMultipleObjects")
+        helper = (ROOT / "cmd/installer-consent/main_windows.go").read_text(encoding="utf-8")
+        self.assertNotIn("mygo", helper)
+        self.assertNotIn("prompt(", helper)
+
     def test_paired_consent_lives_only_until_install_succeeds(self):
         init = self.block("!macro customInit", "!macroend")
         self.ordered(init, "Call TSPreventDowngrade", "IfSilent", "Call TSBeginConsent")

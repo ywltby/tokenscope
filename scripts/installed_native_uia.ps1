@@ -18,6 +18,7 @@ function Get-InstalledNativeNodes {
                 $current = $node.Current
                 if ($current.ProcessId -ne $Context.Pid -or $current.IsOffscreen -or -not $current.Name) { continue }
                 [pscustomobject]@{ Element=$node; Window=$handle.ToInt64(); Name=$current.Name;
+                    AutomationId=$current.AutomationId; Handle=$current.NativeWindowHandle;
                     ControlType=$current.ControlType.ProgrammaticName; Enabled=$current.IsEnabled;
                     X=$current.BoundingRectangle.X; Y=$current.BoundingRectangle.Y;
                     Width=$current.BoundingRectangle.Width; Height=$current.BoundingRectangle.Height }
