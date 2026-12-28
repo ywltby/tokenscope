@@ -119,7 +119,7 @@ func initializeRuntime(ctx context.Context, p appPaths, invalidate func()) (*bus
 	if err := p.checkSettings(p.settings); err != nil {
 		return nil, err
 	}
-	s, err := settings.Load(p.settings)
+	s, err := settings.LoadConsented(p.settings)
 	if err != nil {
 		return nil, err
 	}

@@ -88,7 +88,8 @@ func NewGate[T any](opts Options[T]) *Gate[T] {
 			if err := check(); err != nil {
 				return settings.ConsentUnreadable, err
 			}
-			return settings.ReadConsent(opts.SettingsPath)
+			snapshot, err := settings.PeekConsent(opts.SettingsPath)
+			return snapshot.State, err
 		},
 		saveConsent: func() error {
 			if err := check(); err != nil {
@@ -212,6 +213,9 @@ func (g *Gate[T]) run(ctx context.Context, accept, retry bool) (Snapshot, error)
 	var err error
 	if g.initialize != nil {
 		business, err = g.initialize(ctx)
+	}
+	if errors.Is(err, settings.ErrConsentChanged) {
+		return g.finish(op, NeedsConsent, settings.ConsentNotGranted, nil, nil)
 	}
 	if err == nil && business == nil {
 		err = errors.New("no business runtime constructed")

@@ -126,6 +126,15 @@ try {
             [pscustomobject]@{ Name='1,200'; ControlType='ControlType.Text'; X=430; Y=342; Width=120; Height=17 }
         )
         Check ((Get-NativeSummaryCount -Nodes $nodes) -eq 1200) "托管正式包通过原生 UIA 的同列正文识别真实请求数"
+        $nodes[3].Name = '—'
+        Check ($null -eq (Get-NativeSummaryCount -Nodes $nodes)) "仅有占位符不能证明汇总查询已完成"
+        $nodes += [pscustomobject]@{ Name='当前范围没有用量'; ControlType='ControlType.Text'; X=100; Y=500; Width=180; Height=18 }
+        Check ((Get-NativeSummaryCount -Nodes $nodes) -eq 0) "同列占位符和已完成的空状态对应零请求"
+        $nodes[0].Name = 'Requests'
+        $nodes[4].Name = 'No usage in this range'
+        Check ((Get-NativeSummaryCount -Nodes $nodes) -eq 0) "英文空状态也能识别"
+        $nodes[3].X = 75
+        Check ($null -eq (Get-NativeSummaryCount -Nodes $nodes)) "其他列占位符不得冒充请求数"
     }
     & {
         # 仅替换日志查询，不改变本机审计策略。XML 形态遵循 Security 4663。

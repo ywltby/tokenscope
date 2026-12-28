@@ -115,11 +115,10 @@ func (f fieldTable) readAll(fields ...field) error {
 
 func decodeSettings(doc fieldTable) (Settings, error) {
 	s := Default()
+	if _, err := decodeConsent(doc, &s); err != nil {
+		return Settings{}, err
+	}
 	if err := doc.readAll(
-		field{"privacy_policy_accepted", &s.PrivacyPolicyAccepted},
-		field{"privacy_policy_revision", &s.PrivacyPolicyRevision},
-		field{"user_agreement_accepted", &s.UserAgreementAccepted},
-		field{"user_agreement_revision", &s.UserAgreementRevision},
 		field{"price_auto_sync", &s.PriceAutoSync},
 		field{"close_action", &s.CloseAction},
 		field{"timezone", &s.Timezone},

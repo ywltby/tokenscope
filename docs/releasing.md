@@ -30,8 +30,14 @@ pwsh -NoProfile -File scripts/verify_go_package.ps1 -InstallerPath build/windows
 
 - `CI` 和 `Native UI E2E` 在 PR 与 main 运行。CI 分开执行无 CGO 和竞态检查。原生端到端验收运行注册表中的全部场景。
 - `Install test` 在涉及产物的 PR 运行，可通过 `workflow_dispatch` 实跑；`Native UI E2E` 也有独立手动入口。两者都不发布。
-- `Release` 监听 main 与版本标签。main 版本不变时只跑发布门禁。版本递增后，同一份生产安装包依次通过包内程序实测、五个安装场景、按登记起点的升级矩阵及两条连续升级链，再创建标签和 GitHub Release；0.x 产物标为预发布。同一 SHA 的重跑互相替换，不取消其他 SHA 的发布。
+- `Release` 监听 main 与版本标签。main 版本不变时只跑发布门禁。版本递增后，同一份生产安装包依次通过包内程序实测、五个静默安装场景、交互安装确认、按登记起点的升级矩阵及两条连续升级链，再创建标签和 GitHub Release；0.x 产物标为预发布。同一 SHA 的重跑互相替换，不取消其他 SHA 的发布。
 - 验证通过后由发布作业创建版本标签，不提前手推标签。已公开的标签和附件不能覆盖或指向另一个提交。
+
+## 交互安装确认
+
+`install-test.yml` 和 `release.yml` 的 `installer-consent` 在独立的 GitHub 托管 Windows Runner 上分别验收新装与从 v0.19.1 升级。使用同一份构建产物，核对提交、版本和 SHA-256。通过 UIA 打开两份正文，分别验证拒绝、同意后取消、安装成功、首次启动和同修订重装。旧版通过自己的界面确认修订 12，保留历史和自定义设置。下载 `installer-consent-evidence-*` 查看进程退出、设置指纹和首启汇总。两项均通过才可发布。
+
+`/S` 不运行确认程序、不代写同意、不自动打开应用。保留原静默升级矩阵、连续升级链和直接解包时的启动同意检查。不得在开发机执行真实安装验收。
 
 ## 防降级与修订 7 取证
 

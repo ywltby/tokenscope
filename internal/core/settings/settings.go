@@ -18,7 +18,7 @@ import (
 
 const (
 	SettingsFormatRevision       = 9
-	PrivacyPolicyRevision  uint8 = 12
+	PrivacyPolicyRevision  uint8 = 13
 )
 
 type AdditionalSourcePath struct {
@@ -210,9 +210,7 @@ func ReadConsent(path string) (ConsentState, error) {
 var tomlFileMu sync.RWMutex
 
 func loadTOML(path string) (Settings, error) {
-	tomlFileMu.RLock()
-	data, err := os.ReadFile(path)
-	tomlFileMu.RUnlock()
+	data, err := readSettingsBytes(path)
 	if err != nil {
 		return Settings{}, fmt.Errorf("读设置失败: %w", err)
 	}
@@ -272,8 +270,11 @@ func Update(path string, mutate func(*Settings) error) error {
 }
 
 func update(path, origin string, mutate func(*Settings) error) error {
-	writeMu.Lock()
-	defer writeMu.Unlock()
+	release, err := lockSettings(path)
+	if err != nil {
+		return err
+	}
+	defer release()
 	s, err := Load(path)
 	if err != nil {
 		return err
@@ -290,15 +291,6 @@ func update(path, origin string, mutate func(*Settings) error) error {
 		s.Proxy = proxy
 	}
 	return saveLocked(path, origin, s)
-}
-
-func AcceptPrivacyPolicy(path string) error {
-	return update(path, "privacy_consent", func(s *Settings) error {
-		policy, agreement := PrivacyPolicyRevision, PrivacyPolicyRevision
-		s.PrivacyPolicyAccepted, s.UserAgreementAccepted = true, true
-		s.PrivacyPolicyRevision, s.UserAgreementRevision = &policy, &agreement
-		return nil
-	})
 }
 
 func ResetSourceToDefault(path string, agent model.AgentKind) error {
@@ -319,8 +311,11 @@ func ResetSourceToDefault(path string, agent model.AgentKind) error {
 // EnsureTOML follows the same locking discipline as updates; first creation
 // cannot replace a newer file produced by an application writer.
 func EnsureTOML(path string) error {
-	writeMu.Lock()
-	defer writeMu.Unlock()
+	release, err := lockSettings(path)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}

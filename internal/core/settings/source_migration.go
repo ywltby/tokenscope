@@ -42,8 +42,11 @@ type legacyMigrationSource struct {
 // MigrateSourcePathsWith performs the v1 source-settings rewrite. It does
 // not load a profile, change consent, or start discovery/collection.
 func MigrateSourcePathsWith(path string, ctx SourceMigrationContext) (SourcePathMigration, error) {
-	writeMu.Lock()
-	defer writeMu.Unlock()
+	release, err := lockSettings(path)
+	if err != nil {
+		return SourcePathMigration{}, err
+	}
+	defer release()
 
 	needs, err := legacySourcesToMigrate(path)
 	if err != nil || len(needs) == 0 {

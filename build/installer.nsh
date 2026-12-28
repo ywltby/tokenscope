@@ -842,10 +842,150 @@ Function TSRemoveLegacyLocationValue
 old_location_done:
 FunctionEnd
 
+; MyGo declares its pages before this include. Run the same offline consent
+; view from .onInit, before the directory page, never in the uninstall path.
+; Build into a fresh compiler temporary file so a stale helper cannot ship.
+!tempfile TS_CONSENT_FILE
+!system 'go build -C "${__FILEDIR__}\.." -tags mygo_nowebview,mygo_noinspector -ldflags "-s -w -H windowsgui" -o "${TS_CONSENT_FILE}" ./cmd/installer-consent' = 0
+
+LangString TSConsentReadFailed ${LANG_ENGLISH} "Could not check the agreements. Check your settings and try again."
+LangString TSConsentReadFailed ${LANG_SIMPCHINESE} "无法检查协议确认状态，请检查配置文件后重试。"
+LangString TSConsentWriteFailed ${LANG_ENGLISH} "TokenScope was installed, but your acceptance could not be verified. Retry saving, or cancel to exit without launching."
+LangString TSConsentWriteFailed ${LANG_SIMPCHINESE} "TokenScope 已安装，未能确认协议已保存。请重试，或取消并退出，稍后手动打开应用。"
+LangString TSConsentLost ${LANG_ENGLISH} "TokenScope was installed. Check your agreement status when you next open the app."
+LangString TSConsentLost ${LANG_SIMPCHINESE} "TokenScope 已安装。请手动打开应用，重新检查协议确认状态。"
+
+Var TSConsentProcess
+Var TSConsentReady
+Var TSConsentCommit
+Var TSConsentCancel
+Var TSConsentFailed
+
+!macro TSCloseHandle VAR
+  StrCmp $${VAR} "" close_${VAR}_done
+  System::Call 'kernel32::CloseHandle(p $${VAR})'
+  StrCpy $${VAR} ""
+close_${VAR}_done:
+!macroend
+
+Function TSReleaseConsent
+  StrCmp $TSConsentProcess "" release_events
+  System::Call 'kernel32::SetEvent(p $TSConsentCancel)'
+  System::Call 'kernel32::WaitForSingleObject(p $TSConsentProcess, i 5000)'
+  !insertmacro TSCloseHandle TSConsentProcess
+release_events:
+  !insertmacro TSCloseHandle TSConsentReady
+  !insertmacro TSCloseHandle TSConsentCommit
+  !insertmacro TSCloseHandle TSConsentCancel
+  !insertmacro TSCloseHandle TSConsentFailed
+FunctionEnd
+
+Function .onGUIEnd
+  Call TSReleaseConsent
+FunctionEnd
+
+Function TSBeginConsent
+  InitPluginsDir
+  ClearErrors
+  File "/oname=$PLUGINSDIR\ts-consent.exe" "${TS_CONSENT_FILE}"
+  IfErrors review_abort
+review_start:
+  ; Only this child duplicates the unnamed events from its parent. Neither
+  ; a settings path nor permission to accept is passed on the command line.
+  System::Call 'kernel32::CreateEventW(p 0,i 1,i 0,p 0)p.r0'
+  StrCpy $TSConsentReady $0
+  StrCmp $0 0 review_error
+  System::Call 'kernel32::CreateEventW(p 0,i 0,i 0,p 0)p.r0'
+  StrCpy $TSConsentCommit $0
+  StrCmp $0 0 review_error
+  System::Call 'kernel32::CreateEventW(p 0,i 1,i 0,p 0)p.r0'
+  StrCpy $TSConsentCancel $0
+  StrCmp $0 0 review_error
+  System::Call 'kernel32::CreateEventW(p 0,i 0,i 0,p 0)p.r0'
+  StrCpy $TSConsentFailed $0
+  StrCmp $0 0 review_error
+  ; STARTUPINFOW and PROCESS_INFORMATION for the 32-bit NSIS host.
+  System::Call '*(i 68,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0)p.r1'
+  System::Call '*(p 0,p 0,i 0,i 0)p.r2'
+  System::Call 'kernel32::CreateProcessW(w "$PLUGINSDIR\ts-consent.exe",w "ts-consent.exe $LANGUAGE $TSConsentReady $TSConsentCommit $TSConsentCancel $TSConsentFailed",p 0,p 0,i 0,i 0,p 0,w "$PLUGINSDIR",p r1,p r2)i.r0'
+  System::Call '*$2(p .r3,p .r4)'
+  System::Free $1
+  System::Free $2
+  StrCmp $0 0 review_error
+  StrCpy $TSConsentProcess $3
+  System::Call 'kernel32::CloseHandle(p r4)'
+  ; Reading time is unlimited. Exiting without signalling ready never grants.
+  System::Call '*(p $TSConsentProcess,p $TSConsentReady)p.r1'
+  System::Call 'kernel32::WaitForMultipleObjects(i 2,p r1,i 0,i -1)i.r0'
+  System::Free $1
+  StrCmp $0 1 review_done
+  StrCmp $0 0 0 review_error
+  System::Call 'kernel32::GetExitCodeProcess(p $TSConsentProcess,*i .r1)i.r0'
+  StrCmp $0 0 review_error
+  StrCmp $1 1 0 review_error
+  Call TSReleaseConsent
+  SetErrorLevel 1
+  Abort
+review_error:
+  Call TSReleaseConsent
+  MessageBox MB_RETRYCANCEL|MB_ICONSTOP "$(TSConsentReadFailed)" IDRETRY review_start
+review_abort:
+  SetErrorLevel 2115
+  Abort
+review_done:
+  ; Require an independent acknowledgement after the durable read-back.
+  System::Call 'kernel32::ResetEvent(p $TSConsentReady)i.r0'
+  StrCmp $0 0 review_error
+FunctionEnd
+!delfile "${TS_CONSENT_FILE}"
+!undef TS_CONSENT_FILE
+
+Function TSRequireConsent
+  IfSilent consent_ok
+  System::Call 'kernel32::WaitForSingleObject(p $TSConsentProcess,i 0)i.r0'
+  StrCmp $0 258 consent_ok
+  MessageBox MB_OK|MB_ICONSTOP "$(TSConsentReadFailed)"
+  SetErrorLevel 2115
+  Abort
+consent_ok:
+FunctionEnd
+
+Function TSCommitConsent
+  IfSilent save_done
+save_request:
+  System::Call 'kernel32::SetEvent(p $TSConsentCommit)i.r0'
+  StrCmp $0 0 save_lost
+  System::Call '*(p $TSConsentProcess,p $TSConsentFailed)p.r1'
+  System::Call 'kernel32::WaitForMultipleObjects(i 2,p r1,i 0,i 30000)i.r0'
+  System::Free $1
+  StrCmp $0 1 save_retry
+  StrCmp $0 0 0 save_lost
+  System::Call 'kernel32::GetExitCodeProcess(p $TSConsentProcess,*i .r1)i.r0'
+  StrCmp $0 0 save_lost
+  StrCmp $1 0 0 save_lost
+  System::Call 'kernel32::WaitForSingleObject(p $TSConsentReady,i 0)i.r0'
+  StrCmp $0 0 0 save_lost
+  Call TSReleaseConsent
+  Goto save_done
+save_retry:
+  MessageBox MB_RETRYCANCEL|MB_ICONSTOP "$(TSConsentWriteFailed)" IDRETRY save_request
+  Goto save_abort
+save_lost:
+  MessageBox MB_OK|MB_ICONSTOP "$(TSConsentLost)"
+save_abort:
+  Call TSReleaseConsent
+  SetErrorLevel 2116
+  Abort
+save_done:
+FunctionEnd
+
 !macro customInit
   Call TSReadInstallState
   Call TSPreventDowngrade
-  IfSilent 0 ts_init_done
+  IfSilent ts_init_silent
+  Call TSBeginConsent
+  Goto ts_init_done
+ts_init_silent:
   Call TSValidateInstallTarget
   StrCmp $TSAllowed "1" ts_init_done
   MessageBox MB_OK|MB_ICONSTOP "$(TSUnsafeDirectory)" /SD IDOK
@@ -881,6 +1021,7 @@ ts_final_candidate:
   SetErrorLevel 2103
   Abort
 ts_final_close:
+  Call TSRequireConsent
   Call TSCloseNative
   Call TSCloseLegacy
 SectionEnd
@@ -908,6 +1049,7 @@ ts_install_failed:
   SetErrorLevel 2111
   Abort
 ts_install_done:
+  Call TSCommitConsent
 !macroend
 
 Function un.TSVerifyOwnedTree
