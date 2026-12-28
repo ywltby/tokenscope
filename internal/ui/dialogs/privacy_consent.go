@@ -79,12 +79,26 @@ func legalLabel(m locales.Messages, doc LegalDocument) string {
 }
 
 func PrivacyConsent(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, doc *int, busy bool, onAccept, onExit func()) {
+	notice := m.PairedConsent(strconv.Itoa(int(settings.PrivacyPolicyRevision)))
+	pairedConsent(c, p, m, lang, doc, busy, notice, m.DeclineExit(), m.AcceptConsent(), onAccept, onExit)
+}
+
+// InstallerConsent uses the same embedded documents without mounting the desktop.
+func InstallerConsent(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, doc *int, onAccept, onExit func()) {
+	if c.Shortcut(0, ui.KeyEscape) {
+		onExit()
+		return
+	}
+	notice := m.InstallerNotice(strconv.Itoa(int(settings.PrivacyPolicyRevision)))
+	pairedConsent(c, p, m, lang, doc, false, notice, m.InstallerDecline(), m.InstallerAccept(), onAccept, onExit)
+}
+
+func pairedConsent(c *ui.Context, p theme.Tokens, m locales.Messages, lang string, doc *int, busy bool, notice, decline, accept string, onAccept, onExit func()) {
 	width, _ := c.Size()
 	ui.Column(c).Width(min(640, width-40)).Padding(24).Gap(12).Center().
 		Label(m.PrivacyPolicy()).Role(ui.RoleDialog).
 		Material(theme.GlassSurface(p.SurfaceElevated, 16)).Radius(12).Border(1, p.PopoverStroke).
 		Shadow(0, 12, 48, 0, p.CardShadow).Children(func() {
-		notice := m.PairedConsent(strconv.Itoa(int(settings.PrivacyPolicyRevision)))
 		ui.Text(c, notice).FontWeight(600).FontSize(16)
 		components.Segmented(c.Key("legal-tabs"), p, components.SegmentedOptions{
 			Selected: doc, Label: notice,
@@ -92,8 +106,8 @@ func PrivacyConsent(c *ui.Context, p theme.Tokens, m locales.Messages, lang stri
 		})
 		LegalBody(c, p, m, lang, LegalDocument(*doc))
 		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			components.Button(c, p, components.ButtonOptions{Label: m.DeclineExit(), OnClick: onExit})
-			components.Button(c, p, components.ButtonOptions{Label: m.AcceptConsent(), Kind: components.Primary, Disabled: busy, OnClick: onAccept})
+			components.Button(c, p, components.ButtonOptions{Label: decline, OnClick: onExit})
+			components.Button(c, p, components.ButtonOptions{Label: accept, Kind: components.Primary, Disabled: busy, OnClick: onAccept})
 		})
 	})
 }

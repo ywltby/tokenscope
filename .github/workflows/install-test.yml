@@ -133,6 +133,52 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  installer-consent:
+    needs: install-test
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [fresh, upgrade]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.install-test.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: install-build-${{ github.run_id }}
+          path: installer
+      - name: Verify current installer and build identity
+        run: |
+          python -B scripts/release_assets.py verify --directory installer --commit '${{ needs.install-test.outputs.sha }}' --version '${{ needs.install-test.outputs.version }}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify interactive consent, cancellation and first launch
+        run: |
+          $metadata = Get-Content -LiteralPath 'installer/build-metadata.json' -Raw -Encoding utf8 | ConvertFrom-Json
+          if ($metadata.installer_name -cnotmatch '^tokenscope-setup-[0-9.]+-amd64[.]exe$') { throw '当前安装包文件名非法' }
+          $installer = Get-Item -LiteralPath (Join-Path 'installer' $metadata.installer_name)
+          $installParameters = @{
+            Scenario = '${{ matrix.scenario }}'
+            InstallerPath = $installer.FullName
+            AppVersion = '${{ needs.install-test.outputs.version }}'
+            ExpectedCommit = '${{ needs.install-test.outputs.sha }}'
+          }
+          & ./scripts/test_installer_consent.ps1 @installParameters
+          exit $LASTEXITCODE
+      - name: Upload interactive installer evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: installer-consent-evidence-${{ github.run_id }}-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/tokenscope-install-evidence
+          if-no-files-found: ignore
+          retention-days: 14
+
   plan-upgrades:
     needs: install-test
     runs-on: ubuntu-latest

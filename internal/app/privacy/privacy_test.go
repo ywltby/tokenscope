@@ -19,6 +19,26 @@ func pairedConsent(policy, agreement int) string {
 	return fmt.Sprintf("privacy_policy_accepted = true\nprivacy_policy_revision = %d\nuser_agreement_accepted = true\nuser_agreement_revision = %d\n", policy, agreement)
 }
 
+func TestConsentRevokedBetweenPreflightAndInitialization(t *testing.T) {
+	path := filepath.Join(testutil.RecycledTempDir(t), "settings.toml")
+	if err := settings.AcceptPrivacyPolicy(path); err != nil {
+		t.Fatal(err)
+	}
+	gate := privacy.NewGate(privacy.Options[int]{SettingsPath: path, Initialize: func(context.Context) (*int, error) {
+		if err := os.WriteFile(path, []byte("privacy_policy_accepted = false\n"), 0600); err != nil {
+			return nil, err
+		}
+		_, err := settings.LoadConsented(path)
+		return nil, err
+	}})
+	if state, err := gate.Bootstrap(t.Context()); err != nil || state.Phase != privacy.NeedsConsent {
+		t.Fatalf("after revocation = %+v, %v", state, err)
+	}
+	if b, err := gate.RequireBusiness(); b != nil || !errors.Is(err, privacy.ErrBusinessUnavailable) {
+		t.Fatalf("business after revocation = %v, %v", b, err)
+	}
+}
+
 func TestUnacceptedGateDoesNotInitializeOrChangeFiles(t *testing.T) {
 	root := testutil.RecycledTempDir(t)
 	path := filepath.Join(root, "settings.toml")
@@ -48,7 +68,7 @@ func TestUnacceptedGateDoesNotInitializeOrChangeFiles(t *testing.T) {
 		t.Fatalf("bootstrap created %s: %v", path, err)
 	}
 
-	for _, revs := range [][2]int{{1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}, {6, 6}, {7, 7}, {7, 8}, {8, 7}, {8, 8}, {8, 9}, {9, 8}, {9, 9}, {9, 10}, {10, 9}, {10, 10}, {10, 11}, {11, 10}, {11, 11}, {11, 12}, {12, 11}, {13, 13}} {
+	for _, revs := range [][2]int{{1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}, {6, 6}, {7, 7}, {7, 8}, {8, 7}, {8, 8}, {8, 9}, {9, 8}, {9, 9}, {9, 10}, {10, 9}, {10, 10}, {10, 11}, {11, 10}, {11, 11}, {11, 12}, {12, 11}, {12, 12}, {12, 13}, {13, 12}, {14, 14}} {
 		t.Run(fmt.Sprint(revs), func(t *testing.T) {
 			body := pairedConsent(revs[0], revs[1])
 			if err := os.WriteFile(path, []byte(body), 0600); err != nil {

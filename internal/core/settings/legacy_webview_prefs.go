@@ -28,8 +28,11 @@ func MigrateLegacyWebViewPrefs(path string, cfg *acceptance.Config) (bool, error
 }
 
 func migrateLegacyPrefs(path string, locate func() (string, error), read func(string) (map[string]string, error)) (bool, error) {
-	writeMu.Lock()
-	defer writeMu.Unlock()
+	release, err := lockSettings(path)
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	// Read real TOML only. Never import settings.json to open this gate.
 	s, err := loadTOML(path)
 	if errors.Is(err, fs.ErrNotExist) {

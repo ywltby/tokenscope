@@ -35,6 +35,19 @@ class HookSource(unittest.TestCase):
             cursor = i + len(command)
 
 class InstallerHooks(HookSource):
+    def test_paired_consent_lives_only_until_install_succeeds(self):
+        init = self.block("!macro customInit", "!macroend")
+        self.ordered(init, "Call TSPreventDowngrade", "IfSilent", "Call TSBeginConsent")
+        self.ordered(self.block('Section "-TokenScopeGuard"', "SectionEnd"),
+                     "Call TSRequireConsent", "Call TSCloseNative", "Call TSCloseLegacy")
+        self.ordered(self.block("!macro customInstall", "!macroend"),
+                     "Call TSCleanupLegacy", "ts_install_done:", "Call TSCommitConsent")
+        self.assertIn("Call TSReleaseConsent", self.block("Function .onGUIEnd"))
+        self.assertNotIn("settings.toml", self.code)
+        self.assertNotIn("/ACCEPT", self.code)
+        self.assertIn("cmd/installer-consent", self.code)
+        self.assertIn("mygo_nowebview,mygo_noinspector", self.code)
+
     def test_preprocessor_does_not_redefine_installer_constants(self):
         names = re.findall(r"(?m)^!define (TS_\w+)\b", self.code)
         self.assertEqual(len(names), len(set(names)))

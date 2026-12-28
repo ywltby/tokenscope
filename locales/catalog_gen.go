@@ -424,6 +424,46 @@ func (msgs Messages) AcceptConsent() string {
 	return Catalog.Format(msgs.locale, "acceptConsent", nil)
 }
 
+// InstallerNotice says "点击「同意并继续安装」即同时同意修订 {revision} 的《隐私政策》和《用户许可协议》。"
+// in the language the app shows.
+func InstallerNotice(revision string) string { return In(i18n.Locale()).InstallerNotice(revision) }
+
+// InstallerNotice says "点击「同意并继续安装」即同时同意修订 {revision} 的《隐私政策》和《用户许可协议》。"
+// in the language of msgs.
+func (msgs Messages) InstallerNotice(revision string) string {
+	return Catalog.Format(msgs.locale, "installerNotice", map[string]any{"revision": revision})
+}
+
+// InstallerAccept says "同意并继续安装"
+// in the language the app shows.
+func InstallerAccept() string { return In(i18n.Locale()).InstallerAccept() }
+
+// InstallerAccept says "同意并继续安装"
+// in the language of msgs.
+func (msgs Messages) InstallerAccept() string {
+	return Catalog.Format(msgs.locale, "installerAccept", nil)
+}
+
+// InstallerDecline says "不同意并退出"
+// in the language the app shows.
+func InstallerDecline() string { return In(i18n.Locale()).InstallerDecline() }
+
+// InstallerDecline says "不同意并退出"
+// in the language of msgs.
+func (msgs Messages) InstallerDecline() string {
+	return Catalog.Format(msgs.locale, "installerDecline", nil)
+}
+
+// InstallerTitle says "TokenScope 安装 · 协议确认"
+// in the language the app shows.
+func InstallerTitle() string { return In(i18n.Locale()).InstallerTitle() }
+
+// InstallerTitle says "TokenScope 安装 · 协议确认"
+// in the language of msgs.
+func (msgs Messages) InstallerTitle() string {
+	return Catalog.Format(msgs.locale, "installerTitle", nil)
+}
+
 // DeclineExit says "拒绝并退出"
 // in the language the app shows.
 func DeclineExit() string { return In(i18n.Locale()).DeclineExit() }
