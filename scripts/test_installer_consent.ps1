@@ -187,6 +187,9 @@ function Test-ApplicationLaunch {
             } while ([DateTime]::UtcNow -lt $deadline)
             Invoke-NativeButton $exit
             if (-not $app.Process.WaitForExit(30000) -or $app.Process.ExitCode -ne 0) { throw '首启后无法退出' }
+            $totals = python -B (Join-Path $PSScriptRoot 'inspect_history.py') (Join-Path $dataDir 'history.db')
+            if ($LASTEXITCODE -ne 0 -or $totals -cne '0 0 0 0') { throw '新装空界面与历史库不符' }
+            $result.fresh_history = $totals
         } else {
             Close-AppGracefully -Context $app -TimeoutSeconds 30
             $null = Invoke-UpgradePython @((Join-Path $PSScriptRoot 'inspect_history.py'),

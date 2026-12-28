@@ -31,11 +31,15 @@ function Get-NativeSummaryCount {
     $texts = @($Nodes | Where-Object { $_.ControlType -eq 'ControlType.Text' -and $_.Width -gt 0 -and $_.Height -gt 0 })
     $caption = $texts | Where-Object { $_.Name -cin @('Requests','请求数') } | Sort-Object Y | Select-Object -First 1
     if ($null -eq $caption) { return $null }
+    # 汇总查询完成前也会显示占位符，只有空结果提示同时出现才能认定为零。
+    $empty = $texts.Name -ccontains '当前范围没有用量' -or $texts.Name -ccontains 'No usage in this range'
     $value = $texts | Where-Object {
-        $_.Name -match '^[0-9][0-9,]*$' -and [Math]::Abs($_.X - $caption.X) -lt 10 -and
+        ($_.Name -match '^[0-9][0-9,]*$' -or ($empty -and $_.Name -ceq '—')) -and
+        [Math]::Abs($_.X - $caption.X) -lt 10 -and
         $_.Y -gt $caption.Y -and $_.Y -lt $caption.Y + [Math]::Max(75,$caption.Height * 4)
     } | Sort-Object Y | Select-Object -First 1
     if ($null -eq $value) { return $null }
+    if ($value.Name -ceq '—') { return [long]0 }
     return [long]($value.Name.Replace(',',''))
 }
 
