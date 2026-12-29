@@ -58,17 +58,6 @@ ZCode 持续占用数据库时，TokenScope 会在写者释放后补采。采集
 
 从旧版升级时，新版不会复用旧自选安装目录。升级仅清理可识别的旧程序文件，保留目录中无关文件；升级和卸载不删除 `~/.tokenscope`。升级前同意过修订 1–13 的用户须重新确认修订 14。重同意前不读取历史、来源日志或旧偏好；同意后才从旧版 WebView2 偏好库一次性只读迁移主题、四桶颜色、筛选与时区。已有显式 TOML 时区优先。
 
-## Code signing policy
-
-TokenScope has applied to the SignPath Foundation for code signing. The [v0.20.1 Windows installer](https://github.com/ywltby/tokenscope/releases/tag/v0.20.1) has no Authenticode signature. If the application is approved, the following credit will apply to releases signed through the program.
-
-**Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)**
-
-- **Committers and reviewers:** [YWLBTWTK (@ywltby)](https://github.com/ywltby). Contributions from other authors will be reviewed by the maintainer before merging.
-- **Approvers:** [YWLBTWTK (@ywltby)](https://github.com/ywltby). Each release signing request requires manual approval. Maintainers must use multi-factor authentication for GitHub and SignPath.
-- **Build and download:** release artifacts are built from this repository using [GitHub Actions](https://github.com/ywltby/tokenscope/actions) and distributed through [GitHub Releases](https://github.com/ywltby/tokenscope/releases). Only artifacts built from the project's own source will be submitted for signing.
-- **Privacy policy:** [TokenScope Privacy Policy](docs/privacy.md). Usage data stays on the device. Price updates fetch public catalogs from [models.dev](https://models.dev/) and [OpenRouter](https://openrouter.ai/privacy/) without uploading usage data. Automatic price updates can be disabled in Settings.
-
 ## 统计口径
 
 - **去重**：Claude 按 `(sessionId, message.id)` 更新有效终值；Codex 新格式使用 `(thread_id, response_id)` 强响应身份；Antigravity IDE 1.16.5 以应用内 `responseId` 为强身份并保留分组层级证据；其他旧格式无可证实标识时，仅用 `(session, 原始模型, 四桶)` 作保守重播指纹，在此模式下同会话、同模型、同桶数值的不同请求可能被合并。历史迁移与跨来源边界的未闭合项见整合计划 N01–N03。
