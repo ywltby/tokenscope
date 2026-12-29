@@ -62,8 +62,6 @@ type Dashboard struct {
 	LoadingMore      bool
 	QueryExpired     bool
 	RefreshPending   bool
-	RefreshHint      bool
-	ClockHint        bool
 }
 
 type work struct {
@@ -73,6 +71,7 @@ type work struct {
 	id        string
 	pricing   string
 	before    string
+	keepRows  int
 }
 
 type workResult struct {
@@ -100,7 +99,6 @@ type Controller struct {
 	selection      uint64
 	liveSelection  uint64
 	liveOptions    report.SummaryOptions
-	paged          bool
 	failedAppend   bool
 	cachedID       string
 	reusable       bool
@@ -190,7 +188,7 @@ func (c *Controller) SetQuery(spec QuerySpec) <-chan struct{} {
 		// A stale result would expose hidden usage even if the replacement
 		// query fails. Keep the old lease only until normal replacement.
 		c.state = Dashboard{}
-		c.paged, c.failedAppend, c.reusable = false, false, false
+		c.failedAppend, c.reusable = false, false
 	}
 	c.spec = spec
 	return c.selectLocked(RefreshFilter)
@@ -315,18 +313,16 @@ func (c *Controller) nextLocked() (work, bool) {
 	c.pending, c.state.RefreshPending = 0, false
 	clock := c.pendingClock
 	c.pendingClock = false
-	// Even the first continuation can fail before any page is appended.
-	// Keep its cursor and retry state when a background update is queued.
-	if kind == RefreshAuto && (c.paged || c.failedAppend) && c.selection == c.liveSelection {
-		c.state.RefreshHint = true
-		c.state.ClockHint = c.state.ClockHint || clock
-		return work{}, false
-	}
 	w := work{spec: c.spec, selection: c.selection, kind: kind}
+	if kind == RefreshAuto && c.selection == c.liveSelection {
+		// Carry the depth, never the cursor, across snapshots. LoadMore may
+		// have finished while this refresh was queued.
+		w.keepRows = len(c.state.Events.Rows)
+	}
 	// Compare with the last published batch, not a superseded click. The
 	// report service still verifies the generation, sources and prices.
 	prev, next := c.liveOptions, w.spec.Options
-	if kind == RefreshFilter && c.cachedID != "" && !clock && !c.state.RefreshHint && !c.state.QueryExpired &&
+	if kind == RefreshFilter && c.cachedID != "" && !clock && !c.state.QueryExpired &&
 		c.latest <= c.state.Query.Generation && c.state.SummaryError == nil && c.state.EventsError == nil &&
 		prev.DisabledApps == next.DisabledApps && prev.By != next.By && prev.Rollups == next.Rollups && prev.AsOf.Equal(next.AsOf) &&
 		reflect.DeepEqual(prev.Range, next.Range) && reflect.DeepEqual(prev.Agent, next.Agent) && reflect.DeepEqual(prev.Timezone, next.Timezone) {
@@ -338,12 +334,11 @@ func (c *Controller) nextLocked() (work, bool) {
 	}
 	// A superseded full refresh may have changed the scope or prices.
 	// Only a successful batch can make its replacement reusable.
-	c.reusable = kind == refreshDetails && c.reusable && !c.state.RefreshHint && !c.state.QueryExpired
+	c.reusable = kind == refreshDetails && c.reusable && !c.state.QueryExpired
 	if c.reusable {
 		w.id, w.pricing = c.cachedID, c.state.Query.PricingRevision
 	}
-	c.state.Busy, c.state.LoadingMore, c.state.RefreshHint = true, false, false
-	c.state.ClockHint = false
+	c.state.Busy, c.state.LoadingMore = true, false
 	c.state.SummaryError, c.state.EventsError = nil, nil
 	c.failedAppend = false
 	return w, true
@@ -458,6 +453,9 @@ func (c *Controller) queryWork(w work) (r workResult) {
 			c.changed()
 		}
 	}
+	if f.Limit != nil && w.keepRows > *f.Limit {
+		f.Limit = &w.keepRows
+	}
 	legacy, ok := c.query.(interface {
 		QueryEventsWithLegacyModel(context.Context, string, query.EventFilter) (query.EventList, error)
 	})
@@ -470,7 +468,39 @@ func (c *Controller) queryWork(w work) (r workResult) {
 		(r.eventsError == nil && (r.events.QueryID != id || r.events.PricingRevision != r.handle.PricingRevision)) {
 		r.eventsError = query.ErrQueryExpired
 	}
+	if r.eventsError == nil && r.summaryError == nil && len(r.events.Rows) < w.keepRows {
+		r.eventsError = c.restorePages(f, &r.events, w.keepRows)
+	}
 	return
+}
+
+// A query caps each page even when a larger limit was requested. Finish
+// reading the previously loaded prefix before publishing any of this batch.
+func (c *Controller) restorePages(f query.EventFilter, events *query.EventList, depth int) error {
+	if m := events.ModelFilterMigration; m != nil {
+		f.Model = m.To
+	}
+	for len(events.Rows) < depth && uint64(len(events.Rows)) < events.Total {
+		if len(events.Rows) == 0 {
+			return query.ErrQueryExpired
+		}
+		cursor := events.Rows[len(events.Rows)-1].Cursor
+		if cursor == "" {
+			return query.ErrQueryExpired
+		}
+		remaining := depth - len(events.Rows)
+		f.Before, f.Limit = &cursor, &remaining
+		page, err := c.query.QueryEvents(c.ctx, events.QueryID, f)
+		if err != nil {
+			return err
+		}
+		if page.QueryID != events.QueryID || page.PricingRevision != events.PricingRevision ||
+			page.Total != events.Total || len(page.Rows) == 0 || page.Rows[len(page.Rows)-1].Cursor == cursor {
+			return query.ErrQueryExpired
+		}
+		events.Rows = append(events.Rows, page.Rows...)
+	}
+	return nil
 }
 
 func (c *Controller) applyLocked(w work, r workResult) (release string) {
@@ -487,7 +517,6 @@ func (c *Controller) applyLocked(w work, r workResult) (release string) {
 		if r.eventsError == nil {
 			r.events.Rows = append(slices.Clone(s.Events.Rows), r.events.Rows...)
 			s.Events = r.events
-			c.paged = true
 		}
 		return ""
 	}
@@ -495,7 +524,7 @@ func (c *Controller) applyLocked(w work, r workResult) (release string) {
 		c.reusable = r.reused && !s.QueryExpired
 		return r.handle.QueryID
 	}
-	c.liveSelection, c.paged = w.selection, false
+	c.liveSelection = w.selection
 	s.Events = r.events
 	if r.reused {
 		return ""

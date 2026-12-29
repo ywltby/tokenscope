@@ -241,7 +241,7 @@ func TestCodeBuddySourceRecoveryUpdatesBothRuntimePages(t *testing.T) {
 			awaitRuntimeSourceIdle(t, r)
 			after := r.business.Dashboard.Snapshot()
 			if !hasRequest && (after.Query.QueryID != before.Query.QueryID || after.Query.Generation != before.Query.Generation ||
-				after.RefreshPending || after.RefreshHint || len(after.Events.Rows) != 4 || after.Events.Rows[3].Cursor != before.Events.Rows[3].Cursor) {
+				after.RefreshPending || len(after.Events.Rows) != 4 || after.Events.Rows[3].Cursor != before.Events.Rows[3].Cursor) {
 				t.Fatalf("diagnostic-only recovery altered the frozen page: %+v -> %+v", before.Query, after)
 			}
 			if rows := r.business.Resources.SourceSnapshot().Rows; !slices.ContainsFunc(rows, func(row report.SourceStatus) bool {
@@ -536,7 +536,7 @@ func TestZCodeDiagnosticRecoveryNotifiesRuntimePages(t *testing.T) {
 	clickRuntimeSourceWitness(t, tt, "Summary")
 	recovered := r.business.Dashboard.Snapshot()
 	if recovered.Query.QueryID != paged.Query.QueryID || recovered.Query.Generation != paged.Query.Generation ||
-		recovered.RefreshHint || len(recovered.Events.Rows) != 4 || recovered.Events.Rows[3].Cursor != cursor ||
+		recovered.RefreshPending || len(recovered.Events.Rows) != 4 || recovered.Events.Rows[3].Cursor != cursor ||
 		recovered.Events.Rows[3].RowID != row || recovered.Summary.Totals.Requests != 6 {
 		t.Fatalf("diagnostic-only recovery replaced frozen query or page: old=%+v new=%+v", paged.Query, recovered)
 	}

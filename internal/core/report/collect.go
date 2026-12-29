@@ -420,6 +420,11 @@ func hashCollectionFile(h hash.Hash, path, fingerprint, revision string) {
 }
 
 func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, prices pricing.LoadOutcome, now time.Time) (*CollectionSnapshot, error) {
+	return collectWithFileStamps(ctx, db, opts, prices, now, stampFile)
+}
+
+func collectWithFileStamps(ctx context.Context, db *history.DB, opts SummaryOptions, prices pricing.LoadOutcome, now time.Time,
+	stamp func(string, discovery.ResolvedRoot, string) fileStamp) (*CollectionSnapshot, error) {
 	out := &CollectionSnapshot{Pricing: prices.Pricing, PricingRevision: prices.Signature, Sources: []SourceReport{}, Warnings: []CollectionWarning{}}
 	warn := func(agent model.AgentKind, s string) {
 		out.Warnings = append(out.Warnings, CollectionWarning{Agent: agent, Message: s})
@@ -705,7 +710,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				}
 				continue
 			}
-			before := stampFile(path, row, opts.AcceptanceRoot)
+			before := stamp(path, row, opts.AcceptanceRoot)
 			rev, textHash := contextRev, ""
 			var frozen frozenAGFile
 			if ag != nil {
@@ -767,7 +772,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			if parseErr != nil && parsed.Stats.IOErrors == 0 {
 				parsed.Stats.IOErrors = 1
 			}
-			after := stampFile(path, row, opts.AcceptanceRoot)
+			after := stamp(path, row, opts.AcceptanceRoot)
 			stable := before.valid && after == before
 			if row.App == model.AntigravityIDE && parsed.ContentSHA256 != nil {
 				textHash = *parsed.ContentSHA256
@@ -794,6 +799,9 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			hashCollectionFile(digest, keyPath, fp, rev)
 			if ag != nil && stable && parsed.Stats.IOErrors == 0 {
 				verified, err := ag.ContentFingerprint(path)
+				if err != nil {
+					parsed.Stats.IOErrors++
+				}
 				stable = err == nil && textHash != "" && parsed.ContentSHA256 != nil && verified == *parsed.ContentSHA256 && verified == textHash
 				if stable {
 					agModels[keyPath] = frozen.project
@@ -810,10 +818,16 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				warn(row.App, sourceDisplayName(row.App)+" 会话读取失败，本轮不采入该文件")
 			case (ag != nil || row.App == model.CodeBuddyCLI || row.App == model.DeepSeekHarness) && parsed.Stats.IOErrors > 0:
 				warn(row.App, sourceDisplayName(row.App)+" 转写读取失败，本轮不采入该文件")
-			case !stable:
-				warn(row.App, fmt.Sprintf("采集期间文件变化，本轮不登记指纹: %s", path))
 			case parsed.Stats.IOErrors > 0:
-				warn(row.App, fmt.Sprintf("文件读取失败，本轮不登记指纹（已解析部分不影响统计）: %s", path))
+				warn(row.App, fmt.Sprintf("%s 文件读取失败，将自动重试：%s", sourceDisplayName(row.App), path))
+				out.RetryRequired = true
+			case !stable:
+				// A live log can grow while we parse it. Leave the checkpoint
+				// untouched and retry on the next collection, without a banner.
+				out.RetryRequired = true
+				if !before.valid || !after.valid {
+					warn(row.App, fmt.Sprintf("%s 文件状态读取失败，将自动重试：%s", sourceDisplayName(row.App), path))
+				}
 			case parsed.DSHDamaged || row.App == model.DeepSeekHarness && parsed.PendingTail && parsed.Stats.BadLines > 0:
 				warn(row.App, fmt.Sprintf("DeepSeek Harness 会话含损坏记录，已保留受影响的历史用量并等待重试：%s", path))
 				out.RetryRequired = true
@@ -873,7 +887,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 				continue
 			}
 			parsed, err := parseFile(f.path, f.row, opts.AcceptanceRoot, f.mapping, nil)
-			if err != nil || parsed.Stats.IOErrors != 0 || stampFile(f.path, f.row, opts.AcceptanceRoot) != f.stamp {
+			if err != nil || parsed.Stats.IOErrors != 0 || stamp(f.path, f.row, opts.AcceptanceRoot) != f.stamp {
 				warn(model.ClaudeCode, "Claude Code 的相关来源无法稳定复核："+f.path)
 				out.RetryRequired = true
 				continue
@@ -893,7 +907,7 @@ func collectSources(ctx context.Context, db *history.DB, opts SummaryOptions, pr
 			return nil, err
 		}
 		parsed, err := parseFile(file.path, file.row, opts.AcceptanceRoot, nil, nil)
-		if err != nil || parsed.Stats.IOErrors != 0 || parsed.PendingTail || stampFile(file.path, file.row, opts.AcceptanceRoot) != file.stamp {
+		if err != nil || parsed.Stats.IOErrors != 0 || parsed.PendingTail || stamp(file.path, file.row, opts.AcceptanceRoot) != file.stamp {
 			warn(file.row.App, sourceDisplayName(file.row.App)+" 的相关来源无法稳定复核："+file.path)
 			out.RetryRequired = true
 			continue

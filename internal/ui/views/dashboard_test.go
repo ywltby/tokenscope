@@ -2,6 +2,7 @@ package views
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -261,33 +262,40 @@ func (f *pagedUsageFixture) QueryEvents(_ context.Context, id string, filter que
 
 func TestDashboardPagedRefreshHasOneAction(t *testing.T) {
 	for _, tc := range []struct {
-		locale, status, refresh string
-		clock                   bool
+		locale, updated, refresh string
+		clock                    bool
 	}{
-		{"zh-Hans", "有新数据", "刷新", false},
-		{"zh-Hans", "时间范围已更新", "刷新", true},
-		{"en", "New data", "Refresh", false},
-		{"en", "Time range advanced", "Refresh", true},
+		{"zh-Hans", "已更新", "刷新", false},
+		{"zh-Hans", "已更新", "刷新", true},
+		{"en", "Updated", "Refresh", false},
+		{"en", "Updated", "Refresh", true},
 	} {
-		t.Run(tc.status, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/clock=%t", tc.locale, tc.clock), func(t *testing.T) {
 			f := &pagedUsageFixture{}
 			c := controller.New(controller.Deps{Context: t.Context(), Query: f})
 			defer c.Close()
 			<-c.Refresh(controller.RefreshFilter)
 			done := c.LoadMore()
 			if done == nil {
-				t.Fatal("could not append the second page")
+				t.Fatal("could not load the second page")
 			}
 			<-done
-			if tc.clock {
-				c.NotifyClockAdvanced()
-			} else {
-				c.NotifyUsageUpdated(1)
-			}
 			calls := 0
-			b := &Business{Dashboard: c, OnManualRefresh: func() { calls++ }}
+			b := &Business{Dashboard: c, OnManualRefresh: func() { calls++ }, Collection: func() collectionstatus.Status {
+				return collectionstatus.Status{Phase: collectionstatus.Succeeded}
+			}}
 			tt := newViewTester(readyRoot(t, b).Render, 980, 620)
 			tt.SetLocale(tc.locale)
+			tt.Frame()
+			if tc.clock {
+				done = c.NotifyClockAdvanced()
+			} else {
+				done = c.NotifyUsageUpdated(1)
+			}
+			if done == nil {
+				t.Fatal("notification did not start a refresh")
+			}
+			<-done
 			tt.Frame()
 			actions := 0
 			for _, n := range tt.AccessAll() {
@@ -298,21 +306,21 @@ func TestDashboardPagedRefreshHasOneAction(t *testing.T) {
 			if actions != 1 {
 				t.Fatalf("got %d refresh buttons, want one", actions)
 			}
-			status, ok := tt.AccessByRole(ui.RoleStatus, tc.status)
+			status, ok := tt.AccessByRole(ui.RoleStatus, tc.updated)
 			if !ok || status.Offscreen || status.Focusable {
-				t.Fatalf("missing non-interactive status %q", tc.status)
+				t.Fatalf("missing non-interactive status %q", tc.updated)
 			}
 			tt.ClickAt(status.Bounds.X+status.Bounds.W/2, status.Bounds.Y+status.Bounds.H/2)
-			if s := c.Snapshot(); calls != 0 || !s.RefreshHint || s.Query.QueryID != "1" || len(s.Events.Rows) != 2 {
-				t.Fatal("status click refreshed or discarded the appended page")
+			if s := c.Snapshot(); calls != 0 || s.Query.QueryID != "2" || s.Summary.QueryID != "2" || s.Events.QueryID != "2" || len(s.Events.Rows) != 2 {
+				t.Fatal("automatic refresh must replace the whole dashboard at the same depth")
 			}
-			f.checkQueries(t, false)
+			f.checkQueries(t, false, false)
 			click(t, tt, tc.refresh)
 			eventuallyFrame(t, tt, func() bool { return !c.Snapshot().Busy })
-			f.checkQueries(t, false, true)
+			f.checkQueries(t, false, false, true)
 			s := c.Snapshot()
-			if calls != 1 || s.RefreshHint || s.Query.QueryID != "2" || s.Summary.QueryID != "2" ||
-				s.Events.QueryID != "2" || len(s.Events.Rows) != 1 || s.Events.Rows[0].Cursor != "first" {
+			if calls != 1 || s.Query.QueryID != "3" || s.Summary.QueryID != "3" ||
+				s.Events.QueryID != "3" || len(s.Events.Rows) != 1 || s.Events.Rows[0].Cursor != "first" {
 				t.Fatal("manual refresh should publish one new summary and first page")
 			}
 		})

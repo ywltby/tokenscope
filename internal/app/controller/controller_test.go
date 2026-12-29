@@ -137,7 +137,7 @@ func TestDisabledAppsInvalidatePagedAndPendingData(t *testing.T) {
 		t.Fatalf("displaying stale results during source change: %+v", before)
 	}
 	after := c.Snapshot()
-	if after.Query.QueryID != "3" || after.Events.QueryID != "3" || len(after.Events.Rows) != 1 || after.RefreshHint {
+	if after.Query.QueryID != "3" || after.Events.QueryID != "3" || len(after.Events.Rows) != 1 {
 		t.Fatalf("late result from stale scope or wrong page: %+v", after)
 	}
 }
@@ -296,11 +296,11 @@ func (f *blockedContinuation) QueryEvents(ctx context.Context, id string, filter
 	return f.queryCalls.QueryEvents(ctx, id, filter)
 }
 
-func TestFailedFirstContinuationKeepsRetryAcrossAutoRefresh(t *testing.T) {
-	for _, clock := range []bool{false, true} {
+func TestFailedContinuationCanRetryOrFollowQueuedRefresh(t *testing.T) {
+	for _, trigger := range []string{"retry", "clock", "usage"} {
 		for _, failure := range []error{errors.New("read interrupted"), query.ErrQueryExpired} {
 			expired := errors.Is(failure, query.ErrQueryExpired)
-			t.Run(fmt.Sprintf("clock=%t/expired=%t", clock, expired), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/expired=%t", trigger, expired), func(t *testing.T) {
 				started := make(chan struct{})
 				f := &blockedContinuation{started: started, result: make(chan error, 1)}
 				c := controller.New(controller.Deps{Context: t.Context(), Query: f})
@@ -309,63 +309,60 @@ func TestFailedFirstContinuationKeepsRetryAcrossAutoRefresh(t *testing.T) {
 				initial := c.Snapshot()
 				work := c.LoadMore()
 				awaitController(t, started)
-				if clock {
+				switch trigger {
+				case "clock":
 					c.NotifyClockAdvanced()
-				} else {
+				case "usage":
 					c.NotifyUsageUpdated(2)
 				}
 				f.result <- failure
 				awaitController(t, work)
-				s := c.Snapshot()
-				if !errors.Is(s.EventsError, failure) || s.QueryExpired != expired || !s.RefreshHint || s.ClockHint != clock ||
-					s.Query.QueryID != "1" || s.Events.QueryID != "1" || len(s.Events.Rows) != 1 ||
-					s.Events.Rows[0].Cursor != initial.Events.Rows[0].Cursor || s.Busy || s.RefreshPending {
-					t.Fatalf("continuation error lost: query=%s err=%v hint=%t clock=%t", s.Query.QueryID, s.EventsError, s.RefreshHint, s.ClockHint)
-				}
-				if c.LoadMore() != nil || c.NotifyUsageUpdated(3) != nil {
-					t.Fatal("failed continuation must wait for an explicit action")
-				}
-				awaitController(t, c.RetryEvents())
-				s = c.Snapshot()
-				if s.EventsError != nil || s.QueryExpired {
-					t.Fatal("explicit retry did not recover")
-				}
-				if expired {
-					if s.Query.QueryID != "2" || len(s.Events.Rows) != 1 || s.RefreshHint {
-						t.Fatal("expired cursor must restart from a fresh first page")
+				if trigger == "retry" {
+					s := c.Snapshot()
+					if !errors.Is(s.EventsError, failure) || s.QueryExpired != expired || s.Busy || s.RefreshPending ||
+						s.Query.QueryID != "1" || len(s.Events.Rows) != 1 || s.Events.Rows[0].Cursor != initial.Events.Rows[0].Cursor || c.LoadMore() != nil {
+						t.Fatalf("lost retry or previous cursor: %+v", s)
 					}
-					return
+					awaitController(t, c.RetryEvents())
 				}
-				f.assertTrace(t, "begin 1 false", "summary 1", "events 1 first", "events 1 "+initial.Events.Rows[0].Cursor)
-				if len(s.Events.Rows) != 2 || !s.RefreshHint {
-					t.Fatal("retry must append within the retained query and preserve the hint")
+				s := c.Snapshot()
+				if s.EventsError != nil || s.QueryExpired || s.Busy || s.RefreshPending {
+					t.Fatalf("did not recover: %+v", s)
 				}
-				awaitController(t, c.Refresh(controller.RefreshManual))
-				if s := c.Snapshot(); s.Query.QueryID != "2" || s.RefreshHint || len(s.Events.Rows) != 1 {
-					t.Fatal("manual refresh did not replace the paged view")
+				if trigger == "retry" && !expired {
+					f.assertTrace(t, "begin 1 false", "summary 1", "events 1 first", "events 1 "+initial.Events.Rows[0].Cursor)
+					if len(s.Events.Rows) != 2 {
+						t.Fatal("retry must append within the retained query")
+					}
+				} else if s.Query.QueryID != "2" || s.Summary.QueryID != "2" || s.Events.QueryID != "2" || len(s.Events.Rows) != 1 {
+					t.Fatalf("failed continuation blocked a new query: %+v", s)
 				}
 			})
 		}
 	}
 }
 
-func TestPagedQueryUsesRefreshHintInsteadOfDiscardingRows(t *testing.T) {
+func TestPagedQueryCoalescesAutomaticUpdatesAndPreservesDepth(t *testing.T) {
 	f := &queryCalls{}
 	c := controller.New(controller.Deps{Context: t.Context(), Query: f})
 	t.Cleanup(c.Close)
 	awaitController(t, c.Refresh(controller.RefreshManual))
 	awaitController(t, c.LoadMore())
-	if c.Refresh(controller.RefreshAuto) != nil {
-		t.Fatal("auto refresh discarded user pagination")
+	c.SetSummaryVisible(false)
+	c.NotifyUsageUpdated(2)
+	c.NotifyClockAdvanced()
+	c.NotifyClockAdvanced()
+	awaitController(t, c.SetSummaryVisible(true))
+	if s := c.Snapshot(); s.Query.QueryID != "2" || s.Events.QueryID != "2" || len(s.Events.Rows) != 2 || s.RefreshPending {
+		t.Fatalf("did not refresh both pages in a single batch: %+v", s)
 	}
-	s := c.Snapshot()
-	if !s.RefreshHint || len(s.Events.Rows) != 2 || s.Events.QueryID != "1" {
-		t.Fatalf("pagination/hint lost: %+v", s)
+	awaitController(t, c.NotifyUsageUpdated(3))
+	if s := c.Snapshot(); s.Query.QueryID != "3" || len(s.Events.Rows) != 2 {
+		t.Fatalf("second automatic refresh lost pagination: %+v", s)
 	}
 	awaitController(t, c.Refresh(controller.RefreshManual))
-	s = c.Snapshot()
-	if s.RefreshHint || s.Events.QueryID != "2" || len(s.Events.Rows) != 1 {
-		t.Fatalf("manual refresh did not replace protected batch: %+v", s)
+	if s := c.Snapshot(); s.Query.QueryID != "4" || s.Events.QueryID != "4" || len(s.Events.Rows) != 1 {
+		t.Fatalf("manual refresh should explicitly start over: %+v", s)
 	}
 }
 
