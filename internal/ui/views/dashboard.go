@@ -246,11 +246,6 @@ func (v *DashboardView) capsule(c *ui.Context, p theme.Tokens, m locales.Message
 		if d.Query.QueryID != "" {
 			label, ink = m.Stale(), p.Warning
 		}
-	case d.RefreshHint:
-		label, ink = m.RefreshHint(), p.Info
-		if d.ClockHint {
-			label = m.RangeHint()
-		}
 	case s.HasWarnings:
 		label, ink = m.PartialRead(), p.Warning
 	case b.Collection == nil || s.Phase == "":

@@ -92,16 +92,13 @@ func TestDrillExpiredFirstPageRebuildsOnceAndFailureStaysPending(t *testing.T) {
 }
 
 func TestDrillCannotBypassPendingScopeOrRefresh(t *testing.T) {
-	for _, mode := range []string{"scope", "manual", "auto", "hint"} {
+	for _, mode := range []string{"scope", "manual", "auto", "clock"} {
 		t.Run(mode, func(t *testing.T) {
 			f := &drillBackend{}
 			c := controller.New(controller.Deps{Context: t.Context(), Query: f})
 			defer c.Close()
 			awaitController(t, c.Refresh(controller.RefreshFilter))
 			awaitController(t, c.LoadMore())
-			if mode == "hint" {
-				c.NotifyClockAdvanced()
-			}
 			c.SetSummaryVisible(false)
 			switch mode {
 			case "scope":
@@ -110,11 +107,13 @@ func TestDrillCannotBypassPendingScopeOrRefresh(t *testing.T) {
 				c.Refresh(controller.RefreshManual)
 			case "auto":
 				c.NotifyUsageUpdated(2)
+			case "clock":
+				c.NotifyClockAdvanced()
 			}
 			name := "ox-alpha"
 			c.SetEventFilter(query.EventFilter{Model: &name})
 			awaitController(t, c.SetSummaryVisible(true))
-			if s := c.Snapshot(); s.Query.QueryID != "2" || s.Events.QueryID != "2" || s.SelectionPending || s.RefreshHint {
+			if s := c.Snapshot(); s.Query.QueryID != "2" || s.Events.QueryID != "2" || s.SelectionPending {
 				t.Fatalf("reused invalidated summary: %+v", s)
 			}
 		})
